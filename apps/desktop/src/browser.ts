@@ -136,6 +136,7 @@ export class EmbeddedBrowserController {
   private annotateColors: AnnotateColors = annotateColors(null);
   private annotateTimer: ReturnType<typeof setInterval> | null = null;
   private draining = false;
+  private visibleToken = 0;
   private readonly log = new PageLog();
 
   constructor(
@@ -249,7 +250,29 @@ export class EmbeddedBrowserController {
   }
 
   setVisible(visible: boolean): void {
+    this.visibleToken++;
     this.view?.setVisible(visible);
+  }
+
+  /** Capture a fast JPEG snapshot before hiding the native view so overlays never leave a blank pane. */
+  async hideWithSnapshot(): Promise<string | null> {
+    const token = ++this.visibleToken;
+    const contents = this.view?.webContents;
+    let shot: string | null = null;
+    if (contents && typeof contents.capturePage === 'function') {
+      try {
+        const image = await contents.capturePage();
+        if (!image.isEmpty?.()) {
+          shot = typeof image.toJPEG === 'function'
+            ? `data:image/jpeg;base64,${image.toJPEG(80).toString('base64')}`
+            : image.toDataURL();
+        }
+      } catch {
+        shot = null;
+      }
+    }
+    if (token === this.visibleToken) this.view?.setVisible(false);
+    return shot;
   }
 
   state(): BrowserState {

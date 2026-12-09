@@ -1356,20 +1356,22 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 },
                 Some(_) => return json!({"type":"error","message":"Unsupported media action."}),
             };
-            let outcome = tokio::task::spawn_blocking(move || {
-                let result =
-                    action.map(|action| noyce_platform::media::control(player.as_deref(), action));
-                (result, noyce_platform::media::status(player.as_deref()))
+            let outcome = tokio::task::spawn_blocking(move || match action {
+                Some(action) => {
+                    noyce_platform::media::control(player.as_deref(), action).map(|()| None)
+                }
+                None => Ok(Some(noyce_platform::media::status(player.as_deref()))),
             })
             .await;
             match outcome {
-                Ok((Some(Err(noyce_platform::media::MediaError::Unsupported)), _)) => {
+                Ok(Err(noyce_platform::media::MediaError::Unsupported)) => {
                     json!({"type":"error","message":"Media controls are not available on this computer."})
                 }
-                Ok((Some(Err(_)), _)) => {
+                Ok(Err(_)) => {
                     json!({"type":"error","message":"The player did not respond. Open it and try again."})
                 }
-                Ok((_, status)) => json!({"type":"media","status":status.to_json()}),
+                Ok(Ok(Some(status))) => json!({"type":"media","status":status.to_json()}),
+                Ok(Ok(None)) => json!({"type":"media"}),
                 Err(_) => json!({"type":"error","message":"Could not read the media controls."}),
             }
         }

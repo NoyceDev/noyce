@@ -73,6 +73,12 @@ pub struct NowPlaying {
     pub art: Option<String>,
     /// Whether seeking works for this track.
     pub can_seek: bool,
+    /// Whether play/pause is supported for this track.
+    pub can_play_pause: bool,
+    /// Whether skipping to the previous track is supported.
+    pub can_previous: bool,
+    /// Whether skipping to the next track is supported.
+    pub can_next: bool,
 }
 
 /// Players the OS knows about and what the chosen one is playing.
@@ -107,6 +113,9 @@ impl MediaStatus {
                 "repeat": n.repeat.map(Repeat::as_str),
                 "art": n.art,
                 "can_seek": n.can_seek,
+                "can_play_pause": n.can_play_pause,
+                "can_previous": n.can_previous,
+                "can_next": n.can_next,
             })),
         })
     }
@@ -252,6 +261,9 @@ fn parse_windows(reply: &str) -> MediaStatus {
                 .filter(|a| a.starts_with("data:image/"))
                 .map(str::to_owned),
             can_seek: flag("can_seek") && duration.is_some(),
+            can_play_pause: flag("can_play_pause"),
+            can_previous: flag("can_previous"),
+            can_next: flag("can_next"),
         }
     });
     MediaStatus {
@@ -295,7 +307,46 @@ fn parse_playerctl(player: &str, line: &str) -> Option<NowPlaying> {
         repeat: None,
         art: (!art.is_empty()).then_some(art),
         can_seek: duration.is_some(),
+        can_play_pause: true,
+        can_previous: true,
+        can_next: true,
     })
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+#[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
+struct MprisCaps {
+    can_play_pause: Option<bool>,
+    can_previous: Option<bool>,
+    can_next: Option<bool>,
+    can_seek: Option<bool>,
+}
+
+/// Extracts MPRIS capability booleans from `gdbus ... GetAll org.mpris.MediaPlayer2.Player`.
+#[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
+fn parse_mpris_caps(output: &str) -> MprisCaps {
+    let flag = |key: &str| -> Option<bool> {
+        let needle = format!("'{key}': <");
+        let rest = output.split_once(&needle)?.1;
+        if rest.starts_with("true>") {
+            Some(true)
+        } else if rest.starts_with("false>") {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    let can_play_pause = match (flag("CanPlay"), flag("CanPause")) {
+        (Some(a), Some(b)) => Some(a || b),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    };
+    MprisCaps {
+        can_play_pause,
+        can_previous: flag("CanGoPrevious"),
+        can_next: flag("CanGoNext"),
+        can_seek: flag("CanSeek"),
+    }
 }
 
 /// Reads the macOS script's line: player, state, title, artist, album, position (s),
@@ -326,7 +377,17 @@ fn parse_osascript(line: &str) -> Option<NowPlaying> {
         repeat: Repeat::parse(f[8].trim()),
         art: None,
         can_seek: duration.is_some(),
+        can_play_pause: true,
+        can_previous: true,
+        can_next: true,
     })
+}
+
+/// Spotify AppleScript only exposes a boolean `repeating` (`off` vs `list`), so cycling past
+/// `list` (which arrives as `Repeat::Track`) turns repeating back off.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn spotify_repeat_flag(mode: Repeat) -> bool {
+    mode == Repeat::List
 }
 
 /// Standard base64, used to pass the Windows helper script and to inline local cover art.
@@ -588,7 +649,9 @@ end rep
             Action::Seek(at) => format!("set player position to {at:.1}"),
             Action::Shuffle(on) if spotify => format!("set shuffling to {on}"),
             Action::Shuffle(on) => format!("set shuffle enabled to {on}"),
-            Action::Repeat(mode) if spotify => format!("set repeating to {}", mode != Repeat::Off),
+            Action::Repeat(mode) if spotify => {
+                format!("set repeating to {}", super::spotify_repeat_flag(mode))
+            }
             Action::Repeat(mode) => format!(
                 "set song repeat to {}",
                 match mode {
@@ -609,12 +672,32 @@ end rep
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 mod os {
-    use super::{Action, MediaError, MediaStatus, Player, Repeat, base64, parse_playerctl, run};
+    use super::{
+        Action, MediaError, MediaStatus, Player, Repeat, base64, parse_mpris_caps, parse_playerctl,
+        run,
+    };
+    use std::sync::Mutex;
 
     const FORMAT: &str = "{{status}}\t{{title}}\t{{artist}}\t{{album}}\t{{position}}\t{{mpris:length}}\t{{mpris:artUrl}}";
 
+    static ART_CACHE: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
+
     fn available() -> bool {
         crate::executables::executable_available("playerctl")
+    }
+
+    fn cached_art(key: &str, url: &str) -> Option<String> {
+        let mut guard = ART_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((cached_key, cached_art)) = guard.as_ref()
+            && cached_key == key
+        {
+            return cached_art.clone();
+        }
+        let art = local_art(url);
+        *guard = Some((key.to_owned(), art.clone()));
+        art
     }
 
     /// Only local `file://` art is inlined; web addresses are dropped so nothing is fetched.
@@ -647,7 +730,11 @@ mod os {
         let read = |id: &str| -> Option<super::NowPlaying> {
             let line = run("playerctl", &["-p", id, "metadata", "--format", FORMAT])?;
             let mut now = parse_playerctl(id, &line)?;
-            now.art = now.art.as_deref().and_then(local_art);
+            let art_key = format!(
+                "{}\t{}\t{}\t{}",
+                now.player, now.title, now.artist, now.album
+            );
+            now.art = now.art.as_deref().and_then(|url| cached_art(&art_key, url));
             now.shuffle = run("playerctl", &["-p", id, "shuffle"]).map(|s| s.trim() == "On");
             now.repeat = run("playerctl", &["-p", id, "loop"]).and_then(|s| match s.trim() {
                 "None" => Some(Repeat::Off),
@@ -655,6 +742,37 @@ mod os {
                 "Playlist" => Some(Repeat::List),
                 _ => None,
             });
+            if crate::executables::executable_available("gdbus") {
+                let dest = format!("org.mpris.MediaPlayer2.{id}");
+                if let Some(raw) = run(
+                    "gdbus",
+                    &[
+                        "call",
+                        "--session",
+                        "--dest",
+                        &dest,
+                        "--object-path",
+                        "/org/mpris/MediaPlayer2",
+                        "--method",
+                        "org.freedesktop.DBus.Properties.GetAll",
+                        "org.mpris.MediaPlayer2.Player",
+                    ],
+                ) {
+                    let caps = parse_mpris_caps(&raw);
+                    if let Some(v) = caps.can_play_pause {
+                        now.can_play_pause = v;
+                    }
+                    if let Some(v) = caps.can_previous {
+                        now.can_previous = v;
+                    }
+                    if let Some(v) = caps.can_next {
+                        now.can_next = v;
+                    }
+                    if let Some(v) = caps.can_seek {
+                        now.can_seek = v && now.duration.is_some();
+                    }
+                }
+            }
             Some(now)
         };
         let order: Vec<&str> = player
@@ -823,5 +941,47 @@ mod tests {
         let json = status.to_json();
         assert_eq!(json["now"]["player_name"], "Spotify");
         assert!(json["now"]["art"].is_null());
+    }
+
+    #[test]
+    fn windows_propagates_playback_capabilities() {
+        let reply = r#"{"players":[],"now":{"id":"Spotify.exe","title":"Song","status":"Playing","can_play_pause":true,"can_previous":true,"can_next":false}}"#;
+        let now = parse_windows(reply).now.unwrap();
+        assert!(now.can_play_pause);
+        assert!(now.can_previous);
+        assert!(!now.can_next);
+
+        let json = MediaStatus {
+            supported: true,
+            players: vec![],
+            now: Some(now),
+        }
+        .to_json();
+        assert_eq!(json["now"]["can_play_pause"], true);
+        assert_eq!(json["now"]["can_previous"], true);
+        assert_eq!(json["now"]["can_next"], false);
+    }
+
+    #[test]
+    fn parses_mpris_capabilities() {
+        let gdbus = "({'CanGoNext': <true>, 'CanGoPrevious': <false>, 'CanPlay': <true>, 'CanPause': <false>, 'CanSeek': <true>},)";
+        let caps = parse_mpris_caps(gdbus);
+        assert_eq!(caps.can_play_pause, Some(true));
+        assert_eq!(caps.can_previous, Some(false));
+        assert_eq!(caps.can_next, Some(true));
+        assert_eq!(caps.can_seek, Some(true));
+    }
+
+    #[test]
+    fn macos_spotify_repeat_toggles_off_and_list() {
+        assert!(!spotify_repeat_flag(Repeat::Off));
+        assert!(spotify_repeat_flag(Repeat::List));
+        assert!(!spotify_repeat_flag(Repeat::Track));
+
+        let now =
+            parse_osascript("Spotify\tplaying\tSong\tBand\tLP\t10\t200\tfalse\tlist").unwrap();
+        assert!(now.can_play_pause);
+        assert!(now.can_previous);
+        assert!(now.can_next);
     }
 }
