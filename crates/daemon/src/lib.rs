@@ -1132,6 +1132,9 @@ pub(crate) fn conversation_title(db: &Database, session_id: &str) -> Option<Stri
     if let Ok((Some(title), _)) = db.chat_presentation(session_id) {
         return Some(title);
     }
+    if let Ok(Some(title)) = db.conversation_title(session_id) {
+        return Some(title);
+    }
     let source = db.conversation_source(session_id).ok()?;
     db.conversation_title_candidates(&source)
         .ok()?
@@ -1651,7 +1654,7 @@ mod tests {
         .expect("fixture");
         assert_eq!(
             super::conversation_title(&db, "codex:wrapped").as_deref(),
-            Some("Pasted text: npm ERR! code ERESOLVE")
+            Some("npm ERR! code ERESOLVE")
         );
         let mut ide = batch.sessions[0].clone();
         ide.id = "codex:ide".into();
