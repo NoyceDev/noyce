@@ -2964,22 +2964,29 @@ test('opening a chat whose folder is missing makes no failing requests', async (
 test('a sent message leaves the box at once, and comes back if the send fails', async ({ page, openApp }) => {
   await managedTerminalFixture(page);
   let fail = false;
+  let settled = 0;
   await page.route(/\/api\/v1\/sessions\/[^/]+\/prompt$/, async (route) => {
+    const shouldFail = fail;
     // A slow answer, like a relay round trip from the phone.
     await new Promise((resolve) => setTimeout(resolve, 2_500));
-    if (fail) return route.fulfill({ status: 409, json: { ok: false, message: 'Fixture send refused' } });
+    settled += 1;
+    if (shouldFail) return route.fulfill({ status: 409, json: { ok: false, message: 'Fixture send refused' } });
     return route.fulfill({ json: { ok: true } });
   });
   await openApp();
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   const message = page.getByRole('textbox', { name: 'Message' });
+  const send = page.getByRole('button', { name: 'Send', exact: true });
   await message.fill('Sent right away');
-  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await send.click();
   await expect(message).toHaveValue('', { timeout: 1_000 });
   await expect(page.getByRole('region', { name: 'Conversation' })).toContainText('Sent right away');
+  // Wait for the first slow send to settle before testing the failing second send.
+  await expect.poll(() => settled, { timeout: 10_000 }).toBe(1);
   fail = true;
   await message.fill('This one fails');
-  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(send).toBeEnabled();
+  await send.click();
   await expect(message).toHaveValue('', { timeout: 1_000 });
   await expect(message).toHaveValue('This one fails', { timeout: 10_000 });
 });
