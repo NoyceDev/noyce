@@ -73,6 +73,7 @@ mod quick_actions;
 pub(crate) mod reads;
 pub mod remote;
 mod remote_design;
+mod remote_lane;
 mod remote_terminal;
 mod remote_trust;
 mod repo_triggers;

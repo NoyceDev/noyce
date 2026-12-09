@@ -118,12 +118,18 @@ struct SubscriptionEntry {
 /// unsubscribe, session end, or room close (`Drop`).
 pub(crate) struct TerminalSubscriptions {
     active: HashMap<String, SubscriptionEntry>,
+    /// Latest subscribe token per session. A subscribe that is still preparing installs only
+    /// while its token is the latest, so an unsubscribe (or a newer subscribe) cancels it.
+    generations: HashMap<String, u64>,
+    next_token: u64,
 }
 
 impl TerminalSubscriptions {
     pub(crate) fn new() -> Self {
         Self {
             active: HashMap::new(),
+            generations: HashMap::new(),
+            next_token: 0,
         }
     }
 
@@ -147,7 +153,11 @@ impl TerminalSubscriptions {
         E: Send + 'static,
     {
         self.prune_finished();
+        let token = self.generations.get(&session_id).copied();
         self.unsubscribe(&session_id);
+        if let Some(token) = token {
+            self.generations.insert(session_id.clone(), token);
+        }
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let id = session_id.clone();
         let task = tokio::spawn(async move {
@@ -162,7 +172,21 @@ impl TerminalSubscriptions {
         );
     }
 
+    /// Starts a subscribe for `session_id` and returns its token. Any earlier pending one is stale.
+    pub(crate) fn begin(&mut self, session_id: &str) -> u64 {
+        self.next_token += 1;
+        self.generations
+            .insert(session_id.to_owned(), self.next_token);
+        self.next_token
+    }
+
+    /// Cancels a pending subscribe by making its token stale.
+    pub(crate) fn cancel_pending(&mut self, session_id: &str) {
+        self.generations.remove(session_id);
+    }
+
     pub(crate) fn unsubscribe(&mut self, session_id: &str) -> bool {
+        self.cancel_pending(session_id);
         let Some(entry) = self.active.remove(session_id) else {
             return false;
         };
@@ -223,35 +247,52 @@ pub(crate) async fn resolve_terminal_host(
     })
 }
 
-/// Handles `terminal_subscribe`: connects to the session's `/stream?initial=false` WebSocket and
-/// starts coalesced `terminal_output` pushing.
-pub(crate) async fn subscribe(
-    subs: &mut TerminalSubscriptions,
+/// A terminal stream connected off the connection loop, ready to be installed on it.
+pub(crate) type PtyByteStream = std::pin::Pin<Box<dyn Stream<Item = Result<Vec<u8>, ()>> + Send>>;
+
+/// The outcome of preparing a `terminal_subscribe`: the reply for the phone and, when it
+/// succeeded, the stream to push from.
+pub(crate) struct PreparedSubscribe {
+    pub(crate) reply: Value,
+    pub(crate) stream: Option<(String, PtyByteStream)>,
+}
+
+/// Does all the database and network work of `terminal_subscribe` (host lookup, connecting to
+/// the PTY stream, the first resize). It owns no connection state, so it runs on its own task and
+/// hands the result back to the loop, which only installs it.
+pub(crate) async fn prepare_subscribe(
     db: &Arc<Mutex<Database>>,
-    outgoing: mpsc::Sender<Value>,
     request: &Value,
-) -> Value {
+) -> PreparedSubscribe {
+    let fail = |reply| PreparedSubscribe {
+        reply,
+        stream: None,
+    };
     let Some(id) = request
         .get("session_id")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|id| !id.is_empty())
     else {
-        return json!({"type": "error", "message": "Choose a conversation first."});
+        return fail(json!({"type": "error", "message": "Choose a conversation first."}));
     };
+    #[cfg(test)]
+    if id == "slow-resolve" {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
     let host = match resolve_terminal_host(db, id).await {
         Ok(host) => host,
-        Err(err) => return err,
+        Err(err) => return fail(err),
     };
     let url = format!(
         "ws://127.0.0.1:{}/stream?token={}&initial=false",
         host.port, host.token
     );
     let Ok((mut ws, _)) = tokio_tungstenite::connect_async(&url).await else {
-        return json!({
+        return fail(json!({
             "type": "error",
             "message": "Native terminal unavailable. Protocol-mode agents use conversation controls; open a native CLI session for an interactive terminal."
-        });
+        }));
     };
     if let (Some(cols), Some(rows)) = (
         request["cols"].as_u64().and_then(|n| u16::try_from(n).ok()),
@@ -266,17 +307,28 @@ pub(crate) async fn subscribe(
     let byte_stream = read.filter_map(|msg| async move {
         match msg {
             Ok(WsMessage::Binary(b)) => Some(Ok::<Vec<u8>, ()>(b.to_vec())),
-            Ok(WsMessage::Close(_)) | Err(_) => None,
-            Ok(_) => None,
+            _ => None,
         }
     });
-    subs.subscribe_with_stream(
-        id.to_owned(),
-        Box::pin(byte_stream),
-        outgoing,
-        COALESCE_WINDOW,
-    );
-    json!({"type": "terminal_subscribe_ack", "session_id": id})
+    PreparedSubscribe {
+        reply: json!({"type": "terminal_subscribe_ack", "session_id": id}),
+        stream: Some((id.to_owned(), Box::pin(byte_stream))),
+    }
+}
+
+/// Installs a prepared stream on the connection's subscriptions and returns the phone's reply.
+pub(crate) fn install_subscription(
+    subs: &mut TerminalSubscriptions,
+    prepared: PreparedSubscribe,
+    token: u64,
+    outgoing: mpsc::Sender<Value>,
+) -> Value {
+    if let Some((id, stream)) = prepared.stream
+        && subs.generations.get(&id) == Some(&token)
+    {
+        subs.subscribe_with_stream(id, stream, outgoing, COALESCE_WINDOW);
+    }
+    prepared.reply
 }
 
 /// Handles `terminal_unsubscribe`: stops pushing `terminal_output` for `session_id`.
@@ -578,6 +630,35 @@ mod tests {
         drop(subs);
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(tx2.is_closed());
+    }
+
+    fn prepared(id: &str) -> PreparedSubscribe {
+        let (_tx, rx) = mpsc::channel::<Result<Vec<u8>, ()>>(1);
+        PreparedSubscribe {
+            reply: json!({"type": "terminal_subscribe_ack", "session_id": id}),
+            stream: Some((id.to_owned(), Box::pin(tokio_stream_from_mpsc(rx)))),
+        }
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_while_preparing_drops_the_late_stream() {
+        let mut subs = TerminalSubscriptions::new();
+        let (out, _rx) = mpsc::channel(4);
+        let token = subs.begin("s");
+        subs.unsubscribe("s");
+        install_subscription(&mut subs, prepared("s"), token, out.clone());
+        assert_eq!(
+            subs.active_count(),
+            0,
+            "a cancelled subscribe must not resurrect"
+        );
+        // A newer subscribe supersedes an older one still preparing.
+        let old = subs.begin("s");
+        let new = subs.begin("s");
+        install_subscription(&mut subs, prepared("s"), old, out.clone());
+        assert_eq!(subs.active_count(), 0);
+        install_subscription(&mut subs, prepared("s"), new, out);
+        assert_eq!(subs.active_count(), 1);
     }
 
     #[tokio::test]

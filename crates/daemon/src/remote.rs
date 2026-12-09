@@ -111,6 +111,7 @@ struct Room {
     phone_confirmed: AtomicBool,
     connected: AtomicBool,
     outgoing: mpsc::Sender<Value>,
+    bulk: mpsc::Sender<Value>,
     cancel: watch::Sender<bool>,
     discovery_changed: Arc<tokio::sync::Notify>,
     identity: DeviceTrust,
@@ -298,7 +299,8 @@ impl RemoteManager {
         .await
         .map_err(|_| RemoteError::Relay)?
         .map_err(|_| RemoteError::Relay)?;
-        let (outgoing, receiver) = mpsc::channel(32);
+        let (outgoing, receiver) = mpsc::channel(64);
+        let (bulk, bulk_receiver) = mpsc::channel(32);
         let (cancel, canceled) = watch::channel(false);
         let keys = RemoteKeyPair::from_private(private);
         let room = Arc::new(Room {
@@ -313,6 +315,7 @@ impl RemoteManager {
             phone_confirmed: AtomicBool::new(false),
             connected: AtomicBool::new(true),
             outgoing,
+            bulk,
             cancel,
             trusted: Mutex::new(trusted.then(|| identity.clone())),
             identity,
@@ -334,7 +337,14 @@ impl RemoteManager {
         }
         self.discovery_changed.notify_one();
         let status = room.status().await;
-        tokio::spawn(run_room(room, db, socket, receiver, canceled));
+        tokio::spawn(run_room(
+            room,
+            db,
+            socket,
+            receiver,
+            bulk_receiver,
+            canceled,
+        ));
         Ok(status)
     }
 
@@ -496,16 +506,18 @@ async fn run_room(
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
     mut outgoing: mpsc::Receiver<Value>,
+    mut bulk: mpsc::Receiver<Value>,
     mut canceled: watch::Receiver<bool>,
 ) {
     let _connection = ConnectionGuard(room.clone());
     loop {
         while outgoing.try_recv().is_ok() {}
+        while bulk.try_recv().is_ok() {}
         *room.channel.lock().await = None;
         room.local_confirmed.store(false, Ordering::Release);
         room.phone_confirmed.store(false, Ordering::Release);
         room.connected.store(true, Ordering::Release);
-        run_connection(&room, &db, socket, &mut outgoing, &mut canceled).await;
+        run_connection(&room, &db, socket, &mut outgoing, &mut bulk, &mut canceled).await;
         room.connected.store(false, Ordering::Release);
         room.discovery_changed.notify_one();
         if *canceled.borrow()
@@ -547,10 +559,6 @@ async fn run_room(
 /// longer allows the old host, so a pairing saved against it can never reconnect.
 const RETIRED_RELAY: &str = "wss://gnomcode-remote-relay.fly.dev/";
 
-/// Read-only panel queries answered off the connection loop at once. Past this the loop waits for
-/// a slot, so a burst of panel refreshes can never outrun the pooled read connections.
-const MAX_CONCURRENT_READS: usize = 8;
-
 /// Forgets a saved pairing made through the retired relay, so the next pairing starts fresh on the
 /// current one. Phones pair again once; the web app explains why.
 fn drop_retired_relay(path: &std::path::Path, record: DeviceTrust) -> Option<DeviceTrust> {
@@ -586,30 +594,95 @@ async fn run_connection(
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
     outgoing: &mut mpsc::Receiver<Value>,
+    bulk: &mut mpsc::Receiver<Value>,
     canceled: &mut watch::Receiver<bool>,
 ) {
     let (mut writer, mut reader) = socket.split();
-    let mut reads = tokio::task::JoinSet::new();
+    let terminal_input = Arc::new(Mutex::new(
+        crate::remote_terminal::TerminalInputRouter::new(),
+    ));
+    let controller = room.controller.clone();
+    let handler_db = Arc::clone(db);
+    let handler: crate::remote_lane::Handler = Arc::new(move |value: Value| {
+        let db = Arc::clone(&handler_db);
+        let router = Arc::clone(&terminal_input);
+        let controller = controller.clone();
+        Box::pin(async move {
+            let kind = value
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            #[cfg(test)]
+            if kind == "test_slow" {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                return json!({"type":"test_slow_done"});
+            }
+            if kind == "terminal_input" {
+                let queued = {
+                    let mut router = router.lock().await;
+                    crate::remote_terminal::enqueue_input(&mut router, &db, &value).await
+                };
+                return match queued {
+                    Ok((id, req_id, rx)) => match rx.await {
+                        Ok(Ok(())) => {
+                            json!({"type":"terminal_input_ack","session_id":id,"request_id":req_id})
+                        }
+                        _ => {
+                            json!({"type":"error","request_type":"terminal_input","message":"Terminal input was not accepted. Reconnect and check the agent."})
+                        }
+                    },
+                    Err(err) => err,
+                };
+            }
+            if kind == "devices" {
+                return match controller.upgrade() {
+                    Some(controller) => controller.command(value).await,
+                    None => {
+                        json!({"type":"error","message":"Update your desktop to manage devices."})
+                    }
+                };
+            }
+            dispatch(&db, value).await
+        })
+    });
+    let mut lane = crate::remote_lane::Lane::new(
+        handler,
+        crate::remote_lane::Replies {
+            priority: room.outgoing.clone(),
+            bulk: room.bulk.clone(),
+        },
+    );
     let mut resume_context = String::new();
     let mut upload_buffer = String::new();
     let mut upload_started: Option<std::time::Instant> = None;
     let mut timer = tokio::time::interval(std::time::Duration::from_secs(10));
     // Change notices for this device: lists on the phone update the moment the desktop changes.
     let mut changes = crate::changes::subscribe();
+    let mut notices = crate::changes::NoticeBatcher::default();
     let mut terminal_subs = crate::remote_terminal::TerminalSubscriptions::new();
-    let mut terminal_input = crate::remote_terminal::TerminalInputRouter::new();
+    let (prepared_tx, mut prepared_rx) = mpsc::unbounded_channel();
     loop {
         tokio::select! {
             _ = canceled.changed() => break,
-            _ = reads.join_next(), if !reads.is_empty() => {}
+            _ = lane.settle() => {}
+            Some((prepared, token, request_type, request_id)) = prepared_rx.recv() => {
+                let mut response = crate::remote_terminal::install_subscription(&mut terminal_subs, prepared, token, room.outgoing.clone());
+                if response.get("type").and_then(Value::as_str) == Some("error") { response["request_type"] = request_type; }
+                if let Some(id) = request_id { response["request_id"] = id; }
+                if room.outgoing.send(response).await.is_err() { break; }
+            }
             changed = changes.recv() => {
                 // Only a trusted, confirmed link hears about changes; it never carries the data itself.
                 if !(room.local_confirmed.load(Ordering::Acquire) && room.phone_confirmed.load(Ordering::Acquire)) { continue; }
-                let notice = match changed {
-                    Ok(change) => change.notice(),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => crate::changes::reload_all_notice(),
+                let now = tokio::time::Instant::now();
+                match changed {
+                    Ok(change) => notices.push(change, now),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => notices.lagged(now),
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => continue,
-                };
+                }
+            }
+            _ = async { match notices.due() { Some(due) => tokio::time::sleep_until(due).await, None => std::future::pending().await } } => {
+                let Some(notice) = notices.take() else { continue; };
                 let Ok(parts) = chunk_response(&notice) else { continue; };
                 for part in parts {
                     let Ok(data) = serde_json::to_vec(&part) else { break; };
@@ -630,7 +703,7 @@ async fn run_connection(
                     && !(room.local_confirmed.load(Ordering::Acquire)
                         && room.phone_confirmed.load(Ordering::Acquire)) { break; }
             }
-            outbound = outgoing.recv() => {
+            outbound = crate::remote_lane::next_outbound(outgoing, bulk) => {
                 let Some(outbound) = outbound else { break; };
                 let Ok(parts) = chunk_response(&outbound) else { break; };
                 for part in parts {
@@ -736,39 +809,24 @@ async fn run_connection(
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
                 if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"terminal_subscribe"|"terminal_unsubscribe"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now" | "send_all"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_defaults_save"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
-                // Slow read-only panels must not block approval input or terminal updates.
-                // At the cap this read runs inline. The loop must never wait for a slot here:
-                // the replies below go through `room.outgoing`, whose only consumer is this
-                // loop's outbound arm, so waiting on tasks that are themselves waiting to send
-                // would wedge the connection for good, past cancelling.
-                if matches!(request_type.as_str(), Some("sessions" | "provider_usage" | "insights" | "agent_graph" | "repo_files" | "repo_file" | "changes" | "artifacts")) && reads.len() < MAX_CONCURRENT_READS {
-                    let database = Arc::clone(db);
-                    let replies = room.outgoing.clone();
-                    reads.spawn(async move {
-                        let mut response = dispatch(&database, value).await;
-                        if response.get("type").and_then(Value::as_str) == Some("error") { response["request_type"] = request_type; }
-                        if let Some(id) = request_id { response["request_id"] = id; }
-                        let _ = replies.send(response).await;
-                    });
-                    continue;
-                }
+                // The subscribe and unsubscribe handlers below own connection state and answer at once.
+                // Every other request goes to the lane: it runs on its own task, so nothing here
+                // ever waits on a slow request (see `remote_lane`).
                 if request_type.as_str() == Some("terminal_subscribe") {
-                    let mut response = crate::remote_terminal::subscribe(
-                        &mut terminal_subs,
-                        db,
-                        room.outgoing.clone(),
-                        &value,
-                    )
-                    .await;
-                    if response.get("type").and_then(Value::as_str) == Some("error") {
-                        response["request_type"] = request_type;
-                    }
-                    if let Some(id) = request_id {
-                        response["request_id"] = id;
-                    }
-                    if room.outgoing.send(response).await.is_err() {
-                        break;
-                    }
+                    // Host lookup and connecting run off the loop; the result comes back through
+                    // `prepared_rx` and is installed there.
+                    let database = Arc::clone(db);
+                    let token = value
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map_or(0, |id| terminal_subs.begin(id));
+                    let ready = prepared_tx.clone();
+                    tokio::spawn(async move {
+                        let prepared = crate::remote_terminal::prepare_subscribe(&database, &value).await;
+                        let _ = ready.send((prepared, token, request_type, request_id));
+                    });
                     continue;
                 }
                 if request_type.as_str() == Some("terminal_unsubscribe") {
@@ -785,41 +843,7 @@ async fn run_connection(
                     }
                     continue;
                 }
-                if request_type.as_str() == Some("terminal_input") {
-                    match crate::remote_terminal::enqueue_input(&mut terminal_input, db, &value)
-                        .await
-                    {
-                        Ok((id, req_id, rx)) => {
-                            let replies = room.outgoing.clone();
-                            reads.spawn(async move {
-                                let mut response = match rx.await {
-                                    Ok(Ok(())) => json!({"type":"terminal_input_ack","session_id":id,"request_id":req_id}),
-                                    _ => json!({"type":"error","request_type":"terminal_input","message":"Terminal input was not accepted. Reconnect and check the agent."}),
-                                };
-                                if let Some(rid) = req_id.filter(|v| v.is_string()) {
-                                    response["request_id"] = rid;
-                                }
-                                let _ = replies.send(response).await;
-                            });
-                        }
-                        Err(mut err) => {
-                            err["request_type"] = request_type;
-                            if let Some(id) = request_id {
-                                err["request_id"] = id;
-                            }
-                            if room.outgoing.send(err).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    continue;
-                }
-                let mut response = if matches!(request_type.as_str(),Some("devices")) {
-                    if let Some(controller)=room.controller.upgrade() { controller.command(value).await } else {json!({"type":"error","message":"Update your desktop to manage devices."})}
-                } else {dispatch(db, value).await};
-                if response.get("type").and_then(Value::as_str) == Some("error") { response["request_type"] = request_type; }
-                if let Some(id) = request_id { response["request_id"] = id; }
-                if room.outgoing.send(response).await.is_err() { break; }
+                lane.submit(value);
             }
         }
     }
@@ -3902,6 +3926,172 @@ mod tests {
                 return packet;
             }
         }
+    }
+
+    /// Drives the real room loop over a loopback relay: a slow request and a slow terminal
+    /// subscribe must not delay terminal replies, and frames keep being read meanwhile.
+    #[tokio::test]
+    async fn slow_requests_never_block_the_live_frame_loop() {
+        if std::env::var_os("NOYCE_TEST_ISOLATED_LOOP").is_none() {
+            let home = tempfile::tempdir().expect("isolated home");
+            let output =
+                std::process::Command::new(std::env::current_exe().expect("test executable"))
+                    .args([
+                        "--exact",
+                        "remote::tests::slow_requests_never_block_the_live_frame_loop",
+                    ])
+                    .env("NOYCE_HOME", home.path())
+                    .env("NOYCE_TEST_ISOLATED_LOOP", "1")
+                    .output()
+                    .expect("isolated loop test");
+            assert!(
+                output.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let relay_task = tokio::spawn(async move {
+            let (desktop_tcp, _) = listener.accept().await.expect("desktop");
+            let desktop = tokio_tungstenite::accept_async(desktop_tcp)
+                .await
+                .expect("desktop websocket");
+            let (phone_tcp, _) = listener.accept().await.expect("phone");
+            let phone = tokio_tungstenite::accept_async(phone_tcp)
+                .await
+                .expect("phone websocket");
+            let (mut desktop_out, mut desktop_in) = desktop.split();
+            let (mut phone_out, mut phone_in) = phone.split();
+            loop {
+                tokio::select! {
+                    message = desktop_in.next() => { let Some(Ok(message)) = message else { break; }; if phone_out.send(message).await.is_err() { break; } }
+                    message = phone_in.next() => { let Some(Ok(message)) = message else { break; }; if desktop_out.send(message).await.is_err() { break; } }
+                }
+            }
+        });
+        let phone_keys = RemoteKeyPair::from_private([29; 32]);
+        let manager = Arc::new(RemoteManager::for_device(
+            crate::remote_trust::path(),
+            phone_keys.public_key_hex(),
+            std::sync::Weak::new(),
+        ));
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+        let base = format!("ws://127.0.0.1:{port}/relay");
+        let status = manager
+            .start_with_url(db, base.clone())
+            .await
+            .expect("pairing");
+        let room = status.room_id.expect("room");
+        let desktop_public = RemoteKeyPair::parse_public_hex(&status.public_key.expect("public"))
+            .expect("desktop key");
+        let (mut phone, _) = tokio_tungstenite::connect_async(format!("{base}/{room}?role=phone"))
+            .await
+            .expect("phone connect");
+        phone
+            .send(Message::Binary(
+                serde_json::to_vec(
+                    &json!({"type":"hello","public_key":phone_keys.public_key_hex()}),
+                )
+                .expect("hello")
+                .into(),
+            ))
+            .await
+            .expect("hello");
+        let challenge: Value = serde_json::from_slice(
+            &phone
+                .next()
+                .await
+                .expect("challenge")
+                .expect("frame")
+                .into_data(),
+        )
+        .expect("challenge json");
+        let context = format!("{room}:{}", challenge["nonce"].as_str().expect("nonce"));
+        let mut channel =
+            RemoteChannel::new(&phone_keys, desktop_public, &context, PeerRole::Phone)
+                .expect("channel");
+        let confirm = channel.seal(br#"{"type":"enroll"}"#).expect("seal");
+        phone
+            .send(Message::Binary(
+                serde_json::to_vec(&confirm).expect("frame").into(),
+            ))
+            .await
+            .expect("enroll");
+        let trusted = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            next_packet(&mut phone, &mut channel),
+        )
+        .await
+        .expect("trusted");
+        assert_eq!(trusted["type"], "trusted");
+
+        async fn send(
+            phone: &mut (impl futures_util::Sink<Message> + Unpin),
+            channel: &mut RemoteChannel,
+            request: Value,
+        ) {
+            let frame = channel
+                .seal(&serde_json::to_vec(&request).expect("request"))
+                .expect("seal");
+            assert!(
+                phone
+                    .send(Message::Binary(
+                        serde_json::to_vec(&frame).expect("frame").into()
+                    ))
+                    .await
+                    .is_ok()
+            );
+        }
+        for slow in [
+            json!({"type":"test_slow","request_id":"slow"}),
+            json!({"type":"terminal_subscribe","session_id":"slow-resolve","request_id":"slow"}),
+        ] {
+            send(&mut phone, &mut channel, slow).await;
+            let began = std::time::Instant::now();
+            send(
+                &mut phone,
+                &mut channel,
+                json!({"type":"terminal_input","session_id":"nobody","text":"x","request_id":"i"}),
+            )
+            .await;
+            send(
+                &mut phone,
+                &mut channel,
+                json!({"type":"terminal_screen","session_id":"nobody","request_id":"s"}),
+            )
+            .await;
+            send(
+                &mut phone,
+                &mut channel,
+                json!({"type":"sessions","request_id":"l"}),
+            )
+            .await;
+            let mut seen = std::collections::HashSet::new();
+            while seen.len() < 3 {
+                let reply = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    next_packet(&mut phone, &mut channel),
+                )
+                .await
+                .expect("reply while a slow request runs");
+                assert_ne!(
+                    reply["request_id"], "slow",
+                    "the slow request must still be running: {reply}"
+                );
+                seen.insert(reply["request_id"].as_str().unwrap_or_default().to_owned());
+            }
+            assert!(
+                began.elapsed() < std::time::Duration::from_millis(200),
+                "took {:?}",
+                began.elapsed()
+            );
+        }
+        relay_task.abort();
     }
 
     #[tokio::test]

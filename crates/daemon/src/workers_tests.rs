@@ -1025,7 +1025,11 @@ async fn worker_transition_pings_spawner_once_per_state() {
     let now = chrono::Utc::now();
     {
         let mut guard = rig.supervisor.db.lock().await;
-        let project = noyce_core::Project::from_origin(None, &rig.repo.to_string_lossy(), None);
+        // The lead works in another folder. In the same repository the worker's still-running fake
+        // host would bind to the lead by the repository heuristic, and the ping would be
+        // delivered to the worker's own terminal instead of queued, whenever the machine is slow
+        // enough for that host to outlive the test's first look.
+        let project = noyce_core::Project::from_origin(None, "/noyce-test-lead-elsewhere", None);
         let lead = noyce_core::Session {
             id: "lead-1".into(),
             agent: noyce_core::AgentId::ClaudeCode,
