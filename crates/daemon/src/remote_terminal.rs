@@ -270,7 +270,12 @@ pub(crate) async fn subscribe(
             Ok(_) => None,
         }
     });
-    subs.subscribe_with_stream(id.to_owned(), Box::pin(byte_stream), outgoing, COALESCE_WINDOW);
+    subs.subscribe_with_stream(
+        id.to_owned(),
+        Box::pin(byte_stream),
+        outgoing,
+        COALESCE_WINDOW,
+    );
     json!({"type": "terminal_subscribe_ack", "session_id": id})
 }
 
@@ -398,11 +403,7 @@ pub(crate) async fn enqueue_input(
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
     let rx = router.submit(id, host, input.as_bytes().to_vec(), request_id);
-    Ok((
-        id.to_owned(),
-        request.get("request_id").cloned(),
-        rx,
-    ))
+    Ok((id.to_owned(), request.get("request_id").cloned(), rx))
 }
 
 #[cfg(test)]
@@ -513,10 +514,7 @@ mod tests {
         assert_eq!(frame["type"], "terminal_output");
         assert_eq!(frame["session_id"], "sess-bin");
         assert!(frame["data_b64"].is_string());
-        assert_eq!(
-            decode_b64(frame["data_b64"].as_str().expect("b64")),
-            binary
-        );
+        assert_eq!(decode_b64(frame["data_b64"].as_str().expect("b64")), binary);
     }
 
     #[tokio::test]
@@ -719,8 +717,18 @@ mod tests {
             native_id: None,
             first_input_at: None,
         };
-        let r1 = router.submit("sess-in", dummy_host.clone(), b"1".to_vec(), Some("a".into()));
-        let r2 = router.submit("sess-in", dummy_host.clone(), b"2".to_vec(), Some("b".into()));
+        let r1 = router.submit(
+            "sess-in",
+            dummy_host.clone(),
+            b"1".to_vec(),
+            Some("a".into()),
+        );
+        let r2 = router.submit(
+            "sess-in",
+            dummy_host.clone(),
+            b"2".to_vec(),
+            Some("b".into()),
+        );
         let r3 = router.submit("sess-in", dummy_host, b"3".to_vec(), Some("c".into()));
         assert!(r1.await.expect("r1").is_ok());
         assert!(r2.await.expect("r2").is_ok());
