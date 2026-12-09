@@ -55,3 +55,23 @@ test('an element that gained a new title while hidden keeps it', () => {
   guard.restore();
   assert.equal(a.getAttribute('title'), 'new');
 });
+
+test('a hidden title stays as the accessible name and the added name goes when it returns', () => {
+  const guard = createTooltipGuard();
+  const button = el('Open the Browser pane');
+  guard.suppress(button);
+  assert.equal(button.getAttribute('aria-label'), 'Open the Browser pane');
+  guard.restore();
+  assert.equal(button.getAttribute('aria-label'), null);
+  assert.equal(button.getAttribute('title'), 'Open the Browser pane');
+});
+
+test('an existing aria-label is never overwritten or removed', () => {
+  const guard = createTooltipGuard();
+  const button = el('Tip');
+  button.setAttribute('aria-label', 'Real name');
+  guard.suppress(button);
+  assert.equal(button.getAttribute('aria-label'), 'Real name');
+  guard.restore();
+  assert.equal(button.getAttribute('aria-label'), 'Real name');
+});
