@@ -559,6 +559,19 @@ test('Open as main chat swaps the pane and the main chat, keeping the pane where
     }
     await route.fulfill({ response, json: body });
   });
+  // Give the main chat enough messages to scroll so we can verify its place survives the swap.
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?|$)/, async (route) => {
+    if (route.request().url().includes('swap-fixture')) return route.continue();
+    const now = Date.now();
+    const messages = Array.from({ length: 30 }, (_, i) => ({
+      event_id: `swap-msg-${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `Long swap transcript message ${i}\n\n${'Line of context for scrolling. '.repeat(8)}`,
+      tool_name: null,
+      created_at: new Date(now - (30 - i) * 60_000).toISOString(),
+    }));
+    await route.fulfill({ json: messages });
+  });
   await openApp();
   await page.locator('.chat-row').filter({ hasNotText: /Review worker/ }).first().click();
   const main = page.locator('[data-pane="chat"]');
@@ -566,13 +579,25 @@ test('Open as main chat swaps the pane and the main chat, keeping the pane where
   await page.getByRole('group', { name: 'Open another chat' }).getByRole('button', { name: /^Open chat: Review worker/ }).click();
   const worker = page.getByRole('region', { name: 'Chat pane: Review worker' });
   await expect(worker).toBeVisible();
+  const mainScroller = main.locator('.chat-scroll');
+  await expect.poll(() => mainScroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1200);
+  await mainScroller.evaluate((el) => { el.scrollTop = 600; el.dispatchEvent(new Event('scroll')); });
+  await expect.poll(() => mainScroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(500);
+  const scrolledTop = await mainScroller.evaluate((el) => el.scrollTop);
   const before = (await worker.boundingBox())!;
   await worker.getByRole('button', { name: 'Open as main chat' }).click();
-  // The old main chat takes the pane's place, and the worker is now the main chat.
+  // The old main chat takes the pane's place, keeps its scroll position, and the worker is now the main chat.
   const old = page.getByRole('region', { name: /^Chat pane: (?!Review worker)/ });
   await expect(old).toBeVisible();
   await expect(worker).toHaveCount(0);
   await expect(page).toHaveURL(/swap-fixture/);
+  await expect.poll(() => old.locator('.chat-scroll').evaluate((el) => el.scrollTop)).toBeGreaterThan(400);
+  const { restoredTop, maxScroll } = await old.locator('.chat-scroll').evaluate((el) => ({
+    restoredTop: el.scrollTop,
+    maxScroll: el.scrollHeight - el.clientHeight,
+  }));
+  expect(Math.abs(restoredTop - scrolledTop)).toBeLessThan(20);
+  expect(restoredTop).toBeLessThan(maxScroll - 200);
   await expect.poll(async () => Math.abs((await old.boundingBox())!.x - before.x)).toBeLessThan(20);
   expect(Math.abs((await old.boundingBox())!.width - before.width)).toBeLessThan(20);
   expect((await main.boundingBox())!.x).toBeLessThan(before.x);

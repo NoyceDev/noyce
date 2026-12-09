@@ -222,6 +222,42 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       claim = true;
     });
     const id = terminalId;
+    // Keys go out strictly in the order they were typed: one request at a time, and whatever was typed
+    // while it was on its way goes in the next one. Separate requests in flight together can arrive in
+    // any order, which typed "hey" into the agent as "yeh". Wired before xterm finishes loading so
+    // taps on the touch key bar right after opening are never dropped.
+    let pending = '';
+    let sending = false;
+    // A chunk that failed keeps its id, so sending it again cannot type it twice.
+    let failed: { text: string; id: string } | null = null;
+    const flush = () => {
+      if (sending || !alive) return;
+      if (!failed && !pending) return;
+      // The computer takes at most 4096 bytes at once: a long paste goes in pieces, in order.
+      let chunk = failed;
+      if (!chunk) {
+        let end = Math.min(pending.length, 1024);
+        if (end < pending.length && /[\uD800-\uDBFF]/.test(pending[end - 1])) end -= 1;
+        chunk = { text: pending.slice(0, end), id: `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` };
+        pending = pending.slice(end);
+      }
+      const sendingChunk = chunk;
+      failed = null;
+      sending = true;
+      source.command({ type: 'terminal_input', session_id: id, text: sendingChunk.text, request_id: sendingChunk.id }, 'terminal_input_ack')
+        .then(() => { setError(''); sending = false; flush(); })
+        .catch((e: Error) => {
+          sending = false;
+          failed = sendingChunk;
+          const waiting = sendingChunk.text.length + pending.length;
+          setError(`${waiting} typed character${waiting === 1 ? ' was' : 's were'} not sent: ${e.message} They are kept and go out when you type again or press Reattach.`);
+        });
+    };
+    retryInput.current = flush;
+    sendKey.current = (key) => {
+      const seq = keySequence(key, Boolean(term?.modes?.applicationCursorKeysMode));
+      if (seq) { followLatest(); pending += seq; claim = true; flush(); }
+    };
     loadXterm().then((x) => {
       if (!alive || !host.current) return;
       const colors = getComputedStyle(host.current);
@@ -232,42 +268,7 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       const pane = host.current.closest('[data-pane]');
       if (pane) paneObserver.observe(pane, { attributes: true, attributeFilter: ['style'] });
       observer.observe(host.current, { box: 'border-box' });
-      // Keys go out strictly in the order they were typed: one request at a time, and whatever was typed
-      // while it was on its way goes in the next one. Separate requests in flight together can arrive in
-      // any order, which typed "hey" into the agent as "yeh".
-      let pending = '';
-      let sending = false;
-      // A chunk that failed keeps its id, so sending it again cannot type it twice.
-      let failed: { text: string; id: string } | null = null;
-      const flush = () => {
-        if (sending || !alive) return;
-        if (!failed && !pending) return;
-        // The computer takes at most 4096 bytes at once: a long paste goes in pieces, in order.
-        let chunk = failed;
-        if (!chunk) {
-          let end = Math.min(pending.length, 1024);
-          if (end < pending.length && /[\uD800-\uDBFF]/.test(pending[end - 1])) end -= 1;
-          chunk = { text: pending.slice(0, end), id: `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` };
-          pending = pending.slice(end);
-        }
-        const sendingChunk = chunk;
-        failed = null;
-        sending = true;
-        source.command({ type: 'terminal_input', session_id: id, text: sendingChunk.text, request_id: sendingChunk.id }, 'terminal_input_ack')
-          .then(() => { setError(''); sending = false; flush(); })
-          .catch((e: Error) => {
-            sending = false;
-            failed = sendingChunk;
-            const waiting = sendingChunk.text.length + pending.length;
-            setError(`${waiting} typed character${waiting === 1 ? ' was' : 's were'} not sent: ${e.message} They are kept and go out when you type again or press Reattach.`);
-          });
-      };
-      retryInput.current = flush;
       term.onData((text) => { followLatest(); pending += text; claim = true; flush(); });
-      sendKey.current = (key) => {
-        const seq = keySequence(key, Boolean(term?.modes?.applicationCursorKeysMode));
-        if (seq) { followLatest(); pending += seq; claim = true; flush(); }
-      };
       const poll = () => {
         if (!alive || !term) return;
         const sizing = claim ? fit?.proposeDimensions() ?? { cols: term.cols, rows: term.rows } : {};

@@ -3,6 +3,7 @@ import { Running } from '../ui/Running';
 // run-out switch inline, and the overview panel on the right.
 import { dotState } from '../data/activity';
 import { addPaneChoices, chatPaneChoices } from './addPaneChoices';
+import { beginPaneSwap, registerChatScroll, takePaneSwap, takeSwapScroll } from './paneSwap';
 import { highlightLines, isCode } from '../ui/highlight';
 import MarkdownIt from 'markdown-it';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -622,16 +623,32 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     if (hasMessagesFor(change, chat.id, chat.hostedId) || (noMessages.current && change.topics.includes('messages'))) load(true);
   }, 30);
 
+  useEffect(() => {
+    const ids = chat.hostedId && chat.hostedId !== chat.id ? [chat.id, chat.hostedId] : [chat.id];
+    return registerChatScroll(ids, () => {
+      const el = scroller.current;
+      return el ? { top: el.scrollTop, atBottom: atBottom.current } : null;
+    });
+  }, [chat.id, chat.hostedId]);
+
   // Follow new output only when the reader is already at the bottom; after older history is
   // added above, keep what the reader was looking at where it was.
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
+    if (messages !== null) {
+      const swapped = takeSwapScroll(chat.id, chat.hostedId);
+      if (swapped) {
+        atBottom.current = swapped.atBottom;
+        el.scrollTop = swapped.atBottom ? el.scrollHeight : swapped.top;
+        return;
+      }
+    }
     if (keepFrom.current !== null) {
       el.scrollTop += el.scrollHeight - keepFrom.current;
       keepFrom.current = null;
     } else if (atBottom.current) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+  }, [messages, chat.id, chat.hostedId]);
 
   const loadOlder = useCallback(() => {
     const first = messages?.[0];
@@ -1098,18 +1115,6 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
   );
 }
 
-/**
- * Open as main chat swaps the two chats: the next Chat screen (a new mount, keyed by chat id)
- * picks up the chat panes from here, with the old main chat where the pane was.
- */
-let paneSwap: { to: string; views: string[] } | null = null;
-function takePaneSwap(chat: ChatT): string[] {
-  const swap = paneSwap;
-  if (!swap || (swap.to !== chat.id && swap.to !== chat.hostedId)) return [];
-  paneSwap = null;
-  return swap.views;
-}
-
 export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened }: {
   source: Source;
   chat: ChatT;
@@ -1161,7 +1166,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
   const paneChoices = addPaneChoices(agentChoices, chat.id);
   const chatChoices = chatPaneChoices(agentChoices, chat);
   // Other chats open as panes beside this one, by id. Their state comes from the shell's list.
-  const [chatViews, setChatViews] = useState<string[]>(() => takePaneSwap(chat));
+  const [chatViews, setChatViews] = useState<string[]>(() => takePaneSwap(chat.id, chat.hostedId));
   // Pull requests open as tabs, by number; `new` is the create form for this branch.
   const [prViews, setPrViews] = useState<(number | 'new')[]>([]);
   // Agent graphs open as tabs: a chat id, or `all` for every active chat (AgentGraphPane.tsx).
@@ -1201,7 +1206,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
       if (next !== other.id && next !== other.hostedId && !views.includes(next)) views.push(next);
     }
     layout.apply(renamePane(layout.saved, `chat:${id}`, `chat:${chat.id}`), false);
-    paneSwap = { to: other.id, views };
+    beginPaneSwap(other.id, views);
     onOpenChat(other.id);
   };
   // Closing a chat pane only hides it: nothing is sent to its agent.
