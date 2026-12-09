@@ -1287,7 +1287,10 @@ impl Supervisor {
             w.seen_busy = seen_busy;
             w.last_output_at = last_output.to_rfc3339();
             if !last_line.is_empty() && w.state != WorkerState::Starting {
-                w.last_line = last_line.chars().take(300).collect();
+                w.last_line = noyce_core::redact::redact_chat_content(&last_line)
+                    .chars()
+                    .take(300)
+                    .collect();
             }
             match &outcome {
                 Outcome::Finished => {

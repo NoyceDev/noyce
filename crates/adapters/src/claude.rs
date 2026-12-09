@@ -10,7 +10,7 @@ use noyce_core::{
     ActivityEvent, ActivityKind, AgentId, ChatEvent, ChatRole, Project, QuotaSnapshot, QuotaWindow,
     Session, SessionState, Surface, TrustLevel, UsageRecord,
     pricing::{TokenBreakdown, calculate_cost},
-    redact::{redact_chat_content, redact_summary},
+    redact::redact_summary,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -375,7 +375,7 @@ impl SourceAdapter for ClaudeAdapter {
                         session_id: session_id.clone(),
                         turn_index: offset,
                         role,
-                        content: redact_chat_content(&text),
+                        content: text,
                         tool_name: None,
                         status,
                         created_at: ts,
@@ -404,7 +404,7 @@ impl SourceAdapter for ClaudeAdapter {
                     session_id: session_id.clone(),
                     turn_index: i64::try_from(current_offset).unwrap_or(i64::MAX),
                     role: ChatRole::User,
-                    content: redact_chat_content(&text),
+                    content: text,
                     tool_name: None,
                     status: None,
                     created_at: ts,

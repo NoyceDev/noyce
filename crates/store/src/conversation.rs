@@ -619,7 +619,7 @@ mod tests {
             .expect("first");
         assert_eq!(first.event_id, "original-goal");
         assert!(first.content.contains("Preserve leap days"));
-        assert!(!first.content.contains("sk-live-evalfixture0123456789"));
+        assert!(first.content.contains("sk-live-evalfixture0123456789"));
         let packet = db
             .prepare_handoff("codex:first", "target", vec![])
             .expect("packet")
