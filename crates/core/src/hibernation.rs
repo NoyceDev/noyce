@@ -544,7 +544,7 @@ mod tests {
         let prepared = prepare_scrollback(raw_with_secret);
         assert!(!prepared.contains("secretvalue12345678901234567890"));
 
-        let oversized = "a".repeat(MAX_SCROLLBACK_BYTES + 1024);
+        let oversized = "a ".repeat((MAX_SCROLLBACK_BYTES + 1024) / 2);
         let capped = prepare_scrollback(&oversized);
         assert_eq!(capped.len(), MAX_SCROLLBACK_BYTES);
 
