@@ -1,3 +1,4 @@
+import { createFileLogger, watchRenderer } from './renderer-watchdog';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
 import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigation, registerAnnotateIpc } from './browser';
 import type { AgentJob } from './browser-agent';
@@ -338,6 +339,7 @@ async function start(): Promise<void> {
     if (details.isMainFrame && !details.isSameDocument) clearBrowserPanes();
   });
   current.webContents.on('render-process-gone', clearBrowserPanes);
+  watchRenderer(current.webContents, { log: createFileLogger(path.join(app.getPath('userData'), 'logs')) });
   const assertMainSender = (event: Electron.IpcMainInvokeEvent): void => {
     if (event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) {
       throw new Error('Invalid IPC sender');
