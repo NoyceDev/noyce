@@ -579,6 +579,19 @@ async fn finished_worker_runs_checks_then_pr_then_merges_only_on_click() {
         .await;
     assert_eq!(*rig.forge.merged.lock().expect("merged"), vec![7]);
     assert!(merged.steps[2].detail.contains("#7"));
+    // Merging a worker auto-deletes/hides its worker chat so it doesn't clutter the sidebar.
+    let hidden = rig
+        .supervisor
+        .db
+        .lock()
+        .await
+        .hidden_conversations()
+        .expect("hidden");
+    assert!(
+        hidden.contains(&worker.session_id),
+        "merged worker chat {} must be hidden",
+        worker.session_id
+    );
     rig.cleanup(&worker).await;
 }
 

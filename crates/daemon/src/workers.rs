@@ -1670,6 +1670,17 @@ impl Supervisor {
                     ),
                 )
                 .await;
+                let _control = crate::CONVERSATION_CONTROL.lock().await;
+                if let Err(error) =
+                    crate::api::delete_conversation(&self.db, &worker.session_id).await
+                {
+                    tracing::debug!(
+                        worker = id,
+                        session = %worker.session_id,
+                        %error,
+                        "could not auto-delete merged worker chat"
+                    );
+                }
             }
             Err(error) => {
                 self.finish_step(id, "merge", StepState::Failed, error.message)

@@ -539,26 +539,59 @@ pub(super) async fn workspace_terminal_handler(
         .map_err(|(status, message)| (status, Json(json!({"ok": false, "message": message}))))
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct DeleteConversationQuery {
+    #[serde(default)]
+    delete_everywhere: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DeleteConversationBody {
+    #[serde(default)]
+    delete_everywhere: bool,
+}
+
+fn truthy_flag(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1" | "true" | "yes")
+    )
+}
+
 /// `DELETE /api/v1/sessions/{id}`: removes a conversation from Noyce (see
 /// [`delete_conversation`]). Deleting a chat that is already gone succeeds, so a second press
 /// or a second device never shows an error for work already done.
 pub(super) async fn delete_conversation_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(query): Query<DeleteConversationQuery>,
     State(state): State<AppState>,
+    body: axum::body::Bytes,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    let body_everywhere = (!body.is_empty())
+        .then(|| serde_json::from_slice::<DeleteConversationBody>(&body).ok())
+        .flatten()
+        .is_some_and(|parsed| parsed.delete_everywhere);
+    let delete_everywhere = body_everywhere || truthy_flag(query.delete_everywhere.as_deref());
     // One hold across stop and delete, so no prompt delivery or restart can start the agent
     // again in between.
     let _control = crate::CONVERSATION_CONTROL.lock().await;
-    Ok(match delete_conversation(&state.db, &id).await {
-        Ok(()) => Json(json!({ "ok": true, "session_id": id })).into_response(),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "ok": false, "message": DELETE_FAILED })),
-        )
+    Ok(
+        match delete_conversation_with_options(&state.db, &id, delete_everywhere).await {
+            Ok(()) => Json(json!({
+                "ok": true,
+                "session_id": id,
+                "delete_everywhere": delete_everywhere
+            }))
             .into_response(),
-    })
+            Err(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": DELETE_FAILED })),
+            )
+                .into_response(),
+        },
+    )
 }
 
 /// What a person sees when a chat could not be deleted; nothing was removed in that case.
@@ -575,6 +608,39 @@ pub(crate) const DELETE_FAILED: &str = "Noyce could not delete this chat because
 pub(crate) async fn delete_conversation(
     db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
     id: &str,
+) -> Result<(), noyce_store::Error> {
+    delete_conversation_with_options(db, id, false).await
+}
+
+fn transcript_paths_for_delete(
+    db: &noyce_store::Database,
+    id: &str,
+    native: &str,
+) -> Vec<std::path::PathBuf> {
+    let mut raw_ids = std::collections::BTreeSet::new();
+    for sid in [id, native] {
+        let raw = sid.split_once(':').map_or(sid, |(_, rest)| rest);
+        if !raw.is_empty() {
+            raw_ids.insert(raw.to_owned());
+        }
+    }
+    let mut paths = std::collections::BTreeSet::new();
+    for raw in raw_ids {
+        if let Ok(found) = db.source_files_naming(&raw, 16) {
+            for p in found {
+                paths.insert(std::path::PathBuf::from(p));
+            }
+        }
+    }
+    paths.into_iter().collect()
+}
+
+/// Removes a conversation from Noyce, and when `delete_everywhere` is true, also deletes the
+/// agent's local transcript files on disk (best-effort, fail-open if already gone).
+pub(crate) async fn delete_conversation_with_options(
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
+    id: &str,
+    delete_everywhere: bool,
 ) -> Result<(), noyce_store::Error> {
     stop_conversation_hosts(db, id).await;
     let hosted = noyce_pty::list_active_sessions();
@@ -598,8 +664,13 @@ pub(crate) async fn delete_conversation(
             let _ = noyce_pty::stop_session(&record.session_id).await;
         }
     }
-    let attachment_ids = {
+    let (attachment_ids, transcript_paths) = {
         let db = db.lock().await;
+        let transcripts = if delete_everywhere {
+            transcript_paths_for_delete(&db, id, &native)
+        } else {
+            Vec::new()
+        };
         let ids = crate::attachments::chat_attachment_ids(&db, id, &native);
         db.hide_conversation(id)
             .and_then(|()| db.hide_conversation(&native))
@@ -607,9 +678,17 @@ pub(crate) async fn delete_conversation(
         crate::hibernation::forget_hibernated(&db, &[id, &native]);
         crate::jira::forget_session_link(&db, id);
         crate::jira::forget_session_link(&db, &native);
-        ids
+        (ids, transcripts)
     };
     crate::attachments::remove_chat_attachments_everywhere(attachment_ids).await;
+    for path in transcript_paths {
+        if tokio::fs::symlink_metadata(&path)
+            .await
+            .is_ok_and(|meta| meta.is_file())
+        {
+            let _ = tokio::fs::remove_file(&path).await;
+        }
+    }
     Ok(())
 }
 
@@ -2003,5 +2082,109 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body).expect("json error");
         assert_eq!(json["ok"], false);
         assert!(json["message"].as_str().is_some_and(|m| !m.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn delete_everywhere_removes_local_transcript_file_while_default_keeps_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = chrono::Utc::now();
+        let db = Arc::new(Mutex::new(
+            Database::open_in_memory().expect("in-memory database"),
+        ));
+        let keep_path = dir.path().join("claude-keep-12345678.jsonl");
+        let drop_query_path = dir.path().join("claude-dropq-12345678.jsonl");
+        let drop_body_path = dir.path().join("claude-dropb-12345678.jsonl");
+        std::fs::write(&keep_path, "{}\n").expect("write keep");
+        std::fs::write(&drop_query_path, "{}\n").expect("write dropq");
+        std::fs::write(&drop_body_path, "{}\n").expect("write dropb");
+
+        {
+            let mut guard = db.lock().await;
+            let project = noyce_core::Project::from_origin(None, &dir.path().to_string_lossy(), None);
+            for (sid, path) in [
+                ("claude-code:claude-keep-12345678", &keep_path),
+                ("claude-code:claude-dropq-12345678", &drop_query_path),
+                ("claude-code:claude-dropb-12345678", &drop_body_path),
+            ] {
+                let session = noyce_core::Session {
+                    id: sid.into(),
+                    agent: noyce_core::AgentId::ClaudeCode,
+                    surface: noyce_core::Surface::Cli,
+                    project_id: project.id.clone(),
+                    parent_session_id: None,
+                    model: None,
+                    title: Some("Test".into()),
+                    state: noyce_core::SessionState::Idle,
+                    pid: None,
+                    started_at: now,
+                    last_event_at: now,
+                };
+                let cp = noyce_store::SourceCheckpoint {
+                    file_path: path.to_string_lossy().into_owned(),
+                    last_read_offset: 3,
+                    file_size: 3,
+                    fingerprint: "1:3".into(),
+                    last_ingested_at: now,
+                };
+                guard
+                    .commit_batch(std::slice::from_ref(&project), &[session], &[], &[], &[], &cp)
+                    .expect("commit");
+            }
+        }
+
+        let app = build_router(AppState {
+            db: Arc::clone(&db),
+            bearer_token: "del-token".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+
+        // 1. Default delete keeps the transcript file on disk.
+        let req1 = Request::builder()
+            .method("DELETE")
+            .uri("/api/v1/sessions/claude-code:claude-keep-12345678")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer del-token")
+            .body(Body::empty())
+            .expect("req1");
+        let res1 = app.clone().oneshot(req1).await.expect("res1");
+        assert_eq!(res1.status(), StatusCode::OK);
+        assert!(keep_path.exists(), "default delete must keep transcript file");
+
+        // 2. ?delete_everywhere=1 removes the transcript file on disk.
+        let req2 = Request::builder()
+            .method("DELETE")
+            .uri("/api/v1/sessions/claude-code:claude-dropq-12345678?delete_everywhere=1")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer del-token")
+            .body(Body::empty())
+            .expect("req2");
+        let res2 = app.clone().oneshot(req2).await.expect("res2");
+        assert_eq!(res2.status(), StatusCode::OK);
+        assert!(!drop_query_path.exists(), "?delete_everywhere=1 must remove transcript file");
+
+        // 3. JSON body {"delete_everywhere": true} removes the transcript file on disk.
+        let req3 = Request::builder()
+            .method("DELETE")
+            .uri("/api/v1/sessions/claude-code:claude-dropb-12345678")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer del-token")
+            .header("Content-Type", "application/json")
+            .body(Body::from(r#"{"delete_everywhere":true}"#))
+            .expect("req3");
+        let res3 = app.clone().oneshot(req3).await.expect("res3");
+        assert_eq!(res3.status(), StatusCode::OK);
+        assert!(!drop_body_path.exists(), "JSON delete_everywhere must remove transcript file");
+
+        // 4. Re-deleting when file is already gone fails open (200 OK).
+        let req4 = Request::builder()
+            .method("DELETE")
+            .uri("/api/v1/sessions/claude-code:claude-dropb-12345678?delete_everywhere=1")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer del-token")
+            .body(Body::empty())
+            .expect("req4");
+        let res4 = app.oneshot(req4).await.expect("res4");
+        assert_eq!(res4.status(), StatusCode::OK);
     }
 }

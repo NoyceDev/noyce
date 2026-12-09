@@ -1269,7 +1269,14 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             // Delete works the same from every device: a running agent is stopped first, and
             // a chat already deleted (a second press, another device) is simply done.
             if request["action"].as_str() == Some("delete") {
-                return match crate::api::delete_conversation(db, id).await {
+                let delete_everywhere = request["delete_everywhere"].as_bool().unwrap_or(false);
+                return match crate::api::delete_conversation_with_options(
+                    db,
+                    id,
+                    delete_everywhere,
+                )
+                .await
+                {
                     Ok(()) => json!({"type":"chat_presentation_ack","session_id":id}),
                     Err(_) => json!({"type":"error","message":crate::api::DELETE_FAILED}),
                 };
