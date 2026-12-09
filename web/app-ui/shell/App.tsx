@@ -21,6 +21,7 @@ import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
 import { usePluginThemeSync } from '../data/plugins';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Home } from '../screens/Home';
+import { shouldHoldNotFound, type InitialLaunch } from '../screens/new-chat-seed';
 import { Chat } from '../screens/Chat';
 import { Settings, type SettingsSection } from '../screens/Settings';
 import { desktopAccountState, onDesktopAccountChanged, shouldShowSignedOutBanner, type DesktopAccountSession, type DesktopAccountState } from '../ui/account-status';
@@ -456,6 +457,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   // A chat just started has no history yet and is listed as a placeholder; refresh quickly for a while so
   // the real chat replaces it as soon as the agent writes its first lines.
   const [launchedAt, setLaunchedAt] = useState(0);
+  const [initialLaunch, setInitialLaunch] = useState<InitialLaunch | null>(null);
   useEffect(() => {
     if (!launchedAt) return;
     const timer = window.setInterval(() => { if (Date.now() - launchedAt > 60000) window.clearInterval(timer); else refresh(); }, 2000);
@@ -665,13 +667,14 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={setSidebarWidth} side="left" label="Resize sidebar" />}
         {route.view === 'home' && (
-          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
+          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
             checklist={setupBackend && !setup.open ? <SetupChecklist backend={setupBackend} mode={setup.mode} state={setup.state} chats={chats} onUpdate={setup.update} onOpen={(step) => startSetup(step)} /> : undefined} />
         )}
         {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
+          initialLaunch={initialLaunch && (initialLaunch.chatId === current.id || initialLaunch.chatId === current.hostedId) ? initialLaunch : null}
           openDiffRequest={diffRequest && (diffRequest.chatId === current.id || diffRequest.chatId === current.hostedId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
         {route.view === 'chat' && !current && (
-          <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : deletedOpen ? (
+          <main className="panel empty" style={{ flex: 1 }}>{chats === null || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : deletedOpen ? (
             <div className="gone-state" role="status">
               <p>This chat was deleted.</p>
               <button type="button" className="btn primary" onClick={() => go('home')}>New chat</button>

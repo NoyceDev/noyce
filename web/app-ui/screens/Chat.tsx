@@ -33,6 +33,7 @@ import { ANNOTATE_TOGGLE, notesLabel } from '../ui/annotate';
 import { allowedBrowserUrl, hideBrowserView, showBrowserView, type BrowserView } from '../ui/browser-tabs.mjs';
 import { PreviewPorts } from '../ui/PreviewPorts';
 import { DiffView, type NewChatOffer } from '../ui/DiffView';
+import { seedInitialLaunch, type InitialLaunch } from './new-chat-seed';
 import { PluginPane, PluginPrompts } from '../ui/PluginPane';
 import { usePluginContributions } from '../data/plugins';
 import { reviewTargets } from '../ui/diff-review';
@@ -422,13 +423,14 @@ type ConversationOptions = {
   onChanged?: () => void;
   focusEventId?: string | null;
   onFocused?: () => void;
+  initialLaunch?: InitialLaunch | null;
 };
 
 /**
  * One chat's conversation: its messages (paged and polled), what you just sent, approvals, setup
  * blockers and limit notices. The main chat and every chat pane each hold their own.
  */
-function useConversation({ source, chat, limits, onChanged, focusEventId = null, onFocused }: ConversationOptions) {
+function useConversation({ source, chat, limits, onChanged, focusEventId = null, onFocused, initialLaunch = null }: ConversationOptions) {
   const [latest, setLatest] = useState<Message[] | null>(null);
   const heldLatest = useRef<Message[] | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -440,7 +442,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
   const keepFrom = useRef<number | null>(null);
 
   // What you just sent shows at once, until the agent's own history has it.
-  const [pending, setPending] = useState<Message[]>([]);
+  const [pending, setPending] = useState<Message[]>(() => seedInitialLaunch(chat, initialLaunch).pending);
   const pendingNow = useRef<Message[]>([]);
   pendingNow.current = pending;
   // What each pending message knew when sent, to match it however the agent stores your words.
@@ -449,7 +451,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     try { sessionStorage.removeItem(`noyce-pending:${chat.id}`); } catch { /* unavailable storage */ }
   }, [chat.id]);
   // When you last sent: the chat shows the agent working until its first sign of a reply.
-  const [sentAt, setSentAt] = useState<number | null>(null);
+  const [sentAt, setSentAt] = useState<number | null>(() => seedInitialLaunch(chat, initialLaunch).sentAt);
   // A send waits for its reply (sentAt clears on the reply, or after two minutes); the poll timer
   // reads this without restarting.
   const awaitingReply = useRef(false);
@@ -572,16 +574,19 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     document.addEventListener('selectionchange', release);
     return () => document.removeEventListener('selectionchange', release);
   }, []);
+  const mountedChatId = useRef(chat.id);
   // Only a different chat starts from a blank conversation. Its state changing (a turn ending, or
   // the list read again over a wobbly connection) keeps what is on screen and just polls differently.
   useEffect(() => {
+    const seeded = mountedChatId.current === chat.id ? seedInitialLaunch(chat, initialLaunch) : { pending: [], sentAt: null };
+    mountedChatId.current = chat.id;
     // A load still running for the chat left behind must not hold up this one.
     loadSeq.current += 1;
     loading.current = false;
     loadAgain.current = null;
     shownNow.current = null;
-    setPending([]);
-    setSentAt(null);
+    setPending(seeded.pending);
+    setSentAt(seeded.sentAt);
     setLatest(null);
     heldLatest.current = null;
     setLoadError('');
@@ -1115,7 +1120,7 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
   );
 }
 
-export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened }: {
+export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
   source: Source;
   chat: ChatT;
   /** Every chat the shell has listed, so chat panes follow their chat's state. */
@@ -1135,8 +1140,9 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
   /** Set (to any new number) to open this chat's diff, as Activity's Open diff does. */
   openDiffRequest?: number | null;
   onDiffOpened?: () => void;
+  initialLaunch?: InitialLaunch | null;
 }) {
-  const conv = useConversation({ source, chat, limits, onChanged, focusEventId, onFocused });
+  const conv = useConversation({ source, chat, limits, onChanged, focusEventId, onFocused, initialLaunch });
   const { messages, load, act, setError, setToast, watchOnly } = conv;
   const [openDiff, setOpenDiffState] = useState<Change | null>(null);
   const [sessionChanges, setSessionChanges] = useState<Change[]>([]);

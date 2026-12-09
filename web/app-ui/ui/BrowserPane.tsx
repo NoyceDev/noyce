@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Chat, Source } from '../data/source';
-import { allowedBrowserUrl, bookmarkFor, browserAddress, clearCutoff, downloadStatus, groupHistory, moveBrowserTab, paneCovered, restoreBrowserTabs, siteLabel, suggestAddresses } from './browser-tabs.mjs';
+import { AGENT_GRACE_MS, allowedBrowserUrl, bookmarkFor, browserAddress, browserViewBounds, clearCutoff, downloadStatus, groupHistory, moveBrowserTab, paneCovered, restoreBrowserTabs, shouldKeepAgentToast, siteLabel, suggestAddresses } from './browser-tabs.mjs';
 import { Icon } from './Icon';
 import { useViewportMenu } from './use-viewport-menu';
 import { createPortal } from 'react-dom';
@@ -123,6 +123,21 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
     .catch((cause: unknown) => setNotice(`Could not load your bookmarks. ${browserError(cause)} Close and reopen the browser, then try again.`));
   const [running, setRunning] = useState<{ id: string; tabId: string } | null>(null);
   const runningRef = useRef(running);
+  const [agentGrace, setAgentGrace] = useState(false);
+  const graceTimer = useRef(0);
+  const clearGrace = () => {
+    window.clearTimeout(graceTimer.current);
+    graceTimer.current = 0;
+    setAgentGrace(false);
+  };
+  const armGrace = () => {
+    window.clearTimeout(graceTimer.current);
+    setAgentGrace(true);
+    graceTimer.current = window.setTimeout(() => {
+      graceTimer.current = 0;
+      setAgentGrace(false);
+    }, AGENT_GRACE_MS);
+  };
   const lastRequest = useRef(request);
   const active = model.tabs.find((tab) => tab.id === model.active);
   const activeIndex = model.tabs.findIndex((tab) => tab.id === model.active);
@@ -131,12 +146,24 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
   const nativeId = (id: string) => `${paneId.slice(0, 36)}:${id}`;
   const agentId = agent?.id;
 
+  useEffect(() => () => window.clearTimeout(graceTimer.current), []);
+  useEffect(() => {
+    if (agent) {
+      window.clearTimeout(graceTimer.current);
+      graceTimer.current = 0;
+      setAgentGrace(false);
+    }
+  }, [agent]);
+  useEffect(() => {
+    if (chat.state !== 'running' && agentGrace) clearGrace();
+  }, [chat.state, agentGrace]);
+
   useEffect(() => {
     const current = runningRef.current;
     if (current && current.id !== agentId) {
       runningRef.current = null;
       setRunning(null);
-      setAgentStatus('The agent action expired. Ask the agent to request it again.');
+      setNotice('The agent action expired. Ask the agent to request it again.');
       void bridge?.history('stop', `${paneId.slice(0, 36)}:${current.tabId}`).catch(() => undefined);
     }
   }, [agentId, bridge, paneId]);
@@ -221,17 +248,18 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
     runningRef.current = null;
     setRunning(null);
     setNotice('error' in reply ? reply.error : '');
-    setAgentStatus('stopped' in reply ? 'Agent action stopped.' : 'result' in reply ? 'Agent action finished.' : '');
+    if (shouldKeepAgentToast(reply, chat.state)) armGrace();
+    else clearGrace();
     onAgentReply(id, reply);
   };
   const stopAgent = () => {
-    if (!agent) return;
+    if (!agent) { clearGrace(); return; }
     const current = runningRef.current;
     if (current) {
       void bridge?.history('stop', nativeId(current.tabId)).catch(() => undefined);
       finish(agent.id, { stopped: true });
     } else {
-      setAgentStatus('Agent action stopped.');
+      clearGrace();
       onAgentReply(agent.id, { stopped: true });
     }
   };
@@ -239,7 +267,7 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
     if (!agent || !bridge || runningRef.current) return;
     const { id, action, url, tab_id } = agent;
     if (action === 'list') {
-      setAgentStatus('Tab list sent to the agent.');
+      if (chat.state === 'running') armGrace();
       onAgentReply(id, { result: { tabs: model.tabs, active: model.active } });
       return;
     }
@@ -273,19 +301,19 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
     return () => clearTimeout(timer);
   }, [agentId, bridge, running]);
 
+  const agentToastVisible = Boolean(agent || agentGrace);
+
   return <section ref={pane} className="panel browser-pane" aria-label="Browser preview">
     <header className="diff-head">{layoutControl}<b className="grow">Browser</b>
       <button type="button" className="btn sm browser-switcher" aria-expanded={switcher} onClick={() => setSwitcher(!switcher)}>Tabs ({model.tabs.length})</button>
       <button type="button" className="btn sm" onClick={onClose}>Close preview</button>
     </header>
-    {agent && <div className="browser-toolbar browser-agent" role="status">
-      <span className="grow">{running ? 'Agent is controlling this tab: ' : 'Agent requests: '}
-        {describeAgentAction(agent, model.tabs.find((tab) => tab.id === agent.tab_id)?.url)}
-        <span className="small faint browser-agent-note">Agents can act in any account signed in to this browser, and a page can contain text meant to mislead them. Turn this off in Settings &gt; Agents.</span>
-      </span>
+    {agentToastVisible && <div className="browser-agent-toast" role="status" aria-live="polite">
+      <span className="browser-agent-dot" aria-hidden="true" />
+      <span className="browser-agent-label">Agent is using this tab</span>
       <button type="button" className="btn sm" onClick={stopAgent}>Stop agent</button>
     </div>}
-    {!agent && agentStatus && <p className="small faint browser-message" role="status">{agentStatus}</p>}
+    {agentStatus && <p className="small faint browser-message" role="status">{agentStatus}</p>}
     <div className="browser-toolbar browser-tabs" data-expanded={switcher}>
       <div className="browser-tab-strip tab-strip" ref={(el) => revealActiveTab(el, model.active)} role="group" aria-label="Browser tabs">
         {model.tabs.map((tab, index) => <div className="browser-tab" key={tab.id}>
@@ -319,16 +347,16 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
       navigation={navigation?.tabId === tab.id ? navigation : null} onNewTab={openInNewTab}
       onInfo={(title, favicon) => setInfo((current) => current[tab.id]?.title === title && current[tab.id]?.favicon === favicon ? current : { ...current, [tab.id]: { title, favicon } })}
       tools={{ history: () => setPage('history'), downloads: () => setPage('downloads'), clear: () => setClearing(true), bar: barOn, toggleBar: () => setBarOn(!barOn), activeDownloads: downloadCount }}
-      agent={running?.id === agent?.id && running?.tabId === tab.id ? agent : null} finishAgent={finish} onAgentStop={stopAgent}
+      agent={running?.id === agent?.id && running?.tabId === tab.id ? agent : null} agentActive={agentToastVisible} finishAgent={finish} onAgentStop={stopAgent}
       onUrl={(url) => setModel((current) => current.tabs.some((item) => item.id === tab.id && item.url !== url)
         ? { ...current, tabs: current.tabs.map((item) => item.id === tab.id ? { ...item, url } : item) }
         : current)} />)}
   </section>;
 }
 
-function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, chat, onUrl, agent, finishAgent, onAgentStop, library, bookmarks, onBookmark, navigation: pending, onNewTab, onInfo, tools, onToast }: {
+function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, chat, onUrl, agent, agentActive, finishAgent, onAgentStop, library, bookmarks, onBookmark, navigation: pending, onNewTab, onInfo, tools, onToast }: {
   tab: Tab; restored: boolean; nativeId: string; visible: boolean; native: boolean; bridge?: BrowserBridge; source: Source; chat: Chat; onUrl: (url: string) => void; onToast?: (message: string) => void;
-  agent?: BrowserRequest | null; finishAgent: (id: string, reply: BrowserReply) => void;
+  agent?: BrowserRequest | null; agentActive: boolean; finishAgent: (id: string, reply: BrowserReply) => void;
   onAgentStop: () => void; library: Library; bookmarks: Bookmark[]; onBookmark: (title: string, favicon: string) => void;
   navigation: { url: string; n: number } | null; onNewTab: (url: string) => void; onInfo: (title: string, favicon: string) => void; tools: Tools;
 }) {
@@ -373,9 +401,13 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
     }
   });
   const workspaceKey = chat.workspace || chat.id;
+  const agentActiveRef = useRef(agentActive);
+  agentActiveRef.current = agentActive;
+  const syncRef = useRef<(() => void) | null>(null);
+  useEffect(() => { syncRef.current?.(); }, [agentActive]);
   const bounds = () => {
     const rect = host.current?.getBoundingClientRect();
-    return { x: Math.round(rect?.x ?? 0), y: Math.round(rect?.y ?? 0), width: Math.round(rect?.width ?? 0), height: Math.round(rect?.height ?? 0) };
+    return browserViewBounds({ x: Math.round(rect?.x ?? 0), y: Math.round(rect?.y ?? 0), width: Math.round(rect?.width ?? 0), height: Math.round(rect?.height ?? 0) }, agentActiveRef.current);
   };
   const suggestions = focused && draft !== tab.url ? suggestAddresses(draft, hits, bookmarks) : [];
   const bookmarked = bookmarks.some((item) => item.url === tab.url);
@@ -439,6 +471,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       }
     };
     const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(sync); };
+    syncRef.current = schedule;
     const resize = new ResizeObserver(schedule);
     const changes = new MutationObserver(schedule);
     resize.observe(host.current);
@@ -469,6 +502,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
     document.addEventListener('visibilitychange', schedule);
     return () => {
       alive = false;
+      syncRef.current = null;
       resize.disconnect();
       changes.disconnect();
       cancelAnimationFrame(frame);
