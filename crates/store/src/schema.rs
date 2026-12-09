@@ -492,6 +492,15 @@ impl Database {
                 "#,
             )?;
         }
+        // Later native sessions of one conversation (an agent that starts a new session id on a
+        // later turn): they resolve to the conversation, so it stays one chat with a stable id.
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS conversation_native_alias (
+                native_id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_conversation_native_alias ON conversation_native_alias(conversation_id);",
+        )?;
         // The latest reading per limit and account is read several times a second (the
         // automation loop, the limits cards). Without `origin` in an index every read grouped
         // the whole snapshot history in a temporary B-tree. Building it over 100k readings

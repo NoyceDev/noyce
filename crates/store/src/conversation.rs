@@ -140,7 +140,8 @@ impl Database {
         tx.execute(
             "INSERT OR IGNORE INTO hidden_conversation(id,hidden_at)
              SELECT host_id,?2 FROM conversation_member WHERE conversation_id=?1
-             UNION SELECT native_id,?2 FROM conversation_member WHERE conversation_id=?1 AND native_id IS NOT NULL",
+             UNION SELECT native_id,?2 FROM conversation_member WHERE conversation_id=?1 AND native_id IS NOT NULL
+             UNION SELECT native_id,?2 FROM conversation_native_alias WHERE conversation_id=?1",
             params![root, now],
         )?;
         tx.commit()?;
@@ -228,7 +229,19 @@ impl Database {
     /// # Errors
     /// Returns an error if the local mapping cannot be read.
     pub fn conversation_id(&self, id: &str) -> Result<String, Error> {
-        Ok(self.conn.query_row("SELECT conversation_id FROM conversation_member WHERE host_id=?1 OR native_id=?1 OR conversation_id=?1 LIMIT 1", [id], |row| row.get(0)).optional()?.unwrap_or_else(|| id.to_owned()))
+        let member: Option<String> = self.conn.query_row("SELECT conversation_id FROM conversation_member WHERE host_id=?1 OR native_id=?1 OR conversation_id=?1 LIMIT 1", [id], |row| row.get(0)).optional()?;
+        if let Some(root) = member {
+            return Ok(root);
+        }
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT conversation_id FROM conversation_native_alias WHERE native_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| id.to_owned()))
     }
 
     /// The native session observed for one Noyce host, once the daemon has bound it.
@@ -252,6 +265,31 @@ impl Database {
     /// Returns an error if the binding conflicts with an existing native identity.
     pub fn bind_conversation_host(&self, host: &str, native: &str) -> Result<(), Error> {
         self.conn.execute("INSERT INTO conversation_member(host_id,conversation_id,native_id,position) VALUES (?1,?1,?2,0) ON CONFLICT(host_id) DO UPDATE SET native_id=excluded.native_id WHERE conversation_member.native_id IS NULL OR conversation_member.native_id=excluded.native_id", params![host,native])?;
+        // The host already has another native session (the agent started a new one on a later
+        // turn): keep the first as the conversation's source and let this one resolve to it.
+        let bound: Option<(String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT conversation_id, native_id FROM conversation_member WHERE host_id=?1",
+                [host],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((root, Some(first))) = bound
+            && first != native
+        {
+            let taken: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversation_member WHERE native_id=?1 OR host_id=?1)",
+                [native],
+                |row| row.get(0),
+            )?;
+            if !taken {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO conversation_native_alias(native_id,conversation_id) VALUES (?1,?2)",
+                    params![native, root],
+                )?;
+            }
+        }
         Ok(())
     }
 
@@ -309,6 +347,7 @@ impl Database {
         let mut statement = self.conn.prepare(
             "SELECT ?1 UNION SELECT host_id FROM conversation_member WHERE conversation_id=?1
              UNION SELECT native_id FROM conversation_member WHERE conversation_id=?1 AND native_id IS NOT NULL
+             UNION SELECT native_id FROM conversation_native_alias WHERE conversation_id=?1
              ORDER BY 1",
         )?;
         let ids = statement
