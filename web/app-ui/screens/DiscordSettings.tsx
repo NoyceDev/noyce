@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Source } from '../data/source';
 import { PasswordInput } from '../ui/PasswordInput';
+import { SkRows } from '../ui/Skeleton';
 import { Switch } from './Settings';
 
 type Notice = { ok: boolean; text: string };
@@ -98,6 +99,15 @@ export function DiscordSettings({ source }: { source: Source }) {
   const status = data?.status;
   const lease = data?.lease;
   const notifications = data?.notifications;
+
+  if (!data && !notice) {
+    return (
+      <section className="set-group" aria-labelledby="discord-title">
+        <h2 id="discord-title">Discord bot</h2>
+        <div className="set-card"><SkRows n={3} /></div>
+      </section>
+    );
+  }
 
   return (
     <>

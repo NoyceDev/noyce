@@ -123,7 +123,7 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
           <button className="btn outline" type="button" aria-pressed={worktree} onClick={() => setWorktree(!worktree)}>{worktree ? 'New worktree selected' : 'Use a new worktree'}</button>
         </div>
         <p className="set-desc">Tokens, cost and limits are not reported.</p>
-        {error && <p className="set-desc" role="alert">{error}</p>}
+        {error && <p className="error" role="alert">{error}</p>}
         {notice && <p className="set-desc" role="status">{notice}</p>}
         <div className="cli-profile-actions">
           <button className="btn" value="save" disabled={busy}>Save profile</button>

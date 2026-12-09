@@ -89,7 +89,7 @@ function matchSections(query: string, sections: readonly Section[]): Set<Section
     return words.every((w) => text.includes(w));
   }));
 }
-const phone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 720px)').matches;
+const phone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches;
 
 export function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
   return (
@@ -212,6 +212,14 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
   const integrations = useIntegrationStatus(source.kind === 'account' ? null : api, section, source);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(max-width: 760px)');
+    const onChange = () => { if (!mq.matches) setSection((curr) => curr ?? first); };
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, [first]);
+
+  useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     dialog.current?.focus();
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -253,7 +261,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
                   const statusId = status ? `set-status-${s.replace(/\W+/g, '-')}` : undefined;
                   return (
                     <button key={s} type="button" className="nav-row" aria-describedby={statusId} aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>
-                      <span className="grow">{s}</span>
+                      <span className="grow ellipsis">{s}</span>
                       {status && <span className="nav-status" id={statusId} aria-hidden="true" data-on={status === 'Connected' ? true : undefined}>{status}</span>}
                       <Icon name="chevronRight" size={14} />
                     </button>
@@ -574,7 +582,7 @@ function Agents({ api }: { api: DesktopApi }) {
                 {action.kind === 'limits' ? (
                   <button type="button" className="btn outline" onClick={() => status.save(() => api.post(`limits/${p.provider}`, { enabled: true }))}>Turn on</button>
                 ) : action.kind === 'link' ? (
-                  /* External: a download page, which must open in the system browser. */ <a className="btn outline" data-external href={action.href} target="_blank" rel="noopener noreferrer" aria-label={`Download ${p.name}, opens in your browser`}>Open download page <Icon name="external" size={14} /></a>
+                  <a className="btn outline" data-external href={action.href} target="_blank" rel="noopener noreferrer" aria-label={`Download ${p.name}, opens in your browser`}>Open download page <Icon name="external" size={14} /></a>
                 ) : (
                   <span className={`status ${state.tone}`}>{state.label}</span>
                 )}
@@ -1123,7 +1131,6 @@ function Advanced({ api }: { api: DesktopApi }) {
         </Row>
       </Group>
       <ChatAttachments api={api} />
-      {user.error && <p className="error">{user.error}</p>}
     </>
   );
 }
@@ -1288,7 +1295,8 @@ function About({ api }: { api: DesktopApi }) {
           <button type="button" className="btn primary" onClick={() => bridge?.restartToUpdate?.()}>Restart to update</button>
         ) : shown.action.kind === 'link' ? (
           <span className="row-actions">
-            /* External: a download page, which must open in the system browser. */ <a className="btn primary" data-external href={shown.action.href} target="_blank" rel="noopener noreferrer" aria-label="Open the downloads page, opens in your browser">Open downloads page <Icon name="external" size={14} /></a>
+            {/* External: a download page, which must open in the system browser. */}
+            <a className="btn primary" data-external href={shown.action.href} target="_blank" rel="noopener noreferrer" aria-label="Open the downloads page, opens in your browser">Open downloads page <Icon name="external" size={14} /></a>
             {checkButton}
           </span>
         ) : checkButton}
