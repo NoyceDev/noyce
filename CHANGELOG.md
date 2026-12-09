@@ -19,6 +19,8 @@ Chats are no longer stopped while they are working, panes stay where you put the
 - Codex MCP permission prompts are recognised by their own wording, so chat input is no longer held open on menus that need no answer.
 - The process monitor is gone from Home, a long track title no longer pushes the media controls out of the footer, and Limits opens in its own window instead of a clipped menu.
 - A chat keeps its folder when the agent running it reports none.
+- Continuing a Claude Code chat works again when the agent had moved to another folder, including chats in WSL. Noyce recorded the folder the agent last changed into, so Claude started elsewhere and reported "No conversation found", and Resume was offered again and again. Chats are now resumed in the folder they started in, and chats saved by earlier versions are repaired.
+- Chat text no longer shows `<REDACTED>` in place of session ids, commit hashes, settings such as `max_tokens=4096`, or code. Keys, tokens and passwords are still hidden. Text saved earlier stays as it was saved.
 - Security: takes the patched serde_json for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
 
 ## 2.1.0 - 2026-12-07
