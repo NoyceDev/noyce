@@ -598,7 +598,7 @@ jobs:
         run: |
           SDK_PATH=$(xcrun --sdk iphonesimulator --show-sdk-path)
           mkdir -p build-ios/NoyceSample.app
-          swiftc -sdk "$SDK_PATH" -target arm64-apple-ios17.0-simulator fixtures/device/sample-ios/AppDelegate.swift -o build-ios/NoyceSample.app/NoyceSample
+          swiftc -parse-as-library -sdk "$SDK_PATH" -target arm64-apple-ios17.0-simulator fixtures/device/sample-ios/AppDelegate.swift -o build-ios/NoyceSample.app/NoyceSample
           cp fixtures/device/sample-ios/Info.plist build-ios/NoyceSample.app/Info.plist
       - name: Boot a simulator, take a real simctl screenshot, drive the real daemon
         run: |
