@@ -8,15 +8,21 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-test('manifest uses package version, actual installer hash and only Windows x64', () => {
+test('manifest uses package version, actual installer hash, Windows x64, and android-console', () => {
   const fixture = mkdtempSync(path.join(tmpdir(), 'noyce-manifest-'));
   try {
     const script = 'scripts/release/prepare-update-manifest.mjs';
     mkdirSync(path.join(fixture, 'scripts/release'), { recursive: true });
-    mkdirSync(path.join(fixture, 'web'), { recursive: true });
+    mkdirSync(path.join(fixture, 'web/app-ui'), { recursive: true });
+    mkdirSync(path.join(fixture, 'crates/daemon/src'), { recursive: true });
     cpSync(path.join(root, script), path.join(fixture, script));
     writeFileSync(path.join(fixture, 'web/package.json'), '{"version":"1.0.0"}');
-    writeFileSync(path.join(fixture, 'web/branding.json'), '{"releasesRepository":"https://github.com/example/binaries","remoteRelayUrl":"wss://relay.example/relay"}');
+    writeFileSync(
+      path.join(fixture, 'web/branding.json'),
+      '{"baseUrl":"https://noyce.dev","releasesRepository":"https://github.com/example/binaries","remoteRelayUrl":"wss://relay.example/relay"}',
+    );
+    writeFileSync(path.join(fixture, 'crates/daemon/src/app-ui.js'), '/* app-ui */');
+    writeFileSync(path.join(fixture, 'web/app-ui/app.css'), '/* app-css */');
     const bytes = Buffer.from('MZ-synthetic-reviewed-installer');
     const sha = createHash('sha256').update(bytes).digest('hex');
     writeFileSync(path.join(fixture, 'Noyce-Setup.exe'), bytes);
@@ -29,13 +35,25 @@ test('manifest uses package version, actual installer hash and only Windows x64'
     const manifest = JSON.parse(readFileSync(output, 'utf8'));
     assert.equal(manifest.version, '1.0.0');
     assert.equal(manifest.remote_relay_url, 'wss://relay.example/relay');
-    // Only an installer the desktop can run: macOS, Linux and npm read `version` and are sent
-    // to the downloads page or npm, never handed a file they cannot install.
-    assert.deepEqual(Object.keys(manifest.platforms), ['win32-x64']);
+    // Only an installer the desktop can run (plus android-console for the mobile WebView):
+    // macOS, Linux and npm read `version` and are sent to the downloads page or npm.
+    assert.deepEqual(Object.keys(manifest.platforms), ['win32-x64', 'android-console']);
     assert.equal(manifest.platforms['win32-x64'].url, 'https://github.com/example/binaries/releases/download/v1.0.0/Noyce-Setup.exe');
     assert.equal(manifest.platforms['win32-x64'].sha256, sha);
     assert.equal(manifest.platforms['win32-x64'].file_name, 'Noyce-Setup.exe');
     assert.equal(manifest.platforms['win32-x64'].signature, undefined);
+
+    const androidConsole = manifest.platforms['android-console'];
+    assert.equal(androidConsole.url, 'https://noyce.dev/downloads/noyce-android-console-v1.0.0.json');
+    assert.equal(androidConsole.file_name, 'noyce-android-console-v1.0.0.json');
+    const consoleBytes = readFileSync(path.join(fixture, 'noyce-android-console-v1.0.0.json'));
+    const consoleSha = createHash('sha256').update(consoleBytes).digest('hex');
+    assert.equal(androidConsole.sha256, consoleSha);
+    assert.deepEqual(JSON.parse(consoleBytes.toString('utf8')), {
+      version: '1.0.0',
+      js: '/* app-ui */',
+      css: '/* app-css */',
+    });
     writeFileSync(path.join(fixture, 'Noyce-Setup.exe'), 'MZ-tampered');
     assert.notEqual(run().status, 0);
     assert.equal(JSON.parse(readFileSync(output, 'utf8')).platforms['win32-x64'].sha256, sha);
