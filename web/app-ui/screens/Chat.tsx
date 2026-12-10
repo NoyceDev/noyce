@@ -1174,7 +1174,7 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
   );
 }
 
-export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, onOpenSpotifySettings, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
+export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, onOpenSpotifySettings, spotifyConnected, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
   source: Source;
   chat: ChatT;
   /** Every chat the shell has listed, so chat panes follow their chat's state. */
@@ -1183,6 +1183,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   onOpenChat: (id: string) => void;
   onOpenJiraSettings?: () => void;
   onOpenSpotifySettings?: () => void;
+  spotifyConnected: boolean;
   panelOpen: boolean;
   onOpenPanel?: () => void;
   onClosePanel?: () => void;
@@ -1725,10 +1726,6 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         ...(desktopBrowser()?.setAnnotate && browserViews.some((view) => !view.hidden) ? [{ id: 'browser-annotate', title: 'Annotate page in Browser', detail: 'Browser', action: () => window.dispatchEvent(new Event(ANNOTATE_TOGGLE)) }] : []),
         { id: 'agent-graph', title: 'Agent graph', detail: 'This chat, its handoffs, subagents and workers', action: () => openGraphPane(chat.id) },
         { id: 'agent-graph-all', title: 'Agent graph: all active chats', detail: 'Every chat that is working, waiting or recent', action: () => openGraphPane('all') },
-        ...(source.kind !== 'account' ? [
-          { id: 'spotify-open-pane', title: 'Spotify: Open player', detail: 'Spotify', action: openSpotifyPane },
-          { id: 'spotify-switch-device', title: 'Spotify: Switch device', detail: 'Spotify', action: openSpotifyPane },
-        ] : []),
         { id: 'device-open-pane', title: 'Device: Open pane', detail: 'Android and iOS device control', action: openDevicePane },
         { id: 'layout-reset', title: layoutText.reset, detail: 'Layout', action: () => { layout.setMaximized(false); layout.reset(); } },
         ...(layout.canUndo ? [{ id: 'layout-undo', title: layoutText.undo, detail: 'Layout', action: () => layout.undo() }] : []),
@@ -1815,6 +1812,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
             <button type="button" className="btn" disabled={conv.isOffline} onClick={() => openTerminal('workspace', true)}>New workspace terminal</button>
             <button type="button" className="btn" disabled={conv.isOffline} onClick={() => openTerminal('agent')}>Main agent terminal</button>
             <button type="button" className="btn" onClick={() => openBrowser()}>Browser</button>
+            <button type="button" className="btn" onClick={openDevicePane}>Device</button>
+            {spotifyConnected && <button type="button" className="btn" onClick={openSpotifyPane}>Spotify</button>}
             {browserViews.some((view) => !view.hidden) && <button type="button" className="btn" onClick={() => openBrowser(undefined, true)}>New browser pane</button>}
             {pluginPanels.length > 0 && <div className="add-pane-section" role="group" aria-labelledby={`add-pane-plugins-${chat.id}`}>
               <span className="add-pane-heading" id={`add-pane-plugins-${chat.id}`}>Plugin panels</span>

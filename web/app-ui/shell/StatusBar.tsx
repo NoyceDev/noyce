@@ -7,6 +7,7 @@ import { AgentMark } from '../ui/AgentMark';
 import { Icon } from '../ui/Icon';
 import { ago, usedTone } from '../ui/format';
 import { condenseUsage, leftWithWindow, windowTipLabel } from '../ui/status-usage';
+import type { SpotifyController } from '../ui/useSpotify';
 import { MediaPlayer } from './MediaPlayer';
 import { usePref } from '../ui/prefs';
 import { loadTargets, targetLabel, type SshCheck } from './RemoteSession';
@@ -36,7 +37,7 @@ function resetText(iso: string | null): string {
   return ` Resets ${sameDay ? '' : at.toLocaleDateString([], { weekday: 'short' }) + ' '}${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
 }
 
-export function StatusBar({ source, limits, onOpenInsights, onReport }: { source: Source; limits: ProviderLimits[] | null; onOpenInsights: () => void; onReport?: () => void }) {
+export function StatusBar({ source, spotify, limits, onOpenInsights, onReport }: { source: Source; spotify: SpotifyController; limits: ProviderLimits[] | null; onOpenInsights: () => void; onReport?: () => void }) {
   const [name, setName] = useState<string | null>(null);
   const [hosts, setHosts] = useState<Host[] | null>(null);
   const [open, setOpen] = useState(false);
@@ -129,7 +130,7 @@ export function StatusBar({ source, limits, onOpenInsights, onReport }: { source
           <button type="button" className="status-more" aria-label={`${more} more ${more === 1 ? 'account' : 'accounts'} with limits. Open Insights for the full list.`} onClick={onOpenInsights}>+{more}</button>
         )}
       </div>
-      <MediaPlayer source={source} />
+      <MediaPlayer source={source} spotify={spotify} />
       {source.desktop && (
         <div className="status-hosts" ref={box}>
           {onReport && (

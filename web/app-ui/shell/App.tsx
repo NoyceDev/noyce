@@ -18,6 +18,7 @@ import { useRefreshOnReturn } from '../ui/live';
 import { announceChange, useDataChanged, wasDeleted, type DataTopic } from '../data/changes';
 import { useBusy } from '../ui/busy';
 import { desktopBrowser } from '../ui/BrowserPane';
+import { OPEN_SPOTIFY_PANE, useSpotify } from '../ui/useSpotify';
 import { playOnThisComputer } from '../ui/spotify';
 import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
 import { usePluginThemeSync } from '../data/plugins';
@@ -210,6 +211,8 @@ function NotifyPrompt() {
  * website's landing page.
  */
 export function App({ source, embedded = false, setupDemo = false }: { source: Source; embedded?: boolean; setupDemo?: false | 'local' | 'wsl' }) {
+  const spotify = useSpotify(source, { enabled: source.kind === 'local' });
+  const spotifyConnected = source.kind === 'local' && spotify.connected === true;
   useDismissMenus();
   // Closing the signed-out banner is remembered on this device; Settings > Account still offers sign-in.
   const [signedOutBannerClosed, setSignedOutBannerClosed] = useState(() => { try { return localStorage.getItem('noyce-signed-out-banner') === 'closed'; } catch { return false; } });
@@ -640,7 +643,11 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
               detail: 'Layout',
               action: () => setPanelOpen((open) => !open),
             }] : []),
-            ...(source.kind !== 'account' ? [
+            ...(spotifyConnected && current && route.view === 'chat' ? [
+              { id: 'spotify-open-pane', title: 'Spotify: Open library and player', detail: 'Spotify', action: () => window.dispatchEvent(new Event(OPEN_SPOTIFY_PANE)) },
+              { id: 'spotify-switch-device', title: 'Spotify: Switch device', detail: 'Spotify', action: () => window.dispatchEvent(new Event(OPEN_SPOTIFY_PANE)) },
+            ] : []),
+            ...(spotifyConnected ? [
               {
                 id: 'spotify-play-pause',
                 title: 'Spotify: Play / Pause',
@@ -673,9 +680,9 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
                     .catch((e) => setToast(e instanceof Error ? e.message : 'Spotify did not respond.'));
                 },
               },
-              ...(route.view !== 'chat' ? [
-                { id: 'spotify-settings', title: 'Spotify: Settings', detail: 'Spotify', action: () => openSettings('Spotify') },
-              ] : []),
+            ] : []),
+            ...(source.kind === 'local' && route.view !== 'chat' ? [
+              { id: 'spotify-settings', title: 'Spotify: Settings', detail: 'Spotify', action: () => openSettings('Spotify') },
             ] : []),
           ]}
           onOpen={(id, eventId) => { setFocusEventId(eventId ?? null); go('chat', id); }}
@@ -732,7 +739,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
             checklist={setupBackend && !setup.open ? <SetupChecklist backend={setupBackend} mode={setup.mode} state={setup.state} chats={chats} onUpdate={setup.update} onOpen={(step) => startSetup(step)} /> : undefined} />
         )}
-        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
+        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
           initialLaunch={initialLaunch && (initialLaunch.chatId === current.id || initialLaunch.chatId === current.hostedId) ? initialLaunch : null}
           openDiffRequest={diffRequest && (diffRequest.chatId === current.id || diffRequest.chatId === current.hostedId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
         {route.view === 'chat' && !current && (
@@ -770,7 +777,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           </>
         )}
       </div>
-      <StatusBar source={source} limits={limits} onOpenInsights={() => { setSettingsOpen(false); go('insights'); }} onReport={() => openSettings('Report a problem')} />
+      <StatusBar source={source} spotify={spotify} limits={limits} onOpenInsights={() => { setSettingsOpen(false); go('insights'); }} onReport={() => openSettings('Report a problem')} />
 
       {/* Inside a chat the phone gives the tabs' height to the conversation; Show sidebar brings them back. */}
       <nav className="tabs" aria-label="Main" data-in-chat={route.view === 'chat' && !sidebarOpen && !settingsOpen ? 'true' : undefined}>

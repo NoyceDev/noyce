@@ -90,7 +90,7 @@ test('buildPaletteItems surfaces Spotify commands in commands mode', () => {
     mode: 'commands',
     commands: [
       { id: 'spotify-play-pause', title: 'Spotify: Play / Pause', detail: 'Spotify', activate: () => {} },
-      { id: 'spotify-open-pane', title: 'Spotify: Open player', detail: 'Spotify', activate: () => {} },
+      { id: 'spotify-open-pane', title: 'Spotify: Open library and player', detail: 'Spotify', activate: () => {} },
     ],
   });
   assert.equal(items.length, 2);
