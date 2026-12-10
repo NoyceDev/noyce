@@ -278,7 +278,7 @@ interface ReasoningEffort {
 
 export interface ProviderModels {
   agent: string;
-  models?: { model: string; display_name: string; reasoning_effort?: ReasoningEffort }[];
+  models?: { model: string; display_name: string; reasoning_effort?: ReasoningEffort; aliases?: string[] }[];
 }
 
 export interface Model {
@@ -286,15 +286,18 @@ export interface Model {
   id: string;
   name: string;
   reasoningEffort?: ReasoningEffort;
+  /** Full model IDs this entry stands for (`claude-opus-5-5` for `opus`), as chats record them. */
+  aliases?: string[];
 }
 
 export function catalogModels(providers: ProviderModels[] = []): Model[] {
   return providers.flatMap(({ agent, models = [] }) =>
-    models.filter(({ model }) => model !== '@default').map(({ model, display_name, reasoning_effort }) => ({
+    models.filter(({ model }) => model !== '@default').map(({ model, display_name, reasoning_effort, aliases }) => ({
       agent: agent === 'claude' ? 'claude-code' : agent,
       id: model,
       name: display_name,
       ...(reasoning_effort && { reasoningEffort: reasoning_effort }),
+      ...(aliases?.length && { aliases }),
     })),
   );
 }

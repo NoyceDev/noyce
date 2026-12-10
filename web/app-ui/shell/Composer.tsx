@@ -276,7 +276,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const agentCards = (limits || []).filter((p, i, all) => all.findIndex((q) => q.provider === p.provider) === i);
   // Agent presets from plugins that are on (Settings > Plugins); each starts its approved command.
   const pluginAgents = usePluginContributions(source).agents;
-  const currentModel = models.find((m) => m.agent === agent && m.id === model) || null;
+  // A chat records the full ID (`claude-opus-5-5`); the catalog may list it under an alias (`opus`).
+  const currentModel = models.find((m) => m.agent === agent && (m.id === model || (model != null && m.aliases?.includes(model)))) || null;
   const agentDisplayName = agentCard?.name || pluginAgents.find((a) => a.agent === agent)?.label || genericClis.find((g) => (g.id === 'opencode' ? 'opencode' : `generic-cli:${g.binary}`) === agent)?.label || 'Choose an agent';
   const modelDisplayName = currentModel?.name || model || '';
   const connectionRevision = useConnectionRevision(source.connection);
