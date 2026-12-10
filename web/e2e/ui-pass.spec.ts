@@ -75,6 +75,7 @@ async function openPullRequest(page: Page, openApp: (hash?: string) => Promise<v
   });
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') return route.fulfill({ json: { type: 'session_changes', diff: '', files: [], git_branch: { name: 'feat/x', upstream: 'origin/feat/x', ahead: 1, behind: 0 }, has_origin: true } });
     if (body.type === 'git_pr_status') return route.fulfill({ json: { type: 'git_pr_status', pr: { forge: 'github', branch: 'feat/x', remote: 'git@github.com:acme/widget.git', dirty: false, approvals: null, gh_error: null, checks: [], reviews: [], existing_pr: { number: 42, url: pr.url, state: 'OPEN', title: pr.title, base_branch: 'main' } } } });
     if (body.type === 'pr_review_view') return route.fulfill({ json: { type: 'pr_review_view', pr } });
     return route.fallback();
@@ -83,9 +84,11 @@ async function openPullRequest(page: Page, openApp: (hash?: string) => Promise<v
   if ((page.viewportSize()?.width ?? 1280) < 600) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
   await page.locator('.chat-row').first().click();
   const git = page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn');
-  if (!(await git.isVisible().catch(() => false))) return false;
+  if (!(await git.waitFor({ timeout: 8000 }).then(() => true, () => false))) return false;
   await git.click();
-  await page.locator('[data-pane="git"]').getByRole('region', { name: 'Remote and pull request' }).getByRole('button', { name: /Pull request/ }).click();
+  const remote = page.locator('[data-pane="git"]').getByRole('region', { name: 'Remote and pull request' });
+  if (await remote.getByRole('button', { name: /Pull request\.\.\./ }).isVisible().catch(() => false)) await remote.getByRole('button', { name: /Pull request\.\.\./ }).click();
+  await remote.getByRole('button', { name: 'Open in tab' }).click();
   await expect(page.locator('[data-pane="pr:42"]').getByText('Adds the widget list.')).toBeVisible();
   return true;
 }
