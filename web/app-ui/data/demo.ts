@@ -262,12 +262,13 @@ function demoExport(chat: Chat | undefined, list: Message[], brief: boolean): Re
     `- **History:** ${said.length} message${said.length === 1 ? '' : 's'} and ${tools.length} tool step${tools.length === 1 ? '' : 's'}`,
     `- **Chat id:** \`${chat?.id || 'demo'}\``, '',
     '## Handoff brief', '',
-    '_Written by Noyce from this chat, with the same summary it gives an agent when you switch models. It is a starting point: check it against the transcript._', '',
+    '_Written by Noyce from this chat. It is a starting point: check it against the transcript._', '',
     `**Goal (first request):** ${asks[0]?.text || 'No request from you is stored for this chat.'}`, '',
     ...(asks.length > 1 ? [`**Latest request:** ${asks[asks.length - 1].text}`, ''] : []),
     `**Current state:** ${chat?.state === 'running' ? 'The agent was still working when this was exported.' : 'The agent finished its turn and is waiting for you.'}${reply ? ' Its last reply:' : ''}`, '',
     ...(reply ? reply.text.split('\n').map((line) => `> ${line}`) : []), '',
     '**Open questions:**', ...(questions.length ? questions : ["- None asked in the agent's last reply."]), '',
+    ...(said.length > 1 ? ['**Recent messages:**', ...said.filter((m) => m !== reply && (m.role === 'user' || m.role === 'assistant')).slice(-10).map((m) => `- **${m.role === 'user' ? 'You' : 'Agent'}:** ${m.text.replace(/\s+/g, ' ').slice(0, 300)}`), ''] : []),
     ...(chat?.id === 'checkout' ? ['**Files touched (uncommitted changes in the folder now):**', ...CHANGES.map((c) => `- \`${c.file}\``), ''] : []),
   ];
   if (brief) lines.push('_The transcript is not included. Export the whole chat from Noyce to add it._');

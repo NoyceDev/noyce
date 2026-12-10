@@ -1102,9 +1102,6 @@ fn spawn_enter_follow_up(record: noyce_pty::SessionRecord, prompt: String) {
 /// Seconds between follow-up checks after a chat send (3 s, then 5 s more).
 const ENTER_FOLLOW_UP_SECS: [u64; 2] = [3, 5];
 
-/// Newest conversation events carried into a handoff to another agent (also scored by the F3 evals).
-pub(crate) const HANDOFF_CONTEXT_EVENTS: usize = 50;
-
 pub(crate) fn continuation_prompt(events: &[noyce_core::ChatEvent], text: &str) -> String {
     continuation_prompt_with_title(events, text, None)
 }
