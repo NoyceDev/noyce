@@ -569,6 +569,81 @@ pub fn adb_input_text_escape(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// One step of typing text through `adb shell input`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdbTextStep {
+    /// Run `input text <escaped>` with this already escaped chunk.
+    Text(String),
+    /// Press `KEYCODE_MINUS` (a leading `-` would be parsed as an option by `input`).
+    Minus,
+}
+
+/// Splits `text` into `adb shell input` steps.
+///
+/// `input text` turns `%s` into a space and has no literal-percent escape, so a chunk ends
+/// right after every `%`; the next chunk is sent in a separate call. Leading `-` characters of
+/// a chunk are typed as key events so they are never read as options. `None` if the text is
+/// empty, non-ASCII or has control characters.
+#[must_use]
+pub fn adb_text_steps(text: &str) -> Option<Vec<AdbTextStep>> {
+    if text.is_empty() || !text.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return None;
+    }
+    let mut chunks: Vec<&str> = Vec::new();
+    let mut start = 0;
+    for (i, ch) in text.char_indices() {
+        if ch == '%' {
+            chunks.push(&text[start..=i]);
+            start = i + 1;
+        }
+    }
+    if start < text.len() {
+        chunks.push(&text[start..]);
+    }
+    let mut steps = Vec::new();
+    for chunk in chunks {
+        let rest = chunk.trim_start_matches('-');
+        for _ in 0..chunk.len() - rest.len() {
+            steps.push(AdbTextStep::Minus);
+        }
+        if !rest.is_empty() {
+            steps.push(AdbTextStep::Text(adb_input_text_escape(rest)?));
+        }
+    }
+    Some(steps)
+}
+
+/// Maps a named key to an Android keycode for the scrcpy control channel (allow-list; no power).
+pub fn scrcpy_keycode(name: &str) -> Result<u32, String> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "back" => Ok(4),
+        "home" => Ok(3),
+        "recents" => Ok(187),
+        "enter" => Ok(66),
+        "delete" | "backspace" => Ok(67),
+        "tab" => Ok(61),
+        "volume_up" => Ok(24),
+        "volume_down" => Ok(25),
+        "power" => {
+            Err("Refusing power key to avoid locking or shutting down the device.".to_owned())
+        }
+        other => Err(format!("Unsupported key '{other}'")),
+    }
+}
+
+/// Checks a scrcpy tap against its frame size and narrows it without truncation.
+pub fn validate_scrcpy_tap(x: i64, y: i64, w: i64, h: i64) -> Result<(i32, i32, u16, u16), String> {
+    let width = u16::try_from(w).ok().filter(|v| *v > 0);
+    let height = u16::try_from(h).ok().filter(|v| *v > 0);
+    let (Some(width), Some(height)) = (width, height) else {
+        return Err("Invalid frame size for tap".to_owned());
+    };
+    if x < 0 || y < 0 || x >= i64::from(width) || y >= i64::from(height) {
+        return Err("Tap coordinates are outside device bounds".to_owned());
+    }
+    Ok((x as i32, y as i32, width, height))
+}
+
 /// Parses Android display width, height, and rotation from `wm size` and `dumpsys input`.
 #[must_use]
 pub fn parse_display_info(wm_size: &str, dumpsys_input: &str) -> DisplayInfo {
@@ -762,11 +837,14 @@ pub fn build_scrcpy_touch_msg(
 #[must_use]
 pub fn build_scrcpy_text_msg(text: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
-    let len = (bytes.len().min(300)) as u32;
-    let mut msg = Vec::with_capacity(5 + len as usize);
+    let mut end = bytes.len().min(300);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut msg = Vec::with_capacity(5 + end);
     msg.push(1); // SC_CONTROL_MSG_TYPE_INJECT_TEXT
-    msg.extend_from_slice(&len.to_be_bytes());
-    msg.extend_from_slice(&bytes[..len as usize]);
+    msg.extend_from_slice(&u32::try_from(end).unwrap_or(0).to_be_bytes());
+    msg.extend_from_slice(&bytes[..end]);
     msg
 }
 
@@ -1035,6 +1113,55 @@ pub fn summarize_ui_nodes(nodes: &[UiNode]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn scrcpy_text_msg_never_splits_a_utf8_char() {
+        let text = "é".repeat(200); // 400 bytes
+        let msg = build_scrcpy_text_msg(&text);
+        let len = u32::from_be_bytes([msg[1], msg[2], msg[3], msg[4]]) as usize;
+        assert_eq!(len, msg.len() - 5);
+        assert!(len <= 300);
+        assert!(std::str::from_utf8(&msg[5..]).is_ok());
+    }
+
+    #[test]
+    fn scrcpy_keycode_is_an_allow_list_and_refuses_power() {
+        assert_eq!(scrcpy_keycode("back"), Ok(4));
+        assert_eq!(scrcpy_keycode("home"), Ok(3));
+        assert!(scrcpy_keycode("power").is_err());
+        assert!(scrcpy_keycode("26").is_err());
+        assert!(scrcpy_keycode("sleep").is_err());
+    }
+
+    #[test]
+    fn scrcpy_tap_bounds_are_checked_without_truncation() {
+        assert_eq!(
+            validate_scrcpy_tap(10, 20, 1080, 1920),
+            Ok((10, 20, 1080, 1920))
+        );
+        assert!(validate_scrcpy_tap(-1, 0, 100, 100).is_err());
+        assert!(validate_scrcpy_tap(100, 0, 100, 100).is_err());
+        assert!(validate_scrcpy_tap(0, 0, 70_000, 100).is_err());
+        assert!(validate_scrcpy_tap(0, 0, 0, 100).is_err());
+        assert!(validate_scrcpy_tap(5_000_000_000, 0, 100, 100).is_err());
+    }
+
+    #[test]
+    fn adb_text_steps_split_percent_and_leading_dash() {
+        use AdbTextStep::{Minus, Text};
+        assert_eq!(
+            adb_text_steps("a%sb"),
+            Some(vec![Text("a%".into()), Text("sb".into())])
+        );
+        assert_eq!(
+            adb_text_steps("--x y"),
+            Some(vec![Minus, Minus, Text("x%sy".into())])
+        );
+        assert_eq!(adb_text_steps("-"), Some(vec![Minus]));
+        assert_eq!(adb_text_steps("100%"), Some(vec![Text("100%".into())]));
+        assert_eq!(adb_text_steps("café"), None);
+        assert_eq!(adb_text_steps(""), None);
+    }
     use super::*;
 
     #[test]
