@@ -23,6 +23,8 @@ pub(crate) async fn run_simctl(args: &[&str]) -> Result<(bool, Vec<u8>, String),
     let fut = tokio::process::Command::new("xcrun")
         .arg("simctl")
         .args(args)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
         .output();
     let out = tokio::time::timeout(IOS_TIMEOUT, fut)
         .await
@@ -45,7 +47,11 @@ pub(crate) async fn run_simctl(_args: &[&str]) -> Result<(bool, Vec<u8>, String)
 
 #[cfg(target_os = "macos")]
 async fn run_idb(args: &[&str]) -> Result<(bool, String, String), String> {
-    let fut = tokio::process::Command::new("idb").args(args).output();
+    let fut = tokio::process::Command::new("idb")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
     let out = tokio::time::timeout(IOS_TIMEOUT, fut)
         .await
         .map_err(|_| "idb timed out".to_owned())?
@@ -112,6 +118,11 @@ fn parse_selector(request: &Value) -> UiSelector {
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
     }
+}
+
+/// `idb ui text` argv; `--` keeps text starting with `-` from being read as an option.
+fn idb_text_args<'a>(udid: &'a str, text: &'a str) -> [&'a str; 6] {
+    ["ui", "text", "--udid", udid, "--", text]
 }
 
 /// Handles `ios_simulators` and `ios_action` remote commands.
@@ -391,7 +402,7 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                     if txt.is_empty() {
                         return json!({"type":"error","message":"Missing text for iOS input"});
                     }
-                    match run_idb(&["ui", "text", "--udid", &udid, txt]).await {
+                    match run_idb(&idb_text_args(&udid, txt)).await {
                         Ok((true, _, _)) => {
                             json!({"type":"ios_action_ack","udid":udid,"action":"text","length":txt.chars().count()})
                         }
@@ -421,6 +432,34 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                     }
                     json!({"type":"error","message":"Timed out waiting for iOS UI to settle."})
                 }
+                "wait_for" => {
+                    let selector = parse_selector(request);
+                    let timeout_ms = request
+                        .get("timeout_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(5000)
+                        .min(15_000);
+                    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+                    loop {
+                        match run_idb(&["ui", "describe-all", "--udid", &udid, "--json"]).await {
+                            Ok((true, out, _)) => {
+                                if let Ok(nodes) = parse_idb_describe_all(&out, MAX_UI_NODES)
+                                    && let Some((x, y)) = find_element_center(&nodes, &selector)
+                                {
+                                    return json!({"type":"ios_action_ack","udid":udid,"action":"wait_for","found":true,"x":x,"y":y});
+                                }
+                            }
+                            Ok((false, _, err)) => {
+                                return json!({"type":"error","message":err.trim()});
+                            }
+                            Err(msg) => return json!({"type":"error","message":msg}),
+                        }
+                        if tokio::time::Instant::now() >= deadline {
+                            return json!({"type":"error","message":"Timed out waiting for iOS element."});
+                        }
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                    }
+                }
                 _ => {
                     json!({"type":"error","message":format!("Unsupported iOS Simulator action: {action}")})
                 }
@@ -442,6 +481,14 @@ mod tests {
         ]
       }
     }"#;
+
+    #[test]
+    fn idb_text_puts_double_dash_before_user_text() {
+        let args = idb_text_args("U", "--udid evil");
+        let dd = args.iter().position(|a| *a == "--").unwrap();
+        assert_eq!(args[dd + 1], "--udid evil");
+        assert_eq!(dd, args.len() - 2);
+    }
 
     #[tokio::test]
     async fn handles_unbooted_refusal_cancellation_and_platform_capability() {

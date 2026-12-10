@@ -1,10 +1,9 @@
 //! Android ADB device discovery, actions, and scoped automation.
 
 use noyce_core::device::{
-    AndroidDevice, DisplayInfo, UiNode, UiSelector, adb_input_text_escape, default_android_serial,
-    detect_crash_in_logs, find_element_center, map_rotated_tap, parse_adb_devices,
-    parse_display_info, parse_uiautomator_xml, ui_tree_hash, validate_adb_serial,
-    validate_package_name,
+    AndroidDevice, DisplayInfo, UiNode, UiSelector, default_android_serial, detect_crash_in_logs,
+    find_element_center, map_rotated_tap, parse_adb_devices, parse_display_info,
+    parse_uiautomator_xml, ui_tree_hash, validate_adb_serial, validate_package_name,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -37,7 +36,10 @@ pub(crate) async fn run_adb_timeout(
     #[cfg(not(test))]
     let program = std::path::PathBuf::from("adb");
     let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args);
+    // kill_on_drop: when the timeout drops the output future, the child is killed, not leaked.
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
     let fut = cmd.output();
     let out = tokio::time::timeout(timeout, fut)
         .await
@@ -80,8 +82,20 @@ fn validate_device_ready<'a>(
     }
 }
 
+/// True only for `host:port` (IPv4 or hostname with a numeric port); mDNS serials and
+/// emulators are never reconnected with `adb connect`.
 fn is_wifi_serial(serial: &str) -> bool {
-    serial.contains(':') && !serial.starts_with("emulator-")
+    if serial.starts_with("emulator-") || serial.starts_with("adb-") || serial.contains("._tcp") {
+        return false;
+    }
+    let Some((host, port)) = serial.rsplit_once(':') else {
+        return false;
+    };
+    !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        && port.parse::<u16>().is_ok_and(|p| p > 0)
 }
 
 /// Ensures a device is ready, attempting up to 3 reconnects with backoff for `host:port` Wi-Fi devices.
@@ -470,16 +484,35 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                 }
                 "text" => {
                     let raw_text = request.get("text").and_then(Value::as_str).unwrap_or("");
-                    let Some(escaped) = adb_input_text_escape(raw_text) else {
+                    let Some(steps) = noyce_core::device::adb_text_steps(raw_text) else {
                         return json!({"type":"error","message":"Text is empty or contains non-ASCII characters not supported by adb shell input text."});
                     };
-                    match run_adb_text(&["-s", &serial, "shell", "input", "text", &escaped]).await {
-                        Ok((true, _, _)) => {
-                            json!({"type":"android_action_ack","serial":serial,"action":"text","length":raw_text.chars().count()})
+                    for step in steps {
+                        let res = match &step {
+                            noyce_core::device::AdbTextStep::Text(t) => {
+                                run_adb_text(&["-s", &serial, "shell", "input", "text", t]).await
+                            }
+                            noyce_core::device::AdbTextStep::Minus => {
+                                run_adb_text(&[
+                                    "-s",
+                                    &serial,
+                                    "shell",
+                                    "input",
+                                    "keyevent",
+                                    "KEYCODE_MINUS",
+                                ])
+                                .await
+                            }
+                        };
+                        match res {
+                            Ok((true, _, _)) => {}
+                            Ok((false, _, err)) => {
+                                return json!({"type":"error","message":err.trim()});
+                            }
+                            Err(msg) => return json!({"type":"error","message":msg}),
                         }
-                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
-                        Err(msg) => json!({"type":"error","message":msg}),
                     }
+                    json!({"type":"android_action_ack","serial":serial,"action":"text","length":raw_text.chars().count()})
                 }
                 "key" => {
                     let key_name = request.get("key").and_then(Value::as_str).unwrap_or("");
@@ -741,6 +774,83 @@ mod tests {
         .await;
         assert_eq!(r["type"], "android_action_ack");
         assert_eq!(r["serial"], "adb-R5CT123-xYz._adb-tls-connect._tcp");
+    }
+
+    #[test]
+    fn wifi_serial_detection_ignores_mdns_and_emulators() {
+        assert!(is_wifi_serial("192.168.1.5:5555"));
+        assert!(is_wifi_serial("phone.local:37000"));
+        assert!(!is_wifi_serial("adb-R5CT123-xYz._adb-tls-connect._tcp"));
+        assert!(!is_wifi_serial("adb-R5CT123._adb-tls-connect._tcp:5555"));
+        assert!(!is_wifi_serial("emulator-5554"));
+        assert!(!is_wifi_serial("R5CT123"));
+        assert!(!is_wifi_serial("host:notaport"));
+    }
+
+    #[cfg(unix)]
+    fn fake_adb(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("adb");
+        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_kills_the_child_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("pid");
+        let script = fake_adb(
+            dir.path(),
+            &format!("echo $$ > {}\nexec sleep 30", pidfile.display()),
+        );
+        let r = TEST_ADB_PATH
+            .scope(
+                script,
+                run_adb_timeout(&["devices"], Duration::from_millis(500)),
+            )
+            .await;
+        assert!(r.is_err());
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut dead = false;
+        for _ in 0..40 {
+            if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+                dead = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(dead, "adb child {pid} survived its timeout");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn text_with_dash_and_percent_is_sent_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.log");
+        let script = fake_adb(
+            dir.path(),
+            &format!(
+                "if [ \"$1\" = \"devices\" ]; then printf 'List of devices attached\\nemulator-5554\\tdevice\\n'; exit 0; fi\necho \"$@\" >> {}",
+                log.display()
+            ),
+        );
+        TEST_ADB_PATH
+            .scope(script, async {
+                let r = remote_command(&json!({"type":"android_action","serial":"emulator-5554","action":"text","text":"-5%s"})).await;
+                assert_eq!(r["type"], "android_action_ack");
+            })
+            .await;
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("keyevent KEYCODE_MINUS"), "{calls}");
+        assert!(calls.contains("input text 5%\n"), "{calls}");
+        assert!(calls.contains("input text s\n"), "{calls}");
+        assert!(!calls.contains("input text -"), "{calls}");
     }
 
     #[test]
