@@ -74,3 +74,26 @@ export function planCommand(command: AgentCommand | null, host: CommandHost): Co
   }
   return { action: 'send-and-open-terminal', notice: `This command runs in the agent's terminal. Its output shows there, not in the chat.` };
 }
+
+/** The text after "!" while the box starts with "!", else null. */
+export function shellQuery(text: string): string | null {
+  const m = /^\s*!([\s\S]*)$/.exec(text);
+  return m ? m[1].trimStart() : null;
+}
+
+/** The shell command in "!<command>", or null when empty or not in shell mode. */
+export function shellCommand(text: string): string | null {
+  const q = shellQuery(text);
+  if (q === null) return null;
+  const cmd = q.trim();
+  return cmd ? cmd : null;
+}
+
+/** Routes "!<command>": terminal-hosted chats run it in the agent's terminal; protocol chats run a sandboxed, approval-gated agent turn. */
+export function planShell(text: string, host: CommandHost): CommandPlan {
+  if (!shellCommand(text)) return { action: 'send' };
+  if (host === 'terminal') {
+    return { action: 'send-and-open-terminal', notice: `This shell command runs in the agent's terminal. Its output shows there, not in the chat.` };
+  }
+  return { action: 'send' };
+}

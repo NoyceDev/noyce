@@ -1343,4 +1343,23 @@ mod tests {
             .collect();
         assert_eq!(inserts, ["$lint ", "$home-skill ", "$notes "]);
     }
+
+    #[test]
+    fn wsl_place_resolves_linux_cwd_and_falls_back_to_tmp() {
+        let unc = PathBuf::from(r"\\wsl.localhost\Ubuntu-22.04\home\dev\app");
+        let wsl_cwd = noyce_pty::wsl::target(&unc)
+            .filter(|(owner, _)| owner.eq_ignore_ascii_case("Ubuntu-22.04"))
+            .map_or_else(|| "/tmp".to_owned(), |(_, cwd)| cwd);
+        let place = Place {
+            local: unc,
+            wsl: Some(("Ubuntu-22.04".to_owned(), wsl_cwd)),
+        };
+        assert_eq!(place.agent_cwd(), "/home/dev/app");
+
+        let fallback = Place {
+            local: PathBuf::from("."),
+            wsl: Some(("Ubuntu-22.04".to_owned(), "/tmp".to_owned())),
+        };
+        assert_eq!(fallback.agent_cwd(), "/tmp");
+    }
 }

@@ -138,6 +138,7 @@ export class EmbeddedBrowserController {
   private draining = false;
   private visibleToken = 0;
   private readonly log = new PageLog();
+  private detachNetworkLog: (() => void) | null = null;
 
   constructor(
     private readonly host: BrowserWindow,
@@ -216,6 +217,9 @@ export class EmbeddedBrowserController {
         this.close();
         this.error = 'The page stopped because its browser process exited. Close the tab and open it again.';
       });
+      this.detachNetworkLog?.();
+      this.detachNetworkLog = attachNetworkLog(view.webContents, this.log);
+      view.webContents.on('destroyed', () => this.detachNetworkLog?.());
       this.host.contentView.addChildView(view);
       this.view = view;
     }
@@ -654,6 +658,8 @@ export class EmbeddedBrowserController {
     this.annotating = false;
     this.notes = [];
     if (!this.view) return;
+    this.detachNetworkLog?.();
+    this.detachNetworkLog = null;
     try { this.host.contentView.removeChildView(this.view); } catch { /* window already closing */ }
     try { this.view.webContents.close(); } catch { /* already closed */ }
     this.view = null;
@@ -661,6 +667,34 @@ export class EmbeddedBrowserController {
 }
 
 const STOPPED = 'The agent action ended because the user stopped it or the tab changed. Ask the user before trying again.';
+
+const sessionLogs = new WeakMap<Electron.Session, Map<number, PageLog>>();
+
+/** Routes failed fetch/XHR requests on a shared session to the owning tab's PageLog. */
+function attachNetworkLog(contents: Electron.WebContents, log: PageLog): () => void {
+  const session = contents.session;
+  const webRequest = session?.webRequest;
+  if (!session || !webRequest || typeof contents.id !== 'number') return () => {};
+  let logs = sessionLogs.get(session);
+  if (!logs) {
+    logs = new Map();
+    sessionLogs.set(session, logs);
+    const active = logs;
+    const isApi = (type?: string) => type === 'xhr' || type === 'fetch';
+    webRequest.onCompleted((details) => {
+      if (!isApi(details.resourceType) || details.statusCode < 400 || typeof details.webContentsId !== 'number') return;
+      active.get(details.webContentsId)?.add('network', `${details.method || 'GET'} HTTP ${details.statusCode}`, details.url);
+    });
+    webRequest.onErrorOccurred((details) => {
+      if (!isApi(details.resourceType) || details.error === 'net::ERR_ABORTED' || typeof details.webContentsId !== 'number') return;
+      active.get(details.webContentsId)?.add('network', `${details.method || 'GET'} ${details.error}`, details.url);
+    });
+  }
+  logs.set(contents.id, log);
+  return () => {
+    logs?.delete(contents.id);
+  };
+}
 
 /** Gives the page a moment to react to input before the agent is answered. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 300));

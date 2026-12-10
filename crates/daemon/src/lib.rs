@@ -20,7 +20,8 @@ mod bot_inbound;
 mod bot_memory;
 mod bot_publish;
 mod bots;
-mod browser_commands;
+/// Queued browser-pane actions shared by the CLI and the MCP server.
+pub mod browser_commands;
 pub(crate) mod changes;
 mod chat_controls;
 mod chat_export;

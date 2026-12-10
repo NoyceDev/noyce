@@ -277,3 +277,60 @@ test('hideWithSnapshot captures before hiding and cancels hide if shown again mi
   await staleHide;
   assert.equal(view.visible, true);
 });
+
+test('console logs failed fetch and XHR requests for the matching tab only', async () => {
+  let onCompleted = null;
+  let onErrorOccurred = null;
+  const session = {
+    webRequest: {
+      onCompleted(cb) { onCompleted = cb; },
+      onErrorOccurred(cb) { onErrorOccurred = cb; },
+    },
+  };
+  let nextId = 1;
+  const makeView = () => {
+    const id = nextId++;
+    return {
+      setBounds() {},
+      setVisible() {},
+      webContents: {
+        id,
+        session,
+        setWindowOpenHandler() {},
+        on() {},
+        async loadURL() {},
+        getURL: () => 'http://localhost:3000',
+        isLoading: () => false,
+        isDestroyed: () => false,
+        navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+        insertCSS: async () => '',
+        removeInsertedCSS: async () => {},
+        close() {},
+      },
+    };
+  };
+  const host = { contentView: { addChildView() {}, removeChildView() {} } };
+  const first = new EmbeddedBrowserController(host, makeView);
+  const second = new EmbeddedBrowserController(host, makeView);
+  await first.open('repo', 'http://localhost:3000', { x: 0, y: 0, width: 400, height: 400 });
+  await second.open('repo', 'http://localhost:3001', { x: 400, y: 0, width: 400, height: 400 });
+  assert.equal(typeof onCompleted, 'function');
+  assert.equal(typeof onErrorOccurred, 'function');
+
+  onCompleted({ webContentsId: 1, resourceType: 'xhr', method: 'POST', statusCode: 500, url: 'http://localhost:3000/api/save' });
+  onCompleted({ webContentsId: 1, resourceType: 'xhr', method: 'GET', statusCode: 200, url: 'http://localhost:3000/api/ok' });
+  onErrorOccurred({ webContentsId: 1, resourceType: 'xhr', method: 'GET', error: 'net::ERR_CONNECTION_REFUSED', url: 'http://localhost:3000/api/down' });
+  onErrorOccurred({ webContentsId: 1, resourceType: 'xhr', method: 'GET', error: 'net::ERR_ABORTED', url: 'http://localhost:3000/api/cancel' });
+  onCompleted({ webContentsId: 2, resourceType: 'xhr', method: 'GET', statusCode: 404, url: 'http://localhost:3001/missing' });
+
+  const firstConsole = await first.agentAct({ action: 'console' });
+  assert.equal(firstConsole.messages.length, 2);
+  assert.equal(firstConsole.messages[0].kind, 'network');
+  assert.match(firstConsole.messages[0].message, /POST.*500/);
+  assert.equal(firstConsole.messages[0].source, 'http://localhost:3000/api/save');
+  assert.match(firstConsole.messages[1].message, /ERR_CONNECTION_REFUSED/);
+
+  const secondConsole = await second.agentAct({ action: 'console' });
+  assert.equal(secondConsole.messages.length, 1);
+  assert.equal(secondConsole.messages[0].source, 'http://localhost:3001/missing');
+});

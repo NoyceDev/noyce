@@ -10,7 +10,7 @@ import { useDataChanged } from '../data/changes';
 import { leftTone, when, reason, shortModelName } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { LoadingState, SkRows } from '../ui/Skeleton';
-import { commandFor, commandsRecovery, filterSlash, planCommand, slashOptions, slashQuery, type AgentCommand, type CommandHost, type QuickAction } from './slash-menu';
+import { commandFor, commandsRecovery, filterSlash, planCommand, planShell, shellQuery, slashOptions, slashQuery, type AgentCommand, type CommandHost, type QuickAction } from './slash-menu';
 import { mergeProviderCommands, shouldSendSlashOnEnter } from '../ui/slash-commands';
 import { leftWithWindow } from '../ui/status-usage';
 import { usePluginContributions } from '../data/plugins';
@@ -671,7 +671,12 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     setMenu(null);
     setFileError('');
     setCommandNotice(null);
-    const plan = dueAt ? { action: 'send' as const } : planCommand(commandFor(value, agentCommands.key === commandsKey ? agentCommands.items : null), agentCommands.host ?? null);
+    const listedCommand = commandFor(value, agentCommands.key === commandsKey ? agentCommands.items : null);
+    const plan = dueAt
+      ? { action: 'send' as const }
+      : listedCommand
+        ? planCommand(listedCommand, agentCommands.host ?? null)
+        : planShell(value, agentCommands.host ?? null);
     if (plan.action === 'explain' || plan.action === 'show-limits') {
       // Kept in the box: nothing was sent, and the notice says why and what to do.
       setCommandNotice({ text: plan.notice, terminal: false, limits: plan.action === 'show-limits', reopen: plan.action === 'explain' && sessionId ? value : undefined });
@@ -990,6 +995,16 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           </ul>
         )}
         {fileError && <p className="composer-file-error error" role="alert">{fileError}</p>}
+        {shellQuery(text) !== null && (
+          <div className="composer-command-notice" role="status">
+            <p>
+              <strong>! Shell mode</strong>{' '}
+              {agentCommands.host === 'terminal'
+                ? 'Runs in the agent\'s terminal in this chat\'s working directory.'
+                : 'Runs in this chat\'s working directory through the agent\'s sandbox and approvals.'}
+            </p>
+          </div>
+        )}
         {commandNotice && (
           <div className="composer-command-notice" role="status">
             <p>{commandNotice.text}</p>
