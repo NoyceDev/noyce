@@ -68,7 +68,7 @@ export class AccountSource implements Source {
   private dirtyChats = new Set<string>();
   private syncing = false;
   private sessionsCursor = '';
-  private chatCursors = new Map<string, { cursor: string; lastTurn?: number }>();
+  private chatCursors = new Map<string, { desktopId: string; cursor: string; lastTurn?: number; messages: Message[] }>();
 
   constructor() {
     this.link.start();
@@ -335,7 +335,9 @@ export class AccountSource implements Source {
   async messages(chatId: string, before?: string, limit = CHAT_PAGE): Promise<Message[]> {
     // Over a live link the request goes out at once; looking up which saved copy it belongs to
     // (which may wait on the account session) runs beside it instead of in front of it.
-    const knownCursor = !before ? this.chatCursors.get(chatId) : undefined;
+    const desktopId = this.link.desktopId;
+    const cachedCursor = !before ? this.chatCursors.get(chatId) : undefined;
+    const knownCursor = cachedCursor && cachedCursor.desktopId === desktopId ? cachedCursor : undefined;
     const asking = this.live
       ? this.link.request(
           {
@@ -356,7 +358,7 @@ export class AccountSource implements Source {
     if (!asking) {
       if (before) return [];
       if (saved) {
-        if (saved.cursor) this.chatCursors.set(chatId, { cursor: saved.cursor, lastTurn: saved.lastTurn });
+        if (saved.cursor) this.chatCursors.set(chatId, { desktopId, cursor: saved.cursor, lastTurn: saved.lastTurn, messages: saved.messages });
         this.offlineSavedAt[chatId] = saved.savedAt;
         this.offlineHasMore[chatId] = saved.hasMoreOnDesktop;
         return saved.messages;
@@ -368,10 +370,20 @@ export class AccountSource implements Source {
     const maxTurn = rawEvents.reduce<number | undefined>((max, e) => (typeof e.turn_index === 'number' ? Math.max(max ?? 0, e.turn_index) : max), knownCursor?.lastTurn ?? saved?.lastTurn);
     const incoming = this.mapMessages(reply);
     const isDelta = reply.delta === true;
+    const base = knownCursor?.messages ?? saved?.messages;
+    if (!before && isDelta && !base) {
+      this.chatCursors.delete(chatId);
+      return this.messages(chatId, before, limit);
+    }
     const deleted = Array.isArray(reply.deleted) ? reply.deleted.map(String) : [];
-    const msgs = !before && isDelta ? mergeMessagesDelta(saved?.messages || [], incoming, true, deleted) : incoming;
+    const msgs = !before && isDelta && base ? mergeMessagesDelta(base, incoming, true, deleted) : incoming;
     const nextCursor = typeof reply.cursor === 'string' ? reply.cursor : undefined;
-    if (!before && nextCursor) this.chatCursors.set(chatId, { cursor: nextCursor, lastTurn: maxTurn });
+    const canBeBase = !before && (limit >= CHAT_PAGE || (isDelta && Boolean(base)));
+    if (canBeBase && nextCursor) {
+      this.chatCursors.set(chatId, { desktopId, cursor: nextCursor, lastTurn: maxTurn, messages: msgs });
+    } else if (!before && !nextCursor) {
+      this.chatCursors.delete(chatId);
+    }
     // A short read of a chat's end is not a full page: the next full read saves it instead.
     if (scope && isOfflineHistoryEnabled() && (limit >= CHAT_PAGE || isDelta)) {
       const chat = this.findChatMeta(chatId);

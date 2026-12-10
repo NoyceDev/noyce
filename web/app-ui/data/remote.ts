@@ -406,11 +406,13 @@ export class RemoteLink {
       const request = requests.data?.[0];
       if (request?.revoked) {
         await this.deps.forgetDevice(owner, desktop.id);
+        await offlineChatStore.clearScope(owner, desktop.id).catch(() => undefined);
         continue;
       }
       if (!request) {
         if (!saved.enrollment) {
           await this.deps.forgetDevice(owner, desktop.id);
+          await offlineChatStore.clearScope(owner, desktop.id).catch(() => undefined);
           saved = await this.deps.enrollmentDevice(owner, desktop.id);
         }
         const kind = matchMedia('(pointer:coarse)').matches ? 'Phone' : 'Browser';
