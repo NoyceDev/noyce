@@ -953,7 +953,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
       <div className="chat-composer">
         <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
         {!watchOnly && setup?.planMode != null && <PlanModeToggle source={source} chat={chat} on={setup.planMode} onChanged={reloadSetup} onError={setError} />}
-        {setup && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
+        {/* A card above answers the agent here, so a banner sending you to its terminal would ask twice. */}
+        {setup && !(approvals.length > 0 && (setup.blocker === 'permission' || setup.blocker === 'setup')) && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
         {chat.hibernated && (
           <div className="hibernated-banner" role="status">
             <span className="hibernated-badge">Hibernated</span>
