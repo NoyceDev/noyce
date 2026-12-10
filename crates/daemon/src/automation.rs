@@ -1827,7 +1827,11 @@ mod tests {
                         "/health",
                         axum::routing::get(move || {
                             let busy = Arc::clone(&health_busy);
-                            async move { axum::Json(json!({"busy":busy.load(Ordering::SeqCst)})) }
+                            async move {
+                                axum::Json(
+                                    json!({"protocol":true,"busy":busy.load(Ordering::SeqCst)}),
+                                )
+                            }
                         }),
                     )
                     .route(

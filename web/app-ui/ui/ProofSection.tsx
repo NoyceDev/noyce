@@ -60,6 +60,7 @@ export function ProofSection({
     looks_good: 0,
     needs_work: 0,
   });
+  const [expanded, setExpanded] = useState(!compact);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -109,7 +110,7 @@ export function ProofSection({
 
   // Load screenshot thumbnails. A failure is kept per screenshot and shown with Retry, never as an endless spinner.
   useEffect(() => {
-    if (!source.proofContentBlobUrl) return;
+    if (!expanded || !source.proofContentBlobUrl) return;
     let cancelled = false;
     const screenshots = items.filter((i) => i.kind === 'screenshot' && !thumbs[i.id] && !thumbErrors[i.id]);
     for (const item of screenshots) {
@@ -129,7 +130,7 @@ export function ProofSection({
     return () => {
       cancelled = true;
     };
-  }, [items, sessionId, source, thumbs, thumbErrors]);
+  }, [expanded, items, sessionId, source, thumbs, thumbErrors]);
   const retryThumb = (id: string) => setThumbErrors((prev) => { const next = { ...prev }; delete next[id]; return next; });
 
   const selected = items.find((i) => i.id === selectedId) || null;
@@ -258,19 +259,27 @@ export function ProofSection({
   return (
     <section className={`proof-section${compact ? ' is-compact' : ''}`} aria-label="Proof attachments">
       <div className="proof-head">
-        <div className="proof-head-title">
-          <span className="proof-heading">Proof</span>
-          <span className={`proof-summary-badge${summary.needs_work > 0 ? ' is-warn' : summary.total > 0 && summary.looks_good === summary.total ? ' is-good' : ''}`}>
-            {formatProofSummary(summary)}
-          </span>
-        </div>
+        {compact ? (
+          <button type="button" className="ov-row proof-disclosure" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+            <Icon name="attach" /><span className="grow">Proof</span>
+            <span className="meta">{formatProofSummary(summary)}</span>
+            <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={14} />
+          </button>
+        ) : (
+          <div className="proof-head-title">
+            <span className="proof-heading">Proof</span>
+            <span className={`proof-summary-badge${summary.needs_work > 0 ? ' is-warn' : summary.total > 0 && summary.looks_good === summary.total ? ' is-good' : ''}`}>
+              {formatProofSummary(summary)}
+            </span>
+          </div>
+        )}
         <div className="proof-head-actions">
           <button
             type="button"
             className="btn ghost proof-add-toggle"
-            onClick={() => setAdding((v) => !v)}
+            onClick={() => { setExpanded(true); setAdding(!expanded || !adding); }}
           >
-            {adding ? 'Cancel' : 'Add proof'}
+            {expanded && adding ? 'Cancel' : 'Add proof'}
           </button>
           {onClose && (
             <button type="button" className="btn ghost" aria-label="Close proof" onClick={onClose}>
@@ -280,13 +289,13 @@ export function ProofSection({
         </div>
       </div>
 
-      {error && (
+      {expanded && error && (
         <div className="proof-error" role="alert">
           {error}
         </div>
       )}
 
-      {adding && (
+      {expanded && adding && (
         <div className="proof-composer" role="form" aria-label="Add proof attachment">
           <div className="proof-kind-row" role="group" aria-label="Proof kind">
             {(['screenshot', 'test', 'log', 'trace'] as ProofKind[]).map((k) => (
@@ -358,7 +367,7 @@ export function ProofSection({
         </div>
       )}
 
-      {loading ? (
+      {expanded && (loading ? (
         <div className="proof-empty">Loading proof...</div>
       ) : items.length === 0 ? (
         <div className="proof-empty">
@@ -492,7 +501,7 @@ export function ProofSection({
             );
           })}
         </div>
-      )}
+      ))}
     </section>
   );
 }

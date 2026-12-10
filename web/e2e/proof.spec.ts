@@ -17,6 +17,15 @@ test('desktop: attach proof output, inspect text, and transition review state', 
   await expect(proofSection.locator('.proof-card-title', { hasText: 'Unit test run' })).toBeVisible();
   await expect(proofSection.getByText('1 item, unreviewed')).toBeVisible();
 
+  const disclosure = proofSection.getByRole('button', { name: /^Proof / });
+  await expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+  await disclosure.press('Enter');
+  await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+  await expect(proofSection.locator('.proof-card')).toHaveCount(0);
+  await disclosure.press('Enter');
+  await expect(proofSection.locator('.proof-card-title', { hasText: 'Unit test run' })).toBeVisible();
+
+
   // Transition to Needs work with a note
   await proofSection.getByRole('button', { name: 'Needs work' }).click();
   await expect(proofSection.getByText('1 item, 1 needs work')).toBeVisible();

@@ -2420,8 +2420,9 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   background: transparent;
   gap: var(--s1);
 }
-.proof-section.is-compact .proof-head { padding: 0 4px 0 10px; }
-.proof-section.is-compact .proof-heading { font-weight: 400; font-size: var(--t-small); color: var(--faint); }
+.proof-section.is-compact .proof-head { padding-right: 4px; flex-wrap: nowrap; }
+.proof-disclosure { min-width: 0; flex: 1; }
+.proof-disclosure .meta { white-space: normal; }
 .proof-head {
   display: flex;
   align-items: center;
@@ -3531,7 +3532,8 @@ html[data-resizing='true'] body { user-select: none; }
 .ag-edge.waiting { stroke: var(--warn); stroke-dasharray: 6 5; }
 .ag-edge.handoff { stroke: var(--accent); stroke-width: 2; }
 .ag-edge-label {
-  position: absolute; transform: translate(-100%, -50%); padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+  position: absolute; transform: translate(-50%, -100%); padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis;
   font-size: 11.5px; font-weight: 600; color: var(--accent); background: var(--panel); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
   pointer-events: none;
 }

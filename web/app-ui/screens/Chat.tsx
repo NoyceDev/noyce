@@ -779,7 +779,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     };
     return key ? busy.run(key, run).then((done) => done ?? false) : run();
   };
-  const beginSwitch = async (provider: string, model?: string) => {
+  const beginSwitch = async (provider: string, model?: string, quotaWarning = false) => {
     if (switching) return;
     if (provider === chat.agent && (!model || model === chat.model)) return;
     setSwitching(true);
@@ -794,7 +794,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
               targetAgent: provider,
               targetAgentName: agentName(provider),
               targetModel: resolved.id,
-              prep,
+              prep: quotaWarning ? { ...prep, mode: 'noyce' } : prep,
             });
             return;
           }
@@ -915,7 +915,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           {next && (
             <div className="notice" role="status">
               <span className="grow">{agentLimits?.name} runs out around {when(agentLimits?.headline?.runsOutAt ?? null)} (est.). {next.name} has {Math.round(next.headline?.leftPct ?? 0)}% left.</span>
-              <SwitchButton targetName={next.name} busy={switching} onSwitch={() => void beginSwitch(next.provider)} />
+              <SwitchButton targetName={next.name} busy={switching} onSwitch={() => void beginSwitch(next.provider, undefined, true)} />
             </div>
           )}
           {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={chat.id} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
