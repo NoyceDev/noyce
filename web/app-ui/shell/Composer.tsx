@@ -1006,9 +1006,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           <div className="composer-command-notice" role="status">
             <p>
               <strong>! Shell mode</strong>{' '}
-              {agentCommands.host === 'terminal'
-                ? 'Runs in the agent\'s terminal in this chat\'s working directory.'
-                : 'Runs in this chat\'s working directory through the agent\'s sandbox and approvals.'}
+              Asks the agent to run it in this chat's working directory through its own sandbox and approvals.
             </p>
           </div>
         )}
