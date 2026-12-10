@@ -30,6 +30,10 @@ pub struct UpdatePlatformAsset {
 pub struct UpdateManifest {
     /// Release SemVer string (e.g. `"0.9.5"`).
     pub version: String,
+    /// Ed25519 signature over `version_signature_payload(&version)` (128-char hex).
+    /// Optional for backward compatibility with older manifests.
+    #[serde(default)]
+    pub version_signature: Option<String>,
     /// Optional RFC 3339 publication timestamp.
     #[serde(default)]
     pub pub_date: Option<String>,
@@ -219,6 +223,40 @@ pub fn verify_sha256_hex(bytes: &[u8], expected_hex: &str) -> bool {
     actual_hex.eq_ignore_ascii_case(expected)
 }
 
+/// Result of verifying `UpdateManifest::version_signature`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionSignatureStatus {
+    /// Signature matches `version_signature_payload(&manifest.version)`.
+    Valid,
+    /// Manifest predates `version_signature` (backward-compatible, caller should warn).
+    Missing,
+    /// `version_signature` is present but invalid or signed for another version.
+    Invalid,
+}
+
+/// Canonical message signed by `UpdateManifest::version_signature`.
+#[must_use]
+pub fn version_signature_payload(version: &str) -> String {
+    format!("noyce-update-version:{version}")
+}
+
+/// Verifies `manifest.version_signature` against `public_key_hex`.
+#[must_use]
+pub fn verify_manifest_version_signature(
+    manifest: &UpdateManifest,
+    public_key_hex: &str,
+) -> VersionSignatureStatus {
+    let Some(sig_hex) = manifest.version_signature.as_deref() else {
+        return VersionSignatureStatus::Missing;
+    };
+    let payload = version_signature_payload(&manifest.version);
+    if verify_ed25519_hex(payload.as_bytes(), sig_hex, public_key_hex) {
+        VersionSignatureStatus::Valid
+    } else {
+        VersionSignatureStatus::Invalid
+    }
+}
+
 /// Verifies an Ed25519 signature (128-char hex) over `bytes`.
 #[must_use]
 pub fn verify_ed25519_hex(bytes: &[u8], signature_hex: &str, public_key_hex: &str) -> bool {
@@ -363,5 +401,45 @@ mod tests {
             safe_asset_filename("https://example.com/../evil.exe", Some("../evil.exe")).is_none()
         );
         assert!(safe_asset_filename("https://example.com/script.ps1", None).is_none());
+    }
+
+    #[test]
+    fn manifest_version_signature_verifies_and_allows_missing_for_compat() {
+        let signing = SigningKey::from_bytes(&[9_u8; 32]);
+        let pub_hex: String = signing
+            .verifying_key()
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let sig = signing.sign(version_signature_payload("2.1.2").as_bytes());
+        let sig_hex: String = sig.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+
+        let mut manifest = UpdateManifest {
+            version: "2.1.2".into(),
+            version_signature: Some(sig_hex),
+            pub_date: None,
+            notes_url: None,
+            platforms: BTreeMap::new(),
+            remote_relay_url: None,
+        };
+        assert_eq!(
+            verify_manifest_version_signature(&manifest, &pub_hex),
+            VersionSignatureStatus::Valid
+        );
+
+        // Downgrading or tampering manifest.version fails verification.
+        manifest.version = "2.1.1".into();
+        assert_eq!(
+            verify_manifest_version_signature(&manifest, &pub_hex),
+            VersionSignatureStatus::Invalid
+        );
+
+        // Older manifests without version_signature remain backward-compatible.
+        manifest.version_signature = None;
+        assert_eq!(
+            verify_manifest_version_signature(&manifest, &pub_hex),
+            VersionSignatureStatus::Missing
+        );
     }
 }

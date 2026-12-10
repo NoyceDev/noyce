@@ -65,6 +65,23 @@ export async function verifyBundleBytes(bytes, expectedSha256Hex, signatureHex, 
   }
 }
 
+export async function verifyStagedBundle(staged, currentVersion, publicKeyHex, cryptoObj = globalThis.crypto) {
+  if (!staged || typeof staged.version !== 'string' || typeof staged.js !== 'string' || !staged.js || typeof staged.css !== 'string') return false;
+  if (!isNewerSemver(currentVersion, staged.version)) return false;
+  if (!staged.rawBytes || !ArrayBuffer.isView(staged.rawBytes)) return false;
+  const bytes = staged.rawBytes instanceof Uint8Array
+    ? staged.rawBytes
+    : new Uint8Array(staged.rawBytes.buffer, staged.rawBytes.byteOffset, staged.rawBytes.byteLength);
+  const ok = await verifyBundleBytes(bytes, staged.sha256, staged.signature, publicKeyHex, cryptoObj);
+  if (!ok) return false;
+  try {
+    const payload = JSON.parse(new TextDecoder().decode(bytes));
+    return payload?.version === staged.version && payload?.js === staged.js && payload?.css === staged.css;
+  } catch {
+    return false;
+  }
+}
+
 export function createIdbBundleStage(idb = globalThis.indexedDB) {
   const open = () => new Promise((resolve, reject) => {
     if (!idb) return reject(new Error('IndexedDB unavailable'));
@@ -134,8 +151,17 @@ export async function refreshConsoleBundle({
     if (!ok) return false;
 
     const payload = JSON.parse(new TextDecoder().decode(bytes));
+    if (typeof payload?.version !== 'string' || payload.version !== manifest.version) return false;
     if (typeof payload?.js !== 'string' || !payload.js || typeof payload?.css !== 'string') return false;
-    await stage.write({ version: manifest.version, js: payload.js, css: payload.css, stagedAt: Date.now() });
+    await stage.write({
+      version: payload.version,
+      js: payload.js,
+      css: payload.css,
+      rawBytes: bytes,
+      sha256: asset.sha256,
+      signature: asset.signature,
+      stagedAt: Date.now(),
+    });
     return true;
   } catch {
     return false;

@@ -29,6 +29,7 @@ try {
     if (!bytes.length || hash !== asset.sha256?.toLowerCase()) throw new Error('Asset checksum mismatch; manifest was not changed.');
     asset.signature = sign(null, bytes, key).toString('hex');
   }
+  manifest.version_signature = sign(null, Buffer.from(`noyce-update-version:${manifest.version}`), key).toString('hex');
   const temporary = `${manifestPath}.signed-part`;
   writeFileSync(temporary, JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
   renameSync(temporary, manifestPath);

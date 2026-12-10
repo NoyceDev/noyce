@@ -15,8 +15,9 @@ use std::time::Duration;
 use chrono::Utc;
 use noyce_core::update::{
     NPM_UPDATE_COMMAND, UPDATE_CHECK_INTERVAL_SECS, UpdateManifest, UpdateMethod, UpdateStateKind,
-    UpdateStatus, is_allowed_release_url, is_newer_version, platform_target, safe_asset_filename,
-    verify_ed25519_hex, verify_sha256_hex,
+    UpdateStatus, VersionSignatureStatus, is_allowed_release_url, is_newer_version,
+    platform_target, safe_asset_filename, verify_ed25519_hex, verify_manifest_version_signature,
+    verify_sha256_hex,
 };
 use noyce_platform::noyce_home;
 use noyce_store::Database;
@@ -255,6 +256,24 @@ async fn check_and_stage_update(
         Ok(m) => m,
         Err(_) => return fail_open(current_version, &now, "Malformed update manifest."),
     };
+    if let Some(key_hex) = configured_update_public_key() {
+        match verify_manifest_version_signature(&manifest, &key_hex) {
+            VersionSignatureStatus::Valid => {}
+            VersionSignatureStatus::Missing => {
+                tracing::warn!(
+                    version = %manifest.version,
+                    "update manifest is missing version_signature; allowing for backward compatibility"
+                );
+            }
+            VersionSignatureStatus::Invalid => {
+                return fail_open(
+                    current_version,
+                    &now,
+                    "Update manifest version signature invalid.",
+                );
+            }
+        }
+    }
 
     // Adopt a republished relay URL on every successful fetch, even when this desktop is
     // already up to date, so a relay migration doesn't need a new release to reach it. A
@@ -371,21 +390,24 @@ async fn check_and_stage_update(
     )
 }
 
-fn verify_downloaded_bytes(bytes: &[u8], sha256: &str, signature: Option<&str>) -> bool {
-    if !verify_sha256_hex(bytes, sha256) {
-        return false;
-    }
+fn configured_update_public_key() -> Option<String> {
     // An embedded key cannot be removed or replaced by the runtime environment.
     // Preserve malformed embedded values so verification fails closed for installation.
-    let pub_key = option_env!("NOYCE_UPDATE_PUBLIC_KEY")
+    option_env!("NOYCE_UPDATE_PUBLIC_KEY")
         .or(option_env!("GNOMCODE_UPDATE_PUBLIC_KEY"))
         .map(str::to_owned)
         .or_else(|| {
             noyce_core::env::var("UPDATE_PUBLIC_KEY")
                 .ok()
                 .filter(|k| !k.trim().is_empty())
-        });
-    if let Some(key_hex) = pub_key {
+        })
+}
+
+fn verify_downloaded_bytes(bytes: &[u8], sha256: &str, signature: Option<&str>) -> bool {
+    if !verify_sha256_hex(bytes, sha256) {
+        return false;
+    }
+    if let Some(key_hex) = configured_update_public_key() {
         let Some(sig_hex) = signature else {
             return false;
         };

@@ -7,6 +7,7 @@ const {
   isNewerSemver,
   refreshConsoleBundle,
   verifyBundleBytes,
+  verifyStagedBundle,
 } = await import(new URL('../../mobile/www/bundle-refresh.mjs', import.meta.url));
 
 function toHex(buf) {
@@ -106,4 +107,62 @@ test('background refresh stages verified newer bundle for next open and rejects 
     stage: stage2,
   }), false);
   assert.equal(await stage2.read(), null);
+});
+
+test('rejects bundle downgrade when signed payload.version does not match manifest.version', async () => {
+  // Older v2.1.0 bundle validly signed, served under manifest.version = 2.1.2
+  const oldBytes = new TextEncoder().encode(JSON.stringify({ version: '2.1.0', js: '/* old */', css: 'body{}' }));
+  const { publicKeyHex, signatureHex, sha256Hex } = await signBytes(oldBytes);
+  const stage = makeMemoryStage();
+  const manifest = {
+    version: '2.1.2',
+    platforms: {
+      'android-console': {
+        url: 'https://noyce.dev/downloads/console-2.1.2.json',
+        sha256: sha256Hex,
+        signature: signatureHex,
+      },
+    },
+  };
+  const fakeFetch = async (url) => {
+    if (url === 'https://noyce.dev/downloads/latest.json') return new Response(JSON.stringify(manifest), { status: 200 });
+    return new Response(oldBytes, { status: 200 });
+  };
+  const ok = await refreshConsoleBundle({
+    currentVersion: '2.1.1',
+    publicKeyHex,
+    fetchFn: fakeFetch,
+    cryptoObj: webcrypto,
+    stage,
+  });
+  assert.equal(ok, false);
+  assert.equal(await stage.read(), null);
+});
+
+test('boot re-verifies staged bundle signature and version before running', async () => {
+  const bytes = new TextEncoder().encode(JSON.stringify({ version: '2.1.2', js: '/* v2.1.2 */', css: 'body{}' }));
+  const { publicKeyHex, signatureHex, sha256Hex } = await signBytes(bytes);
+  const stage = makeMemoryStage();
+  const manifest = {
+    version: '2.1.2',
+    platforms: {
+      'android-console': {
+        url: 'https://noyce.dev/downloads/console-2.1.2.json',
+        sha256: sha256Hex,
+        signature: signatureHex,
+      },
+    },
+  };
+  await refreshConsoleBundle({
+    currentVersion: '2.1.1',
+    publicKeyHex,
+    fetchFn: async (url) => new Response(url.endsWith('latest.json') ? JSON.stringify(manifest) : bytes, { status: 200 }),
+    cryptoObj: webcrypto,
+    stage,
+  });
+  const saved = await stage.read();
+  assert.equal(await verifyStagedBundle(saved, '2.1.1', publicKeyHex, webcrypto), true);
+  assert.equal(await verifyStagedBundle({ ...saved, js: '/* tampered */' }, '2.1.1', publicKeyHex, webcrypto), false);
+  assert.equal(await verifyStagedBundle({ ...saved, version: '2.1.3' }, '2.1.1', publicKeyHex, webcrypto), false);
+  assert.equal(await verifyStagedBundle(saved, '2.1.2', publicKeyHex, webcrypto), false);
 });
