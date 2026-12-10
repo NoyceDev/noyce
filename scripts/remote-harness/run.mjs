@@ -38,9 +38,10 @@ try {
     await new Promise(() => {});
   }
   code = await new Promise((resolve) => {
-    const child = spawn('npx', ['playwright', 'test', '--config', 'playwright.remote.config.ts', ...rest], {
+    const child = spawn(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['playwright', 'test', '--config', 'playwright.remote.config.ts', ...rest], {
       cwd: path.join(repoRoot, 'web'),
       stdio: 'inherit',
+      shell: process.platform === 'win32',
       env: { ...process.env, HARNESS_STATE: path.join(outDir, 'state.json'), HARNESS_OUT: outDir },
     });
     child.on('exit', (status) => resolve(status ?? 1));
