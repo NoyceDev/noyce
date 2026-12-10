@@ -5396,15 +5396,30 @@ mod tests {
         assert_eq!(changed_ids, vec!["s-delta-1"]);
 
         // Chat delta: unchanged cursor returns empty, older cursor with after_turn filters
-        let chat_full = dispatch(&db, json!({"type":"chat","session_id":"s-delta-1","limit":50})).await;
-        let chat_cursor = chat_full["cursor"].as_str().expect("chat cursor").to_owned();
+        let chat_full = dispatch(
+            &db,
+            json!({"type":"chat","session_id":"s-delta-1","limit":50}),
+        )
+        .await;
+        let chat_cursor = chat_full["cursor"]
+            .as_str()
+            .expect("chat cursor")
+            .to_owned();
         assert_eq!(chat_full["events"].as_array().unwrap().len(), 2);
-        let chat_empty = dispatch(&db, json!({"type":"chat","session_id":"s-delta-1","since":chat_cursor,"after_turn":2})).await;
+        let chat_empty = dispatch(
+            &db,
+            json!({"type":"chat","session_id":"s-delta-1","since":chat_cursor,"after_turn":2}),
+        )
+        .await;
         assert_eq!(chat_empty["delta"], true);
         assert_eq!(chat_empty["events"], json!([]));
 
         crate::changes::notify_messages(vec!["s-delta-1".into()]);
-        let chat_delta = dispatch(&db, json!({"type":"chat","session_id":"s-delta-1","since":chat_cursor,"after_turn":2})).await;
+        let chat_delta = dispatch(
+            &db,
+            json!({"type":"chat","session_id":"s-delta-1","since":chat_cursor,"after_turn":2}),
+        )
+        .await;
         assert_eq!(chat_delta["delta"], true);
         let event_ids: Vec<_> = chat_delta["events"]
             .as_array()

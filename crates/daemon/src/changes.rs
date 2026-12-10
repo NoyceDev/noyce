@@ -5,8 +5,8 @@
 //! or an app restart. A notice says what kind of data changed, never the data itself.
 
 use std::collections::VecDeque;
-use std::sync::{LazyLock, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{
@@ -143,7 +143,12 @@ pub(crate) fn sessions_delta_since(since: &str) -> Option<(Vec<String>, Vec<Stri
     Some((changed, deleted))
 }
 
-fn push_capped(queue: &mut VecDeque<(u64, String)>, evicted_before: &mut u64, rev: u64, id: String) {
+fn push_capped(
+    queue: &mut VecDeque<(u64, String)>,
+    evicted_before: &mut u64,
+    rev: u64,
+    id: String,
+) {
     queue.push_back((rev, id));
     while queue.len() > CHANGE_LOG_CAP {
         if let Some((old_rev, _)) = queue.pop_front() {
