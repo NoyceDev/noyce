@@ -5617,7 +5617,11 @@ mod tests {
             .expect("seed");
         let db = Arc::new(Mutex::new(db_raw));
 
-        let full = dispatch(&db, json!({"type":"chat","session_id":"s-edit-1","limit":50})).await;
+        let full = dispatch(
+            &db,
+            json!({"type":"chat","session_id":"s-edit-1","limit":50}),
+        )
+        .await;
         let cursor = full["cursor"].as_str().expect("cursor").to_owned();
         crate::changes::notify_messages_turns(vec![("s-edit-1".into(), Some(1))]);
 

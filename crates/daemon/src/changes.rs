@@ -163,12 +163,7 @@ pub(crate) fn chat_allows_delta(chat_id: &str, since_rev: u64, after_turn: u64) 
     true
 }
 
-fn push_capped<T>(
-    queue: &mut VecDeque<(u64, T)>,
-    evicted_before: &mut u64,
-    rev: u64,
-    item: T,
-) {
+fn push_capped<T>(queue: &mut VecDeque<(u64, T)>, evicted_before: &mut u64, rev: u64, item: T) {
     queue.push_back((rev, item));
     while queue.len() > CHANGE_LOG_CAP {
         if let Some((old_rev, _)) = queue.pop_front() {
