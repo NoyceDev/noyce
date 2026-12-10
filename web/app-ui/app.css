@@ -2455,6 +2455,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 }
 .proof-head-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -2597,10 +2598,14 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   white-space: nowrap;
 }
 .proof-card-sub {
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-size: 11px;
   color: var(--muted);
 }
 .proof-card-note {
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-size: 11px;
   color: var(--text);
 }
@@ -2678,6 +2683,9 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   gap: 8px;
 }
 .proof-text-label {
+  white-space: normal;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 11px;
   color: var(--muted);
 }

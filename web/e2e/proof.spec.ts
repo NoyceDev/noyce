@@ -92,3 +92,17 @@ test('phone (390px): screenshot proof renders and review buttons are tappable', 
   const h = await proofSection.locator('.proof-state-btn').first().evaluate((el) => el.getBoundingClientRect().height);
   expect(h).toBeGreaterThanOrEqual(44);
 });
+
+test('long proof titles and notes wrap inside a narrow Overview pane', async ({ page, openApp }) => {
+  await page.route('**/app/app.css', (route) => route.fulfill({ path: 'app-ui/app.css', contentType: 'text/css' }));
+  await openApp();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  const title = 'diagnostic-'.repeat(20);
+  const proof = await attachScreenshotProof(page, title);
+  await proof.evaluate((el) => { el.style.width = '210px'; });
+  const note = 'diagnostic-'.repeat(12);
+  await proof.getByLabel(`Review note for ${title}`).fill(note);
+  await proof.getByRole('button', { name: 'Save note' }).click();
+  await expect(proof.locator('.proof-card.is-selected .proof-card-note')).toHaveText(note);
+  expect(await proof.evaluate((el) => el.scrollWidth)).toBeLessThanOrEqual(210);
+});
