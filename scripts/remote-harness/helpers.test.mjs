@@ -12,3 +12,9 @@ test('service validation prevents fixture credentials reaching hosted services',
     assert.throws(() => localService(url));
   }
 });
+test('redact removes every secret from uploaded logs', async () => {
+  const { redact, secretsOf } = await import('./helpers.mjs');
+  const state = { supabaseKey: 'anon-key-123', daemon: { token: 'daemon-token-xyz' }, session: { access_token: 'access-abcdef', refresh_token: 'short' } };
+  const text = 'a anon-key-123 b daemon-token-xyz c access-abcdef d short';
+  assert.equal(redact(text, secretsOf(state)), 'a [redacted] b [redacted] c [redacted] d short');
+});

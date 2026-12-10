@@ -29,21 +29,54 @@ pub(crate) struct Replies {
     pub(crate) bulk: mpsc::Sender<Value>,
 }
 
-/// Next frame to write: priority first, then bulk. `None` once both channels are closed.
+/// Priority frames written in a row before one waiting bulk reply gets a turn.
+pub(crate) const PRIORITY_BURST: u32 = 8;
+
+/// Next frame to write: priority first, but after `PRIORITY_BURST` priority frames in a row one
+/// waiting bulk reply goes out, so a busy terminal cannot starve every other answer. `streak`
+/// carries the run length between calls. `None` once both channels are closed.
 pub(crate) async fn next_outbound(
     priority: &mut mpsc::Receiver<Value>,
     bulk: &mut mpsc::Receiver<Value>,
+    streak: &mut u32,
 ) -> Option<Value> {
+    if *streak >= PRIORITY_BURST
+        && let Ok(value) = bulk.try_recv()
+    {
+        *streak = 0;
+        return Some(value);
+    }
     tokio::select! {
         biased;
         value = priority.recv() => match value {
-            Some(value) => Some(value),
+            Some(value) => {
+                *streak += 1;
+                Some(value)
+            }
             None => bulk.recv().await,
         },
         value = bulk.recv() => match value {
-            Some(value) => Some(value),
+            Some(value) => {
+                *streak = 0;
+                Some(value)
+            }
             None => priority.recv().await,
         },
+    }
+}
+
+/// Queues a reply from the connection loop without ever waiting. The loop is the only reader of
+/// these channels, so awaiting a send there would deadlock once the channel is full. A full
+/// channel hands the reply to a short task that waits for room instead.
+pub(crate) fn send_detached(channel: &mpsc::Sender<Value>, value: Value) {
+    match channel.try_send(value) {
+        Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+        Err(mpsc::error::TrySendError::Full(value)) => {
+            let channel = channel.clone();
+            tokio::spawn(async move {
+                let _ = channel.send(value).await;
+            });
+        }
     }
 }
 
@@ -54,21 +87,25 @@ fn is_priority(kind: &str) -> bool {
     )
 }
 
-/// The queue a request must wait in, so requests that share it keep their order.
-fn order_key(kind: &str, request: &Value) -> Option<String> {
-    let session = request
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|id| !id.is_empty());
+/// The queue a request must wait in, so requests that share it keep their order. Approvals
+/// carry the approval's own id, not a chat, so they run at once instead of sharing one queue.
+fn order_key(kind: &str, session: Option<&str>) -> Option<String> {
+    let session = session.unwrap_or_default();
     match kind {
-        "terminal_input" => Some(format!("terminal:{}", session.unwrap_or_default())),
-        "prompt" | "send_now" | "send_all" | "approval" => {
-            Some(format!("chat:{}", session.unwrap_or_default()))
-        }
+        "terminal_input" => Some(format!("terminal:{session}")),
+        "prompt" | "send_now" | "send_all" => Some(format!("chat:{session}")),
         _ => None,
     }
 }
+
+/// Requests that name their chat or terminal; one without it is refused up front rather than
+/// sharing a queue with every other nameless request.
+fn needs_session(kind: &str) -> bool {
+    matches!(kind, "terminal_input" | "prompt" | "send_now" | "send_all")
+}
+
+/// Latency-critical requests without an order key that may run at once; more are refused.
+pub(crate) const MAX_KEYLESS_PRIORITY: usize = 32;
 
 struct Job {
     request: Value,
@@ -78,17 +115,20 @@ struct Job {
     priority: bool,
 }
 
-/// What a finished task gives back, so its slot or queue can move on.
-struct Done {
+/// What a running task holds, so its slot or queue can move on when it ends, however it ends.
+struct Slot {
     key: Option<String>,
     counted: bool,
+    keyless_priority: bool,
 }
 
 pub(crate) struct Lane {
-    tasks: JoinSet<Done>,
+    tasks: JoinSet<()>,
+    slots: HashMap<tokio::task::Id, Slot>,
     handler: Handler,
     replies: Replies,
     running_bulk: usize,
+    running_keyless_priority: usize,
     /// Queues of ordered requests; an entry exists while one of its requests runs.
     keyed: HashMap<String, VecDeque<Job>>,
     /// Unordered bulk requests waiting for a slot.
@@ -100,9 +140,11 @@ impl Lane {
     pub(crate) fn new(handler: Handler, replies: Replies) -> Self {
         Self {
             tasks: JoinSet::new(),
+            slots: HashMap::new(),
             handler,
             replies,
             running_bulk: 0,
+            running_keyless_priority: 0,
             keyed: HashMap::new(),
             waiting: VecDeque::new(),
             queued: 0,
@@ -118,16 +160,25 @@ impl Lane {
     pub(crate) fn submit(&mut self, request: Value) {
         let kind = request.get("type").cloned().unwrap_or(Value::Null);
         let kind_str = kind.as_str().unwrap_or_default().to_owned();
+        let session = request
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let missing_session = needs_session(&kind_str) && session.is_none();
         let job = Job {
             request_id: request
                 .get("request_id")
                 .filter(|id| id.is_string())
                 .cloned(),
-            key: order_key(&kind_str, &request),
+            key: order_key(&kind_str, session),
             priority: is_priority(&kind_str),
             kind,
             request,
         };
+        if missing_session {
+            return self.refuse(job, "Choose a conversation first.");
+        }
         if let Some(key) = job.key.clone() {
             if let Some(queue) = self.keyed.get_mut(&key) {
                 if self.queued >= MAX_WAITING {
@@ -139,7 +190,13 @@ impl Lane {
                 self.keyed.insert(key, VecDeque::new());
                 self.start(job);
             }
-        } else if job.priority || self.running_bulk < MAX_CONCURRENT_BULK {
+        } else if job.priority {
+            if self.running_keyless_priority >= MAX_KEYLESS_PRIORITY {
+                self.reject(job);
+            } else {
+                self.start(job);
+            }
+        } else if self.running_bulk < MAX_CONCURRENT_BULK {
             self.start(job);
         } else if self.queued >= MAX_WAITING {
             self.reject(job);
@@ -151,32 +208,45 @@ impl Lane {
 
     /// Answers a request the lane has no room for, without running it.
     fn reject(&mut self, job: Job) {
+        self.refuse(job, "The desktop is busy. Try again in a moment.");
+    }
+
+    fn refuse(&mut self, job: Job, message: &'static str) {
         let replies = self.replies.clone();
-        self.tasks.spawn(async move {
+        let handle = self.tasks.spawn(async move {
             let mut reply = json!({
                 "type": "error",
                 "request_type": job.kind,
-                "message": "The desktop is busy. Try again in a moment."
+                "message": message
             });
             if let Some(id) = job.request_id {
                 reply["request_id"] = id;
             }
             let _ = replies.bulk.send(reply).await;
-            Done {
+        });
+        self.slots.insert(
+            handle.id(),
+            Slot {
                 key: None,
                 counted: false,
-            }
-        });
+                keyless_priority: false,
+            },
+        );
     }
 
     fn start(&mut self, job: Job) {
         let counted = job.key.is_none() && !job.priority;
+        let keyless_priority = job.key.is_none() && job.priority;
         if counted {
             self.running_bulk += 1;
         }
+        if keyless_priority {
+            self.running_keyless_priority += 1;
+        }
+        let key = job.key.clone();
         let handler = Arc::clone(&self.handler);
         let replies = self.replies.clone();
-        self.tasks.spawn(async move {
+        let handle = self.tasks.spawn(async move {
             let began = Instant::now();
             let mut response = std::panic::AssertUnwindSafe(handler(job.request))
                 .catch_unwind()
@@ -199,29 +269,42 @@ impl Lane {
                 &replies.bulk
             };
             let _ = lane.send(response).await;
-            Done {
-                key: job.key,
-                counted,
-            }
         });
+        self.slots.insert(
+            handle.id(),
+            Slot {
+                key,
+                counted,
+                keyless_priority,
+            },
+        );
     }
 
     /// Waits for one task to end and starts whatever it was holding back. Pending forever
     /// while nothing runs, so it can sit in a `select!` arm.
     pub(crate) async fn settle(&mut self) {
-        let Some(done) = self.tasks.join_next().await else {
+        let Some(done) = self.tasks.join_next_with_id().await else {
             return std::future::pending().await;
         };
-        // A task that panicked or was aborted leaves its slot; release nothing we cannot name.
-        let Ok(done) = done else { return };
-        if done.counted {
+        // A task that ended abnormally still frees its slot and its queue.
+        let id = match done {
+            Ok((id, ())) => id,
+            Err(error) => error.id(),
+        };
+        let Some(slot) = self.slots.remove(&id) else {
+            return;
+        };
+        if slot.keyless_priority {
+            self.running_keyless_priority = self.running_keyless_priority.saturating_sub(1);
+        }
+        if slot.counted {
             self.running_bulk = self.running_bulk.saturating_sub(1);
             if let Some(next) = self.waiting.pop_front() {
                 self.queued -= 1;
                 self.start(next);
             }
         }
-        if let Some(key) = done.key {
+        if let Some(key) = slot.key {
             match self.keyed.get_mut(&key).and_then(VecDeque::pop_front) {
                 Some(next) => {
                     self.queued -= 1;
@@ -382,7 +465,7 @@ mod tests {
     async fn chat_requests_keep_order_per_chat() {
         let (handler, log) = fake();
         let mut rig = rig(handler);
-        for (n, kind) in ["prompt", "send_now", "approval", "send_all", "prompt"]
+        for (n, kind) in ["prompt", "send_now", "send_now", "send_all", "prompt"]
             .iter()
             .enumerate()
         {
@@ -399,7 +482,7 @@ mod tests {
             [
                 "prompt:c:0",
                 "send_now:c:1",
-                "approval:c:2",
+                "send_now:c:2",
                 "send_all:c:3",
                 "prompt:c:4"
             ]
@@ -418,7 +501,9 @@ mod tests {
         let mut order = Vec::new();
         for _ in 0..5 {
             order.push(
-                next_outbound(&mut priority, &mut bulk).await.unwrap()["type"]
+                next_outbound(&mut priority, &mut bulk, &mut 0)
+                    .await
+                    .unwrap()["type"]
                     .as_str()
                     .unwrap()
                     .to_owned(),
@@ -434,6 +519,117 @@ mod tests {
                 "bulk"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn continuous_priority_frames_still_let_bulk_replies_through() {
+        let (p, mut priority) = mpsc::channel(64);
+        let (b, mut bulk) = mpsc::channel(8);
+        for _ in 0..40 {
+            p.send(json!({"type": "terminal_output"})).await.unwrap();
+        }
+        b.send(json!({"type": "bulk"})).await.unwrap();
+        let mut streak = 0;
+        let mut position = None;
+        for n in 0..41 {
+            let frame = next_outbound(&mut priority, &mut bulk, &mut streak)
+                .await
+                .unwrap();
+            if frame["type"] == "bulk" {
+                position = Some(n);
+                break;
+            }
+        }
+        let position = position.expect("bulk reply was starved");
+        assert!(
+            position <= PRIORITY_BURST as usize,
+            "bulk came at {position}"
+        );
+    }
+
+    #[tokio::test]
+    async fn detached_send_never_waits_on_a_full_channel() {
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.send(json!({"n": 0})).await.unwrap();
+        // Nobody reads yet: an awaited send here would hang this test.
+        send_detached(&tx, json!({"n": 1}));
+        assert_eq!(rx.recv().await.unwrap()["n"], 0);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), rx.recv())
+                .await
+                .expect("queued reply arrives once there is room")
+                .unwrap()["n"],
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn approvals_do_not_share_one_queue() {
+        let (handler, log) = fake();
+        let mut rig = rig(handler);
+        for n in 0..4 {
+            rig.lane
+                .submit(json!({"type": "approval", "id": format!("a{n}"), "n": n}));
+        }
+        pump(&mut rig.lane, 60).await;
+        // All four run side by side: the first (slowest) does not hold back the rest.
+        assert_eq!(log.lock().unwrap().len(), 4);
+        assert!(rig.lane.keyed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn requests_without_a_session_are_refused_up_front() {
+        let (handler, log) = fake();
+        let mut rig = rig(handler);
+        for kind in ["terminal_input", "prompt", "send_now", "send_all"] {
+            rig.lane.submit(json!({"type": kind, "request_id": kind}));
+        }
+        pump(&mut rig.lane, 60).await;
+        assert!(log.lock().unwrap().is_empty());
+        for _ in 0..4 {
+            let reply = rig.bulk.try_recv().expect("refusal");
+            assert_eq!(reply["type"], "error");
+            assert_eq!(reply["message"], "Choose a conversation first.");
+        }
+    }
+
+    #[tokio::test]
+    async fn keyless_priority_requests_are_capped() {
+        let (handler, _) = fake();
+        let mut rig = rig(handler);
+        for _ in 0..MAX_KEYLESS_PRIORITY + 3 {
+            rig.lane
+                .submit(json!({"type": "terminal_screen", "request_id": "x"}));
+        }
+        // Not pumped: they all still run, so only the cap decides.
+        let _ = tokio::time::timeout(Duration::from_millis(5), std::future::pending::<()>()).await;
+        let mut busy = 0;
+        while let Ok(reply) = rig.bulk.try_recv() {
+            assert_eq!(reply["type"], "error");
+            busy += 1;
+        }
+        assert_eq!(busy, 3);
+    }
+
+    #[tokio::test]
+    async fn an_aborted_task_still_releases_its_key() {
+        let handler: Handler = Arc::new(|request: Value| {
+            Box::pin(async move {
+                if request["n"] == 0 {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
+                json!({"type": "ok", "n": request["n"]})
+            })
+        });
+        let mut rig = rig(handler);
+        rig.lane
+            .submit(json!({"type": "prompt", "session_id": "c", "n": 0}));
+        rig.lane
+            .submit(json!({"type": "prompt", "session_id": "c", "n": 1}));
+        rig.lane.tasks.abort_all();
+        pump(&mut rig.lane, 100).await;
+        let reply = rig.priority.try_recv().or_else(|_| rig.bulk.try_recv());
+        assert_eq!(reply.expect("queued request ran")["n"], 1);
     }
 
     #[tokio::test]

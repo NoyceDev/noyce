@@ -90,7 +90,7 @@ export function startTerminalTransport(opts: TerminalTransportOptions): {
           onError('');
           if (!subscribed && alive) {
             subscribed = true;
-            void source.command({ type: 'terminal_subscribe', session_id: sessionId, ...sizing }, 'terminal_subscribe_ack')
+            void source.command({ type: 'terminal_subscribe', session_id: sessionId, after: cursor, ...sizing }, 'terminal_subscribe_ack')
               .catch((e: Error) => {
                 subscribed = false;
                 if (alive) onError(e.message);
@@ -107,6 +107,9 @@ export function startTerminalTransport(opts: TerminalTransportOptions): {
 
     return {
       reattach: () => {
+        // Ends the old stream first (handled in order, before the screen read below), so its frames
+        // cannot repeat what the catch-up on the new subscribe sends.
+        if (subscribed) void source.command({ type: 'terminal_unsubscribe', session_id: sessionId }, 'terminal_unsubscribe_ack').catch(() => undefined);
         subscribed = false;
         onError('');
         startPush();

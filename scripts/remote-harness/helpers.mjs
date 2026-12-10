@@ -14,3 +14,18 @@ export function localService(value) {
   assert(!url.username && !url.password, 'Credentials in service URL are forbidden');
   return url;
 }
+
+// Replaces every known secret in `text`, longest first, so uploaded logs never carry a token.
+export function redact(text, secrets) {
+  let out = text;
+  for (const secret of [...new Set(secrets)].filter((s) => typeof s === 'string' && s.length >= 8).sort((a, b) => b.length - a.length)) {
+    out = out.split(secret).join('[redacted]');
+  }
+  return out;
+}
+
+// Secret strings a harness run holds: the session, the daemon token and the service key.
+export function secretsOf(state) {
+  const session = state?.session ?? {};
+  return [state?.supabaseKey, state?.daemon?.token, session.access_token, session.refresh_token];
+}

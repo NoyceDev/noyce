@@ -18,6 +18,10 @@ use noyce_store::Database;
 
 /// Coalescing window for PTY output bursts pushed over Remote (30-50 ms).
 pub(crate) const COALESCE_WINDOW: Duration = Duration::from_millis(40);
+/// Terminals one phone may stream at once; a further subscribe is refused.
+pub(crate) const MAX_SUBSCRIPTIONS: usize = 8;
+/// How long connecting to a terminal's stream, or waiting for the database, may take.
+const PREPARE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Maximum raw bytes per `terminal_output` frame so large bursts stay bounded and chunk cleanly.
 pub(crate) const MAX_COALESCE_BYTES: usize = 32 * 1024;
 
@@ -139,7 +143,28 @@ impl TerminalSubscriptions {
     }
 
     pub(crate) fn prune_finished(&mut self) {
-        self.active.retain(|_, entry| !entry.task.is_finished());
+        let generations = &mut self.generations;
+        self.active.retain(|id, entry| {
+            let alive = !entry.task.is_finished();
+            if !alive {
+                generations.remove(id);
+            }
+            alive
+        });
+    }
+
+    /// True when a subscribe for `session_id` would be one more than a phone may hold.
+    pub(crate) fn at_capacity(&mut self, session_id: &str) -> bool {
+        self.prune_finished();
+        !self.generations.contains_key(session_id) && self.generations.len() >= MAX_SUBSCRIPTIONS
+    }
+
+    /// Forgets a subscribe that came to nothing, so it stops counting against the cap.
+    fn forget(&mut self, session_id: &str, token: u64) {
+        if self.generations.get(session_id) == Some(&token) && !self.active.contains_key(session_id)
+        {
+            self.generations.remove(session_id);
+        }
     }
 
     pub(crate) fn subscribe_with_stream<S, E>(
@@ -216,7 +241,11 @@ pub(crate) async fn resolve_terminal_host(
 ) -> Result<noyce_pty::SessionRecord, Value> {
     let hosted = noyce_pty::list_active_sessions();
     let host = {
-        let guard = db.lock().await;
+        let Ok(guard) = tokio::time::timeout(PREPARE_TIMEOUT, db.lock()).await else {
+            return Err(
+                json!({"type": "error", "message": "The desktop is busy. Try again in a moment."}),
+            );
+        };
         let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
         crate::remote::conversation_host(&guard, id, &sessions, &hosted)
             .ok()
@@ -255,25 +284,31 @@ pub(crate) type PtyByteStream = std::pin::Pin<Box<dyn Stream<Item = Result<Vec<u
 pub(crate) struct PreparedSubscribe {
     pub(crate) reply: Value,
     pub(crate) stream: Option<(String, PtyByteStream)>,
+    /// The chat this was for, so a failed prepare can stop counting against the cap.
+    pub(crate) session: Option<String>,
 }
 
 /// Does all the database and network work of `terminal_subscribe` (host lookup, connecting to
 /// the PTY stream, the first resize). It owns no connection state, so it runs on its own task and
-/// hands the result back to the loop, which only installs it.
+/// hands the result back to the loop, which only installs it. A request with `after` (the cursor
+/// of the phone's last `terminal_screen`) also gets every byte written since that cursor, so
+/// nothing between the screen read and the subscribe is lost or repeated.
 pub(crate) async fn prepare_subscribe(
     db: &Arc<Mutex<Database>>,
     request: &Value,
 ) -> PreparedSubscribe {
-    let fail = |reply| PreparedSubscribe {
-        reply,
-        stream: None,
-    };
-    let Some(id) = request
+    let session = request
         .get("session_id")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|id| !id.is_empty())
-    else {
+        .map(ToOwned::to_owned);
+    let fail = |reply| PreparedSubscribe {
+        reply,
+        stream: None,
+        session: session.clone(),
+    };
+    let Some(id) = session.as_deref() else {
         return fail(json!({"type": "error", "message": "Choose a conversation first."}));
     };
     #[cfg(test)]
@@ -284,15 +319,17 @@ pub(crate) async fn prepare_subscribe(
         Ok(host) => host,
         Err(err) => return fail(err),
     };
-    let url = format!(
-        "ws://127.0.0.1:{}/stream?token={}&initial=false",
-        host.port, host.token
-    );
-    let Ok((mut ws, _)) = tokio_tungstenite::connect_async(&url).await else {
-        return fail(json!({
+    let url = subscribe_url(&host, request["after"].as_u64());
+    let unavailable = || {
+        fail(json!({
             "type": "error",
             "message": "Native terminal unavailable. Protocol-mode agents use conversation controls; open a native CLI session for an interactive terminal."
-        }));
+        }))
+    };
+    let Ok(Ok((mut ws, _))) =
+        tokio::time::timeout(PREPARE_TIMEOUT, tokio_tungstenite::connect_async(&url)).await
+    else {
+        return unavailable();
     };
     if let (Some(cols), Some(rows)) = (
         request["cols"].as_u64().and_then(|n| u16::try_from(n).ok()),
@@ -313,7 +350,20 @@ pub(crate) async fn prepare_subscribe(
     PreparedSubscribe {
         reply: json!({"type": "terminal_subscribe_ack", "session_id": id}),
         stream: Some((id.to_owned(), Box::pin(byte_stream))),
+        session,
     }
+}
+
+/// The stream URL for a host: live output only, plus the bytes since `after` when given.
+pub(crate) fn subscribe_url(host: &noyce_pty::SessionRecord, after: Option<u64>) -> String {
+    let mut url = format!(
+        "ws://127.0.0.1:{}/stream?token={}&initial=false",
+        host.port, host.token
+    );
+    if let Some(after) = after {
+        url.push_str(&format!("&after={after}"));
+    }
+    url
 }
 
 /// Installs a prepared stream on the connection's subscriptions and returns the phone's reply.
@@ -327,6 +377,8 @@ pub(crate) fn install_subscription(
         && subs.generations.get(&id) == Some(&token)
     {
         subs.subscribe_with_stream(id, stream, outgoing, COALESCE_WINDOW);
+    } else if let Some(session) = prepared.session.as_deref() {
+        subs.forget(session, token);
     }
     prepared.reply
 }
@@ -428,9 +480,11 @@ impl TerminalInputRouter {
     }
 }
 
-/// Validates and enqueues `terminal_input` for ordered per-session delivery.
+/// Validates and enqueues `terminal_input` for ordered per-session delivery. The router is locked
+/// only for the enqueue itself, never while the database is read, so a slow lookup for one
+/// terminal does not hold up the others (the lane already orders the input of one terminal).
 pub(crate) async fn enqueue_input(
-    router: &mut TerminalInputRouter,
+    router: &Mutex<TerminalInputRouter>,
     db: &Arc<Mutex<Database>>,
     request: &Value,
 ) -> Result<(String, Option<Value>, oneshot::Receiver<Result<(), ()>>), Value> {
@@ -454,7 +508,10 @@ pub(crate) async fn enqueue_input(
         .get("request_id")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
-    let rx = router.submit(id, host, input.as_bytes().to_vec(), request_id);
+    let rx = router
+        .lock()
+        .await
+        .submit(id, host, input.as_bytes().to_vec(), request_id);
     Ok((id.to_owned(), request.get("request_id").cloned(), rx))
 }
 
@@ -637,6 +694,7 @@ mod tests {
         PreparedSubscribe {
             reply: json!({"type": "terminal_subscribe_ack", "session_id": id}),
             stream: Some((id.to_owned(), Box::pin(tokio_stream_from_mpsc(rx)))),
+            session: Some(id.to_owned()),
         }
     }
 
@@ -659,6 +717,65 @@ mod tests {
         assert_eq!(subs.active_count(), 0);
         install_subscription(&mut subs, prepared("s"), new, out);
         assert_eq!(subs.active_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_phone_may_hold_only_so_many_subscriptions() {
+        let mut subs = TerminalSubscriptions::new();
+        let (out, _rx) = mpsc::channel(4);
+        for n in 0..MAX_SUBSCRIPTIONS {
+            let id = format!("s{n}");
+            assert!(!subs.at_capacity(&id));
+            let token = subs.begin(&id);
+            install_subscription(&mut subs, prepared(&id), token, out.clone());
+        }
+        assert!(subs.at_capacity("one-more"));
+        // Re-subscribing a terminal it already streams is not "one more".
+        assert!(!subs.at_capacity("s0"));
+        subs.unsubscribe("s0");
+        assert!(!subs.at_capacity("one-more"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_prepare_stops_counting_against_the_cap() {
+        let mut subs = TerminalSubscriptions::new();
+        let (out, _rx) = mpsc::channel(4);
+        for n in 0..MAX_SUBSCRIPTIONS {
+            let id = format!("f{n}");
+            let token = subs.begin(&id);
+            let failed = PreparedSubscribe {
+                reply: json!({"type": "error"}),
+                stream: None,
+                session: Some(id),
+            };
+            install_subscription(&mut subs, failed, token, out.clone());
+        }
+        assert!(!subs.at_capacity("fresh"));
+    }
+
+    #[test]
+    fn subscribe_url_carries_the_cursor_for_catch_up() {
+        let host = noyce_pty::SessionRecord {
+            session_id: "s".into(),
+            agent: "terminal".into(),
+            repo_path: ".".into(),
+            model: None,
+            host_pid: 0,
+            child_pid: 0,
+            port: 4242,
+            token: "tok".into(),
+            started_at: String::new(),
+            native_id: None,
+            first_input_at: None,
+        };
+        assert_eq!(
+            subscribe_url(&host, Some(17)),
+            "ws://127.0.0.1:4242/stream?token=tok&initial=false&after=17"
+        );
+        assert_eq!(
+            subscribe_url(&host, None),
+            "ws://127.0.0.1:4242/stream?token=tok&initial=false"
+        );
     }
 
     #[tokio::test]

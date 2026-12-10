@@ -21,6 +21,9 @@ concurrency:
   group: remote-e2e-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -52,12 +55,16 @@ jobs:
         run: |
           docker ps -aq --filter "label=com.supabase.cli.project=noyce-remote-harness" | xargs -r docker rm -f
           docker volume ls -q --filter "label=com.supabase.cli.project=noyce-remote-harness" | xargs -r docker volume rm -f
+      - name: Redact tokens from the logs before upload
+        if: always()
+        run: node scripts/remote-harness/redact.mjs
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: remote-e2e-browser
           path: |
             scripts/remote-harness/out/*.json
+            !scripts/remote-harness/out/state.json
             scripts/remote-harness/out/*.log
             scripts/remote-harness/out/screenshots
             scripts/remote-harness/out/playwright-output
@@ -118,6 +125,9 @@ jobs:
           sleep 20
           docker ps -aq --filter "label=com.supabase.cli.project=noyce-remote-harness" | xargs -r docker rm -f
           docker volume ls -q --filter "label=com.supabase.cli.project=noyce-remote-harness" | xargs -r docker volume rm -f
+      - name: Redact tokens from the logs before upload
+        if: always()
+        run: node scripts/remote-harness/redact.mjs
       - uses: actions/upload-artifact@v7
         if: always()
         with:
