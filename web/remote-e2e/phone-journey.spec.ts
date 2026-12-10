@@ -123,7 +123,7 @@ test('phone journey: pair, cold open, chat, send, terminal, slow-request probe',
   await shot(page, project, '5-terminal');
 
   // P1 probe: start the slow pull in the Git pane, go back to the chat, send, time the reply.
-  const toChat = page.getByRole('button', { name: 'Back to chat' });
+  const toChat = page.getByRole('button', { name: 'Back to chat', exact: true });
   if (await toChat.isVisible()) await toChat.click();
   await page.getByRole('button', { name: /^Git:/ }).click();
   await page.getByRole('button', { name: 'Pull', exact: true }).click();

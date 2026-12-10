@@ -9,7 +9,7 @@ import { Select, SelectOption } from '../ui/Select';
 import { SpotifyArt } from '../ui/SpotifyArt';
 import { SpotifyNowPlaying } from '../ui/SpotifyNowPlaying';
 import { chooseMediaSource } from '../ui/spotify';
-import { OPEN_SPOTIFY_PANE, useSpotify } from '../ui/useSpotify';
+import { OPEN_SPOTIFY_PANE, type SpotifyController } from '../ui/useSpotify';
 import { applyOptimisticMedia, clock, nextRepeat, type MediaNow, type MediaStatus } from './media-state';
 
 export { clock, nextRepeat, type MediaNow, type MediaStatus };
@@ -44,7 +44,7 @@ function Marquee({ dep, className, title, children }: { dep: string; className?:
   );
 }
 
-export function MediaPlayer({ source }: { source: Source }) {
+export function MediaPlayer({ source, spotify }: { source: Source; spotify: SpotifyController }) {
   const [enabled] = usePref('media-controls', true);
   const [status, setStatus] = useState<MediaStatus | null>(null);
   const [player, setPlayer] = useState<string>('');
@@ -59,8 +59,6 @@ export function MediaPlayer({ source }: { source: Source }) {
   const activePlayer = useRef('');
   activePlayer.current = player || status?.now?.player || '';
   const box = useRef<HTMLDivElement>(null);
-  const isDesktopLocal = source.kind !== 'account';
-  const spotify = useSpotify(source, { enabled: enabled && isDesktopLocal, pollMs: POLL_MS });
   const spotifyConnected = spotify.connected === true;
   const spotifyPlayback = spotify.playback;
 

@@ -51,3 +51,28 @@ test('skipping a question sends a deny, never an allow', async ({ page, openApp 
   await page.getByRole('group', { name: 'The agent is asking' }).getByRole('button', { name: 'Skip' }).click();
   await expect.poll(() => decisions).toEqual([{ decision: 'deny', scope: 'once' }]);
 });
+
+// Issue: a question card and a "waiting for you, Answer in terminal" banner showed together,
+// asking the same thing twice and pointing two ways.
+test('a question card on screen hides the banner that sends you to the terminal', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const chatId = decodeURIComponent(new URL(page.url()).hash.split('/').at(-1)!);
+  let asking = true;
+  await page.route('**/api/v1/approvals', (route) => route.fulfill({ json: { items: asking ? [{
+    id: 'question-3', session_id: chatId, agent: 'claude-code', tool: 'AskUserQuestion', summary: '',
+    questions: [{ id: 'Which?', text: 'Which?', multi: false, free_text: true, options: [{ label: 'A' }] }],
+  }] : [] } }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'setup') return route.fulfill({ json: { type: 'setup', session_id: body.session_id, blocker: 'setup', agent: 'Claude Code', folder: '', limit_message: null, busy: null } });
+    return route.continue();
+  });
+  await page.reload();
+  await expect(page.getByRole('group', { name: 'The agent is asking' })).toBeVisible();
+  await expect(page.getByText('Claude Code is waiting for you')).toHaveCount(0);
+  // With no card to answer, the terminal is the only way, so the banner comes back.
+  asking = false;
+  await page.reload();
+  await expect(page.getByText('Claude Code is waiting for you')).toBeVisible();
+});

@@ -49,7 +49,7 @@ async fn host_of(db: &Arc<Mutex<Database>>, id: &str) -> Option<noyce_pty::Sessi
 /// or null. An unknown conversation or unreachable host reports null, never a question.
 pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
     let Some(record) = host_of(db, id).await else {
-        return json!({"type": "setup", "session_id": id, "blocker": null});
+        return json!({"type": "setup", "session_id": id, "blocker": null, "hosted": false});
     };
     let mut blocker = noyce_pty::setup_blocker(&record).await;
     // A project trusted at any level (Project trust) answers the folder question itself.
@@ -69,9 +69,11 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
         "session_id": id,
         "blocker": blocker,
         "agent": agent_name(&record.agent),
+        "hosted": true,
+        "native_terminal": noyce_pty::is_protocol(&record).await == Some(false),
         "folder": record.repo_path,
         "limit_message": noyce_pty::limit_message(&record).await,
-        // Only a protocol host reports this; null means "ask the transcript", as before.
+        // A reachable host uses protocol or terminal evidence when it has either.
         "busy": noyce_pty::turn_busy(&record).await,
         "can_background": controls.as_ref().is_some_and(|c| c.can_background),
         "background_tasks": controls.as_ref().map(|c| &c.background_tasks),

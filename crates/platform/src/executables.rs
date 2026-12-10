@@ -351,6 +351,37 @@ pub fn antigravity_ide_available() -> bool {
         .is_dir()
 }
 
+/// Resolves `adb`: PATH first, then `platform-tools` in `ANDROID_HOME`, `ANDROID_SDK_ROOT` or
+/// the Android Studio default SDK folder, which Android Studio does not add to PATH.
+#[must_use]
+pub fn adb_executable() -> std::path::PathBuf {
+    if on_path("adb") {
+        return "adb".into();
+    }
+    let mut sdks: Vec<std::path::PathBuf> = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .collect();
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        sdks.push(std::path::PathBuf::from(local).join("Android").join("Sdk"));
+    }
+    #[cfg(target_os = "macos")]
+    sdks.push(
+        crate::user_home_dir()
+            .join("Library")
+            .join("Android")
+            .join("sdk"),
+    );
+    #[cfg(target_os = "linux")]
+    sdks.push(crate::user_home_dir().join("Android").join("Sdk"));
+    sdks.iter()
+        .find_map(|sdk| find_executable_in(&sdk.join("platform-tools"), "adb"))
+        .unwrap_or_else(|| "adb".into())
+}
+
 fn on_path(name: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|paths| {
         std::env::split_paths(&paths).any(|directory| executable_in(&directory, name))
@@ -919,6 +950,61 @@ mod tests {
             .status()
             .expect("isolated test");
         assert!(status.success());
+    }
+
+    #[test]
+    fn adb_is_found_in_android_home_when_not_on_path() {
+        const CHILD: &str = "NOYCE_TEST_ADB_SDK";
+        let adb = |sdk: &Path| {
+            sdk.join("platform-tools")
+                .join(if cfg!(windows) { "adb.exe" } else { "adb" })
+        };
+        if let Some(sdk) = std::env::var_os(CHILD) {
+            assert_eq!(adb_executable(), adb(Path::new(&sdk)));
+            return;
+        }
+        let sdk = tempfile::tempdir().expect("sdk");
+        let empty = tempfile::tempdir().expect("empty");
+        std::fs::create_dir_all(sdk.path().join("platform-tools")).expect("platform-tools");
+        std::fs::write(adb(sdk.path()), "fixture").expect("adb");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(adb(sdk.path()), std::fs::Permissions::from_mode(0o700))
+                .expect("executable");
+        }
+        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "executables::tests::adb_is_found_in_android_home_when_not_on_path",
+            ])
+            .env(CHILD, sdk.path())
+            .env("ANDROID_HOME", sdk.path())
+            .env_remove("ANDROID_SDK_ROOT")
+            .env("PATH", empty.path())
+            .status()
+            .expect("isolated test");
+        assert!(status.success());
+        // Nothing anywhere: fall back to the bare name so the caller reports it missing.
+        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "executables::tests::adb_falls_back_to_bare_name"])
+            .env("NOYCE_TEST_ADB_NONE", "1")
+            .env("ANDROID_HOME", empty.path())
+            .env_remove("ANDROID_SDK_ROOT")
+            .env("LOCALAPPDATA", empty.path())
+            .env("HOME", empty.path())
+            .env("USERPROFILE", empty.path())
+            .env("PATH", empty.path())
+            .status()
+            .expect("isolated test");
+        assert!(status.success());
+    }
+
+    #[test]
+    fn adb_falls_back_to_bare_name() {
+        if std::env::var_os("NOYCE_TEST_ADB_NONE").is_some() {
+            assert_eq!(adb_executable(), Path::new("adb"));
+        }
     }
 
     #[cfg(unix)]

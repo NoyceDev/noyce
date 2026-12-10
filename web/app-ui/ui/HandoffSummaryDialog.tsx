@@ -120,10 +120,10 @@ export function HandoffSummaryDialog({
     void startAiSummary();
   };
 
-  const useNoyceInstead = () => {
+  const editHandoff = (draft: string) => {
     cancelledRef.current = true;
-    setSummary(prep.noyce_summary);
-    setNotice('Using Noyce summary instead.');
+    setSummary(draft);
+    setNotice('');
     setStep('preview');
   };
 
@@ -200,6 +200,7 @@ export function HandoffSummaryDialog({
               <span>Remember my choice</span>
             </label>
             <div className="confirm-actions">
+              <button type="button" className="btn outline lg" onClick={() => editHandoff('')}>Paste my own handoff</button>
               <button type="button" ref={cancelBtnRef} className="btn outline lg" onClick={onCancel}>
                 Cancel
               </button>
@@ -224,8 +225,8 @@ export function HandoffSummaryDialog({
               >
                 Cancel
               </button>
-              <button type="button" className="btn primary lg" onClick={useNoyceInstead}>
-                Use Noyce summary instead
+              <button type="button" className="btn primary lg" onClick={() => editHandoff(prep.noyce_summary)}>
+                Edit handoff now
               </button>
             </div>
           </>
@@ -250,7 +251,7 @@ export function HandoffSummaryDialog({
               onChange={(e) => setSummary(e.target.value)}
             />
             <p className="set-desc small">
-              Review or edit before switching. Secrets are redacted automatically.
+              Edit this summary or replace it with your own handoff. Secrets are redacted automatically.
             </p>
             {error && (
               <p className="error small" role="alert">

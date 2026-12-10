@@ -27,6 +27,15 @@ test('summarizeReadiness reports pending count and first fix', () => {
   assert.equal(res.firstFix, 'Tap Allow on the phone.');
 });
 
+test('summarizeReadiness does not count a working fallback as a problem', () => {
+  const res = summarizeReadiness([
+    { id: 'capture_ok', label: 'Screen capture ready', state: 'ok' },
+    { id: 'stream_ok', label: 'Live video stream', state: 'fallback', fix: 'Video is not running, so the pane shows screenshots instead.' },
+  ]);
+  assert.equal(res.allReady, true);
+  assert.equal(res.pendingCount, 0);
+});
+
 test('Device pane is persisted and restored with the workspace resources', async () => {
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../app-ui/screens/Chat.tsx', import.meta.url), 'utf8');

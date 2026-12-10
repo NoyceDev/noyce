@@ -133,7 +133,7 @@ export function useWorkspaceLayout(workspace: string) {
   const deletePreset = (name: string) => writePresets(named.filter((preset) => preset.name !== name));
 
   return {
-    move: (pane: WorkspacePane, target: WorkspacePane, placement: Placement) => apply(movePane(saved, pane, target, placement)),
+    move: (pane: WorkspacePane, target: WorkspacePane, placement: Placement, open?: ReadonlySet<WorkspacePane>) => apply(movePane(saved, pane, target, placement, open)),
     edge,
     edgeKnown,
     ratio,
@@ -471,7 +471,7 @@ export function usePaneDrop(panes: WorkspacePane[], move: LayoutControls['move']
         // At a group's own edge, split against a sibling rather than moving onto itself.
         const sibling = pane === next.pane && next.placement !== 'tab' && next.placement !== 'swap'
           ? groups.find((group) => group.tabs.includes(pane))?.tabs.find((tab) => tab !== pane) : undefined;
-        move(pane, sibling ?? next.pane, next.placement);
+        move(pane, sibling ?? next.pane, next.placement, new Set(panes));
       }
       setHint(undefined);
     },

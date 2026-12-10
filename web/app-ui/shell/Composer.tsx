@@ -116,7 +116,7 @@ export interface Target {
   ssh?: { id: string; folder: string; agents: string[] };
 }
 
-export interface SendOptions { files: File[]; shell?: boolean; dueAt?: number; effort?: string; profileId?: string; signal?: AbortSignal }
+export interface SendOptions { files: File[]; sendNow?: boolean; shell?: boolean; dueAt?: number; effort?: string; profileId?: string; signal?: AbortSignal }
 
 // Unsent text per chat. It outlives the box, so a list refresh that rebuilds the chat never loses a draft.
 const drafts = new Map<string, string>();
@@ -276,7 +276,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const agentCards = (limits || []).filter((p, i, all) => all.findIndex((q) => q.provider === p.provider) === i);
   // Agent presets from plugins that are on (Settings > Plugins); each starts its approved command.
   const pluginAgents = usePluginContributions(source).agents;
-  const currentModel = models.find((m) => m.agent === agent && m.id === model) || null;
+  // A chat records the full ID (`claude-opus-5-5`); the catalog may list it under an alias (`opus`).
+  const currentModel = models.find((m) => m.agent === agent && (m.id === model || (model != null && m.aliases?.includes(model)))) || null;
   const agentDisplayName = agentCard?.name || pluginAgents.find((a) => a.agent === agent)?.label || genericClis.find((g) => (g.id === 'opencode' ? 'opencode' : `generic-cli:${g.binary}`) === agent)?.label || 'Choose an agent';
   const modelDisplayName = currentModel?.name || model || '';
   const connectionRevision = useConnectionRevision(source.connection);
@@ -664,7 +665,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
   // Files of the send in flight: they leave the box at once, but Cancel stays until they are up.
   const [uploading, setUploading] = useState(false);
-  const send = async (dueAt?: number) => {
+  const canSendNow = Boolean(sessionId && source.sendWithReceipt && running && (text.trim() || files.length) && !/^[!/$]/.test(text.trimStart()));
+  const send = async (dueAt?: number, sendNow = false) => {
     if (busy || sending || disabled || (sendBlocked && !dueAt)) return;
     const value = text.trim();
     if (!value && files.length === 0) return;
@@ -697,7 +699,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     abortRef.current = controller;
     const sentText = text;
     const sentFiles = files;
-    const result = onSend(plan.action === 'send-shell' ? plan.command : value, { files, shell: plan.action === 'send-shell' ? true : undefined, dueAt, effort: effortOnLaunch ? effort : undefined, profileId: selectedProfile?.id, signal: controller.signal });
+    const result = onSend(plan.action === 'send-shell' ? plan.command : value, { files, shell: plan.action === 'send-shell' ? true : undefined, dueAt, effort: effortOnLaunch ? effort : undefined, profileId: selectedProfile?.id, signal: controller.signal, sendNow });
     // The bubble shows at once, so the box empties at once too; waiting for the host's answer
     // (a relay round trip on the phone) left the sent text sitting there.
     put('');
@@ -746,12 +748,15 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             const p = agentCards[i];
             if (p.provider !== agent) return [row];
             const list = models.filter((m) => m.agent === agent);
-            return [row, list.length > 0 && <div key={`${p.provider}:models`} className="model-list" role="group" aria-label={`${p.name} models`}>{list.map((m) => (
-              <button key={`${p.provider}:${m.id}`} type="button" role="menuitemradio" aria-checked={m.id === model} className="menu-item model-item" data-active={m.id === model} onClick={() => { onAgent(p.provider, m.id); setMenu(null); }}>
+            return [row, list.length > 0 && <div key={`${p.provider}:models`} className="model-list" role="group" aria-label={`${p.name} models`}>{list.map((m) => {
+              const picked = m === currentModel;
+              return (
+              <button key={`${p.provider}:${m.id}`} type="button" role="menuitemradio" aria-checked={picked} className="menu-item model-item" data-active={picked} onClick={() => { onAgent(p.provider, m.id); setMenu(null); }}>
                 <span className="grow ellipsis">{m.name}</span>
-                <span style={{ width: 16, color: 'var(--accent)' }}>{m.id === model && <Icon name="check" />}</span>
+                <span style={{ width: 16, color: 'var(--accent)' }}>{picked && <Icon name="check" />}</span>
               </button>
-            ))}</div>];
+              );
+            })}</div>];
           })}
           {!target?.ssh && pluginAgents.length > 0 && (
             <>
@@ -1055,6 +1060,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           aria-controls={showSlash ? slashId : undefined}
           aria-activedescendant={showSlash && slashActive >= 0 ? `${slashId}-${slashActive}` : undefined}
           onKeyDown={(e) => {
+            if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.nativeEvent.isComposing && canSendNow) {
+              e.preventDefault();
+              void send(undefined, true);
+              return;
+            }
             if (showSlash && !e.nativeEvent.isComposing) {
               const count = slashChoices.length;
               if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && count > 0) {
@@ -1225,6 +1235,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           )}
           {sending && uploading && (
             <button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button>
+          )}
+          {canSendNow && (
+            <button type="button" className="btn sm" aria-keyshortcuts="Alt+Enter" title="Send now (Alt+Enter). May interrupt the current turn."
+              disabled={busy || sending || sendBlocked || disabled} onClick={() => void send(undefined, true)}>Send now</button>
           )}
           {running && !text.trim() && files.length === 0 && onStop ? (
             <button type="button" className="send stop" aria-label={stopping ? 'Stopping...' : 'Stop the agent'} title={stopping ? 'Stopping...' : undefined} disabled={stopping} onClick={onStop}><span className="stop-square" /></button>

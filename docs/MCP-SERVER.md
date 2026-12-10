@@ -52,4 +52,4 @@ The server exposes exactly six tools.
   the tool returns an error asking the user to open the Noyce app.
 - `noyce_proof_add`: Attaches proof (screenshot, test output, log, trace) to a session from a
   file path or inline text. Stored under `~/.noyce/proof`, never in the repo.
-- `noyce_proof_list`: Lists a session's proof attachments and review counts.
+- `noyce_proof_list`: Lists a session's proof attachments with a count by review state.

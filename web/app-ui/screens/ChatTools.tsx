@@ -64,18 +64,18 @@ export function useSetup(source: Source, chat: Chat): [Setup | null, () => void]
     source.command({ type: 'setup', session_id: chat.id }, 'setup')
       .then((r) => setSetup({
         blocker: (r.blocker as Setup['blocker']) || null,
-        busy: typeof r.busy === 'boolean' ? r.busy : null,
+        busy: typeof r.busy === 'boolean' ? r.busy : r.hosted === false && chat.hostedId ? false : null,
         at: asked,
         folder: str(r.folder),
         agent: str(r.agent, 'The agent'),
         limitMessage: str(r.limit_message),
         // Setup for a bound PTY reports no protocol turn state. Unbound replies omit both fields.
-        nativeTerminal: typeof r.agent === 'string' && r.busy === null,
+        nativeTerminal: r.native_terminal === true || (r.native_terminal === undefined && typeof r.agent === 'string' && r.busy === null),
         fallbackReason: str((r.route as { fallback_reason?: unknown } | undefined)?.fallback_reason),
         planMode: typeof (r.plan_mode as { on?: unknown } | null | undefined)?.on === 'boolean' ? Boolean((r.plan_mode as { on: boolean }).on) : null,
       }))
       .catch(() => setSetup(null));
-  }, [source, chat.id]);
+  }, [source, chat.id, chat.hostedId]);
   const waiting = Boolean(setup?.blocker);
   // A different chat's reading says nothing about this one, and keeping it would judge the new
   // chat by the old chat's turn for a whole round-trip.

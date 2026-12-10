@@ -457,6 +457,37 @@ fn open_questions(reply: &str) -> Vec<String> {
     found
 }
 
+/// How much of the agent's last reply the brief quotes.
+const LAST_REPLY_CHARS: usize = 8000;
+/// How many earlier messages the brief lists.
+const RECENT_MESSAGES: usize = 10;
+/// Wrappers an agent app puts around pasted text: the brief keeps the text, not the tags.
+const PASTE_TAG: &str = "pasted_content";
+
+/// A person's message as the brief shows it: agent and Noyce wrappers removed, redacted.
+fn brief_text(content: &str) -> String {
+    let cleaned = clean_user_message(content);
+    let mut text = strip_side_chat_context(&cleaned).to_owned();
+    let close = format!("</{PASTE_TAG}>");
+    text = text.replace(&close, "\n");
+    let open = format!("<{PASTE_TAG}");
+    let mut from = 0;
+    while let Some(found) = text[from..].find(&open) {
+        let at = from + found;
+        let after = &text[at + open.len()..];
+        if !after.starts_with(['>', ' ', '\t', '\n', '\r']) {
+            from = at + open.len();
+            continue;
+        }
+        let end = after
+            .find('>')
+            .map_or(text.len(), |i| at + open.len() + i + 1);
+        text.replace_range(at..end, "\n");
+        from = at + 1;
+    }
+    redact_chat_content(text.trim())
+}
+
 /// The handoff brief: built from the same summary Noyce compiles when it switches agents.
 fn brief(collected: &Collected) -> String {
     let events = &collected.events;
@@ -464,15 +495,13 @@ fn brief(collected: &Collected) -> String {
     let _ = writeln!(out, "## Handoff brief\n");
     let _ = writeln!(
         out,
-        "_Written by Noyce from this chat, with the same summary it gives an agent when you switch models. It is a starting point: check it against the transcript._\n"
+        "_Written by Noyce from this chat. It is a starting point: check it against the transcript._\n"
     );
     let user_texts: Vec<String> = events
         .iter()
         .filter(|event| event.role == ChatRole::User)
-        .map(|event| {
-            redact_chat_content(strip_side_chat_context(&clean_user_message(&event.content)))
-        })
-        .filter(|text| !text.trim().is_empty())
+        .map(|event| brief_text(&event.content))
+        .filter(|text| !text.is_empty())
         .collect();
     match user_texts.first() {
         Some(goal) => {
@@ -490,11 +519,10 @@ fn brief(collected: &Collected) -> String {
     {
         let _ = writeln!(out, "**Latest request:** {}\n", one_line(latest, 1200));
     }
-    let last_reply = events
+    let last_reply_index = events
         .iter()
-        .rev()
-        .find(|event| event.role == ChatRole::Assistant && !event.content.trim().is_empty())
-        .map(|event| redact_chat_content(&event.content));
+        .rposition(|event| event.role == ChatRole::Assistant && !event.content.trim().is_empty());
+    let last_reply = last_reply_index.map(|index| redact_chat_content(&events[index].content));
     let _ = write!(out, "**Current state:**");
     if let Some(sentence) = collected.state.as_deref().and_then(state_sentence) {
         let _ = write!(out, " {sentence}");
@@ -502,7 +530,7 @@ fn brief(collected: &Collected) -> String {
     match &last_reply {
         Some(reply) => {
             let _ = writeln!(out, " Its last reply:\n");
-            let (kept, cut) = cap(reply.trim(), 1500);
+            let (kept, cut) = cap(reply.trim(), LAST_REPLY_CHARS);
             for line in kept.lines() {
                 let _ = writeln!(out, "> {line}");
             }
@@ -551,38 +579,28 @@ fn brief(collected: &Collected) -> String {
         None => {}
     }
 
-    // The switch handoff summary, minus what is already above: its goal and title lines.
-    let mut window: Vec<ChatEvent> = events
+    // The last messages before the agent's last reply, one line each. The reply itself is
+    // quoted in full above.
+    let recent: Vec<String> = events
         .iter()
-        .rev()
-        .take(crate::HANDOFF_CONTEXT_EVENTS)
-        .cloned()
-        .collect();
-    window.reverse();
-    // A side chat's first message carries the main chat's brief; only the person's words count here.
-    for event in &mut window {
-        if event.role == ChatRole::User
-            && let Some((_, own)) = split_side_chat_context(&event.content)
-        {
-            event.content = own.to_owned();
-        }
-    }
-    let summary = noyce_core::handoff_summary(&window);
-    let first_goal = summary.lines().position(|line| line.starts_with("Goal: "));
-    let steps: Vec<&str> = summary
-        .lines()
         .enumerate()
-        .filter(|(index, _)| Some(*index) != first_goal)
-        .map(|(_, line)| line)
+        .filter(|(index, _)| Some(*index) != last_reply_index)
+        .filter_map(|(_, event)| {
+            let (who, text) = match event.role {
+                ChatRole::User => ("You", brief_text(&event.content)),
+                ChatRole::Assistant => ("Agent", redact_chat_content(event.content.trim())),
+                _ => return None,
+            };
+            (!text.is_empty()).then(|| format!("- **{who}:** {}", one_line(&text, 300)))
+        })
         .collect();
-    if !steps.is_empty() {
-        let _ = writeln!(out, "**Recent activity:**");
-        for line in steps.iter().skip(steps.len().saturating_sub(12)) {
-            // The switch summary calls every request a goal; here only the first one is.
-            let line = line
-                .strip_prefix("Goal: ")
-                .map_or_else(|| (*line).to_owned(), |ask| format!("You asked: {ask}"));
-            let _ = writeln!(out, "- {}", one_line(&line, 300));
+    if !recent.is_empty() {
+        let _ = writeln!(out, "**Recent messages:**");
+        for line in recent
+            .iter()
+            .skip(recent.len().saturating_sub(RECENT_MESSAGES))
+        {
+            let _ = writeln!(out, "{line}");
         }
         let _ = writeln!(out);
     }
@@ -1231,6 +1249,66 @@ mod tests {
         assert!(!brief.markdown.contains("## Transcript"));
         assert!(brief.markdown.contains("- `src/main.rs`"));
         assert!(brief.markdown.contains("- **Branch:** `main`"));
+    }
+
+    /// Issue: the brief's recent activity was mostly bare ">" lines, a raw
+    /// `</pasted_content>` tag leaked through, and the last reply was cut at 1,500 characters.
+    #[test]
+    fn the_brief_lists_real_messages_without_wrapper_tags() {
+        let reply = "Line of the final reply. ".repeat(300) + "THE END";
+        let collected = Collected {
+            requested: "chat".into(),
+            root: "chat".into(),
+            title: "Build".into(),
+            folder: None,
+            branch: None,
+            worktree: None,
+            files: None,
+            agents: Vec::new(),
+            speakers: HashMap::new(),
+            state: Some("idle".into()),
+            events: vec![
+                event("u1", "s", 0, ChatRole::User, "Fix the build"),
+                event(
+                    "a1",
+                    "s",
+                    1,
+                    ChatRole::Assistant,
+                    "> quoted\n>\n> more\nI looked at it.",
+                ),
+                event("t1", "s", 2, ChatRole::Tool, "cargo build"),
+                event(
+                    "u2",
+                    "s",
+                    3,
+                    ChatRole::User,
+                    "<pasted_content id=\"p1\" lines=\"2\">\nerror[E0382]: borrow of moved value\n</pasted_content>\nwhy this?",
+                ),
+                event("a2", "s", 4, ChatRole::Assistant, &reply),
+            ],
+            older_unread: false,
+        };
+        let md = render(
+            &collected,
+            Options {
+                brief_only: true,
+                ..Options::default()
+            },
+            at(10),
+        )
+        .markdown;
+        assert!(!md.contains("pasted_content"), "{md}");
+        assert!(md.contains("**Recent messages:**"));
+        assert!(md.contains("- **You:** Fix the build"));
+        assert!(md.contains("- **Agent:** > quoted > > more I looked at it."));
+        assert!(md.contains("- **You:** error[E0382]: borrow of moved value why this?"));
+        assert!(md.contains("**Latest request:** error[E0382]: borrow of moved value why this?"));
+        assert!(!md.lines().any(|line| line.trim() == "- >"), "{md}");
+        assert!(md.contains("> Line of the final reply. Line") && md.contains("THE END"));
+        assert!(
+            !md.contains("- **Agent:** Line of the final reply."),
+            "reply listed once"
+        );
     }
 
     #[test]

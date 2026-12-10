@@ -166,6 +166,23 @@ pub struct SpotifyPlaybackState {
     pub device: Option<SpotifyDevice>,
 }
 
+/// Spotify's own explanation in an error reply (`error.message`), cleaned up for showing: one
+/// line, at most 160 characters. `None` when the reply has none.
+#[must_use]
+pub fn api_error_reason(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let message = value.get("error")?.get("message")?.as_str()?;
+    let clean: String = message
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect();
+    (!clean.is_empty()).then_some(clean)
+}
+
 /// Classified Spotify Web API / transport error kind.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -176,6 +193,8 @@ pub enum SpotifyErrorKind {
     PremiumRequired,
     /// `404` with `NO_ACTIVE_DEVICE` reason.
     NoActiveDevice,
+    /// `404` "Device not found": the chosen device went idle or closed Spotify.
+    DeviceNotFound,
     /// `429` rate limited.
     RateLimited,
     /// Other `403` forbidden (e.g. dev mode / allowlist restriction).
@@ -366,6 +385,10 @@ pub fn classify_api_error(status: u16, body: &str) -> SpotifyErrorKind {
         404 => {
             if body.contains("NO_ACTIVE_DEVICE") {
                 SpotifyErrorKind::NoActiveDevice
+            } else if api_error_reason(body)
+                .is_some_and(|reason| reason.to_ascii_lowercase().contains("device not found"))
+            {
+                SpotifyErrorKind::DeviceNotFound
             } else {
                 SpotifyErrorKind::Network
             }
@@ -530,6 +553,30 @@ mod tests {
         );
         assert_eq!(classify_api_error(429, ""), SpotifyErrorKind::RateLimited);
         assert_eq!(classify_api_error(502, ""), SpotifyErrorKind::Network);
+    }
+
+    /// Issue: the Spotify player showed only "Spotify Web API request failed." while music
+    /// played on a phone; Spotify's own reason ("Device not found") was thrown away.
+    #[test]
+    fn device_not_found_and_spotify_reasons_are_kept() {
+        let gone = r#"{"error":{"status":404,"message":"Device not found"}}"#;
+        assert_eq!(
+            classify_api_error(404, gone),
+            SpotifyErrorKind::DeviceNotFound
+        );
+        assert_eq!(api_error_reason(gone).as_deref(), Some("Device not found"));
+        assert_eq!(
+            api_error_reason(r#"{"error":{"status":500,"message":"  Server error\n  "}}"#)
+                .as_deref(),
+            Some("Server error")
+        );
+        assert_eq!(api_error_reason("not json"), None);
+        assert_eq!(api_error_reason(r#"{"error":{"message":""}}"#), None);
+        let long = format!(r#"{{"error":{{"message":"{}"}}}}"#, "x".repeat(500));
+        assert_eq!(
+            api_error_reason(&long).map(|r| r.chars().count()),
+            Some(160)
+        );
     }
 
     fn device(id: &str, name: &str, kind: &str) -> SpotifyDevice {

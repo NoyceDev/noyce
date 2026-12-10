@@ -45,6 +45,8 @@ const _: () = assert!(CHANNEL_FRAMES * MAX_FRAME_BYTES <= 64 * 1024 * 1024);
 const PAYLOAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// `SC_CONTROL_MSG_TYPE_RESET_VIDEO`: asks the encoder for a fresh keyframe.
 const RESET_VIDEO_MSG: [u8; 1] = [17];
+/// Tries to reach the server's video socket, about 100 ms apart: it needs a moment to start.
+const VIDEO_CONNECT_ATTEMPTS: usize = 50;
 
 /// One H.264 frame packet relayed to WebCodecs in the console.
 #[derive(Debug, Clone)]
@@ -460,27 +462,33 @@ async fn remove_device_jar(program: &Path, serial: &str, device_jar: &str) {
 /// the first socket receives a dummy byte, then a 64-byte device name and H.264 codec meta; the
 /// control socket must stay open and silent. A stranger on the port fails these checks.
 async fn handshake(port: u16) -> Result<(TcpStream, TcpStream, ScrcpyVideoHeader), String> {
+    // adb accepts a forwarded connection before the server on the device listens, then closes it
+    // at once, so a connection counts only once the server's first (dummy) byte arrives. The
+    // server takes a second or two to start, so keep retrying, as scrcpy's own client does.
     let mut video = None;
-    for _ in 0..20 {
-        if let Ok(Ok(s)) = tokio::time::timeout(
+    let mut last_error = "scrcpy-server did not open video socket in time".to_owned();
+    for _ in 0..VIDEO_CONNECT_ATTEMPTS {
+        if let Ok(Ok(mut s)) = tokio::time::timeout(
             Duration::from_millis(250),
             TcpStream::connect(("127.0.0.1", port)),
         )
         .await
         {
-            video = Some(s);
-            break;
+            let mut dummy = [0u8; 1];
+            match tokio::time::timeout(Duration::from_secs(1), s.read_exact(&mut dummy)).await {
+                Ok(Ok(_)) => {
+                    video = Some(s);
+                    break;
+                }
+                Ok(Err(e)) => last_error = format!("scrcpy-server handshake failed: {e}"),
+                Err(_) => last_error = "scrcpy-server handshake timed out".to_owned(),
+            }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let Some(mut video) = video else {
-        return Err("scrcpy-server did not open video socket in time".to_owned());
+        return Err(last_error);
     };
-    let mut dummy = [0u8; 1];
-    tokio::time::timeout(Duration::from_secs(3), video.read_exact(&mut dummy))
-        .await
-        .map_err(|_| "scrcpy-server handshake timed out".to_owned())?
-        .map_err(|e| format!("scrcpy-server handshake failed: {e}"))?;
 
     let mut control = TcpStream::connect(("127.0.0.1", port))
         .await
@@ -859,6 +867,34 @@ mod tests {
                 TEST_JAR_DIR.scope(f.jars.path().to_path_buf(), run()),
             )
             .await
+    }
+
+    /// Issue: video never started on a real phone ("handshake failed: early eof"). adb accepts a
+    /// forwarded connection before the server listens and then closes it, and the handshake gave
+    /// up on that first closed connection instead of trying again.
+    #[tokio::test]
+    async fn handshake_retries_while_adb_drops_connections_before_the_server_listens() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            // Server still starting: adb accepts, then closes at once.
+            for _ in 0..3 {
+                drop(listener.accept().await.unwrap());
+            }
+            let (mut video, _) = listener.accept().await.unwrap();
+            video.write_all(&[0u8]).await.unwrap();
+            let (_control, _) = listener.accept().await.unwrap();
+            let mut hs = vec![0u8; 64];
+            hs[..4].copy_from_slice(b"fake");
+            hs.extend_from_slice(&CODEC_H264.to_be_bytes());
+            hs.extend_from_slice(&1080u32.to_be_bytes());
+            hs.extend_from_slice(&1920u32.to_be_bytes());
+            video.write_all(&hs).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let (_, _, header) = handshake(port).await.expect("handshake after retries");
+        assert_eq!((header.width, header.height), (1080, 1920));
+        server.abort();
     }
 
     #[cfg(unix)]

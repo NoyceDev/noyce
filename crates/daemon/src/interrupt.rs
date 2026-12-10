@@ -87,7 +87,7 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
                     .split_once(':')
                     .is_some_and(|(_, id)| approval.session_id == id)
         });
-        Ok::<_, noyce_store::Error>((host, running && !waiting))
+        Ok::<_, noyce_store::Error>((host, running, waiting))
     })
     .await;
     let acknowledged = |sent: bool| json!({"type":"interrupt_ack", "session_id":id, "request_id":request_id, "sent":sent});
@@ -97,15 +97,16 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
         )
     };
     let response = match target {
-        Ok(Ok((Some(record), transcript_says_running))) => {
+        Ok(Ok((Some(record), transcript_says_running, approval_pending))) => {
             // A protocol host knows whether a turn is running and cancels it through the
-            // agent's own protocol. A PTY host knows neither, so its turn is judged from the
-            // transcript and ended with an Esc keystroke.
+            // agent's own protocol. The PTY sends Esc, using terminal evidence first and the
+            // transcript when the screen cannot say.
             let busy = noyce_pty::turn_busy(&record).await;
+            let protocol = noyce_pty::is_protocol(&record).await == Some(true);
             // A question on screen (update menu, added-folder or trust screen) is not a turn,
             // and Esc would answer it: Claude's added-folder screen exits on Esc. Stop leaves it
             // alone and says what the agent waits for, so the chat can point at its terminal.
-            let waiting = if busy == Some(true) {
+            let waiting = if protocol && busy == Some(true) {
                 None
             } else {
                 noyce_pty::setup_blocker(&record).await
@@ -117,16 +118,15 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
                 }
                 reply
             };
-            match busy {
-                Some(true) => match noyce_pty::interrupt_turn(&record).await {
+            match (protocol, busy) {
+                (true, Some(true)) => match noyce_pty::interrupt_turn(&record).await {
                     Ok(sent) => acknowledged(sent),
                     Err(_) => unconfirmed(),
                 },
-                None if transcript_says_running
-                    && !matches!(
-                        waiting,
-                        Some(noyce_pty::SetupBlocker::Setup | noyce_pty::SetupBlocker::TrustFolder)
-                    ) =>
+                (false, busy)
+                    if busy.unwrap_or(transcript_says_running)
+                        && waiting.is_none()
+                        && !approval_pending =>
                 {
                     match noyce_pty::send_input(&record, b"\x1b").await {
                         Ok(()) => acknowledged(true),
@@ -136,7 +136,7 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
                 _ => not_running(),
             }
         }
-        Ok(Ok((None, _))) => acknowledged(false),
+        Ok(Ok((None, _, _))) => acknowledged(false),
         _ => error("Could not inspect this conversation"),
     };
     // Retain ambiguous writes too: retrying a timed-out Esc could affect a later composer.
@@ -201,6 +201,19 @@ mod tests {
             .expect("listener");
         let port = listener.local_addr().expect("address").port();
         let app = Router::new()
+            .route(
+                "/health",
+                axum::routing::get(|headers: HeaderMap| async move {
+                    axum::Json(json!({
+                        "protocol": false,
+                        "busy": match headers["authorization"].to_str().unwrap_or_default() {
+                            "Bearer pty-busy" => Some(true),
+                            "Bearer pty-idle" => Some(false),
+                            _ => None,
+                        }
+                    }))
+                }),
+            )
             .route(
                 "/input",
                 post(
@@ -356,6 +369,24 @@ mod tests {
             .await
             .commit_batch(&[], &[session], &[], &[], &[], &checkpoint)
             .expect("running tool");
+        for (token, sent) in [("pty-busy", true), ("pty-idle", false)] {
+            record.token = token.into();
+            noyce_pty::save_session_record(&record).expect("terminal host");
+            let result = crate::remote::dispatch(
+                &db,
+                json!({"type":"interrupt", "session_id":record.session_id, "request_id":token}),
+            )
+            .await;
+            assert_eq!(result["sent"], sent, "{result}");
+            if sent {
+                assert_eq!(rx.try_recv().expect("terminal Escape").1.as_ref(), b"\x1b");
+            } else {
+                assert!(
+                    rx.try_recv().is_err(),
+                    "an already idle terminal gets no Escape"
+                );
+            }
+        }
         record.token = "fail-token".into();
         noyce_pty::save_session_record(&record).expect("failing host");
         let failed_request =

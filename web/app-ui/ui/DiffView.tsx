@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { clickedDialogBackdrop } from './dismiss';
-import type { Change, ProofSummary, Source } from '../data/source';
+import type { Change, Source } from '../data/source';
 import {
   anchorComments,
   anchorContext,
@@ -34,7 +34,6 @@ import { agentName } from './format';
 import { OpenExternalFile } from './OpenExternalFile';
 import { Icon } from './Icon';
 import { usePref } from './prefs';
-import { formatProofSummary, ProofSection } from './ProofSection';
 import { Select, SelectOption } from './Select';
 
 interface DraftAnchor {
@@ -227,8 +226,6 @@ export function DiffView({
   /** True while the diff is the pane the person used last, so its keys work with focus on nothing. */
   const lastUsed = useRef(false);
   const keyHandler = useRef<(e: KeyboardEvent | React.KeyboardEvent) => void>(() => undefined);
-  const [proofSummary, setProofSummary] = useState<ProofSummary | null>(null);
-  const [showProof, setShowProof] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -244,22 +241,6 @@ export function DiffView({
 
   useEffect(() => { if (draftAnchor) editor.current?.showModal(); }, [draftAnchor]);
   useEffect(() => { if (sendOpen) sendSheet.current?.showModal(); }, [sendOpen]);
-
-  useEffect(() => {
-    if (!source?.proofList || !sessionId) return;
-    let cancelled = false;
-    source
-      .proofList(sessionId)
-      .then((res) => {
-        if (!cancelled) setProofSummary(res.summary);
-      })
-      .catch(() => {
-        // Non-fatal: proof section surfaces detailed errors when opened
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [source, sessionId]);
 
   /** Saves the whole comment list; returns why it failed, or null. */
   const saveComments = async (next: DiffComment[]): Promise<string | null> => {
@@ -844,31 +825,10 @@ export function DiffView({
           <span className="diff-stat" title={`${change.added} added, ${change.removed} removed`}>
             <span className="add">+{change.added}</span> <span className="del">-{change.removed}</span>
           </span>
-          {source?.proofList && sessionId && (
-            <button
-              type="button"
-              className={`btn sm proof-diff-trigger${proofSummary && proofSummary.needs_work > 0 ? ' is-warn' : ''}`}
-              aria-expanded={showProof}
-              onClick={() => setShowProof((v) => !v)}
-            >
-              Proof: {formatProofSummary(proofSummary)}
-            </button>
-          )}
         </div>
         <ViewMenu options={viewOptions} />
         <button type="button" className="icon-btn" aria-label="Close diff" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
-
-      {showProof && source && sessionId && (
-        <div className="proof-sheet-wrap" role="region" aria-label="Diff proof attachments">
-          <ProofSection
-            source={source}
-            sessionId={sessionId}
-            onSummaryChange={setProofSummary}
-            onClose={() => setShowProof(false)}
-          />
-        </div>
-      )}
 
       {(readOnlyReason || reviewNote) && <p className="diff-review-note small" role="note">{readOnlyReason || reviewNote}</p>}
 

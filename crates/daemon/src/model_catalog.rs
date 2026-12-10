@@ -22,6 +22,10 @@ pub struct ModelChoice {
     pub reasoning_effort: Option<crate::api::ReasoningEffort>,
     /// Native catalog source, not a pricing registry or entitlement guarantee.
     pub availability_source: String,
+    /// Full model IDs this choice stands for, such as `claude-opus-5-5` for the alias `opus`.
+    /// A chat records the full ID, so it finds its entry (and its effort levels) through these.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
 }
 
 /// Account/catalog state, including unavailable providers so omissions are explained.
@@ -94,9 +98,32 @@ fn choices(agent: &str, source: &str, models: &Value) -> Vec<ModelChoice> {
                     .collect(),
                 reasoning_effort: claude_effort(agent, row),
                 availability_source: source.into(),
+                aliases: if agent == "claude" {
+                    claude_full_id(id, label).into_iter().collect()
+                } else {
+                    Vec::new()
+                },
             })
         })
         .collect()
+}
+
+/// The full model ID behind a Claude Code alias, from its display name: `opus` shown as
+/// "Opus 5.5" is `claude-opus-5-5`. `None` for an entry that is already a full ID, or whose name
+/// is not a family and a version ("Default (recommended)").
+fn claude_full_id(id: &str, display_name: &str) -> Option<String> {
+    if id.starts_with("claude-") {
+        return None;
+    }
+    let (family, version) = display_name.trim().split_once(' ')?;
+    let parts: Vec<&str> = version.split('.').collect();
+    let valid = !family.is_empty()
+        && family.chars().all(|c| c.is_ascii_alphabetic())
+        && parts.len() <= 2
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    valid.then(|| format!("claude-{}-{}", family.to_ascii_lowercase(), parts.join("-")))
 }
 
 fn claude_effort(agent: &str, row: &Value) -> Option<crate::api::ReasoningEffort> {
@@ -125,7 +152,7 @@ pub(crate) async fn claude_effort_levels(model: &str) -> Option<Vec<String>> {
         .await
         .models
         .into_iter()
-        .find(|entry| entry.model == model)
+        .find(|entry| entry.model == model || entry.aliases.iter().any(|alias| alias == model))
         .and_then(|entry| entry.reasoning_effort)
         .map(|choices| choices.levels)
 }
@@ -270,6 +297,7 @@ async fn discover_provider(agent: &str, name: &str) -> ProviderCatalog {
                         display_name: model.display_name,
                         reasoning_effort: model.reasoning_effort,
                         availability_source: model.availability_source,
+                        aliases: Vec::new(),
                     })
                     .collect();
                 result.message=if result.models.is_empty() { "Signed in. Open Codex to refresh its model catalog, then try Refresh." } else { "Signed in to Codex. Models come from its fresh visible CLI catalog; access is checked by Codex when used." }.into();
@@ -329,6 +357,7 @@ async fn discover_provider(agent: &str, name: &str) -> ProviderCatalog {
                 display_name: "Use CLI default".into(),
                 reasoning_effort: None,
                 availability_source: "native_cli_default".into(),
+                aliases: Vec::new(),
             },
         );
     }
@@ -348,6 +377,41 @@ pub async fn discover() -> Vec<ProviderCatalog> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue: no thinking-effort control for a Claude chat. The chat records `claude-opus-5-5`,
+    /// the CLI lists that model as the alias `opus` ("Opus 5.5"), and nothing matched the two.
+    #[test]
+    fn claude_aliases_name_the_full_model_id() {
+        assert_eq!(
+            claude_full_id("opus", "Opus 5.5").as_deref(),
+            Some("claude-opus-5-5")
+        );
+        assert_eq!(
+            claude_full_id("haiku", "Haiku 4.5").as_deref(),
+            Some("claude-haiku-4-5")
+        );
+        assert_eq!(
+            claude_full_id("sonnet", "Sonnet 5").as_deref(),
+            Some("claude-sonnet-5")
+        );
+        assert_eq!(claude_full_id("default", "Default (recommended)"), None);
+        assert_eq!(claude_full_id("claude-opus-5", "Opus 5"), None);
+        let listed = choices(
+            "claude",
+            "test",
+            &serde_json::json!([{ "value": "opus", "displayName": "Opus 5.5", "supportsEffort": true, "supportedEffortLevels": ["low", "high"] }]),
+        );
+        assert_eq!(listed[0].aliases, vec!["claude-opus-5-5".to_owned()]);
+        assert!(
+            choices(
+                "codex",
+                "test",
+                &serde_json::json!([{ "value": "gpt", "displayName": "Gpt 6" }])
+            )[0]
+            .aliases
+            .is_empty()
+        );
+    }
     use serde_json::json;
     #[test]
     fn claude_choices_preserve_only_explicit_native_effort_capabilities() {

@@ -802,6 +802,24 @@ mod tests {
         );
     }
     #[test]
+    fn codex_model_switch_updates_the_session_before_the_next_turn() {
+        use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        let bytes = concat!(
+            "{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6.1-sol\"}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"thread_settings_applied\",\"thread_settings\":{\"model\":\"o3\"}}}\n",
+        );
+        let batch = CodexAdapter::new().parse(&FileCtx::default(), bytes.as_bytes());
+        assert_eq!(batch.sessions[0].model.as_deref(), Some("o3"));
+        assert_eq!(batch.sessions[0].state, noyce_core::SessionState::Idle);
+        assert!(
+            batch
+                .chat_events
+                .iter()
+                .any(|e| e.content == "Model changed from gpt-6.1-sol to o3")
+        );
+    }
+    #[test]
     fn codex_subagent_rollout_preserves_unique_id_and_parent_and_title() {
         use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
         let log = concat!(

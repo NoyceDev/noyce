@@ -3,6 +3,7 @@
   "appName": "Noyce",
   "webDir": "www",
   "server": {
+    "url": "https://noyce.dev/console",
     "androidScheme": "https",
     "allowNavigation": [
       "noyce.dev",

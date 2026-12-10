@@ -300,8 +300,9 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
           })}
         </svg>
         {edges.filter((edge) => edge.kind === 'handoff').map((edge) => {
-          const { mid } = edgePath(layout.rects.get(edge.from)!, layout.rects.get(edge.to)!);
-          return <span key={`label-${edge.to}`} className="ag-edge-label" style={{ left: mid.x, top: mid.y }}>{handoffLabel(edge, clock)}</span>;
+          const target = layout.rects.get(edge.to)!;
+          const label = handoffLabel(edge, clock);
+          return <span key={`label-${edge.to}`} className="ag-edge-label" title={label} style={{ left: target.x + target.w / 2, top: target.y - 4 }}>{label}</span>;
         })}
         {shown.map((id) => {
           const node = byId.get(id)!;
