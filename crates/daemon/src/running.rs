@@ -150,7 +150,7 @@ fn inspect(inputs: Vec<ChatInput>, all: bool) -> Value {
         }
         complete &= monitor.tasks().len() < 256;
         let tasks = monitor.at(&now);
-        let tasks_notice = if input.agent != "claude-code" {
+        let tasks_notice = if !noyce_core::running::tracks_jobs(&input.agent) {
             Some("Background task status unknown: this agent has no verified job lifecycle schema.")
         } else if !complete {
             Some(

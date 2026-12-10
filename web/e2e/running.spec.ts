@@ -21,7 +21,7 @@ for (const width of [1200, 390]) {
         if (request.type === 'media') return route.fulfill({ json: { type: 'media', status: { supported: true, players: [], now: { player: 'test', player_name: 'Music', title: 'A very long song title '.repeat(20), artist: 'A long artist name', playing: true } } } });
         if (request.type === 'running') return route.fulfill({ json: unavailable ? { type: 'error', message: 'Inspection unavailable' } : {
           type: 'running', observed_at: '2026-12-06T10:01:00Z', chats: [{ session_id: 'monitor-chat', agent: 'codex',
-            tasks_notice: 'Background task status unknown: this agent has no verified job lifecycle schema.',
+            tasks_notice: live ? null : 'No recent explicit background task records. Unreported jobs remain unknown.',
             tasks: live ? [{ id: 'job', label: 'Run checks', state: 'running', elapsed_seconds: 60, trust: 'estimated' }] : [],
             processes: live ? [{ pid: 101, name: 'node', started_at: 123 }] : [],
             ports: live ? [{ pid: 101, address: '127.0.0.1:3000' }] : [], process_notice: null,

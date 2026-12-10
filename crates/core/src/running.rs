@@ -30,6 +30,48 @@ pub struct TaskMonitor {
     jobs: BTreeMap<String, BackgroundTask>,
     /// Descriptions of background tool calls by tool-use ID, so a launch can name its job.
     launches: BTreeMap<String, String>,
+    /// Codex `exec_command` and `write_stdin` calls by call ID, until their output arrives.
+    codex_calls: BTreeMap<String, CodexCall>,
+    /// The job each live Codex terminal session belongs to, by session ID.
+    codex_sessions: BTreeMap<u64, String>,
+}
+
+/// Agents whose logs carry explicit background-job records that [`TaskMonitor`] reads.
+/// Antigravity and OpenCode logs have no verified record of a job's lifecycle.
+#[must_use]
+pub fn tracks_jobs(agent: &str) -> bool {
+    matches!(agent, "claude-code" | "codex")
+}
+
+enum CodexCall {
+    /// A new command, named by its command line.
+    Start(String),
+    /// A poll of (or input to) a running terminal session.
+    Poll(u64),
+}
+
+/// The number after `marker` in a Codex tool output line, such as `Process running with
+/// session ID 51234`.
+fn codex_number(output: &str, marker: &str) -> Option<i64> {
+    output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(marker)?.trim().parse().ok())
+}
+
+/// A Codex tool output's text: a string, `{ "content": "..." }`, or a list of text items.
+fn codex_output(output: &Value) -> Option<String> {
+    match output {
+        Value::String(text) => Some(text.clone()),
+        Value::Object(map) => map.get("content").and_then(codex_output),
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        _ => None,
+    }
 }
 
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
@@ -42,9 +84,100 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 impl TaskMonitor {
     /// Accepts only known job lifecycle fields; turn events are deliberately ignored.
     pub fn observe(&mut self, agent: &str, row: &Value) {
-        if agent != "claude-code" {
-            return;
+        match agent {
+            "claude-code" => self.observe_claude(row),
+            "codex" => self.observe_codex(row),
+            _ => {}
         }
+    }
+
+    /// Codex runs a long command as a terminal session: `exec_command` answers
+    /// `Process running with session ID N` when the command outlives its wait, and a later
+    /// `write_stdin` to session N answers `Process exited with code C` once it ends.
+    fn observe_codex(&mut self, row: &Value) {
+        let Some(payload) = row.get("payload") else {
+            return;
+        };
+        let timestamp = row
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .filter(|s| DateTime::parse_from_rfc3339(s).is_ok());
+        let Some(call_id) = payload.get("call_id").and_then(Value::as_str) else {
+            return;
+        };
+        match payload.get("type").and_then(Value::as_str) {
+            Some("function_call") => {
+                let args = payload
+                    .get("arguments")
+                    .and_then(Value::as_str)
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .unwrap_or(Value::Null);
+                let call = match payload.get("name").and_then(Value::as_str) {
+                    Some("exec_command") => CodexCall::Start(
+                        args.get("cmd")
+                            .and_then(Value::as_str)
+                            .and_then(|cmd| cmd.lines().find(|line| !line.trim().is_empty()))
+                            .unwrap_or("Background command")
+                            .to_owned(),
+                    ),
+                    Some("write_stdin") => {
+                        let Some(session) = args.get("session_id").and_then(Value::as_u64) else {
+                            return;
+                        };
+                        CodexCall::Poll(session)
+                    }
+                    _ => return,
+                };
+                if self.codex_calls.len() < 256 {
+                    self.codex_calls.insert(call_id.to_owned(), call);
+                }
+            }
+            Some("function_call_output") => {
+                let Some(call) = self.codex_calls.remove(call_id) else {
+                    return;
+                };
+                let Some(output) = payload.get("output").and_then(codex_output) else {
+                    return;
+                };
+                let running = codex_number(&output, "Process running with session ID")
+                    .and_then(|n| u64::try_from(n).ok());
+                let exited = codex_number(&output, "Process exited with code");
+                match call {
+                    CodexCall::Start(label) => {
+                        if let Some(session) = running
+                            && (self.codex_sessions.len() < 256
+                                || self.codex_sessions.contains_key(&session))
+                        {
+                            self.codex_sessions.insert(session, call_id.to_owned());
+                            self.record(call_id, &label, "running", timestamp);
+                        }
+                    }
+                    CodexCall::Poll(session) => {
+                        let job = self
+                            .codex_sessions
+                            .get(&session)
+                            .cloned()
+                            .unwrap_or_else(|| format!("exec-{session}"));
+                        // A poll keeps the name the launch gave the job.
+                        let label = self
+                            .jobs
+                            .get(&job)
+                            .map_or_else(|| "Background command".to_owned(), |t| t.label.clone());
+                        if let Some(code) = exited {
+                            self.codex_sessions.remove(&session);
+                            let state = if code == 0 { "completed" } else { "failed" };
+                            self.record(&job, &label, state, timestamp);
+                        } else if running == Some(session) {
+                            self.record(&job, &label, "running", timestamp);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn observe_claude(&mut self, row: &Value) {
         let timestamp = row
             .get("timestamp")
             .and_then(Value::as_str)
@@ -294,6 +427,109 @@ mod tests {
             &json!({"type":"user","toolUseResult":{"isAsync":false,"backgroundTaskId":"sync1"}}),
         );
         assert_eq!(jobs.tasks().len(), 1);
+    }
+
+    /// Codex records a long command as a terminal session: started by `exec_command`, polled
+    /// and finished through `write_stdin` to the same session.
+    #[test]
+    fn codex_terminal_sessions_are_tracked_until_they_exit() {
+        let mut jobs = TaskMonitor::default();
+        let call = |ts: &str, id: &str, name: &str, args: Value| json!({"timestamp":ts,"type":"response_item","payload":{"type":"function_call","name":name,"arguments":args.to_string(),"call_id":id}});
+        let output = |ts: &str, id: &str, text: &str| json!({"timestamp":ts,"type":"response_item","payload":{"type":"function_call_output","call_id":id,"output":text}});
+        jobs.observe(
+            "codex",
+            &call(
+                "2026-12-10T17:00:00Z",
+                "call_a",
+                "exec_command",
+                json!({"cmd":"npm run dev","yield_time_ms":1000}),
+            ),
+        );
+        jobs.observe("codex", &output("2026-12-10T17:00:01Z", "call_a", "Chunk ID: 1\nWall time: 1.0 seconds\nProcess running with session ID 51234\nOutput:\nready"));
+        // A quick command that ends within its wait is no background job.
+        jobs.observe(
+            "codex",
+            &call(
+                "2026-12-10T17:00:02Z",
+                "call_b",
+                "exec_command",
+                json!({"cmd":"ls"}),
+            ),
+        );
+        jobs.observe(
+            "codex",
+            &output(
+                "2026-12-10T17:00:03Z",
+                "call_b",
+                "Wall time: 0.1 seconds\nProcess exited with code 0\nOutput:\n",
+            ),
+        );
+        let tasks = jobs.tasks();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(
+            (
+                tasks[0].id.as_str(),
+                tasks[0].label.as_str(),
+                tasks[0].state.as_str()
+            ),
+            ("call_a", "npm run dev", "running")
+        );
+        jobs.observe(
+            "codex",
+            &call(
+                "2026-12-10T17:05:00Z",
+                "call_c",
+                "write_stdin",
+                json!({"session_id":51234,"chars":""}),
+            ),
+        );
+        jobs.observe(
+            "codex",
+            &output(
+                "2026-12-10T17:05:05Z",
+                "call_c",
+                "Wall time: 5.0 seconds\nProcess running with session ID 51234\nOutput:\n",
+            ),
+        );
+        assert_eq!(jobs.tasks()[0].state, "running");
+        assert_eq!(jobs.tasks()[0].label, "npm run dev");
+        jobs.observe(
+            "codex",
+            &call(
+                "2026-12-10T17:10:00Z",
+                "call_d",
+                "write_stdin",
+                json!({"session_id":51234,"chars":"\u{3}"}),
+            ),
+        );
+        jobs.observe("codex", &json!({"timestamp":"2026-12-10T17:10:01Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_d","output":{"content":"Wall time: 0.5 seconds\nProcess exited with code 130\nOutput:\n"}}}));
+        let task = &jobs.tasks()[0];
+        assert_eq!(
+            (task.state.as_str(), task.label.as_str()),
+            ("failed", "npm run dev")
+        );
+        assert_eq!(task.elapsed_seconds, Some(600));
+        // Other agents' rows are never read as Codex jobs.
+        let mut other = TaskMonitor::default();
+        other.observe(
+            "antigravity",
+            &call(
+                "2026-12-10T17:00:00Z",
+                "x",
+                "exec_command",
+                json!({"cmd":"a"}),
+            ),
+        );
+        other.observe(
+            "antigravity",
+            &output(
+                "2026-12-10T17:00:01Z",
+                "x",
+                "Process running with session ID 1",
+            ),
+        );
+        assert!(other.tasks().is_empty());
+        assert!(tracks_jobs("codex") && tracks_jobs("claude-code") && !tracks_jobs("antigravity"));
     }
 
     #[test]
