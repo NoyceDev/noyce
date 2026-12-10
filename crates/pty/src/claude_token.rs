@@ -39,7 +39,8 @@ static TOKEN: RwLock<Option<String>> = RwLock::new(None);
 /// it never gets this computer's token, and this computer never gets a distro's.
 static DISTRO_TOKENS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
 static SKIP: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-static USED: Mutex<Option<HashMap<String, (Instant, Option<String>)>>> = Mutex::new(None);
+type LaunchRecord = (Instant, Option<String>);
+static USED: Mutex<Option<HashMap<String, LaunchRecord>>> = Mutex::new(None);
 
 /// Whether `agent` is Claude Code.
 #[must_use]
