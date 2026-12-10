@@ -670,6 +670,16 @@ const STOPPED = 'The agent action ended because the user stopped it or the tab c
 
 const sessionLogs = new WeakMap<Electron.Session, Map<number, PageLog>>();
 
+/** A request address for the agent's log: origin and path only. Queries and fragments carry tokens, signatures and OAuth codes; so do credentials in the authority. */
+export function loggableRequestUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    return `${url.protocol}//${url.host}${url.pathname}`;
+  } catch {
+    return raw.split(/[?#]/)[0];
+  }
+}
+
 /** Routes failed fetch/XHR requests on a shared session to the owning tab's PageLog. */
 function attachNetworkLog(contents: Electron.WebContents, log: PageLog): () => void {
   const session = contents.session;
@@ -683,11 +693,11 @@ function attachNetworkLog(contents: Electron.WebContents, log: PageLog): () => v
     const isApi = (type?: string) => type === 'xhr' || type === 'fetch';
     webRequest.onCompleted((details) => {
       if (!isApi(details.resourceType) || details.statusCode < 400 || typeof details.webContentsId !== 'number') return;
-      active.get(details.webContentsId)?.add('network', `${details.method || 'GET'} HTTP ${details.statusCode}`, details.url);
+      active.get(details.webContentsId)?.add('network', `${details.method || 'GET'} HTTP ${details.statusCode}`, loggableRequestUrl(details.url));
     });
     webRequest.onErrorOccurred((details) => {
       if (!isApi(details.resourceType) || details.error === 'net::ERR_ABORTED' || typeof details.webContentsId !== 'number') return;
-      active.get(details.webContentsId)?.add('network', `${details.method || 'GET'} ${details.error}`, details.url);
+      active.get(details.webContentsId)?.add('network', `${details.method || 'GET'} ${details.error}`, loggableRequestUrl(details.url));
     });
   }
   logs.set(contents.id, log);

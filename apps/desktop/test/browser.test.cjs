@@ -322,9 +322,15 @@ test('console logs failed fetch and XHR requests for the matching tab only', asy
   onErrorOccurred({ webContentsId: 1, resourceType: 'xhr', method: 'GET', error: 'net::ERR_CONNECTION_REFUSED', url: 'http://localhost:3000/api/down' });
   onErrorOccurred({ webContentsId: 1, resourceType: 'xhr', method: 'GET', error: 'net::ERR_ABORTED', url: 'http://localhost:3000/api/cancel' });
   onCompleted({ webContentsId: 2, resourceType: 'xhr', method: 'GET', statusCode: 404, url: 'http://localhost:3001/missing' });
+  // Query and fragment can hold tokens, signatures and OAuth codes: only origin and path are logged.
+  onCompleted({ webContentsId: 1, resourceType: 'fetch', method: 'GET', statusCode: 401, url: 'https://api.example.com/v1/me?access_token=SECRET1&sig=abc#frag-SECRET2' });
+  onErrorOccurred({ webContentsId: 1, resourceType: 'fetch', method: 'GET', error: 'net::ERR_FAILED', url: 'https://user:pw@api.example.com/cb?code=SECRET3' });
 
   const firstConsole = await first.agentAct({ action: 'console' });
-  assert.equal(firstConsole.messages.length, 2);
+  assert.equal(firstConsole.messages.length, 4);
+  assert.equal(firstConsole.messages[2].source, 'https://api.example.com/v1/me');
+  assert.equal(firstConsole.messages[3].source, 'https://api.example.com/cb');
+  assert.ok(!JSON.stringify(firstConsole).match(/SECRET|access_token|user:pw|sig=/));
   assert.equal(firstConsole.messages[0].kind, 'network');
   assert.match(firstConsole.messages[0].message, /POST.*500/);
   assert.equal(firstConsole.messages[0].source, 'http://localhost:3000/api/save');
