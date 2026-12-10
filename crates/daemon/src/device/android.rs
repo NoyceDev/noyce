@@ -1,0 +1,858 @@
+//! Android ADB device discovery, actions, and scoped automation.
+
+use noyce_core::device::{
+    AndroidDevice, DisplayInfo, UiNode, UiSelector, adb_input_text_escape, default_android_serial,
+    detect_crash_in_logs, find_element_center, map_rotated_tap, parse_adb_devices,
+    parse_display_info, parse_uiautomator_xml, ui_tree_hash, validate_adb_serial,
+    validate_package_name,
+};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::LazyLock;
+use std::time::Duration;
+use tokio::sync::Mutex;
+
+static CANCELLED_OPS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+const ADB_TIMEOUT: Duration = Duration::from_secs(15);
+const ADB_LONG_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_UI_NODES: usize = 150;
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_ADB_PATH: std::path::PathBuf;
+}
+
+/// Runs `adb` with argv only (never a shell) and a hard timeout.
+pub(crate) async fn run_adb_timeout(
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(bool, Vec<u8>, String), String> {
+    #[cfg(test)]
+    let program = TEST_ADB_PATH
+        .try_with(|p| p.clone())
+        .unwrap_or_else(|_| std::path::PathBuf::from("adb"));
+    #[cfg(not(test))]
+    let program = std::path::PathBuf::from("adb");
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args);
+    let fut = cmd.output();
+    let out = tokio::time::timeout(timeout, fut)
+        .await
+        .map_err(|_| format!("adb timed out after {}s", timeout.as_secs()))?
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "adb not found on PATH. Install Android SDK platform-tools.".to_owned()
+            } else {
+                format!("Could not run adb: {e}")
+            }
+        })?;
+    Ok((
+        out.status.success(),
+        out.stdout,
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
+}
+
+async fn run_adb_text(args: &[&str]) -> Result<(bool, String, String), String> {
+    let (ok, stdout, stderr) = run_adb_timeout(args, ADB_TIMEOUT).await?;
+    Ok((ok, String::from_utf8_lossy(&stdout).into_owned(), stderr))
+}
+
+fn validate_device_ready<'a>(
+    devices: &'a [AndroidDevice],
+    serial: &str,
+) -> Result<&'a AndroidDevice, String> {
+    let Some(dev) = devices.iter().find(|d| d.serial == serial) else {
+        return Err(format!("Device '{serial}' is disconnected or unplugged."));
+    };
+    match dev.state.as_str() {
+        "device" => Ok(dev),
+        "unauthorized" => Err(format!(
+            "Device '{serial}' is unauthorized. Tap Allow on the phone."
+        )),
+        "offline" => Err(format!(
+            "Device '{serial}' is offline. Reconnect USB or run adb reconnect."
+        )),
+        other => Err(format!("Device '{serial}' is {other}.")),
+    }
+}
+
+fn is_wifi_serial(serial: &str) -> bool {
+    serial.contains(':') && !serial.starts_with("emulator-")
+}
+
+/// Ensures a device is ready, attempting up to 3 reconnects with backoff for `host:port` Wi-Fi devices.
+async fn ensure_device_ready(serial: &str) -> Result<AndroidDevice, String> {
+    let mut attempts = 0usize;
+    loop {
+        let (ok, stdout, stderr) = run_adb_text(&["devices", "-l"]).await?;
+        if !ok {
+            return Err(stderr.trim().to_owned());
+        }
+        let devices = parse_adb_devices(&stdout);
+        match validate_device_ready(&devices, serial) {
+            Ok(dev) => return Ok(dev.clone()),
+            Err(msg) if is_wifi_serial(serial) && attempts < 3 => {
+                attempts += 1;
+                let _ = run_adb_text(&["connect", serial]).await;
+                tokio::time::sleep(Duration::from_millis(250 * attempts as u64)).await;
+                if attempts == 3 {
+                    let (_, out2, _) = run_adb_text(&["devices", "-l"]).await?;
+                    let devs2 = parse_adb_devices(&out2);
+                    if let Ok(dev) = validate_device_ready(&devs2, serial) {
+                        return Ok(dev.clone());
+                    }
+                    return Err(format!(
+                        "Wi-Fi connection to '{serial}' dropped after 3 reconnect attempts: {msg}"
+                    ));
+                }
+            }
+            Err(msg) => return Err(msg),
+        }
+    }
+}
+
+/// Maps named keys to Android `KEYCODE_*` constants; refuses `power` and unknown keys.
+pub(crate) fn android_keycode(name: &str) -> Result<&'static str, String> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "back" => Ok("KEYCODE_BACK"),
+        "home" => Ok("KEYCODE_HOME"),
+        "recents" => Ok("KEYCODE_APP_SWITCH"),
+        "enter" => Ok("KEYCODE_ENTER"),
+        "delete" | "backspace" => Ok("KEYCODE_DEL"),
+        "tab" => Ok("KEYCODE_TAB"),
+        "volume_up" => Ok("KEYCODE_VOLUME_UP"),
+        "volume_down" => Ok("KEYCODE_VOLUME_DOWN"),
+        "power" => {
+            Err("Refusing power key to avoid locking or shutting down the device.".to_owned())
+        }
+        other => Err(format!("Unsupported Android key '{other}'")),
+    }
+}
+
+/// Validates that an `.apk` path is inside `repo_root` and exists.
+fn validate_apk_in_project(apk_path: &str, repo_root: Option<&str>) -> Result<String, String> {
+    let Some(root) = repo_root.filter(|r| !r.trim().is_empty()) else {
+        return Err("No project folder bound to this chat for APK install.".to_owned());
+    };
+    let apk = Path::new(apk_path);
+    if apk.extension().and_then(|e| e.to_str()) != Some("apk") {
+        return Err("Only .apk files can be installed.".to_owned());
+    }
+    let canon_root = std::fs::canonicalize(root)
+        .map_err(|e| format!("Could not resolve project folder '{root}': {e}"))?;
+    let canon_apk = std::fs::canonicalize(apk)
+        .map_err(|e| format!("APK file not found at '{apk_path}': {e}"))?;
+    if !canon_apk.starts_with(&canon_root) {
+        return Err("Refusing APK outside the chat's project folder.".to_owned());
+    }
+    Ok(canon_apk.to_string_lossy().into_owned())
+}
+
+pub(crate) async fn query_display_info(serial: &str) -> DisplayInfo {
+    let wm = run_adb_text(&["-s", serial, "shell", "wm", "size"])
+        .await
+        .ok()
+        .filter(|(ok, _, _)| *ok)
+        .map(|(_, out, _)| out)
+        .unwrap_or_default();
+    let input = run_adb_text(&["-s", serial, "shell", "dumpsys", "input"])
+        .await
+        .ok()
+        .filter(|(ok, _, _)| *ok)
+        .map(|(_, out, _)| out)
+        .unwrap_or_default();
+    parse_display_info(&wm, &input)
+}
+
+pub(crate) async fn query_foreground_package(serial: &str) -> Option<String> {
+    let (ok, out, _) = run_adb_text(&["-s", serial, "shell", "dumpsys", "window"])
+        .await
+        .ok()?;
+    if !ok {
+        return None;
+    }
+    for line in out.lines() {
+        if (line.contains("mCurrentFocus") || line.contains("mFocusedApp"))
+            && let Some(slash) = line.find('/')
+        {
+            let before = &line[..slash];
+            let pkg = before.split_whitespace().last()?;
+            if pkg.contains('.') {
+                return Some(pkg.to_owned());
+            }
+        }
+    }
+    None
+}
+
+async fn fetch_ui_tree(serial: &str) -> Result<Vec<UiNode>, String> {
+    let (ok, stdout, stderr) =
+        run_adb_text(&["-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty"]).await?;
+    if !ok {
+        return Err(stderr.trim().to_owned());
+    }
+    Ok(parse_uiautomator_xml(&stdout, MAX_UI_NODES))
+}
+
+fn parse_selector(request: &Value) -> UiSelector {
+    UiSelector {
+        resource_id: request
+            .get("resource_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        text: request
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        content_desc: request
+            .get("content_desc")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+    }
+}
+
+/// Handles `android_devices` and `android_action` remote commands.
+pub(crate) async fn remote_command(request: &Value) -> Value {
+    match request.get("type").and_then(Value::as_str) {
+        Some("android_devices") => match run_adb_text(&["devices", "-l"]).await {
+            Ok((true, stdout, _)) => {
+                let devices = parse_adb_devices(&stdout);
+                let default_serial = default_android_serial(&devices);
+                json!({
+                    "type": "android_devices",
+                    "devices": devices,
+                    "default_serial": default_serial,
+                })
+            }
+            Ok((false, _, stderr)) => json!({"type":"error","message":stderr.trim()}),
+            Err(msg) => json!({
+                "type": "android_devices",
+                "devices": [],
+                "default_serial": null,
+                "unavailable": msg,
+            }),
+        },
+        Some("android_action") => {
+            let action = request.get("action").and_then(Value::as_str).unwrap_or("");
+            let op_id = request
+                .get("op_id")
+                .and_then(Value::as_str)
+                .unwrap_or("default")
+                .to_owned();
+            if action == "cancel" {
+                CANCELLED_OPS.lock().await.insert(op_id.clone());
+                return json!({"type":"android_action_ack","action":"cancel","op_id":op_id,"cancelled":true});
+            }
+            if CANCELLED_OPS.lock().await.remove(&op_id) {
+                return json!({"type":"android_action_ack","action":action,"op_id":op_id,"cancelled":true});
+            }
+
+            // Host-level pairing/connection actions do not require an existing serial.
+            match action {
+                "pair" => {
+                    let host = request
+                        .get("host")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let code = request
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if validate_adb_serial(host).is_err()
+                        || code.is_empty()
+                        || !code.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        return json!({"type":"error","message":"Provide host:port and 6-digit pairing code."});
+                    }
+                    return match run_adb_text(&["pair", host, code]).await {
+                        Ok((true, out, _)) => {
+                            json!({"type":"android_action_ack","action":"pair","output":out.trim()})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    };
+                }
+                "connect" => {
+                    let host = request
+                        .get("host")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if validate_adb_serial(host).is_err() {
+                        return json!({"type":"error","message":"Invalid host:port for adb connect."});
+                    }
+                    return match run_adb_text(&["connect", host]).await {
+                        Ok((true, out, _)) => {
+                            json!({"type":"android_action_ack","action":"connect","output":out.trim()})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    };
+                }
+                "disconnect" => {
+                    let host = request
+                        .get("host")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if validate_adb_serial(host).is_err() {
+                        return json!({"type":"error","message":"Invalid host:port for adb disconnect."});
+                    }
+                    return match run_adb_text(&["disconnect", host]).await {
+                        Ok((true, out, _)) => {
+                            json!({"type":"android_action_ack","action":"disconnect","output":out.trim()})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    };
+                }
+                "mdns_services" => {
+                    return match run_adb_text(&["mdns", "services"]).await {
+                        Ok((true, out, _)) => {
+                            json!({"type":"android_action_ack","action":"mdns_services","output":out.trim()})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    };
+                }
+                _ => {}
+            }
+
+            let serial = match request
+                .get("serial")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing or invalid ADB serial".to_owned())
+                .and_then(validate_adb_serial)
+            {
+                Ok(s) => s,
+                Err(msg) => return json!({"type":"error","message":msg}),
+            };
+
+            let validated_pkg = if let Some(pkg) = request.get("package").and_then(Value::as_str) {
+                match validate_package_name(pkg) {
+                    Ok(p) => Some(p),
+                    Err(msg) => return json!({"type":"error","message":msg}),
+                }
+            } else {
+                None
+            };
+
+            if request.get("dry_run").and_then(Value::as_bool) == Some(true) {
+                if let Some(devices_raw) =
+                    request.get("mock_devices_output").and_then(Value::as_str)
+                {
+                    let devices = parse_adb_devices(devices_raw);
+                    if let Err(msg) = validate_device_ready(&devices, &serial) {
+                        return json!({"type":"error","message":msg});
+                    }
+                }
+                return json!({"type":"android_action_ack","serial":serial,"action":action,"dry_run":true});
+            }
+
+            if let Err(msg) = ensure_device_ready(&serial).await {
+                return json!({"type":"error","message":msg});
+            }
+
+            match action {
+                "screenshot" => {
+                    let info = query_display_info(&serial).await;
+                    match run_adb_timeout(
+                        &["-s", &serial, "exec-out", "screencap", "-p"],
+                        ADB_LONG_TIMEOUT,
+                    )
+                    .await
+                    {
+                        Ok((true, bytes, _)) if !bytes.is_empty() => {
+                            let b64 = super::encode_base64(&bytes);
+                            json!({
+                                "type": "android_action_ack",
+                                "serial": serial,
+                                "action": "screenshot",
+                                "png_base64": b64,
+                                "width": info.width,
+                                "height": info.height,
+                                "rotation": info.rotation_deg,
+                            })
+                        }
+                        Ok((true, _, _)) => {
+                            json!({"type":"error","message":"screencap returned empty output"})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    }
+                }
+                "tap" => {
+                    let x = request.get("x").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let y = request.get("y").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let w = request.get("width").and_then(Value::as_u64).unwrap_or(1080) as u32;
+                    let h = request
+                        .get("height")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1920) as u32;
+                    let rot = request.get("rotation").and_then(Value::as_u64).unwrap_or(0) as u16;
+                    let (tx, ty) = match map_rotated_tap(x, y, w, h, rot) {
+                        Ok(pt) => pt,
+                        Err(msg) => return json!({"type":"error","message":msg}),
+                    };
+                    let xs = tx.to_string();
+                    let ys = ty.to_string();
+                    match run_adb_text(&["-s", &serial, "shell", "input", "tap", &xs, &ys]).await {
+                        Ok((true, _, _)) => {
+                            json!({"type":"android_action_ack","serial":serial,"action":"tap","x":tx,"y":ty})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    }
+                }
+                "long_press" => {
+                    let x = request.get("x").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let y = request.get("y").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let ms = request
+                        .get("duration_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(600)
+                        .clamp(200, 5000);
+                    let xs = x.to_string();
+                    let ys = y.to_string();
+                    let d = ms.to_string();
+                    match run_adb_text(&[
+                        "-s", &serial, "shell", "input", "swipe", &xs, &ys, &xs, &ys, &d,
+                    ])
+                    .await
+                    {
+                        Ok((true, _, _)) => {
+                            json!({"type":"android_action_ack","serial":serial,"action":"long_press","x":x,"y":y})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    }
+                }
+                "swipe" => {
+                    let x1 = request.get("x1").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let y1 = request.get("y1").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let x2 = request.get("x2").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let y2 = request.get("y2").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let ms = request
+                        .get("duration_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(300)
+                        .clamp(50, 5000);
+                    let (a, b, c, d, e) = (
+                        x1.to_string(),
+                        y1.to_string(),
+                        x2.to_string(),
+                        y2.to_string(),
+                        ms.to_string(),
+                    );
+                    match run_adb_text(&[
+                        "-s", &serial, "shell", "input", "swipe", &a, &b, &c, &d, &e,
+                    ])
+                    .await
+                    {
+                        Ok((true, _, _)) => {
+                            json!({"type":"android_action_ack","serial":serial,"action":"swipe"})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    }
+                }
+                "text" => {
+                    let raw_text = request.get("text").and_then(Value::as_str).unwrap_or("");
+                    let Some(escaped) = adb_input_text_escape(raw_text) else {
+                        return json!({"type":"error","message":"Text is empty or contains non-ASCII characters not supported by adb shell input text."});
+                    };
+                    match run_adb_text(&["-s", &serial, "shell", "input", "text", &escaped]).await {
+                        Ok((true, _, _)) => {
+                            json!({"type":"android_action_ack","serial":serial,"action":"text","length":raw_text.chars().count()})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    }
+                }
+                "key" => {
+                    let key_name = request.get("key").and_then(Value::as_str).unwrap_or("");
+                    let keycode = match android_keycode(key_name) {
+                        Ok(kc) => kc,
+                        Err(msg) => return json!({"type":"error","message":msg}),
+                    };
+                    match run_adb_text(&["-s", &serial, "shell", "input", "keyevent", keycode])
+                        .await
+                    {
+                        Ok((true, _, _)) => {
+                            json!({"type":"android_action_ack","serial":serial,"action":"key","key":key_name})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    }
+                }
+                "ui_tree" => match fetch_ui_tree(&serial).await {
+                    Ok(nodes) => {
+                        json!({"type":"android_action_ack","serial":serial,"action":"ui_tree","nodes":nodes,"count":nodes.len()})
+                    }
+                    Err(msg) => json!({"type":"error","message":msg}),
+                },
+                "tap_element" => {
+                    let selector = parse_selector(request);
+                    let nodes = match fetch_ui_tree(&serial).await {
+                        Ok(n) => n,
+                        Err(msg) => return json!({"type":"error","message":msg}),
+                    };
+                    let Some((tx, ty)) = find_element_center(&nodes, &selector) else {
+                        return json!({"type":"error","message":"No UI element matched selector."});
+                    };
+                    let xs = tx.to_string();
+                    let ys = ty.to_string();
+                    match run_adb_text(&["-s", &serial, "shell", "input", "tap", &xs, &ys]).await {
+                        Ok((true, _, _)) => {
+                            json!({"type":"android_action_ack","serial":serial,"action":"tap_element","x":tx,"y":ty})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    }
+                }
+                "wait_idle" => {
+                    let timeout_ms = request
+                        .get("timeout_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(5000)
+                        .min(10_000);
+                    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+                    let mut prev_hash: Option<u64> = None;
+                    loop {
+                        match fetch_ui_tree(&serial).await {
+                            Ok(nodes) => {
+                                let h = ui_tree_hash(&nodes);
+                                if prev_hash == Some(h) {
+                                    return json!({"type":"android_action_ack","serial":serial,"action":"wait_idle","idle":true});
+                                }
+                                prev_hash = Some(h);
+                            }
+                            Err(msg) => return json!({"type":"error","message":msg}),
+                        }
+                        if tokio::time::Instant::now() >= deadline {
+                            return json!({"type":"error","message":"Timed out waiting for UI to settle."});
+                        }
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    }
+                }
+                "wait_for" => {
+                    let selector = parse_selector(request);
+                    let timeout_ms = request
+                        .get("timeout_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(5000)
+                        .min(15_000);
+                    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+                    loop {
+                        match fetch_ui_tree(&serial).await {
+                            Ok(nodes) => {
+                                if let Some((x, y)) = find_element_center(&nodes, &selector) {
+                                    return json!({"type":"android_action_ack","serial":serial,"action":"wait_for","found":true,"x":x,"y":y});
+                                }
+                            }
+                            Err(msg) => return json!({"type":"error","message":msg}),
+                        }
+                        if tokio::time::Instant::now() >= deadline {
+                            return json!({"type":"error","message":"Timed out waiting for element."});
+                        }
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                    }
+                }
+                "install" => {
+                    let apk = request
+                        .get("apk_path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let repo_root = request.get("repo_root").and_then(Value::as_str);
+                    let valid_apk = match validate_apk_in_project(apk, repo_root) {
+                        Ok(p) => p,
+                        Err(msg) => return json!({"type":"error","message":msg}),
+                    };
+                    match run_adb_timeout(
+                        &["-s", &serial, "install", "-r", &valid_apk],
+                        ADB_LONG_TIMEOUT,
+                    )
+                    .await
+                    {
+                        Ok((true, out, _)) => {
+                            json!({"type":"android_action_ack","serial":serial,"action":"install","output":String::from_utf8_lossy(&out).trim()})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    }
+                }
+                "launch" => {
+                    let Some(pkg) = validated_pkg.as_deref() else {
+                        return json!({"type":"error","message":"Missing package for launch"});
+                    };
+                    match run_adb_text(&[
+                        "-s",
+                        &serial,
+                        "shell",
+                        "monkey",
+                        "-p",
+                        pkg,
+                        "-c",
+                        "android.intent.category.LAUNCHER",
+                        "1",
+                    ])
+                    .await
+                    {
+                        Ok((true, out, _)) => {
+                            json!({"type":"android_action_ack","serial":serial,"action":"launch","package":pkg,"output":out.trim()})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    }
+                }
+                "stop" => {
+                    let Some(pkg) = validated_pkg.as_deref() else {
+                        return json!({"type":"error","message":"Missing package for stop"});
+                    };
+                    match run_adb_text(&["-s", &serial, "shell", "am", "force-stop", pkg]).await {
+                        Ok((true, _, _)) => {
+                            json!({"type":"android_action_ack","serial":serial,"action":"stop","package":pkg})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    }
+                }
+                "clear_data" => {
+                    let Some(pkg) = validated_pkg.as_deref() else {
+                        return json!({"type":"error","message":"Missing package for clear_data"});
+                    };
+                    match run_adb_text(&["-s", &serial, "shell", "pm", "clear", pkg]).await {
+                        Ok((true, out, _)) => {
+                            json!({"type":"android_action_ack","serial":serial,"action":"clear_data","package":pkg,"output":out.trim()})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    }
+                }
+                "uninstall" => {
+                    let Some(pkg) = validated_pkg.as_deref() else {
+                        return json!({"type":"error","message":"Missing package for uninstall"});
+                    };
+                    match run_adb_text(&["-s", &serial, "uninstall", pkg]).await {
+                        Ok((true, out, _)) => {
+                            json!({"type":"android_action_ack","serial":serial,"action":"uninstall","package":pkg,"output":out.trim()})
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    }
+                }
+                "logs" => {
+                    let mut args = vec!["-s", serial.as_str(), "logcat", "-d", "-t", "80"];
+                    let pid_str;
+                    if let Some(pkg) = validated_pkg.as_deref()
+                        && let Ok((true, pid_out, _)) =
+                            run_adb_text(&["-s", &serial, "shell", "pidof", "-s", pkg]).await
+                    {
+                        let trimmed = pid_out.trim();
+                        if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                            pid_str = trimmed.to_owned();
+                            args.push("--pid");
+                            args.push(&pid_str);
+                        }
+                    }
+                    match run_adb_text(&args).await {
+                        Ok((true, stdout, _)) => {
+                            let lines = super::bounded_logcat(&stdout, 80);
+                            let crash = detect_crash_in_logs(&lines);
+                            json!({
+                                "type": "android_action_ack",
+                                "serial": serial,
+                                "action": "logs",
+                                "lines": lines,
+                                "crash_detected": crash.is_some(),
+                                "crash_line": crash,
+                            })
+                        }
+                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Err(msg) => json!({"type":"error","message":msg}),
+                    }
+                }
+                _ => {
+                    json!({"type":"error","message":format!("Unsupported Android action: {action}")})
+                }
+            }
+        }
+        _ => json!({"type": "error", "message": "Unsupported android command"}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn handles_unplug_unauthorized_and_cancellation() {
+        let unauth_out = "List of devices attached\nemulator-5554\tunauthorized\n";
+        let r1 = remote_command(&json!({
+            "type": "android_action",
+            "serial": "emulator-5554",
+            "action": "tap",
+            "dry_run": true,
+            "mock_devices_output": unauth_out
+        }))
+        .await;
+        assert_eq!(r1["type"], "error");
+        assert!(r1["message"].as_str().unwrap().contains("unauthorized"));
+
+        let r2 = remote_command(&json!({
+            "type": "android_action",
+            "serial": "emulator-9999",
+            "action": "tap",
+            "dry_run": true,
+            "mock_devices_output": unauth_out
+        }))
+        .await;
+        assert_eq!(r2["type"], "error");
+        assert!(r2["message"].as_str().unwrap().contains("unplugged"));
+
+        let _ = remote_command(&json!({"type":"android_action","action":"cancel","op_id":"op-1"}))
+            .await;
+        let cancelled = remote_command(&json!({"type":"android_action","serial":"emulator-5554","action":"logs","op_id":"op-1","dry_run":true})).await;
+        assert_eq!(cancelled["cancelled"], true);
+    }
+
+    #[tokio::test]
+    async fn mdns_serial_with_underscore_is_accepted() {
+        let mdns_out = "List of devices attached\nadb-R5CT123-xYz._adb-tls-connect._tcp\tdevice model:Pixel_7\n";
+        let r = remote_command(&json!({
+            "type": "android_action",
+            "serial": "adb-R5CT123-xYz._adb-tls-connect._tcp",
+            "action": "tap",
+            "dry_run": true,
+            "mock_devices_output": mdns_out
+        }))
+        .await;
+        assert_eq!(r["type"], "android_action_ack");
+        assert_eq!(r["serial"], "adb-R5CT123-xYz._adb-tls-connect._tcp");
+    }
+
+    #[test]
+    fn refuses_power_key_and_outside_apk() {
+        assert!(android_keycode("back").is_ok());
+        assert!(android_keycode("power").is_err());
+        assert!(validate_apk_in_project("/tmp/evil.apk", Some("/repo")).is_err());
+    }
+
+    #[tokio::test]
+    async fn fake_adb_end_to_end_actions_and_crash_detection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let apk = repo.join("app-debug.apk");
+        std::fs::write(&apk, b"apk").unwrap();
+
+        #[cfg(windows)]
+        let script = dir.path().join("adb.cmd");
+        #[cfg(not(windows))]
+        let script = dir.path().join("adb");
+
+        #[cfg(windows)]
+        {
+            std::fs::write(
+                &script,
+                "@echo off\r\n\
+                 if \"%1\"==\"devices\" (\r\n\
+                   echo List of devices attached\r\n\
+                   echo adb-R5CT123-xYz._adb-tls-connect._tcp\tdevice model:Pixel_7\r\n\
+                   exit /b 0\r\n\
+                 )\r\n\
+                 if \"%3\"==\"exec-out\" if \"%4\"==\"screencap\" (\r\n\
+                   echo PNGDATA\r\n\
+                   exit /b 0\r\n\
+                 )\r\n\
+                 if \"%3\"==\"exec-out\" if \"%4\"==\"uiautomator\" (\r\n\
+                   echo ^<hierarchy^>^<node resource-id=\"com.ex:id/go\" text=\"Go\" bounds=\"[10,20][110,120]\" clickable=\"true\" /^>^</hierarchy^>\r\n\
+                   exit /b 0\r\n\
+                 )\r\n\
+                 if \"%3\"==\"logcat\" (\r\n\
+                   echo E/AndroidRuntime: FATAL EXCEPTION: main\r\n\
+                   exit /b 0\r\n\
+                 )\r\n\
+                 exit /b 0\r\n",
+            )
+            .unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(
+                &script,
+                "#!/bin/sh\n\
+                 if [ \"$1\" = \"devices\" ]; then\n\
+                   printf 'List of devices attached\\nadb-R5CT123-xYz._adb-tls-connect._tcp\\tdevice model:Pixel_7\\n'\n\
+                   exit 0\n\
+                 fi\n\
+                 if [ \"$3\" = \"exec-out\" ] && [ \"$4\" = \"screencap\" ]; then\n\
+                   printf 'PNGDATA'\n\
+                   exit 0\n\
+                 fi\n\
+                 if [ \"$3\" = \"exec-out\" ] && [ \"$4\" = \"uiautomator\" ]; then\n\
+                   printf '<hierarchy><node resource-id=\"com.ex:id/go\" text=\"Go\" bounds=\"[10,20][110,120]\" clickable=\"true\" /></hierarchy>'\n\
+                   exit 0\n\
+                 fi\n\
+                 if [ \"$3\" = \"logcat\" ]; then\n\
+                   printf 'E/AndroidRuntime: FATAL EXCEPTION: main\\n'\n\
+                   exit 0\n\
+                 fi\n\
+                 exit 0\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        TEST_ADB_PATH
+            .scope(script, async {
+                let serial = "adb-R5CT123-xYz._adb-tls-connect._tcp";
+                let list = remote_command(&json!({"type": "android_devices"})).await;
+                assert_eq!(list["default_serial"], serial);
+
+                let shot = remote_command(
+                    &json!({"type": "android_action", "serial": serial, "action": "screenshot"}),
+                )
+                .await;
+                assert_eq!(shot["action"], "screenshot");
+                assert!(shot["png_base64"].as_str().is_some_and(|s| !s.is_empty()));
+
+                let tap_el = remote_command(
+                    &json!({"type": "android_action", "serial": serial, "action": "tap_element", "text": "Go"}),
+                )
+                .await;
+                assert_eq!(tap_el["x"], 60);
+                assert_eq!(tap_el["y"], 70);
+
+                let logs = remote_command(
+                    &json!({"type": "android_action", "serial": serial, "action": "logs", "package": "com.example.app"}),
+                )
+                .await;
+                assert_eq!(logs["crash_detected"], true);
+
+                let inst = remote_command(&json!({
+                    "type": "android_action",
+                    "serial": serial,
+                    "action": "install",
+                    "apk_path": apk.to_string_lossy(),
+                    "repo_root": repo.to_string_lossy(),
+                }))
+                .await;
+                assert_eq!(inst["action"], "install");
+            })
+            .await;
+    }
+}

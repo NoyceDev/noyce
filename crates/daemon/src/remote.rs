@@ -2080,10 +2080,20 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
         Some(
             "playwright_status" | "playwright_configure" | "playwright_run" | "playwright_cancel",
         ) => crate::playwright_preset::remote_command(db, &request).await,
-        Some("android_devices" | "android_action") => {
-            crate::android::remote_command(&request).await
-        }
-        Some("ios_simulators" | "ios_action") => crate::ios_sim::remote_command(&request).await,
+        Some("device_agent") => crate::device::handle_agent_command(db, &request).await,
+        Some(
+            "android_devices"
+            | "android_action"
+            | "ios_simulators"
+            | "ios_action"
+            | "device_bind"
+            | "device_binding"
+            | "device_readiness"
+            | "device_stop_agent"
+            | "device_scrcpy_start"
+            | "device_scrcpy_stop"
+            | "device_scrcpy_control",
+        ) => crate::device::remote_command(&request).await,
         Some(
             "desktop_qa_windows" | "desktop_qa_authorize" | "desktop_qa_action" | "desktop_qa_stop",
         ) => crate::desktop_control::remote_command(&request).await,

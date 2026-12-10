@@ -260,6 +260,12 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             Use::OnRequest,
         ),
         entry(
+            "Wi-Fi Android debugging",
+            &["LAN (paired phone only)"],
+            "Talks only to your own Android phone on your local network when you pair it over Wi-Fi.",
+            Use::OnRequest,
+        ),
+        entry(
             "GitHub",
             &["github.com", "api.github.com"],
             "Pull requests and tasks, through your own gh command and its sign-in.",

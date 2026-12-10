@@ -10,7 +10,6 @@ mod agent_ready;
 #[cfg(test)]
 mod agy_resume_tests;
 mod agy_usage;
-mod android;
 pub mod api;
 pub mod approvals;
 mod attachments;
@@ -32,6 +31,7 @@ mod commit_writer;
 mod conflicts;
 mod continue_here;
 mod desktop_control;
+mod device;
 mod dictation;
 mod discord;
 mod discord_catchup;
@@ -49,7 +49,7 @@ pub mod handoff_eval;
 pub mod hibernation;
 mod host_watch;
 mod interrupt;
-mod ios_sim;
+
 pub mod jira;
 pub mod legacy_settings;
 mod linear_bot;

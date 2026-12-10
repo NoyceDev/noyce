@@ -32,6 +32,7 @@ mod approvals;
 mod automation;
 mod bots;
 mod conversation;
+mod device;
 mod doctor;
 mod files;
 pub(crate) mod generic_cli;
@@ -55,6 +56,7 @@ pub use approvals::*;
 pub(crate) use automation::*;
 use bots::*;
 pub use conversation::*;
+use device::*;
 use doctor::*;
 pub use files::*;
 pub use handoff::*;
@@ -612,6 +614,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/remote/status", get(remote_status_handler))
         .route("/api/v1/remote/revoke", post(remote_revoke_handler))
+        .route("/api/v1/device/stream", get(device_stream_handler))
         // Every successful change is announced to every open view (see `changes`).
         .layer(axum::middleware::from_fn(crate::changes::track))
         .with_state(state)

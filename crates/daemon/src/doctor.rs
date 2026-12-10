@@ -910,6 +910,49 @@ fn keep_awake_enabled_env() -> bool {
     noyce_core::env::var_os("KEEP_AWAKE").is_none_or(|v| v != "0")
 }
 
+async fn append_device_check(report: &mut DoctorReport) {
+    let mut parts = Vec::new();
+    let adb_out =
+        crate::device::android::run_adb_timeout(&["version"], Duration::from_secs(2)).await;
+    match adb_out {
+        Ok((true, bytes, _)) => {
+            let text = String::from_utf8_lossy(&bytes);
+            let first = text.lines().next().unwrap_or("adb found").trim();
+            let devs = crate::device::android::remote_command(
+                &serde_json::json!({"type": "android_devices"}),
+            )
+            .await;
+            let count = devs["devices"].as_array().map_or(0, Vec::len);
+            parts.push(format!("{first} ({count} Android device(s))"));
+        }
+        _ => parts.push("adb not found".to_owned()),
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let sims =
+            crate::device::ios::remote_command(&serde_json::json!({"type": "ios_simulators"}))
+                .await;
+        let count = sims["simulators"].as_array().map_or(0, Vec::len);
+        let idb_ok = tokio::process::Command::new("idb")
+            .arg("--help")
+            .output()
+            .await
+            .is_ok_and(|o| o.status.success());
+        parts.push(format!(
+            "iOS sims: {count}, idb: {}",
+            if idb_ok { "found" } else { "missing" }
+        ));
+    }
+    report.checks.push(DoctorCheck {
+        id: "device_tools".into(),
+        label: "Device tools (Android / iOS)".into(),
+        status: CheckStatus::Ok,
+        summary: parts.join("; "),
+        fix: None,
+        details: None,
+    });
+}
+
 /// Runs diagnostics from inside the daemon process.
 pub async fn run_for_daemon(
     db: &std::sync::Arc<tokio::sync::Mutex<Database>>,
@@ -922,24 +965,28 @@ pub async fn run_for_daemon(
         .filter_map(|p| crate::vendor_limits::issue(p).map(|msg| ((*p).to_owned(), msg)))
         .collect();
     let keep_awake_holds = Some(crate::automation::keep_awake_holds());
-    let db_guard = db.lock().await;
-    let inputs = DoctorInputs {
-        noyce_home: noyce_platform::noyce_home(),
-        claude_config_dir: crate::vendor_limits::claude_config_dir(),
-        db_path: db_path.to_path_buf(),
-        repo_dir: repo_dir.or_else(|| std::env::current_dir().ok()),
-        db: Some(&db_guard),
-        db_error: None,
-        now: Utc::now(),
-        in_daemon: true,
-        daemon_reachable: None,
-        keep_awake_enabled: keep_awake_enabled_env(),
-        keep_awake_supported: noyce_platform::keepawake::is_supported(),
-        keep_awake_holds,
-        agent_clis,
-        provider_issues,
+    let mut report = {
+        let db_guard = db.lock().await;
+        let inputs = DoctorInputs {
+            noyce_home: noyce_platform::noyce_home(),
+            claude_config_dir: crate::vendor_limits::claude_config_dir(),
+            db_path: db_path.to_path_buf(),
+            repo_dir: repo_dir.or_else(|| std::env::current_dir().ok()),
+            db: Some(&db_guard),
+            db_error: None,
+            now: Utc::now(),
+            in_daemon: true,
+            daemon_reachable: None,
+            keep_awake_enabled: keep_awake_enabled_env(),
+            keep_awake_supported: noyce_platform::keepawake::is_supported(),
+            keep_awake_holds,
+            agent_clis,
+            provider_issues,
+        };
+        evaluate(&inputs)
     };
-    evaluate(&inputs)
+    append_device_check(&mut report).await;
+    report
 }
 
 async fn query_running_daemon(
@@ -1051,7 +1098,10 @@ pub async fn run_for_cli(db_path: &Path, repo_dir: Option<PathBuf>) -> DoctorRep
         agent_clis,
         provider_issues: Vec::new(),
     };
-    evaluate(&inputs)
+    let mut report = evaluate(&inputs);
+    drop(db_handle);
+    append_device_check(&mut report).await;
+    report
 }
 
 #[cfg(test)]
