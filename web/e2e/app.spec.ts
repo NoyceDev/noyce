@@ -2030,8 +2030,11 @@ test('sources: validation, isolated markdown/pdf/image previews before send, can
 
   // Keyboard upload via Attach files button + file chooser (unsupported + valid markdown + duplicate)
   const attachBtn = page.getByRole('button', { name: 'Attach files' });
-  await attachBtn.focus();
-  await expect(attachBtn).toBeFocused();
+  // The composer can re-render while the chat opens, which drops a focus set too early; retry until the focus sticks.
+  await expect(async () => {
+    await attachBtn.focus();
+    await expect(attachBtn).toBeFocused({ timeout: 500 });
+  }).toPass({ timeout: 10_000 });
   const [chooser1] = await Promise.all([
     page.waitForEvent('filechooser'),
     page.keyboard.press('Enter'),
