@@ -1,8 +1,9 @@
 //! Native Spotify Web API + Connect integration (ADR: Native Spotify Integration).
 //!
-//! Stores OAuth tokens exclusively via `noyce_platform::write_private_file`
-//! (`spotify-credentials.json`), never in SQLite, `session.json`, account sync, or logs.
-//! Never logs track titles, artists, playlists, search queries, or OAuth tokens.
+//! Stores OAuth tokens in the OS secret store via `noyce_platform::secrets`, falling
+//! back to `noyce_platform::write_private_file` (`spotify-credentials.json`) only when
+//! no OS secret store is available, and never in SQLite, `session.json`, account sync,
+//! or logs. Never logs track titles, artists, playlists, search queries, or OAuth tokens.
 
 use axum::{
     extract::{Query, State},
@@ -12,7 +13,7 @@ use axum::{
 use noyce_core::spotify::{
     SPOTIFY_API_BASE, SPOTIFY_TOKEN_URL, SpotifyAlbum, SpotifyConfigPublic, SpotifyDevice,
     SpotifyErrorKind, SpotifyPlaybackState, SpotifyPlaylist, SpotifyRepeatState,
-    SpotifySearchResults, SpotifyTrack, build_authorize_url, classify_api_error,
+    SpotifySearchResults, SpotifyTrack, build_authorize_url, classify_api_error, constant_time_eq,
     is_allowed_image_url, is_valid_client_id, is_valid_spotify_id, is_valid_spotify_uri,
     pkce_challenge, validate_callback_query,
 };
@@ -22,14 +23,16 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path as StdPath, PathBuf};
-use std::sync::{LazyLock, Mutex as StdMutex};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
 use crate::api::{AppState, cors_headers, validate_auth};
+use crate::claude_token::{SecretStore, Store};
 
 const CONFIG_PREF_KEY: &str = "spotify_config";
 const CREDENTIALS_FILE: &str = "spotify-credentials.json";
+const SPOTIFY_SECRET_NAME: &str = "spotify_oauth_tokens";
 const OAUTH_TTL: Duration = Duration::from_secs(600);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const PLAYBACK_CACHE_TTL: Duration = Duration::from_millis(1200);
@@ -175,13 +178,39 @@ fn save_config(db: &Database, cfg: &SpotifyConfig) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-fn read_tokens_at(path: &StdPath) -> Option<SpotifyTokens> {
-    let bytes = std::fs::read(path).ok()?;
-    let parsed: SpotifyTokens = serde_json::from_slice(&bytes).ok()?;
+struct OsSpotifyStore;
+
+impl SecretStore for OsSpotifyStore {
+    fn load(&self) -> Result<Option<String>, ()> {
+        noyce_platform::secrets::load_secret(SPOTIFY_SECRET_NAME)
+            .map(|v| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()))
+            .map_err(|_| ())
+    }
+
+    fn save(&self, token: &str) -> Result<(), ()> {
+        noyce_platform::secrets::save_secret(SPOTIFY_SECRET_NAME, token).map_err(|_| ())
+    }
+
+    fn delete(&self) -> Result<(), ()> {
+        noyce_platform::secrets::delete_secret(SPOTIFY_SECRET_NAME).map_err(|_| ())
+    }
+}
+
+fn os_spotify_store() -> Store {
+    Arc::new(OsSpotifyStore)
+}
+
+fn parse_tokens_json(raw: &[u8]) -> Option<SpotifyTokens> {
+    let parsed: SpotifyTokens = serde_json::from_slice(raw).ok()?;
     if parsed.access_token.trim().is_empty() || parsed.refresh_token.trim().is_empty() {
         return None;
     }
     Some(parsed)
+}
+
+fn read_tokens_at(path: &StdPath) -> Option<SpotifyTokens> {
+    let bytes = std::fs::read(path).ok()?;
+    parse_tokens_json(&bytes)
 }
 
 fn write_tokens_at(path: &StdPath, tokens: &SpotifyTokens) -> Result<(), String> {
@@ -197,12 +226,106 @@ fn remove_tokens_at(path: &StdPath) -> Result<(), String> {
     }
 }
 
+fn read_tokens_with_store(
+    store: &dyn SecretStore,
+    fallback_path: &StdPath,
+) -> Option<SpotifyTokens> {
+    match store.load() {
+        Ok(Some(raw)) => {
+            let parsed = parse_tokens_json(raw.as_bytes())?;
+            let _ = remove_tokens_at(fallback_path);
+            Some(parsed)
+        }
+        Ok(None) => {
+            let legacy = read_tokens_at(fallback_path)?;
+            if let Ok(raw) = serde_json::to_string(&legacy)
+                && store.save(&raw).is_ok()
+            {
+                let _ = remove_tokens_at(fallback_path);
+            }
+            Some(legacy)
+        }
+        Err(()) => read_tokens_at(fallback_path),
+    }
+}
+
+fn write_tokens_with_store(
+    store: &dyn SecretStore,
+    fallback_path: &StdPath,
+    tokens: &SpotifyTokens,
+) -> Result<(), String> {
+    let raw = serde_json::to_string(tokens).map_err(|e| e.to_string())?;
+    if store.save(&raw).is_ok() {
+        let _ = remove_tokens_at(fallback_path);
+        Ok(())
+    } else {
+        write_tokens_at(fallback_path, tokens)
+    }
+}
+
+fn remove_tokens_with_store(
+    store: &dyn SecretStore,
+    fallback_path: &StdPath,
+) -> Result<(), String> {
+    let store_ok = store.delete().is_ok();
+    let file_res = remove_tokens_at(fallback_path);
+    if store_ok || file_res.is_ok() {
+        file_res
+    } else {
+        Err("Could not remove Spotify tokens.".to_owned())
+    }
+}
+
+async fn read_tokens_async(store: &Store, fallback_path: &StdPath) -> Option<SpotifyTokens> {
+    let store = Arc::clone(store);
+    let path = fallback_path.to_path_buf();
+    tokio::task::spawn_blocking(move || read_tokens_with_store(store.as_ref(), &path))
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn write_tokens_async(
+    store: &Store,
+    fallback_path: &StdPath,
+    tokens: SpotifyTokens,
+) -> Result<(), String> {
+    let store = Arc::clone(store);
+    let path = fallback_path.to_path_buf();
+    tokio::task::spawn_blocking(move || write_tokens_with_store(store.as_ref(), &path, &tokens))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+async fn remove_tokens_async(store: &Store, fallback_path: &StdPath) -> Result<(), String> {
+    let store = Arc::clone(store);
+    let path = fallback_path.to_path_buf();
+    tokio::task::spawn_blocking(move || remove_tokens_with_store(store.as_ref(), &path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn parse_host_port(raw: &str) -> (&str, Option<u16>) {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some((host, after)) = rest.split_once(']')
+    {
+        let port = after.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+        return (host, port);
+    }
+    if trimmed.matches(':').count() == 1
+        && let Some((host, p)) = trimmed.rsplit_once(':')
+    {
+        return (host, p.parse::<u16>().ok());
+    }
+    (trimmed, None)
+}
+
 fn redirect_uri_from_headers(headers: &HeaderMap) -> String {
     let port = headers
         .get("host")
         .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.rsplit_once(':'))
-        .and_then(|(_, p)| p.parse::<u16>().ok())
+        .and_then(|h| parse_host_port(h).1)
         .unwrap_or(41738);
     format!("http://127.0.0.1:{port}/spotify/callback")
 }
@@ -211,8 +334,8 @@ fn is_loopback_host(headers: &HeaderMap) -> bool {
     headers
         .get("host")
         .and_then(|h| h.to_str().ok())
-        .map(|h| h.split(':').next().unwrap_or(h))
-        .is_some_and(|h| h == "127.0.0.1" || h == "localhost")
+        .map(|h| parse_host_port(h).0)
+        .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "::1"))
 }
 
 fn http_client() -> Result<reqwest::Client, SpotifyError> {
@@ -268,7 +391,9 @@ pub(crate) async fn get_config_handler(
         let db = state.db.lock().await;
         load_config(&db)
     };
-    let has_tokens = read_tokens_at(&default_credentials_path()).is_some();
+    let has_tokens = read_tokens_async(&os_spotify_store(), &default_credentials_path())
+        .await
+        .is_some();
     let connected = has_tokens && is_valid_client_id(&cfg.client_id);
     Ok((
         cors_headers(),
@@ -296,7 +421,24 @@ pub(crate) async fn put_config_handler(
     State(state): State<AppState>,
     Json(payload): Json<PutSpotifyConfigPayload>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<Value>)> {
-    validate_auth(&headers, &state.bearer_token)
+    put_config_with_store(
+        &headers,
+        &state,
+        payload,
+        &os_spotify_store(),
+        &default_credentials_path(),
+    )
+    .await
+}
+
+async fn put_config_with_store(
+    headers: &HeaderMap,
+    state: &AppState,
+    payload: PutSpotifyConfigPayload,
+    store: &Store,
+    creds_path: &StdPath,
+) -> Result<(HeaderMap, Json<SpotifyConfigPublic>), (StatusCode, Json<Value>)> {
+    validate_auth(headers, &state.bearer_token)
         .map_err(|s| (s, Json(json!({ "error": "Unauthorized" }))))?;
     let client_id = payload.client_id.trim().to_owned();
     if !client_id.is_empty() && !is_valid_client_id(&client_id) {
@@ -313,17 +455,26 @@ pub(crate) async fn put_config_handler(
         client_id,
         preferred_device_id,
     };
-    {
+    let client_id_changed = {
         let db = state.db.lock().await;
+        let prev = load_config(&db);
         save_config(&db, &cfg).map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": "Could not save Spotify configuration." })),
             )
         })?;
+        prev.client_id != cfg.client_id
+    };
+    if client_id_changed {
+        if let Ok(mut slot) = PENDING_OAUTH.lock() {
+            *slot = None;
+        }
+        clear_playback_cache();
+        let _ = remove_tokens_async(store, creds_path).await;
     }
-    let redirect_uri = redirect_uri_from_headers(&headers);
-    let has_tokens = read_tokens_at(&default_credentials_path()).is_some();
+    let redirect_uri = redirect_uri_from_headers(headers);
+    let has_tokens = read_tokens_async(store, creds_path).await.is_some();
     let connected = has_tokens && is_valid_client_id(&cfg.client_id);
     Ok((
         cors_headers(),
@@ -415,6 +566,7 @@ pub(crate) async fn oauth_callback_handler(
     }
     let ok = handle_callback_with_endpoints(
         &query,
+        &os_spotify_store(),
         &default_credentials_path(),
         &SpotifyEndpoints::default(),
     )
@@ -439,25 +591,46 @@ fn form_body(pairs: &[(&str, &str)]) -> String {
 
 async fn handle_callback_with_endpoints(
     query: &HashMap<String, String>,
+    store: &Store,
     creds_path: &StdPath,
     endpoints: &SpotifyEndpoints,
 ) -> Result<(), SpotifyError> {
-    let pending = PENDING_OAUTH
-        .lock()
-        .ok()
-        .and_then(|mut slot| slot.take())
-        .ok_or_else(|| {
+    let pending = {
+        let mut slot = PENDING_OAUTH.lock().map_err(|_| {
+            SpotifyError::new(
+                SpotifyErrorKind::Unauthorized,
+                "Could not lock Spotify sign-in state.",
+            )
+        })?;
+        let Some(current) = slot.as_ref() else {
+            return Err(SpotifyError::new(
+                SpotifyErrorKind::Unauthorized,
+                "No pending Spotify sign-in.",
+            ));
+        };
+        if current.started.elapsed() > OAUTH_TTL {
+            let _ = slot.take();
+            return Err(SpotifyError::new(
+                SpotifyErrorKind::Unauthorized,
+                "Spotify sign-in expired.",
+            ));
+        }
+        let actual_state = query.get("state").map(String::as_str).unwrap_or("");
+        if actual_state.is_empty()
+            || !constant_time_eq(actual_state.as_bytes(), current.state.as_bytes())
+        {
+            return Err(SpotifyError::new(
+                SpotifyErrorKind::Unauthorized,
+                "Invalid OAuth callback.",
+            ));
+        }
+        slot.take().ok_or_else(|| {
             SpotifyError::new(
                 SpotifyErrorKind::Unauthorized,
                 "No pending Spotify sign-in.",
             )
-        })?;
-    if pending.started.elapsed() > OAUTH_TTL {
-        return Err(SpotifyError::new(
-            SpotifyErrorKind::Unauthorized,
-            "Spotify sign-in expired.",
-        ));
-    }
+        })?
+    };
     let code = validate_callback_query(
         query.get("code").map(String::as_str),
         query.get("state").map(String::as_str),
@@ -502,12 +675,14 @@ async fn handle_callback_with_endpoints(
         )
     })?;
     let tokens = parse_token_response(&body, None)?;
-    write_tokens_at(creds_path, &tokens).map_err(|_| {
-        SpotifyError::new(
-            SpotifyErrorKind::Network,
-            "Could not persist Spotify credentials.",
-        )
-    })?;
+    write_tokens_async(store, creds_path, tokens)
+        .await
+        .map_err(|_| {
+            SpotifyError::new(
+                SpotifyErrorKind::Network,
+                "Could not persist Spotify credentials.",
+            )
+        })?;
     clear_playback_cache();
     Ok(())
 }
@@ -544,6 +719,7 @@ fn parse_token_response(
 
 async fn valid_token_with_endpoints(
     client_id: &str,
+    store: &Store,
     creds_path: &StdPath,
     endpoints: &SpotifyEndpoints,
     force_refresh: bool,
@@ -556,7 +732,7 @@ async fn valid_token_with_endpoints(
     }
     let now = now_unix_secs();
     if !force_refresh
-        && let Some(tokens) = read_tokens_at(creds_path)
+        && let Some(tokens) = read_tokens_async(store, creds_path).await
         && tokens.expires_at_unix_secs > now.saturating_add(TOKEN_REFRESH_SKEW_SECS)
     {
         return Ok(tokens.access_token);
@@ -564,7 +740,7 @@ async fn valid_token_with_endpoints(
 
     let _guard = TOKEN_REFRESH_LOCK.lock().await;
     let now = now_unix_secs();
-    let tokens = read_tokens_at(creds_path).ok_or_else(|| {
+    let tokens = read_tokens_async(store, creds_path).await.ok_or_else(|| {
         SpotifyError::new(SpotifyErrorKind::Unauthorized, "Spotify is not connected.")
     })?;
     if !force_refresh && tokens.expires_at_unix_secs > now.saturating_add(TOKEN_REFRESH_SKEW_SECS) {
@@ -601,6 +777,27 @@ async fn valid_token_with_endpoints(
         ));
     }
     if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        if status == reqwest::StatusCode::BAD_REQUEST
+            && serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| v["error"].as_str().map(str::to_owned))
+                .as_deref()
+                == Some("invalid_grant")
+        {
+            let _ = remove_tokens_async(store, creds_path).await;
+            clear_playback_cache();
+            return Err(SpotifyError::new(
+                SpotifyErrorKind::Unauthorized,
+                "Spotify session expired. Reconnect in Settings > Integrations > Spotify.",
+            ));
+        }
+        if status.is_server_error() {
+            return Err(SpotifyError::new(
+                SpotifyErrorKind::Network,
+                "Spotify token service temporarily unavailable.",
+            ));
+        }
         return Err(SpotifyError::new(
             SpotifyErrorKind::Unauthorized,
             "Spotify session expired. Reconnect in Settings > Integrations > Spotify.",
@@ -613,13 +810,16 @@ async fn valid_token_with_endpoints(
         )
     })?;
     let next = parse_token_response(&body, Some(&tokens.refresh_token))?;
-    write_tokens_at(creds_path, &next).map_err(|_| {
-        SpotifyError::new(
-            SpotifyErrorKind::Network,
-            "Could not save refreshed Spotify tokens.",
-        )
-    })?;
-    Ok(next.access_token)
+    let next_access = next.access_token.clone();
+    write_tokens_async(store, creds_path, next)
+        .await
+        .map_err(|_| {
+            SpotifyError::new(
+                SpotifyErrorKind::Network,
+                "Could not save refreshed Spotify tokens.",
+            )
+        })?;
+    Ok(next_access)
 }
 
 /// `DELETE /api/v1/spotify/auth`
@@ -632,7 +832,9 @@ pub(crate) async fn disconnect_handler(
         *slot = None;
     }
     clear_playback_cache();
-    remove_tokens_at(&default_credentials_path()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    remove_tokens_async(&os_spotify_store(), &default_credentials_path())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok((cors_headers(), Json(json!({ "success": true }))))
 }
 
@@ -649,6 +851,7 @@ pub(crate) async fn test_connection_handler(
     };
     let result = test_connection_with_endpoints(
         &cfg.client_id,
+        &os_spotify_store(),
         &default_credentials_path(),
         &SpotifyEndpoints::default(),
     )
@@ -667,6 +870,7 @@ pub(crate) async fn test_connection_handler(
 
 async fn test_connection_with_endpoints(
     client_id: &str,
+    store: &Store,
     creds_path: &StdPath,
     endpoints: &SpotifyEndpoints,
 ) -> Result<usize, SpotifyError> {
@@ -675,6 +879,7 @@ async fn test_connection_with_endpoints(
         "/me/player/devices",
         None,
         client_id,
+        store,
         creds_path,
         endpoints,
     )
@@ -710,12 +915,27 @@ pub(crate) async fn art_proxy_handler(
     Ok((out_headers, bytes))
 }
 
+fn is_allowed_art_content_type(content_type: &str) -> bool {
+    matches!(
+        content_type,
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    )
+}
+
 async fn fetch_art_bytes(url: &str) -> Result<(String, Vec<u8>), StatusCode> {
-    if !is_allowed_image_url(url) {
+    fetch_art_bytes_with_policy(url, true).await
+}
+
+async fn fetch_art_bytes_with_policy(
+    url: &str,
+    enforce_allowlist: bool,
+) -> Result<(String, Vec<u8>), StatusCode> {
+    if enforce_allowlist && !is_allowed_image_url(url) {
         return Err(StatusCode::BAD_REQUEST);
     }
     let client = reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     let response = client
@@ -736,7 +956,7 @@ async fn fetch_art_bytes(url: &str) -> Result<(String, Vec<u8>), StatusCode> {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if !content_type.starts_with("image/") {
+    if !is_allowed_art_content_type(&content_type) {
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
     if let Some(len) = response.content_length()
@@ -759,6 +979,7 @@ async fn api_request(
     path: &str,
     body: Option<Value>,
     client_id: &str,
+    store: &Store,
     creds_path: &StdPath,
     endpoints: &SpotifyEndpoints,
 ) -> Result<Option<Value>, SpotifyError> {
@@ -768,7 +989,8 @@ async fn api_request(
 
     for attempt in 0..2 {
         let token =
-            valid_token_with_endpoints(client_id, creds_path, endpoints, attempt == 1).await?;
+            valid_token_with_endpoints(client_id, store, creds_path, endpoints, attempt == 1)
+                .await?;
         let mut req = client.request(method.clone(), &url).bearer_auth(&token);
         if let Some(ref json_body) = body {
             req = req.json(json_body);
@@ -979,6 +1201,7 @@ pub(crate) async fn handle_command(db: &tokio::sync::Mutex<Database>, request: V
     };
     handle_command_with_endpoints(
         &cfg,
+        &os_spotify_store(),
         &default_credentials_path(),
         &SpotifyEndpoints::default(),
         request,
@@ -988,11 +1211,12 @@ pub(crate) async fn handle_command(db: &tokio::sync::Mutex<Database>, request: V
 
 async fn handle_command_with_endpoints(
     cfg: &SpotifyConfig,
+    store: &Store,
     creds_path: &StdPath,
     endpoints: &SpotifyEndpoints,
     request: Value,
 ) -> Value {
-    if !is_valid_client_id(&cfg.client_id) || read_tokens_at(creds_path).is_none() {
+    if !is_valid_client_id(&cfg.client_id) || read_tokens_async(store, creds_path).await.is_none() {
         return json!({
             "type": "spotify",
             "connected": false,
@@ -1028,6 +1252,7 @@ async fn handle_command_with_endpoints(
                 "/me/player",
                 None,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1047,6 +1272,16 @@ async fn handle_command_with_endpoints(
                         "playback": playback,
                     }))
                 }
+                Err(e)
+                    if e.kind == SpotifyErrorKind::Unauthorized
+                        && read_tokens_async(store, creds_path).await.is_none() =>
+                {
+                    Ok(json!({
+                        "type": "spotify",
+                        "connected": false,
+                        "playback": Value::Null,
+                    }))
+                }
                 Err(e) => Err(e),
             }
         }
@@ -1055,6 +1290,7 @@ async fn handle_command_with_endpoints(
             "/me/player/devices",
             None,
             &cfg.client_id,
+            store,
             creds_path,
             endpoints,
         )
@@ -1081,6 +1317,7 @@ async fn handle_command_with_endpoints(
                 "/me/player",
                 Some(json!({ "device_ids": [target], "play": play })),
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1109,6 +1346,7 @@ async fn handle_command_with_endpoints(
                 &format!("/me/player/play{device_qs}"),
                 payload,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1122,6 +1360,7 @@ async fn handle_command_with_endpoints(
                 &format!("/me/player/pause{device_qs}"),
                 None,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1135,6 +1374,7 @@ async fn handle_command_with_endpoints(
                 &format!("/me/player/next{device_qs}"),
                 None,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1148,6 +1388,7 @@ async fn handle_command_with_endpoints(
                 &format!("/me/player/previous{device_qs}"),
                 None,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1168,6 +1409,7 @@ async fn handle_command_with_endpoints(
                 &format!("/me/player/seek{device_qs}{sep}position_ms={pos_ms}"),
                 None,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1188,6 +1430,7 @@ async fn handle_command_with_endpoints(
                 &format!("/me/player/volume{device_qs}{sep}volume_percent={pct}"),
                 None,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1203,6 +1446,7 @@ async fn handle_command_with_endpoints(
                 &format!("/me/player/shuffle{device_qs}{sep}state={on}"),
                 None,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1222,6 +1466,7 @@ async fn handle_command_with_endpoints(
                 &format!("/me/player/repeat{device_qs}{sep}state={mode}"),
                 None,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1240,6 +1485,7 @@ async fn handle_command_with_endpoints(
                 &format!("/me/library/contains?uris={}", encode_query_component(uri)),
                 None,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1272,6 +1518,7 @@ async fn handle_command_with_endpoints(
                 &format!("/me/library?uris={}", encode_query_component(uri)),
                 None,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1283,6 +1530,7 @@ async fn handle_command_with_endpoints(
             "/me/player/queue",
             None,
             &cfg.client_id,
+            store,
             creds_path,
             endpoints,
         )
@@ -1321,6 +1569,7 @@ async fn handle_command_with_endpoints(
                 &path,
                 None,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1332,6 +1581,7 @@ async fn handle_command_with_endpoints(
             "/me/playlists?limit=20",
             None,
             &cfg.client_id,
+            store,
             creds_path,
             endpoints,
         )
@@ -1359,6 +1609,7 @@ async fn handle_command_with_endpoints(
                 &format!("/playlists/{playlist_id}/items?limit=50"),
                 None,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1386,6 +1637,7 @@ async fn handle_command_with_endpoints(
             "/me/player/recently-played?limit=20",
             None,
             &cfg.client_id,
+            store,
             creds_path,
             endpoints,
         )
@@ -1419,6 +1671,7 @@ async fn handle_command_with_endpoints(
                 ),
                 None,
                 &cfg.client_id,
+                store,
                 creds_path,
                 endpoints,
             )
@@ -1519,12 +1772,17 @@ mod tests {
         clear_playback_cache();
     }
 
+    fn test_store() -> Store {
+        Arc::new(TestSecretStore::default())
+    }
+
     #[tokio::test]
     async fn pkce_exchange_and_callback_persists_tokens_and_rejects_bad_state() {
         let _lock = TEST_LOCK.lock().await;
         reset_statics();
         let dir = tempfile::tempdir().expect("tempdir");
         let creds = dir.path().join("spotify-credentials.json");
+        let store = test_store();
         let (base, server) = spawn_mock_server(|line, body| {
             assert!(line.starts_with("POST /api/token"));
             assert!(body.contains("grant_type=authorization_code"));
@@ -1550,19 +1808,18 @@ mod tests {
             .expect("start_oauth");
         assert!(auth_url.contains("state="));
 
-        // Wrong state fails and consumes pending slot
+        // Wrong state fails and preserves pending slot
         let mut bad_q = HashMap::new();
         bad_q.insert("code".to_owned(), "authcode1".to_owned());
         bad_q.insert("state".to_owned(), "wrong-state".to_owned());
         assert!(
-            handle_callback_with_endpoints(&bad_q, &creds, &endpoints)
+            handle_callback_with_endpoints(&bad_q, &store, &creds, &endpoints)
                 .await
                 .is_err()
         );
+        assert!(PENDING_OAUTH.lock().expect("lock").is_some());
 
-        // Start again and succeed with valid state
-        let auth_url = start_oauth(TEST_CLIENT_ID, "http://127.0.0.1:41738/spotify/callback")
-            .expect("start_oauth");
+        // Original sign-in still succeeds with valid state
         let state = auth_url
             .split("state=")
             .nth(1)
@@ -1574,11 +1831,12 @@ mod tests {
         let mut good_q = HashMap::new();
         good_q.insert("code".to_owned(), "authcode2".to_owned());
         good_q.insert("state".to_owned(), state.clone());
-        handle_callback_with_endpoints(&good_q, &creds, &endpoints)
+        handle_callback_with_endpoints(&good_q, &store, &creds, &endpoints)
             .await
             .expect("callback succeeds");
 
-        let saved = read_tokens_at(&creds).expect("tokens saved");
+        let saved = read_tokens_with_store(store.as_ref(), &creds).expect("tokens saved");
+        assert!(!creds.exists());
         assert_eq!(saved.access_token, "secret-access-token");
         assert_eq!(saved.refresh_token, "secret-refresh-token");
         // Debug representation must redact tokens
@@ -1588,7 +1846,7 @@ mod tests {
 
         // Replay of same state fails (single-use)
         assert!(
-            handle_callback_with_endpoints(&good_q, &creds, &endpoints)
+            handle_callback_with_endpoints(&good_q, &store, &creds, &endpoints)
                 .await
                 .is_err()
         );
@@ -1602,7 +1860,9 @@ mod tests {
         reset_statics();
         let dir = tempfile::tempdir().expect("tempdir");
         let creds = dir.path().join("spotify-credentials.json");
-        write_tokens_at(
+        let store = test_store();
+        write_tokens_with_store(
+            store.as_ref(),
             &creds,
             &SpotifyTokens {
                 access_token: "expired-access".to_owned(),
@@ -1636,11 +1896,11 @@ mod tests {
         };
 
         let (r1, r2, r3, r4, r5) = tokio::join!(
-            valid_token_with_endpoints(TEST_CLIENT_ID, &creds, &endpoints, false),
-            valid_token_with_endpoints(TEST_CLIENT_ID, &creds, &endpoints, false),
-            valid_token_with_endpoints(TEST_CLIENT_ID, &creds, &endpoints, false),
-            valid_token_with_endpoints(TEST_CLIENT_ID, &creds, &endpoints, false),
-            valid_token_with_endpoints(TEST_CLIENT_ID, &creds, &endpoints, false),
+            valid_token_with_endpoints(TEST_CLIENT_ID, &store, &creds, &endpoints, false),
+            valid_token_with_endpoints(TEST_CLIENT_ID, &store, &creds, &endpoints, false),
+            valid_token_with_endpoints(TEST_CLIENT_ID, &store, &creds, &endpoints, false),
+            valid_token_with_endpoints(TEST_CLIENT_ID, &store, &creds, &endpoints, false),
+            valid_token_with_endpoints(TEST_CLIENT_ID, &store, &creds, &endpoints, false),
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         for res in [r1, r2, r3, r4, r5] {
@@ -1655,7 +1915,9 @@ mod tests {
         reset_statics();
         let dir = tempfile::tempdir().expect("tempdir");
         let creds = dir.path().join("spotify-credentials.json");
-        write_tokens_at(
+        let store = test_store();
+        write_tokens_with_store(
+            store.as_ref(),
             &creds,
             &SpotifyTokens {
                 access_token: "valid-token".to_owned(),
@@ -1703,6 +1965,7 @@ mod tests {
         // 204 idle returns connected: true, playback: null
         let status = handle_command_with_endpoints(
             &cfg,
+            &store,
             &creds,
             &endpoints,
             json!({ "type": "spotify", "action": "status" }),
@@ -1714,6 +1977,7 @@ mod tests {
         // 403 PREMIUM_REQUIRED returns typed error without leaking secrets
         let play = handle_command_with_endpoints(
             &cfg,
+            &store,
             &creds,
             &endpoints,
             json!({ "type": "spotify", "action": "play" }),
@@ -1727,6 +1991,7 @@ mod tests {
         let before = hits.load(Ordering::SeqCst);
         let rl1 = handle_command_with_endpoints(
             &cfg,
+            &store,
             &creds,
             &endpoints,
             json!({ "type": "spotify", "action": "playlists" }),
@@ -1738,6 +2003,7 @@ mod tests {
 
         let rl2 = handle_command_with_endpoints(
             &cfg,
+            &store,
             &creds,
             &endpoints,
             json!({ "type": "spotify", "action": "playlists" }),
@@ -1754,7 +2020,9 @@ mod tests {
         reset_statics();
         let dir = tempfile::tempdir().expect("tempdir");
         let creds = dir.path().join("spotify-credentials.json");
-        write_tokens_at(
+        let store = test_store();
+        write_tokens_with_store(
+            store.as_ref(),
             &creds,
             &SpotifyTokens {
                 access_token: "valid-token".to_owned(),
@@ -1819,6 +2087,7 @@ mod tests {
 
         let status = handle_command_with_endpoints(
             &cfg,
+            &store,
             &creds,
             &endpoints,
             json!({ "type": "spotify", "action": "status" }),
@@ -1830,6 +2099,7 @@ mod tests {
 
         let liked = handle_command_with_endpoints(
             &cfg,
+            &store,
             &creds,
             &endpoints,
             json!({ "type": "spotify", "action": "like_check", "uri": "spotify:track:trk1" }),
@@ -1839,6 +2109,7 @@ mod tests {
 
         let pl_items = handle_command_with_endpoints(
             &cfg,
+            &store,
             &creds,
             &endpoints,
             json!({ "type": "spotify", "action": "playlist_items", "playlist_id": "pl1" }),
@@ -1848,6 +2119,7 @@ mod tests {
 
         let search = handle_command_with_endpoints(
             &cfg,
+            &store,
             &creds,
             &endpoints,
             json!({ "type": "spotify", "action": "search", "query": "hit" }),
@@ -1855,5 +2127,353 @@ mod tests {
         .await;
         assert_eq!(search["results"]["tracks"][0]["name"], "Search Hit");
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn refresh_400_invalid_grant_deletes_tokens_and_stops_polling() {
+        let _lock = TEST_LOCK.lock().await;
+        reset_statics();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let creds = dir.path().join("spotify-credentials.json");
+        let store = test_store();
+        write_tokens_with_store(
+            store.as_ref(),
+            &creds,
+            &SpotifyTokens {
+                access_token: "expired-access".to_owned(),
+                refresh_token: "revoked-refresh".to_owned(),
+                expires_at_unix_secs: 1,
+                scopes: vec![],
+            },
+        )
+        .expect("write");
+
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let token_hits_ref = Arc::clone(&token_hits);
+        let (base, server) = spawn_mock_server(move |line, _body| {
+            if line.starts_with("POST /api/token") {
+                token_hits_ref.fetch_add(1, Ordering::SeqCst);
+                return (
+                    400,
+                    vec![("Content-Type", "application/json".to_owned())],
+                    r#"{"error":"invalid_grant","error_description":"Refresh token revoked"}"#
+                        .to_owned(),
+                );
+            }
+            (500, vec![], String::new())
+        })
+        .await;
+        let endpoints = SpotifyEndpoints {
+            token_url: format!("{base}/api/token"),
+            api_base: format!("{base}/v1"),
+        };
+        let cfg = SpotifyConfig {
+            client_id: TEST_CLIENT_ID.to_owned(),
+            preferred_device_id: None,
+        };
+
+        let first = handle_command_with_endpoints(
+            &cfg,
+            &store,
+            &creds,
+            &endpoints,
+            json!({ "type": "spotify", "action": "status" }),
+        )
+        .await;
+        assert_eq!(first["type"], "spotify");
+        assert_eq!(first["connected"], false);
+        assert!(read_tokens_with_store(store.as_ref(), &creds).is_none());
+        assert_eq!(token_hits.load(Ordering::SeqCst), 1);
+
+        let second = handle_command_with_endpoints(
+            &cfg,
+            &store,
+            &creds,
+            &endpoints,
+            json!({ "type": "spotify", "action": "status" }),
+        )
+        .await;
+        assert_eq!(second["connected"], false);
+        assert_eq!(token_hits.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn refresh_5xx_maps_to_network_error_and_keeps_tokens() {
+        let _lock = TEST_LOCK.lock().await;
+        reset_statics();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let creds = dir.path().join("spotify-credentials.json");
+        let store = test_store();
+        write_tokens_with_store(
+            store.as_ref(),
+            &creds,
+            &SpotifyTokens {
+                access_token: "expired-access".to_owned(),
+                refresh_token: "valid-refresh".to_owned(),
+                expires_at_unix_secs: 1,
+                scopes: vec![],
+            },
+        )
+        .expect("write");
+
+        let (base, server) = spawn_mock_server(|_line, _body| {
+            (
+                503,
+                vec![("Content-Type", "application/json".to_owned())],
+                r#"{"error":"temporarily_unavailable"}"#.to_owned(),
+            )
+        })
+        .await;
+        let endpoints = SpotifyEndpoints {
+            token_url: format!("{base}/api/token"),
+            api_base: format!("{base}/v1"),
+        };
+
+        let err = valid_token_with_endpoints(TEST_CLIENT_ID, &store, &creds, &endpoints, false)
+            .await
+            .expect_err("5xx should error");
+        assert_eq!(err.kind, SpotifyErrorKind::Network);
+        assert!(read_tokens_with_store(store.as_ref(), &creds).is_some());
+        server.abort();
+    }
+
+    #[test]
+    fn redirect_uri_parses_ipv4_ipv6_localhost_and_missing_port() {
+        let uri_for = |host: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            if let Some(h) = host {
+                headers.insert(header::HOST, header::HeaderValue::from_str(h).unwrap());
+            }
+            redirect_uri_from_headers(&headers)
+        };
+        assert_eq!(
+            uri_for(Some("127.0.0.1:41739")),
+            "http://127.0.0.1:41739/spotify/callback"
+        );
+        assert_eq!(
+            uri_for(Some("[::1]:41739")),
+            "http://127.0.0.1:41739/spotify/callback"
+        );
+        assert_eq!(
+            uri_for(Some("[::1]")),
+            "http://127.0.0.1:41738/spotify/callback"
+        );
+        assert_eq!(
+            uri_for(Some("::1")),
+            "http://127.0.0.1:41738/spotify/callback"
+        );
+        assert_eq!(
+            uri_for(Some("localhost:41740")),
+            "http://127.0.0.1:41740/spotify/callback"
+        );
+        assert_eq!(
+            uri_for(Some("localhost")),
+            "http://127.0.0.1:41738/spotify/callback"
+        );
+        assert_eq!(
+            uri_for(Some("127.0.0.1")),
+            "http://127.0.0.1:41738/spotify/callback"
+        );
+        assert_eq!(uri_for(None), "http://127.0.0.1:41738/spotify/callback");
+    }
+
+    #[tokio::test]
+    async fn put_config_changing_client_id_clears_tokens_and_pending_oauth() {
+        let _lock = TEST_LOCK.lock().await;
+        reset_statics();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let creds = dir.path().join("spotify-credentials.json");
+        let store = test_store();
+
+        let state = AppState {
+            db: std::sync::Arc::new(tokio::sync::Mutex::new(
+                Database::open_in_memory().expect("db"),
+            )),
+            bearer_token: "test-bearer".to_owned(),
+            orchestrator: None,
+            remote: std::sync::Arc::new(crate::remote::RemoteManager::new()),
+        };
+        {
+            let db = state.db.lock().await;
+            save_config(
+                &db,
+                &SpotifyConfig {
+                    client_id: TEST_CLIENT_ID.to_owned(),
+                    preferred_device_id: None,
+                },
+            )
+            .expect("save");
+        }
+        write_tokens_at(
+            &creds,
+            &SpotifyTokens {
+                access_token: "access-1".to_owned(),
+                refresh_token: "refresh-1".to_owned(),
+                expires_at_unix_secs: now_unix_secs() + 3600,
+                scopes: vec![],
+            },
+        )
+        .expect("write");
+        start_oauth(TEST_CLIENT_ID, "http://127.0.0.1:41738/spotify/callback").expect("start");
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            header::HeaderValue::from_static("Bearer test-bearer"),
+        );
+        let resp = put_config_with_store(
+            &headers,
+            &state,
+            PutSpotifyConfigPayload {
+                client_id: "fedcba9876543210fedcba9876543210".to_owned(),
+                preferred_device_id: None,
+            },
+            &store,
+            &creds,
+        )
+        .await
+        .expect("put_config_with_store");
+        assert_eq!(resp.into_response().status(), StatusCode::OK);
+        assert!(read_tokens_with_store(store.as_ref(), &creds).is_none());
+        assert!(PENDING_OAUTH.lock().expect("lock").is_none());
+    }
+
+    #[tokio::test]
+    async fn art_proxy_rejects_redirects_and_svg_and_allows_raster_types() {
+        let _lock = TEST_LOCK.lock().await;
+        let (base, server) = spawn_mock_server(|line, _body| {
+            if line.starts_with("GET /redirect ") {
+                return (
+                    302,
+                    vec![("Location", "http://127.0.0.1/png".to_owned())],
+                    String::new(),
+                );
+            }
+            if line.starts_with("GET /svg ") {
+                return (
+                    200,
+                    vec![("Content-Type", "image/svg+xml".to_owned())],
+                    "<svg/>".to_owned(),
+                );
+            }
+            if line.starts_with("GET /png ") {
+                return (
+                    200,
+                    vec![("Content-Type", "image/png; charset=utf-8".to_owned())],
+                    "PNGDATA".to_owned(),
+                );
+            }
+            if line.starts_with("GET /webp ") {
+                return (
+                    200,
+                    vec![("Content-Type", "image/webp".to_owned())],
+                    "WEBPDATA".to_owned(),
+                );
+            }
+            (404, vec![], String::new())
+        })
+        .await;
+
+        assert_eq!(
+            fetch_art_bytes("https://evil.example/a.png").await,
+            Err(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(
+            fetch_art_bytes_with_policy(&format!("{base}/redirect"), false).await,
+            Err(StatusCode::BAD_GATEWAY)
+        );
+        assert_eq!(
+            fetch_art_bytes_with_policy(&format!("{base}/svg"), false).await,
+            Err(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
+        assert_eq!(
+            fetch_art_bytes_with_policy(&format!("{base}/png"), false).await,
+            Ok(("image/png".to_owned(), b"PNGDATA".to_vec()))
+        );
+        assert_eq!(
+            fetch_art_bytes_with_policy(&format!("{base}/webp"), false).await,
+            Ok(("image/webp".to_owned(), b"WEBPDATA".to_vec()))
+        );
+        server.abort();
+    }
+
+    #[derive(Default)]
+    struct TestSecretStore {
+        value: std::sync::Mutex<Option<String>>,
+        broken: bool,
+    }
+
+    impl crate::claude_token::SecretStore for TestSecretStore {
+        fn load(&self) -> Result<Option<String>, ()> {
+            if self.broken {
+                return Err(());
+            }
+            Ok(self.value.lock().unwrap().clone())
+        }
+
+        fn save(&self, token: &str) -> Result<(), ()> {
+            if self.broken {
+                return Err(());
+            }
+            *self.value.lock().unwrap() = Some(token.to_owned());
+            Ok(())
+        }
+
+        fn delete(&self) -> Result<(), ()> {
+            if self.broken {
+                return Err(());
+            }
+            *self.value.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn secret_store_saves_migrates_and_falls_back_when_unavailable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fallback = dir.path().join("spotify-credentials.json");
+        let tokens = SpotifyTokens {
+            access_token: "acc-1".to_owned(),
+            refresh_token: "ref-1".to_owned(),
+            expires_at_unix_secs: 9999999999,
+            scopes: vec!["user-read-playback-state".to_owned()],
+        };
+
+        // 1. Working secret store saves to store and does not leave plaintext file
+        let store = TestSecretStore::default();
+        write_tokens_with_store(&store, &fallback, &tokens).expect("write to store");
+        assert!(store.value.lock().unwrap().is_some());
+        assert!(!fallback.exists());
+        assert_eq!(
+            read_tokens_with_store(&store, &fallback),
+            Some(tokens.clone())
+        );
+
+        // 2. Delete removes from store
+        remove_tokens_with_store(&store, &fallback).expect("delete");
+        assert!(store.value.lock().unwrap().is_none());
+        assert_eq!(read_tokens_with_store(&store, &fallback), None);
+
+        // 3. Broken secret store falls back to private file
+        let broken = TestSecretStore {
+            broken: true,
+            ..Default::default()
+        };
+        write_tokens_with_store(&broken, &fallback, &tokens).expect("fallback write");
+        assert!(fallback.exists());
+        assert_eq!(
+            read_tokens_with_store(&broken, &fallback),
+            Some(tokens.clone())
+        );
+
+        // 4. First read with a working secret store migrates the legacy file and deletes it
+        let fresh_store = TestSecretStore::default();
+        assert_eq!(
+            read_tokens_with_store(&fresh_store, &fallback),
+            Some(tokens.clone())
+        );
+        assert!(fresh_store.value.lock().unwrap().is_some());
+        assert!(!fallback.exists());
     }
 }
