@@ -5,7 +5,9 @@ import test from 'node:test';
 const {
   isAllowedConsoleUrl,
   isNewerSemver,
+  markStagedBootOk,
   refreshConsoleBundle,
+  selectBootBundle,
   verifyBundleBytes,
   verifyStagedBundle,
 } = await import(new URL('../../mobile/www/bundle-refresh.mjs', import.meta.url));
@@ -31,6 +33,16 @@ function makeMemoryStage() {
   return {
     read: async () => staged,
     write: async (bundle) => { staged = bundle; },
+    clear: async () => { staged = null; },
+  };
+}
+
+function makeMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(k, String(v)); },
+    removeItem: (k) => { map.delete(k); },
   };
 }
 
@@ -180,4 +192,47 @@ test('refreshConsoleBundle skips fetch when phone auto-update is opted out', asy
   });
   assert.equal(ok, false);
   assert.equal(fetched, 0);
+});
+
+test('staged bundle rolls back to bundled console if previous boot never set booted-ok', async () => {
+  const bytes = new TextEncoder().encode(JSON.stringify({ version: '2.1.2', js: '/* v2.1.2 */', css: 'body{}' }));
+  const { publicKeyHex, signatureHex, sha256Hex } = await signBytes(bytes);
+  const stage = makeMemoryStage();
+  const storage = makeMemoryStorage();
+  const manifest = {
+    version: '2.1.2',
+    platforms: { 'android-console': { url: 'https://noyce.dev/downloads/console-2.1.2.json', sha256: sha256Hex, signature: signatureHex } },
+  };
+  await refreshConsoleBundle({
+    currentVersion: '2.1.1',
+    publicKeyHex,
+    fetchFn: async (url) => new Response(url.endsWith('latest.json') ? JSON.stringify(manifest) : bytes, { status: 200 }),
+    cryptoObj: webcrypto,
+    stage,
+    storage,
+  });
+
+  // Boot 1: returns staged bundle, sets pending flag
+  const boot1 = await selectBootBundle({ currentVersion: '2.1.1', publicKeyHex, stage, storage, cryptoObj: webcrypto });
+  assert.equal(boot1?.version, '2.1.2');
+
+  // Crash before markStagedBootOk -> Boot 2 must roll back and drop staged copy
+  const boot2 = await selectBootBundle({ currentVersion: '2.1.1', publicKeyHex, stage, storage, cryptoObj: webcrypto });
+  assert.equal(boot2, null);
+  assert.equal(await stage.read(), null);
+
+  // Re-stage and markStagedBootOk -> Boot 2 succeeds
+  await refreshConsoleBundle({
+    currentVersion: '2.1.1',
+    publicKeyHex,
+    fetchFn: async (url) => new Response(url.endsWith('latest.json') ? JSON.stringify(manifest) : bytes, { status: 200 }),
+    cryptoObj: webcrypto,
+    stage,
+    storage,
+  });
+  const okBoot1 = await selectBootBundle({ currentVersion: '2.1.1', publicKeyHex, stage, storage, cryptoObj: webcrypto });
+  assert.equal(okBoot1?.version, '2.1.2');
+  markStagedBootOk('2.1.2', storage);
+  const okBoot2 = await selectBootBundle({ currentVersion: '2.1.1', publicKeyHex, stage, storage, cryptoObj: webcrypto });
+  assert.equal(okBoot2?.version, '2.1.2');
 });

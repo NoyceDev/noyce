@@ -8,6 +8,8 @@ const BUNDLE_KEY = 'staged';
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
 export const PHONE_AUTO_UPDATE_KEY = 'noyce_phone_auto_update';
+const STAGED_BOOT_PENDING_KEY = 'noyce_staged_boot_pending';
+const STAGED_BOOT_OK_KEY = 'noyce_staged_boot_ok';
 
 export function isPhoneAutoUpdateEnabled(storage = globalThis.localStorage) {
   try {
@@ -15,6 +17,49 @@ export function isPhoneAutoUpdateEnabled(storage = globalThis.localStorage) {
   } catch {
     return true;
   }
+}
+
+export function markStagedBootOk(version, storage = globalThis.localStorage) {
+  try {
+    storage?.setItem?.(STAGED_BOOT_OK_KEY, String(version));
+    storage?.removeItem?.(STAGED_BOOT_PENDING_KEY);
+  } catch { /* ignore */ }
+}
+
+export async function selectBootBundle({
+  currentVersion,
+  publicKeyHex,
+  stage = createIdbBundleStage(),
+  storage = globalThis.localStorage,
+  cryptoObj = globalThis.crypto,
+}) {
+  const staged = await stage.read();
+  if (!staged) return null;
+  try {
+    const pending = storage?.getItem?.(STAGED_BOOT_PENDING_KEY);
+    const ok = storage?.getItem?.(STAGED_BOOT_OK_KEY);
+    if (pending === staged.version && ok !== staged.version) {
+      await stage.clear?.();
+      storage?.removeItem?.(STAGED_BOOT_PENDING_KEY);
+      storage?.removeItem?.(STAGED_BOOT_OK_KEY);
+      return null;
+    }
+  } catch { /* ignore */ }
+
+  if (!(await verifyStagedBundle(staged, currentVersion, publicKeyHex, cryptoObj))) {
+    await stage.clear?.();
+    try {
+      storage?.removeItem?.(STAGED_BOOT_PENDING_KEY);
+      storage?.removeItem?.(STAGED_BOOT_OK_KEY);
+    } catch { /* ignore */ }
+    return null;
+  }
+
+  try {
+    storage?.setItem?.(STAGED_BOOT_PENDING_KEY, staged.version);
+    storage?.removeItem?.(STAGED_BOOT_OK_KEY);
+  } catch { /* ignore */ }
+  return staged;
 }
 
 export function parseStableSemver(raw) {
@@ -125,6 +170,18 @@ export function createIdbBundleStage(idb = globalThis.indexedDB) {
         tx.onabort = () => reject(tx.error);
       });
     },
+    async clear() {
+      try {
+        const db = await open();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(BUNDLE_STORE, 'readwrite');
+          tx.objectStore(BUNDLE_STORE).delete(BUNDLE_KEY);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error);
+        });
+      } catch { /* ignore */ }
+    },
   };
 }
 
@@ -137,6 +194,7 @@ export async function refreshConsoleBundle({
   fetchFn = globalThis.fetch,
   cryptoObj = globalThis.crypto,
   stage = createIdbBundleStage(),
+  storage = globalThis.localStorage,
 }) {
   if (!enabled || !publicKeyHex || !fetchFn || typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   try {
@@ -172,6 +230,10 @@ export async function refreshConsoleBundle({
       signature: asset.signature,
       stagedAt: Date.now(),
     });
+    try {
+      storage?.removeItem?.(STAGED_BOOT_PENDING_KEY);
+      storage?.removeItem?.(STAGED_BOOT_OK_KEY);
+    } catch { /* ignore */ }
     return true;
   } catch {
     return false;
