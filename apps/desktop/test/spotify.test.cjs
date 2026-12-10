@@ -13,6 +13,9 @@ test('isAllowedSpotifyUri allows only safe spotify URIs and leaves isOpenableLin
   assert.equal(isAllowedSpotifyUri('spotify://open'), false);
   assert.equal(isAllowedSpotifyUri('https://open.spotify.com'), false);
   assert.equal(isAllowedSpotifyUri('javascript:alert(1)'), false);
+  assert.equal(isAllowedSpotifyUri('spotify:track:4uLU6hMCjMI75M1A2tKUQC\n'), false);
+  assert.equal(isAllowedSpotifyUri('spotify:track:'), false);
+  assert.equal(isAllowedSpotifyUri('spotify:playlist:'), false);
   assert.equal(isAllowedSpotifyUri(123), false);
 
   assert.equal(isOpenableLink('spotify:'), false);
