@@ -639,6 +639,9 @@ async fn run_connection(
                     }
                 };
             }
+            if let Some(refusal) = remote_device_refusal(&value) {
+                return refusal;
+            }
             dispatch(&db, value).await
         })
     });
@@ -1243,6 +1246,30 @@ async fn review_drafts_command_rejects_invalid_drafts() {
         )
         .await;
         assert_eq!(result["type"], "error", "{bad} should be rejected");
+    }
+}
+
+/// D5: paired phones may see devices and take screenshots, never change device state.
+/// Returns an error reply when a remote client sends a state-changing device command.
+fn remote_device_refusal(request: &Value) -> Option<Value> {
+    let kind = request.get("type").and_then(Value::as_str)?;
+    let action = request.get("action").and_then(Value::as_str).unwrap_or("");
+    let allowed = match kind {
+        "android_devices" | "ios_simulators" | "device_binding" | "device_readiness" => true,
+        "android_action" | "ios_action" | "device_agent" => {
+            matches!(action, "screenshot")
+                || (kind == "device_agent" && matches!(action, "list" | "status"))
+        }
+        "device_bind" | "device_stop_agent" => false,
+        _ => return None,
+    };
+    if allowed {
+        None
+    } else {
+        Some(json!({
+            "type": "error",
+            "message": "Remote devices can view the device screen only. Use Noyce on the computer to control it.",
+        }))
     }
 }
 
@@ -5955,5 +5982,51 @@ mod stable_identity_tests {
         db.hide_conversation("host-1").expect("hide");
         let gone = conversation_sessions(&db, &both, &[record("codex:second")]).expect("rows");
         assert!(gone.is_empty(), "a deleted chat stays deleted: {gone:?}");
+    }
+}
+
+#[cfg(test)]
+mod device_remote_tests {
+    use super::remote_device_refusal;
+    use serde_json::json;
+
+    #[test]
+    fn remote_phones_get_screenshots_only() {
+        for (t, a) in [
+            ("android_action", "tap"),
+            ("android_action", "text"),
+            ("android_action", "pair"),
+            ("android_action", "connect"),
+            ("android_action", "install"),
+            ("android_action", "clear_data"),
+            ("ios_action", "tap"),
+            ("ios_action", "boot"),
+            ("device_agent", "tap"),
+            ("device_agent", "install"),
+            ("device_agent", "launch"),
+            ("device_bind", ""),
+            ("device_stop_agent", ""),
+        ] {
+            let r = remote_device_refusal(&json!({"type": t, "action": a}));
+            assert!(
+                r.is_some_and(|r| r["type"] == "error"),
+                "{t}/{a} must be refused"
+            );
+        }
+        for (t, a) in [
+            ("android_action", "screenshot"),
+            ("ios_action", "screenshot"),
+            ("device_agent", "screenshot"),
+            ("device_agent", "list"),
+            ("android_devices", ""),
+            ("ios_simulators", ""),
+            ("device_binding", ""),
+        ] {
+            assert!(
+                remote_device_refusal(&json!({"type": t, "action": a})).is_none(),
+                "{t}/{a}"
+            );
+        }
+        assert!(remote_device_refusal(&json!({"type": "other"})).is_none());
     }
 }
