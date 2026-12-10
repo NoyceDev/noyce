@@ -97,6 +97,12 @@ pub struct JiraIssue {
     /// Assignee display name, if assigned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
+    /// Priority name (e.g. `High`), if the issue has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// Last update time as Jira reports it (ISO 8601), if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
 }
 
 /// Available workflow transition for a Jira issue.
@@ -641,7 +647,7 @@ impl JiraClient {
         let payload = json!({
             "jql": jql,
             "maxResults": max_results.clamp(1, 50),
-            "fields": ["summary", "description", "status", "project", "issuetype", "assignee"]
+            "fields": ["summary", "description", "status", "project", "issuetype", "assignee", "priority", "updated"]
         });
         let resp = self
             .http
@@ -835,6 +841,14 @@ fn parse_issue(item: &Value, site_url: &str) -> Option<JiraIssue> {
         .pointer("/assignee/displayName")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
+    let priority = fields
+        .pointer("/priority/name")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let updated = fields
+        .pointer("/updated")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
     let url = format!("{}/browse/{key}", site_url.trim_end_matches('/'));
     Some(JiraIssue {
         key,
@@ -845,6 +859,8 @@ fn parse_issue(item: &Value, site_url: &str) -> Option<JiraIssue> {
         url,
         issue_type,
         assignee,
+        priority,
+        updated,
     })
 }
 
@@ -1454,7 +1470,9 @@ mod tests {
                                 "status": { "name": "In Progress" },
                                 "project": { "key": "ENG" },
                                 "issuetype": { "name": "Bug" },
-                                "assignee": { "displayName": "Ada Lovelace" }
+                                "assignee": { "displayName": "Ada Lovelace" },
+                                "priority": { "name": "High" },
+                                "updated": "2026-12-09T14:30:24.000+0000"
                             }
                         }]
                     }))
@@ -1508,6 +1526,11 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].key, "ENG-42");
         assert_eq!(issues[0].description, "Retry after 30s.");
+        assert_eq!(issues[0].priority.as_deref(), Some("High"));
+        assert_eq!(
+            issues[0].updated.as_deref(),
+            Some("2026-12-09T14:30:24.000+0000")
+        );
         assert_eq!(branch_name_for_issue(&issues[0].key), "eng-42");
         assert_eq!(
             initial_prompt_for_issue(&issues[0]),
