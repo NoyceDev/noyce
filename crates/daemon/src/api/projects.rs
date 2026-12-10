@@ -101,6 +101,8 @@ pub(super) async fn command_handler(
         crate::browser_commands::handle_for_conversation(&state.db, request.clone()).await
     } else if kind.starts_with("plugin_") {
         crate::plugins::local_command(&state.bearer_token, request.clone()).await
+    } else if kind == "spotify" {
+        crate::spotify::handle_command(&state.db, request.clone()).await
     } else if kind == "browser_library" {
         tokio::task::spawn_blocking(move || browser_library(&state.db.blocking_lock(), &request))
             .await

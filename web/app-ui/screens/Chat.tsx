@@ -54,6 +54,7 @@ import { McpSection } from '../shell/McpSection';
 import { DeviceSection } from '../shell/DeviceSection';
 import { WorkerOfBanner } from '../shell/WorkersSection';
 import { WorkersPane, WorkersRow } from '../shell/WorkersPane';
+import { SpotifyPane } from './SpotifyPane';
 import { SessionToolbar } from '../shell/SessionToolbar';
 import { isRemoteChat, RemoteChatBar } from '../shell/RemoteSession';
 import { TasksSection } from '../shell/TasksSection';
@@ -1170,7 +1171,7 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
   );
 }
 
-export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
+export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, onOpenSpotifySettings, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
   source: Source;
   chat: ChatT;
   /** Every chat the shell has listed, so chat panes follow their chat's state. */
@@ -1178,6 +1179,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   limits: ProviderLimits[] | null;
   onOpenChat: (id: string) => void;
   onOpenJiraSettings?: () => void;
+  onOpenSpotifySettings?: () => void;
   panelOpen: boolean;
   onOpenPanel?: () => void;
   onClosePanel?: () => void;
@@ -1247,6 +1249,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const [graphViews, setGraphViews] = useState<string[]>([]);
   // The Workers pane: this chat's workers and its folder's plans (WorkersPane.tsx).
   const [workersPaneOpen, setWorkersPaneOpen] = useState(false);
+  const [spotifyPaneOpen, setSpotifyPaneOpen] = useState(false);
   // Plugin panels open as panes beside the chat, by "<plugin>:<panel>" (Settings > Plugins).
   const [pluginViews, setPluginViews] = useState<string[]>([]);
   const pluginPanels = usePluginContributions(source).panels.filter((p) => p.url);
@@ -1309,6 +1312,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       .catch((e: Error) => setToast(`Could not open the diff: ${reason(e, 'no answer')}. Open Changes in Overview to try again.`));
   };
   const openWorkersPane = () => withRoom('workers', 'Workers', () => { setWorkersPaneOpen(true); activatePane('workers'); });
+  const openSpotifyPane = () => withRoom('spotify', 'Spotify', () => { setSpotifyPaneOpen(true); activatePane('spotify'); });
   /** A worker's chat opens beside this one when Noyce lists it; otherwise the app switches to it. */
   const openWorkerChat = (id: string) => (findChat(id) ? openChatPane(id) : onOpenChat(id));
   /** The create form became a pull request: its tab now shows that pull request. */
@@ -1415,6 +1419,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       if (Array.isArray(stored.browsers)) setBrowserViews(stored.browsers.filter((view: { id?: unknown; url?: unknown }) => typeof view?.id === 'string' && /^[a-zA-Z0-9:_-]{1,80}$/.test(view.id) && typeof view.url === 'string' && (view.url === '' || /^https?:\/\//i.test(view.url))).slice(0, 9));
       if (stored.agentTerminal === true) setTerminalKind('agent');
       if (stored.workers === true) setWorkersPaneOpen(true);
+      if (stored.spotify === true) setSpotifyPaneOpen(true);
       if (Array.isArray(stored.graphs)) setGraphViews(stored.graphs.filter((id: unknown): id is string => typeof id === 'string' && /^[^\x00-\x1f]{1,512}$/.test(id)).slice(0, 4));
       if (Array.isArray(stored.prs)) setPrViews(stored.prs.filter((n: unknown): n is number | 'new' => n === 'new' || (Number.isInteger(n) && (n as number) > 0)).slice(0, 8));
       if (Array.isArray(stored.chats)) setChatViews(stored.chats.filter((id: unknown): id is string => typeof id === 'string' && id !== chat.id && /^[^\x00-\x1f]{1,512}$/.test(id)).slice(0, 8));
@@ -1443,9 +1448,9 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   }, [source, resourceKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (restoringResources) return;
-    try { localStorage.setItem(resourceKey, JSON.stringify({ version: 1, browsers: browserViews, files: previews.filter((item) => item.inRepo).map((item) => item.path), agentTerminal: terminal === 'agent', terminals: terminalViews.map((view) => ({ id: view.id, chatId: view.chat.id, workspace: view.workspace })), chats: chatViews, prs: prViews, graphs: graphViews, workers: workersPaneOpen })); }
+    try { localStorage.setItem(resourceKey, JSON.stringify({ version: 1, browsers: browserViews, files: previews.filter((item) => item.inRepo).map((item) => item.path), agentTerminal: terminal === 'agent', terminals: terminalViews.map((view) => ({ id: view.id, chatId: view.chat.id, workspace: view.workspace })), chats: chatViews, prs: prViews, graphs: graphViews, workers: workersPaneOpen, spotify: spotifyPaneOpen })); }
     catch { /* Resource views remain usable without persistent storage. */ }
-  }, [previews, terminalViews, terminal, browserViews, chatViews, prViews, graphViews, workersPaneOpen, restoringResources, resourceKey]);
+  }, [previews, terminalViews, terminal, browserViews, chatViews, prViews, graphViews, workersPaneOpen, spotifyPaneOpen, restoringResources, resourceKey]);
   const [gitPaneOpen, setGitPaneOpen] = useState(false);
   // The Git pane needs branch and origin info even when the Overview is not mounted (phone), so it is
   // read here whenever the pane is open instead of only inside Overview.
@@ -1474,6 +1479,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   if (panelOpen) panes.push('overview');
   if (gitPaneOpen) panes.push('git');
   if (workersPaneOpen) { paneTitles.set('workers', 'Workers'); panes.push('workers'); }
+  if (spotifyPaneOpen) { paneTitles.set('spotify', 'Spotify'); panes.push('spotify'); }
   for (const item of previews) panes.push(`file:${item.path}`);
   const workspaceShells = terminalViews.filter((view) => view.workspace);
   for (const view of terminalViews) {
@@ -1617,6 +1623,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     else if (pane === 'overview') onClosePanel?.();
     else if (pane === 'git') setGitPaneOpen(false);
     else if (pane === 'workers') setWorkersPaneOpen(false);
+    else if (pane === 'spotify') setSpotifyPaneOpen(false);
   };
   /** Closes the chosen pane, then opens the pane that was waiting for room in its place. */
   const replacePane = (pane: WorkspacePane) => {
@@ -1702,6 +1709,10 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         ...(desktopBrowser()?.setAnnotate && browserViews.some((view) => !view.hidden) ? [{ id: 'browser-annotate', title: 'Annotate page in Browser', detail: 'Browser', action: () => window.dispatchEvent(new Event(ANNOTATE_TOGGLE)) }] : []),
         { id: 'agent-graph', title: 'Agent graph', detail: 'This chat, its handoffs, subagents and workers', action: () => openGraphPane(chat.id) },
         { id: 'agent-graph-all', title: 'Agent graph: all active chats', detail: 'Every chat that is working, waiting or recent', action: () => openGraphPane('all') },
+        ...(source.kind !== 'account' ? [
+          { id: 'spotify-open-pane', title: 'Spotify: Open player', detail: 'Spotify', action: openSpotifyPane },
+          { id: 'spotify-switch-device', title: 'Spotify: Switch device', detail: 'Spotify', action: openSpotifyPane },
+        ] : []),
         { id: 'layout-reset', title: layoutText.reset, detail: 'Layout', action: () => { layout.setMaximized(false); layout.reset(); } },
         ...(layout.canUndo ? [{ id: 'layout-undo', title: layoutText.undo, detail: 'Layout', action: () => layout.undo() }] : []),
         { id: 'layout-maximize', title: layout.maximized ? layoutText.restore : layoutText.maximize, detail: 'Layout', action: () => layout.setMaximized(!layout.maximized) },
@@ -1857,6 +1868,11 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       {workersPaneOpen && (
         <WorkersPane source={source} chat={chat} position={splitPanes.positions.workers} layoutControl={<PaneDragHandle pane="workers" />}
           onClose={() => closePane('workers')} onOpenChat={openWorkerChat} onToast={setToast} />
+      )}
+
+      {spotifyPaneOpen && (
+        <SpotifyPane source={source} position={splitPanes.positions.spotify} layoutControl={<PaneDragHandle pane="spotify" />}
+          onClose={() => closePane('spotify')} onOpenSettings={onOpenSpotifySettings} />
       )}
 
       {gitPaneOpen && (

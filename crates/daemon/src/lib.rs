@@ -89,6 +89,7 @@ pub mod slack;
 mod slack_catchup;
 mod slack_socket;
 mod spend_watch;
+pub mod spotify;
 mod ssh;
 mod ssh_host;
 mod ssh_remote;

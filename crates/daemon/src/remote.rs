@@ -5955,4 +5955,16 @@ mod stable_identity_tests {
         let gone = conversation_sessions(&db, &both, &[record("codex:second")]).expect("rows");
         assert!(gone.is_empty(), "a deleted chat stays deleted: {gone:?}");
     }
+
+    #[tokio::test]
+    async fn remote_media_volume_is_unsupported() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let resp = dispatch(
+            &db,
+            json!({ "type": "media", "action": "volume", "volume": 50 }),
+        )
+        .await;
+        assert_eq!(resp["type"], "error");
+        assert_eq!(resp["message"], "Unsupported media action.");
+    }
 }

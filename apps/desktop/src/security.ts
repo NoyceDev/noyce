@@ -83,6 +83,11 @@ export function isOpenableLink(input: string): boolean {
   }
 }
 
+export function isAllowedSpotifyUri(input: unknown): input is string {
+  if (typeof input !== 'string' || input.length > 128) return false;
+  return input === 'spotify:' || /^spotify:(track|album|playlist|artist|episode|show):[A-Za-z0-9]{1,64}$/.test(input);
+}
+
 export function windowChrome(platform: string, dark: boolean): Pick<Electron.BrowserWindowConstructorOptions, 'titleBarStyle' | 'titleBarOverlay' | 'autoHideMenuBar'> {
   return {autoHideMenuBar:true,titleBarStyle:platform === 'darwin' ? 'hiddenInset' : 'hidden',
     ...(platform === 'darwin' ? {} : {titleBarOverlay:{color:'#00000000',symbolColor:dark ? '#ededee' : '#15191f',height:52}})};
