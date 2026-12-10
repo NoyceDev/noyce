@@ -3225,3 +3225,35 @@ test('on desktop an open chat puts Approval settings inside the composer with lo
   await expect(composer.getByRole('button', { name: 'Approval settings', exact: true })).toBeVisible();
   await expect(page.getByTestId('composer-limit-warning')).toContainText('9% left');
 });
+
+// Issue: a chat on claude-opus-5-5 showed the raw ID, no thinking-effort control and no tick in
+// the model menu, because Claude Code lists that model under the alias opus ("Opus 5.5").
+test('a chat on a full Claude model ID finds its aliased model: name, effort and tick', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const s of body.sessions || []) {
+      s.managed = true;
+      s.agent = 'claude-code';
+      s.model = 'claude-opus-5-5';
+    }
+    return route.fulfill({ response, json: body });
+  });
+  await page.route('**/api/v1/model-catalog', (route) => route.fulfill({ json: { providers: [
+    { agent: 'claude-code', models: [
+      { model: 'sonnet', display_name: 'Sonnet 5.5', aliases: ['claude-sonnet-5-5'], reasoning_effort: { levels: ['low', 'high'] } },
+      { model: 'opus', display_name: 'Opus 5.5', aliases: ['claude-opus-5-5'], reasoning_effort: { levels: ['low', 'high', 'max'] } },
+    ] },
+  ] } }));
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  const composer = page.locator('.composer[data-compact="true"]');
+  await expect(composer.locator('.model-btn').first()).toContainText('Opus 5.5');
+  await expect(composer.locator('.effort-btn')).toBeVisible();
+  await composer.locator('.model-btn').first().click();
+  const models = page.getByRole('group', { name: /models$/ });
+  await expect(models.getByRole('menuitemradio', { name: 'Opus 5.5' })).toHaveAttribute('aria-checked', 'true');
+  await expect(models.getByRole('menuitemradio', { name: 'Sonnet 5.5' })).toHaveAttribute('aria-checked', 'false');
+});

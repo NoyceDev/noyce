@@ -747,12 +747,15 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             const p = agentCards[i];
             if (p.provider !== agent) return [row];
             const list = models.filter((m) => m.agent === agent);
-            return [row, list.length > 0 && <div key={`${p.provider}:models`} className="model-list" role="group" aria-label={`${p.name} models`}>{list.map((m) => (
-              <button key={`${p.provider}:${m.id}`} type="button" role="menuitemradio" aria-checked={m.id === model} className="menu-item model-item" data-active={m.id === model} onClick={() => { onAgent(p.provider, m.id); setMenu(null); }}>
+            return [row, list.length > 0 && <div key={`${p.provider}:models`} className="model-list" role="group" aria-label={`${p.name} models`}>{list.map((m) => {
+              const picked = m === currentModel;
+              return (
+              <button key={`${p.provider}:${m.id}`} type="button" role="menuitemradio" aria-checked={picked} className="menu-item model-item" data-active={picked} onClick={() => { onAgent(p.provider, m.id); setMenu(null); }}>
                 <span className="grow ellipsis">{m.name}</span>
-                <span style={{ width: 16, color: 'var(--accent)' }}>{m.id === model && <Icon name="check" />}</span>
+                <span style={{ width: 16, color: 'var(--accent)' }}>{picked && <Icon name="check" />}</span>
               </button>
-            ))}</div>];
+              );
+            })}</div>];
           })}
           {!target?.ssh && pluginAgents.length > 0 && (
             <>
