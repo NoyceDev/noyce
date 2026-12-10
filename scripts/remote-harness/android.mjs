@@ -10,7 +10,6 @@
 // session and read when the console is ready; timings are taken from the host clock.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ports, repoRoot, outDir } from './config.mjs';
@@ -38,6 +37,56 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const shot = (name) => {
   mkdirSync(outDir, { recursive: true });
   writeFileSync(path.join(outDir, `android-${name}.png`), execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 64 << 20 }));
+};
+
+// Playwright's connectOverCDP cannot attach to an Android WebView (it sends
+// Browser.setDownloadBehavior, which WebView rejects), so drive the page target directly.
+export const cdpDriver = {
+  async connectOverCDP(base) {
+    const targets = await (await fetch(`${base}/json`)).json();
+    const target = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    if (!target) return { contexts: () => [{ pages: () => [] }], close: async () => undefined };
+    const ws = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error('CDP websocket failed')); });
+    let id = 0;
+    const pending = new Map();
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      const waiter = pending.get(msg.id);
+      if (!waiter) return;
+      pending.delete(msg.id);
+      if (msg.error) waiter.reject(new Error(msg.error.message)); else waiter.resolve(msg.result);
+    };
+    const send = (method, params = {}) => new Promise((resolve, reject) => {
+      pending.set(++id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+    const evaluate = async (expression) => {
+      const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.text || 'evaluate failed');
+      return r.result.value;
+    };
+    const waitUntil = async (expression, timeout) => {
+      const end = Date.now() + timeout;
+      for (;;) {
+        let ok = false;
+        try { ok = await evaluate(expression); } catch { /* page reloading */ }
+        if (ok) return;
+        if (Date.now() > end) throw new Error(`timed out waiting for ${expression.slice(0, 120)}`);
+        await sleep(250);
+      }
+    };
+    const textExpr = (t) => `(document.body && document.body.innerText || '').includes(${JSON.stringify(t)})`;
+    const page = {
+      setStorage: (k, v) => evaluate(`localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)})`),
+      reload: () => send('Page.reload'),
+      waitForSelector: (sel, { timeout = 30_000 } = {}) => waitUntil(`!!document.querySelector(${JSON.stringify(sel)})`, timeout),
+      hasText: (t) => evaluate(textExpr(t)),
+      waitForText: (t, timeout = 60_000) => waitUntil(textExpr(t), timeout),
+      clickText: (t) => evaluate(`(() => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT); let best = null; while (w.nextNode()) { const e = w.currentNode; if (e.children.length === 0 && (e.textContent || '').includes(${JSON.stringify(t)})) { best = e; break; } } if (!best) return false; best.click(); return true; })()`),
+    };
+    return { contexts: () => [{ pages: () => [page] }], close: async () => { ws.close(); } };
+  },
 };
 
 export function findWebViewSocket(unixOutput, pid, packagePids = []) {
@@ -97,10 +146,13 @@ export async function attachWithRetry(chromium, {
 
 function dumpLogcat() {
   try {
-    const log = adb('logcat', '-d', '-t', '200');
+    const log = adb('logcat', '-d');
     mkdirSync(outDir, { recursive: true });
-    writeFileSync(path.join(outDir, 'android-logcat.log'), `${log}\n`);
-    console.error('[android-harness] adb logcat tail:\n' + log);
+    writeFileSync(path.join(outDir, 'android-logcat-full.log'), `${log}\n`);
+    const keep = /AndroidRuntime|FATAL|dev\.gnomcode|chromium|Capacitor|Console/;
+    const filtered = log.split('\n').filter((l) => keep.test(l)).join('\n');
+    writeFileSync(path.join(outDir, 'android-logcat.log'), `${filtered}\n`);
+    console.error('[android-harness] filtered logcat:\n' + filtered.split('\n').slice(-150).join('\n'));
   } catch (err) {
     console.error('[android-harness] failed to read adb logcat:', err instanceof Error ? err.message : err);
   }
@@ -109,7 +161,7 @@ function dumpLogcat() {
 async function measure() {
   try {
     const state = JSON.parse(readFileSync(path.join(outDir, 'state.json'), 'utf8'));
-    const { chromium } = createRequire(path.join(repoRoot, 'web', 'package.json'))('@playwright/test');
+    const chromium = cdpDriver;
     for (const port of [ports.api, ports.relay, ports.console]) adb('reverse', `tcp:${port}`, `tcp:${port}`);
     adb('install', '-r', apk);
     const key = `sb-${new URL(state.supabaseUrl).hostname.split('.')[0]}-auth-token`;
@@ -119,9 +171,9 @@ async function measure() {
     // First launch: sign in the test user (storage seed) and let the phone pair with the desktop.
     adb('shell', 'am', 'start', '-n', `${appId}/.MainActivity`);
     let { browser, page } = await attachWithRetry(chromium);
-    await page.evaluate(([k, v]) => localStorage.setItem(k, v), [key, JSON.stringify(state.session)]);
+    await page.setStorage(key, JSON.stringify(state.session));
     await page.reload();
-    await page.waitForSelector(ready, { state: 'attached', timeout: 120_000 });
+    await page.waitForSelector(ready, { timeout: 120_000 });
     shot('paired');
     await browser.close();
 
@@ -131,15 +183,15 @@ async function measure() {
     const t0 = Date.now();
     adb('shell', 'am', 'start', '-n', `${appId}/.MainActivity`);
     ({ browser, page } = await attachWithRetry(chromium));
-    await page.waitForSelector(ready, { state: 'attached', timeout: 120_000 });
+    await page.waitForSelector(ready, { timeout: 120_000 });
     timings.coldOpenToReadyMs = Date.now() - t0;
     shot('cold-open');
 
     // Chat open: the seeded chat is the first conversation in the list.
     const t1 = Date.now();
-    await page.getByText(state.seedReply, { exact: false }).first().waitFor({ timeout: 60_000 }).catch(async () => {
-      await page.getByText(state.seedChatTitle, { exact: false }).first().click();
-      await page.getByText(state.seedReply, { exact: false }).first().waitFor({ timeout: 60_000 });
+    await page.waitForText(state.seedReply, 15_000).catch(async () => {
+      await page.clickText(state.seedChatTitle);
+      await page.waitForText(state.seedReply, 60_000);
     });
     timings.chatOpenMs = Date.now() - t1;
     shot('chat-open');
