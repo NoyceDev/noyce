@@ -114,7 +114,9 @@ jobs:
         with:
           api-level: 34
           arch: x86_64
-          target: google_apis
+          # The google_apis image restarts Play services on boot, which kills the app (it depends on
+          # GMS's font provider); nothing here needs GMS, so use the plain AOSP image.
+          target: default
           profile: pixel_6
           disable-animations: true
           script: node scripts/remote-harness/android.mjs measure
@@ -127,7 +129,10 @@ jobs:
           docker volume ls -q --filter "label=com.supabase.cli.project=noyce-remote-harness" | xargs -r docker volume rm -f
       - name: Redact tokens from the logs before upload
         if: always()
-        run: node scripts/remote-harness/redact.mjs
+        run: |
+          mkdir -p scripts/remote-harness/out
+          cp "$RUNNER_TEMP/stack.log" scripts/remote-harness/out/android-stack.log 2>/dev/null || true
+          node scripts/remote-harness/redact.mjs
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -39,3 +39,27 @@ test('browser derives the same X25519 pairing code as the Rust peer', async () =
   assert.equal(frame.ciphertext, '14ec0cfbb605d66599953653b73328b932fc4b0832f36df8dd6a690a3322ab4ddd82fc');
   assert.deepEqual(await channel.open(frame), { type: 'sessions' });
 });
+
+test('software X25519 matches the RFC 7748 vector and works when WebCrypto lacks X25519', async () => {
+  const { x25519 } = await import('../lib/remote-crypto.mjs');
+  const hexOf = (bytes) => Buffer.from(bytes).toString('hex');
+  const k = Buffer.from('a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4', 'hex');
+  const u = Buffer.from('e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c', 'hex');
+  assert.equal(hexOf(x25519(k, u)), 'c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552');
+});
+
+test('generateKeyPair falls back to software X25519 when WebCrypto cannot, and interoperates with WebCrypto peers', async () => {
+  const original = crypto.subtle.generateKey;
+  const soft = await (async () => {
+    crypto.subtle.generateKey = async () => { throw new DOMException('Unrecognized name', 'NotSupportedError'); };
+    try { return await generateKeyPair(); } finally { crypto.subtle.generateKey = original; }
+  })();
+  assert.ok(soft.privateKey instanceof Uint8Array);
+  assert.match(soft.publicHex, /^[0-9a-f]{64}$/);
+  const native = await generateKeyPair();
+  assert.ok(!(native.privateKey instanceof Uint8Array));
+  const a = await createChannel(soft, native.publicHex, 'room-x', 'phone');
+  const b = await createChannel(native, soft.publicHex, 'room-x', 'desktop');
+  const frame = await a.seal({ type: 'ping' });
+  assert.deepEqual(await b.open(frame), { type: 'ping' });
+});

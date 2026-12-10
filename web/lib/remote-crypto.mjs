@@ -23,8 +23,54 @@ const nonceFor = sequence => {
   return nonce;
 };
 
+
+// WebCrypto X25519 shipped in Chromium 133. Older Android WebViews lack it, so fall back to a
+// plain RFC 7748 Montgomery ladder (BigInt; used once per link, so speed does not matter).
+const P = (1n << 255n) - 19n;
+const mod = value => ((value % P) + P) % P;
+const power = (base, exponent) => {
+  let result = 1n;
+  base = mod(base);
+  while (exponent > 0n) { if (exponent & 1n) result = mod(result * base); base = mod(base * base); exponent >>= 1n; }
+  return result;
+};
+const fromLittleEndian = bytes => bytes.reduceRight((sum, byte) => (sum << 8n) | BigInt(byte), 0n);
+export function x25519(scalarBytes, uBytes) {
+  const k = Uint8Array.from(scalarBytes);
+  k[0] &= 248; k[31] &= 127; k[31] |= 64;
+  const scalar = fromLittleEndian(k);
+  const u = Uint8Array.from(uBytes);
+  u[31] &= 127;
+  const x1 = mod(fromLittleEndian(u));
+  let x2 = 1n; let z2 = 0n; let x3 = x1; let z3 = 1n; let swap = 0n;
+  for (let t = 254n; t >= 0n; t--) {
+    const bit = (scalar >> t) & 1n;
+    if (swap ^ bit) { [x2, x3] = [x3, x2]; [z2, z3] = [z3, z2]; }
+    swap = bit;
+    const a = mod(x2 + z2); const aa = mod(a * a);
+    const b = mod(x2 - z2); const bb = mod(b * b);
+    const e = mod(aa - bb);
+    const c = mod(x3 + z3); const d = mod(x3 - z3);
+    const da = mod(d * a); const cb = mod(c * b);
+    x3 = mod((da + cb) ** 2n); z3 = mod(x1 * mod((da - cb) ** 2n));
+    x2 = mod(aa * bb); z2 = mod(e * (aa + 121665n * e));
+  }
+  if (swap) { [x2, x3] = [x3, x2]; [z2, z3] = [z3, z2]; }
+  let out = mod(x2 * power(z2, P - 2n));
+  const bytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) { bytes[i] = Number(out & 255n); out >>= 8n; }
+  return bytes;
+}
+const BASE_POINT = Uint8Array.from([9, ...new Array(31).fill(0)]);
+
 export async function generateKeyPair() {
-  const pair = await crypto.subtle.generateKey('X25519', false, ['deriveBits']);
+  let pair;
+  try {
+    pair = await crypto.subtle.generateKey('X25519', false, ['deriveBits']);
+  } catch {
+    const secret = crypto.getRandomValues(new Uint8Array(32));
+    return { privateKey: secret, publicHex: hex(x25519(secret, BASE_POINT)) };
+  }
   const publicHex = hex(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
   return { privateKey: pair.privateKey, publicHex };
 }
@@ -33,8 +79,13 @@ export async function createChannel(local, peerPublicHex, roomId, role) {
   if (role !== 'desktop' && role !== 'phone') throw new Error('Invalid role');
   const peerBytes = unhex(peerPublicHex);
   if (peerBytes.length !== 32 || !roomId || roomId.length > 128) throw new Error('Invalid pairing');
-  const peerKey = await crypto.subtle.importKey('raw', peerBytes, 'X25519', false, []);
-  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'X25519', public: peerKey }, local.privateKey, 256));
+  let shared;
+  if (local.privateKey instanceof Uint8Array) {
+    shared = x25519(local.privateKey, peerBytes);
+  } else {
+    const peerKey = await crypto.subtle.importKey('raw', peerBytes, 'X25519', false, []);
+    shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'X25519', public: peerKey }, local.privateKey, 256));
+  }
   if (shared.every(byte => byte === 0)) throw new Error('Invalid peer');
   const room = encoder.encode(roomId);
   const size = new Uint8Array(4);
