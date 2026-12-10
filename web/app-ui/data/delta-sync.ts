@@ -1,0 +1,42 @@
+// Pure delta-merge helpers for P7 phone local store + delta sync.
+import type { Chat, Message } from './source';
+
+export function mergeSessionsDelta<R>(
+  cached: Chat[],
+  reply: { sessions?: R[]; deleted?: unknown; delta?: unknown },
+  fromRow: (row: R) => Chat,
+): Chat[] {
+  const incoming = (reply.sessions || []).map(fromRow);
+  if (reply.delta !== true) return incoming;
+  const byId = new Map<string, Chat>(cached.map((c) => [c.id, c]));
+  if (Array.isArray(reply.deleted)) {
+    for (const id of reply.deleted) {
+      if (typeof id === 'string') byId.delete(id);
+    }
+  }
+  for (const c of incoming) byId.set(c.id, c);
+  return [...byId.values()].sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt));
+}
+
+export function mergeMessagesDelta(
+  cached: Message[],
+  incoming: Message[],
+  delta: boolean,
+  deletedIds: string[] = [],
+): Message[] {
+  if (!delta) return incoming;
+  const deleted = new Set(deletedIds);
+  const byId = new Map<string, Message>();
+  const order: string[] = [];
+  for (const m of cached) {
+    if (deleted.has(m.id)) continue;
+    byId.set(m.id, m);
+    order.push(m.id);
+  }
+  for (const m of incoming) {
+    if (deleted.has(m.id)) continue;
+    if (!byId.has(m.id)) order.push(m.id);
+    byId.set(m.id, m);
+  }
+  return order.map((id) => byId.get(id)!).slice(-600);
+}

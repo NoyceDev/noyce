@@ -107,7 +107,7 @@ export class RemoteLink {
   capabilities: HostCapabilities | null = null;
   reason = '';
   private listeners = new Set<() => void>();
-  private changeListeners = new Set<(change: { topics: string[]; deleted: string[]; chats?: string[] }) => void>();
+  private changeListeners = new Set<(change: { topics: string[]; deleted: string[]; chats?: string[]; cursor?: string }) => void>();
   private terminalListeners = new Set<(frame: { session_id: string; data_b64: string; cols?: number; rows?: number }) => void>();
   private socket: WebSocket | null = null;
   private channel: Sealed | null = null;
@@ -149,7 +149,7 @@ export class RemoteLink {
   }
 
   /** Change notices the desktop pushes over the link (see data/changes.ts); older desktops send none. */
-  onDataChanged(fn: (change: { topics: string[]; deleted: string[]; chats?: string[] }) => void): () => void {
+  onDataChanged(fn: (change: { topics: string[]; deleted: string[]; chats?: string[]; cursor?: string }) => void): () => void {
     this.changeListeners.add(fn);
     return () => this.changeListeners.delete(fn);
   }
@@ -318,9 +318,10 @@ export class RemoteLink {
       const topics = Array.isArray(reply.topics) ? reply.topics.map(String) : [];
       const deleted = Array.isArray(reply.deleted) ? reply.deleted.map(String) : [];
       const chats = Array.isArray(reply.chats) ? reply.chats.map(String) : undefined;
+      const cursor = typeof reply.cursor === 'string' ? reply.cursor : undefined;
       // A read started before this notice describes the old state; a refetch must ask again.
       this.markReadsStale();
-      if (topics.length) this.changeListeners.forEach((fn) => fn({ topics, deleted, chats }));
+      if (topics.length) this.changeListeners.forEach((fn) => fn({ topics, deleted, chats, cursor }));
       return;
     }
     if (reply.type === 'terminal_output' && typeof reply.session_id === 'string' && typeof reply.data_b64 === 'string') {
