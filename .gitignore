@@ -57,6 +57,7 @@ apps/desktop/staging/
 web/public/downloads/*.exe
 web/public/downloads/*.zip
 supabase/.temp/
+mobile/.build-www/
 
 # Playwright
 web/test-results/
