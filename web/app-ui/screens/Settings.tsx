@@ -64,7 +64,7 @@ const SECTION_TERMS: Record<Section, string> = {
   General: 'limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary long chat switching agents ai summary tokens',
   Appearance: 'theme mode light dark system high contrast accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
   Notifications: 'alerts approvals needs you finished limit push this device send a test only chats started in noyce',
-  Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop',
+  Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop',
   'Agent habits': 'instructions check limits attach proof pull request project overrides',
   'Quick actions': 'saved prompts slash commands review',
   'MCP servers': 'mcp tools servers',
