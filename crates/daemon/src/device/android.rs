@@ -52,6 +52,12 @@ pub(crate) async fn run_adb_with(
     args: &[&str],
     timeout: Duration,
 ) -> Result<(bool, Vec<u8>, String), String> {
+    if !matches!(
+        args.first().copied(),
+        Some("version" | "start-server" | "kill-server")
+    ) {
+        start_server(program, timeout).await;
+    }
     let mut cmd = tokio::process::Command::new(program);
     // kill_on_drop: when the timeout drops the output future, the child is killed, not leaked.
     cmd.args(args)
@@ -73,6 +79,19 @@ pub(crate) async fn run_adb_with(
         out.stdout,
         String::from_utf8_lossy(&out.stderr).into_owned(),
     ))
+}
+
+/// Starts the adb server with no inherited output. A server that `adb devices` starts itself
+/// keeps that command's stdout open (on Windows it inherits the handle), so reading the output
+/// would wait for the server to exit. Errors surface on the real command.
+async fn start_server(program: &Path, timeout: Duration) {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.arg("start-server")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let _ = tokio::time::timeout(timeout, cmd.status()).await;
 }
 
 async fn run_adb_text(args: &[&str]) -> Result<(bool, String, String), String> {
@@ -875,6 +894,43 @@ mod tests {
         assert!(android_keycode("back").is_ok());
         assert!(android_keycode("power").is_err());
         assert!(validate_apk_in_project("/tmp/evil.apk", Some("/repo")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_started_by_adb_does_not_hold_the_output_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("adb");
+        // Like real adb: the first command that needs the server starts one, which keeps the
+        // stdout it was given open.
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 marker='{}'\n\
+                 if [ ! -e \"$marker\" ]; then : > \"$marker\"; sleep 30 & fi\n\
+                 [ \"$1\" = devices ] && printf 'List of devices attached\\n'\n\
+                 exit 0\n",
+                dir.path().join("server").display()
+            ),
+        )
+        .expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        let started = std::time::Instant::now();
+        let (ok, stdout, _) = run_adb_with(&script, &["devices"], Duration::from_secs(10))
+            .await
+            .expect("adb devices");
+        assert!(ok);
+        assert_eq!(
+            String::from_utf8_lossy(&stdout),
+            "List of devices attached\n"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
