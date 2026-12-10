@@ -1343,14 +1343,14 @@ impl Supervisor {
             let _ = self.host.stop(&worker.session_id).await;
         }
         if token_refused {
-            let scope = noyce_pty::claude_token::launched_distro(&worker.session_id)
-                .as_deref()
-                .and_then(crate::claude_token::Scope::wsl)
-                .unwrap_or_else(|| {
-                    crate::claude_token::scope_for_repo(std::path::Path::new(&worker.worktree.path))
-                });
+            let launched = noyce_pty::claude_token::launched_distro(&worker.session_id);
             noyce_pty::claude_token::forget(&worker.session_id);
-            crate::claude_token::mark_failing_in(&self.db, &scope).await;
+            crate::claude_token::mark_failing_for_launch(
+                &self.db,
+                launched.as_deref(),
+                std::path::Path::new(&worker.worktree.path),
+            )
+            .await;
             let me = self.clone();
             let id = id.to_owned();
             tokio::spawn(async move {

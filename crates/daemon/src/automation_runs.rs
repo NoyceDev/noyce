@@ -386,11 +386,12 @@ async fn restart_without_token(
     record: &noyce_pty::SessionRecord,
 ) {
     run.token_fallback = true;
-    let scope = noyce_pty::claude_token::launched_distro(&run.session_id)
-        .as_deref()
-        .and_then(crate::claude_token::Scope::wsl)
-        .unwrap_or_else(|| crate::claude_token::scope_for_repo(Path::new(&record.repo_path)));
-    crate::claude_token::mark_failing_in(db, &scope).await;
+    crate::claude_token::mark_failing_for_launch(
+        db,
+        noyce_pty::claude_token::launched_distro(&run.session_id).as_deref(),
+        Path::new(&record.repo_path),
+    )
+    .await;
     noyce_pty::claude_token::forget(&run.session_id);
     let _ = noyce_pty::stop_session(&run.session_id).await;
     noyce_pty::claude_token::skip_next_launch(&run.session_id);

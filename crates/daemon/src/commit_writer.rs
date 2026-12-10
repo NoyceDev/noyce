@@ -659,7 +659,8 @@ pub(crate) async fn run_writer(writer: Writer, prompt: &str, limit: Duration) ->
             && let Err(reason) = &result
             && noyce_pty::claude_token::is_auth_failure(reason)
         {
-            crate::claude_token::report_failure();
+            // The writer always runs on this computer, with this computer's token.
+            crate::claude_token::report_failure(crate::claude_token::Scope::Host);
             return run_agent(build(), stdin, file, limit).await;
         }
         return result;
