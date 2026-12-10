@@ -103,6 +103,7 @@ export const cdpDriver = {
       reload: () => send('Page.reload').catch(() => undefined), // the socket may drop mid-reload; the next call reconnects
       waitForSelector: (sel, { timeout = 30_000 } = {}) => waitUntil(`!!document.querySelector(${JSON.stringify(sel)})`, timeout),
       snapshot: () => evaluate("JSON.stringify({ href: location.href, keys: Object.keys(localStorage), pill: (document.querySelector('[data-testid=\"active-host-pill\"]') || {}).outerHTML || null, text: (document.body ? document.body.innerText : '').slice(0, 1500) })"),
+      probe: (urls) => evaluate(`(async () => { const out = {}; for (const u of ${JSON.stringify(urls)}) { try { if (u.startsWith('ws')) { out[u] = await new Promise((res) => { const w = new WebSocket(u); const t = setTimeout(() => res('timeout'), 8000); w.onopen = () => { clearTimeout(t); w.close(); res('open'); }; w.onerror = () => { clearTimeout(t); res('error'); }; }); } else { const r = await fetch(u, { signal: AbortSignal.timeout(8000) }); out[u] = r.status; } } catch (e) { out[u] = String(e); } } return JSON.stringify(out); })()`),
       hasText: (t) => evaluate(textExpr(t)),
       waitForText: (t, timeout = 60_000) => waitUntil(textExpr(t), timeout),
       clickText: (t) => evaluate(`(() => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT); let best = null; while (w.nextNode()) { const e = w.currentNode; if (e.children.length === 0 && (e.textContent || '').includes(${JSON.stringify(t)})) { best = e; break; } } if (!best) return false; best.click(); return true; })()`),
@@ -230,6 +231,10 @@ async function measure() {
   } catch (err) {
     try { shot('failure'); } catch { /* emulator gone */ }
     try { console.error('[android-harness] page snapshot:', await current.page?.snapshot()); } catch (e) { console.error('[android-harness] snapshot failed:', e instanceof Error ? e.message : e); }
+    try {
+      const st = JSON.parse(readFileSync(path.join(outDir, 'state.json'), 'utf8'));
+      console.error('[android-harness] probe:', await current.page?.probe([`${st.supabaseUrl}/auth/v1/health`, st.relayUrl, st.relayUrl.replace('ws:', 'http:').replace('/relay', '/health')]));
+    } catch (e) { console.error('[android-harness] probe failed:', e instanceof Error ? e.message : e); }
     dumpLogcat();
     throw err;
   }
