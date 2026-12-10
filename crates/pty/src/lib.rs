@@ -1941,6 +1941,7 @@ async fn host_health_handler(
         "ok": true,
         "session_id": state.session_id,
         "child_pid": state.child_pid,
+        "protocol": state.protocol,
         "setup": setup,
         "limit_message": limit_message,
         "auth_failed": auth_failed,
@@ -3439,6 +3440,19 @@ pub async fn auth_failed(record: &SessionRecord) -> bool {
                 .and_then(serde_json::Value::as_bool)
         })
         .unwrap_or(false)
+}
+
+/// Whether the host runs its agent through a structured protocol (`codex app-server`, `agy acp`).
+pub async fn is_protocol(record: &SessionRecord) -> Option<bool> {
+    let client = host_client().ok()?;
+    let response = client
+        .get(format!("http://127.0.0.1:{}/health", record.port))
+        .bearer_auth(&record.token)
+        .send()
+        .await
+        .ok()?;
+    let health = response.json::<serde_json::Value>().await.ok()?;
+    health.get("protocol").and_then(serde_json::Value::as_bool)
 }
 
 /// Reads the current native agent terminal screen without retaining its contents.
