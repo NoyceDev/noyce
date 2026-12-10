@@ -156,7 +156,14 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
         </Row>
         <Row
           title="2. Add this Redirect URI in your Spotify app"
-          desc={<code className="mono">{cfg.redirect_uri}</code>}
+          desc={
+            <>
+              <code className="mono">{cfg.redirect_uri}</code>
+              <span className="sub" style={{ display: 'block', marginTop: 4 }}>
+                If you run Noyce on a non-default port, register that exact redirect URI in your Spotify app settings.
+              </span>
+            </>
+          }
         >
           <button type="button" className="btn" onClick={() => void copyRedirectUri()}>
             <Icon name="copy" size={14} /> {copied ? 'Copied' : 'Copy URI'}
