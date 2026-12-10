@@ -79,6 +79,8 @@ pub struct NowPlaying {
     pub can_previous: bool,
     /// Whether skipping to the next track is supported.
     pub can_next: bool,
+    /// Volume percentage (0..=100), when the OS backend exposes it.
+    pub volume: Option<u8>,
 }
 
 /// Players the OS knows about and what the chosen one is playing.
@@ -116,6 +118,7 @@ impl MediaStatus {
                 "can_play_pause": n.can_play_pause,
                 "can_previous": n.can_previous,
                 "can_next": n.can_next,
+                "volume": n.volume,
             })),
         })
     }
@@ -136,6 +139,8 @@ pub enum Action {
     Shuffle(bool),
     /// Change the repeat setting.
     Repeat(Repeat),
+    /// Set volume percentage (0..=100).
+    Volume(u8),
 }
 
 /// Why a playback command did not run.
@@ -166,6 +171,11 @@ pub fn status(player: Option<&str>) -> MediaStatus {
 pub fn control(player: Option<&str>, action: Action) -> Result<(), MediaError> {
     if let Action::Seek(at) = action
         && !(at.is_finite() && at >= 0.0)
+    {
+        return Err(MediaError::Refused);
+    }
+    if let Action::Volume(pct) = action
+        && pct > 100
     {
         return Err(MediaError::Refused);
     }
@@ -264,6 +274,7 @@ fn parse_windows(reply: &str) -> MediaStatus {
             can_play_pause: flag("can_play_pause"),
             can_previous: flag("can_previous"),
             can_next: flag("can_next"),
+            volume: None,
         }
     });
     MediaStatus {
@@ -310,6 +321,7 @@ fn parse_playerctl(player: &str, line: &str) -> Option<NowPlaying> {
         can_play_pause: true,
         can_previous: true,
         can_next: true,
+        volume: None,
     })
 }
 
@@ -380,6 +392,11 @@ fn parse_osascript(line: &str) -> Option<NowPlaying> {
         can_play_pause: true,
         can_previous: true,
         can_next: true,
+        volume: f
+            .get(9)
+            .and_then(|v| v.trim().parse::<u16>().ok())
+            .filter(|v| *v <= 100)
+            .map(|v| v as u8),
     })
 }
 
@@ -535,6 +552,7 @@ mod os {
 
     pub(super) fn control(player: Option<&str>, action: Action) -> Result<(), MediaError> {
         let (name, arg) = match action {
+            Action::Volume(_) => return Err(MediaError::Unsupported),
             Action::PlayPause => ("play_pause", String::new()),
             Action::Next => ("next", String::new()),
             Action::Previous => ("previous", String::new()),
@@ -573,7 +591,7 @@ if application "Spotify" is running then
   tell application "Spotify"
     try
       set t to current track
-      set out to out & "Spotify" & tab & (player state as text) & tab & (name of t) & tab & (artist of t) & tab & (album of t) & tab & (player position as text) & tab & (((duration of t) / 1000) as text) & tab & (shuffling as text) & tab & (my rep(repeating, false)) & linefeed
+      set out to out & "Spotify" & tab & (player state as text) & tab & (name of t) & tab & (artist of t) & tab & (album of t) & tab & (player position as text) & tab & (((duration of t) / 1000) as text) & tab & (shuffling as text) & tab & (my rep(repeating, false)) & tab & (sound volume as text) & linefeed
     on error
       set out to out & "Spotify" & tab & "stopped" & tab & tab & tab & tab & tab & tab & tab & linefeed
     end try
@@ -586,7 +604,7 @@ if application "Music" is running then
       set r to "off"
       if song repeat is one then set r to "track"
       if song repeat is all then set r to "list"
-      set out to out & "Music" & tab & (player state as text) & tab & (name of t) & tab & (artist of t) & tab & (album of t) & tab & (player position as text) & tab & ((duration of t) as text) & tab & (shuffle enabled as text) & tab & r & linefeed
+      set out to out & "Music" & tab & (player state as text) & tab & (name of t) & tab & (artist of t) & tab & (album of t) & tab & (player position as text) & tab & ((duration of t) as text) & tab & (shuffle enabled as text) & tab & r & tab & (sound volume as text) & linefeed
     on error
       set out to out & "Music" & tab & "stopped" & tab & tab & tab & tab & tab & tab & tab & linefeed
     end try
@@ -660,6 +678,7 @@ end rep
                     Repeat::List => "all",
                 }
             ),
+            Action::Volume(pct) => format!("set sound volume to {}", pct.min(100)),
         };
         let script = format!(
             "if application \"{app}\" is running then tell application \"{app}\" to {command}"
@@ -741,6 +760,13 @@ mod os {
                 "Track" => Some(Repeat::Track),
                 "Playlist" => Some(Repeat::List),
                 _ => None,
+            });
+            now.volume = run("playerctl", &["-p", id, "volume"]).and_then(|s| {
+                s.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                    .map(|v| (v * 100.0).round() as u8)
             });
             if crate::executables::executable_available("gdbus") {
                 let dest = format!("org.mpris.MediaPlayer2.{id}");
@@ -825,6 +851,10 @@ mod os {
                     Repeat::List => "Playlist",
                 },
             ],
+            Action::Volume(pct) => {
+                arg = format!("{:.2}", f64::from(pct.min(100)) / 100.0);
+                vec!["volume", &arg]
+            }
         };
         let mut full = vec!["-p", target.as_str()];
         full.extend(args);
@@ -910,12 +940,15 @@ mod tests {
 
     #[test]
     fn reads_osascript_line() {
-        let now = parse_osascript("Music\tplaying\tSong\tBand\tLP\t3,5\t200\tfalse\toff").unwrap();
+        let now =
+            parse_osascript("Music\tplaying\tSong\tBand\tLP\t3,5\t200\tfalse\toff\t72").unwrap();
         assert!(now.playing);
         assert_eq!(now.position, Some(3.5));
         assert_eq!(now.shuffle, Some(false));
         assert_eq!(now.repeat, Some(Repeat::Off));
+        assert_eq!(now.volume, Some(72));
         assert!(parse_osascript("Spotify\tstopped\t\t\t\t\t\t\t").is_none());
+        assert_eq!(control(None, Action::Volume(101)), Err(MediaError::Refused));
     }
 
     #[test]

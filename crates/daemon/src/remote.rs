@@ -1448,6 +1448,13 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                     Some(mode) => Some(noyce_platform::media::Action::Repeat(mode)),
                     None => return json!({"type":"error","message":"Unknown repeat setting."}),
                 },
+                Some("volume") => match request["volume"]
+                    .as_u64()
+                    .and_then(|v| u8::try_from(v).ok())
+                {
+                    Some(pct) if pct <= 100 => Some(noyce_platform::media::Action::Volume(pct)),
+                    _ => return json!({"type":"error","message":"Volume must be 0..=100."}),
+                },
                 Some(_) => return json!({"type":"error","message":"Unsupported media action."}),
             };
             let outcome = tokio::task::spawn_blocking(move || match action {
