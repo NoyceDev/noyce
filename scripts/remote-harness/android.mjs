@@ -43,11 +43,11 @@ const shot = (name) => {
 // Browser.setDownloadBehavior, which WebView rejects), so drive the page target directly.
 export const cdpDriver = {
   async connectOverCDP(base) {
-    const targets = await (await fetch(`${base}/json`)).json();
+    const targets = await (await fetch(`${base}/json`, { signal: AbortSignal.timeout(10_000) })).json();
     const target = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
     if (!target) return { contexts: () => [{ pages: () => [] }], close: async () => undefined };
     const ws = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error('CDP websocket failed')); });
+    await new Promise((resolve, reject) => { const t = setTimeout(() => reject(new Error('CDP websocket open timed out')), 10_000); ws.onopen = () => { clearTimeout(t); resolve(); }; ws.onerror = () => { clearTimeout(t); reject(new Error('CDP websocket failed')); }; ws.onclose = () => { clearTimeout(t); reject(new Error('CDP websocket closed before open')); }; });
     let id = 0;
     const pending = new Map();
     ws.onmessage = (ev) => {
@@ -57,9 +57,12 @@ export const cdpDriver = {
       pending.delete(msg.id);
       if (msg.error) waiter.reject(new Error(msg.error.message)); else waiter.resolve(msg.result);
     };
+    ws.onclose = () => { for (const w of pending.values()) w.reject(new Error('CDP websocket closed')); pending.clear(); };
     const send = (method, params = {}) => new Promise((resolve, reject) => {
-      pending.set(++id, { resolve, reject });
-      ws.send(JSON.stringify({ id, method, params }));
+      const mine = ++id;
+      const timer = setTimeout(() => { pending.delete(mine); reject(new Error(`CDP ${method} timed out`)); }, 15_000);
+      pending.set(mine, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
+      ws.send(JSON.stringify({ id: mine, method, params }));
     });
     const evaluate = async (expression) => {
       const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
@@ -170,7 +173,9 @@ async function measure() {
 
     // First launch: sign in the test user (storage seed) and let the phone pair with the desktop.
     adb('shell', 'am', 'start', '-n', `${appId}/.MainActivity`);
+    console.error('[android-harness] launched, attaching');
     let { browser, page } = await attachWithRetry(chromium);
+    console.error('[android-harness] attached, seeding session');
     await page.setStorage(key, JSON.stringify(state.session));
     await page.reload();
     await page.waitForSelector(ready, { timeout: 120_000 });
@@ -207,6 +212,6 @@ async function measure() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const command = process.argv[2];
   if (command === 'build') build();
-  else if (command === 'measure') await measure();
+  else if (command === 'measure') await measure().catch((err) => { console.error('[android-harness] failed:', err instanceof Error ? err.stack : err); process.exit(1); });
   else { console.error('usage: android.mjs build|measure'); process.exit(2); }
 }
