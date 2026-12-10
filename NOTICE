@@ -5,3 +5,6 @@ Licensed under the Apache License, Version 2.0. See LICENSE.
 
 The names "Noyce" and the Noyce logo are not licensed for use as
 product names of derived works. See TRADEMARKS.md.
+
+Third-party bundled components:
+- Genymobile/scrcpy (scrcpy-server v3.1, Apache-2.0): https://github.com/Genymobile/scrcpy

@@ -581,6 +581,17 @@ export class DemoSource implements Source {
       case 'agent_commands': return r({ items: [...(request.agent === 'claude-code' ? [{ kind: 'skill', name: 'release-notes', insert: '/release-notes ', description: 'Draft release notes from the merged changes.', source: 'project' }, { kind: 'command', name: 'review', insert: '/review ', description: 'Review the current diff for bugs.', source: 'user' }] : []), ...this.plugins.contributions().commands.map((c) => ({ kind: 'command', name: c.name, insert: c.prompt, description: c.description, source: `plugin:${c.plugin}` }))], truncated: false });
       case 'wsl_distros': return r({ distros: [] });
       case 'media': return r({ status: { supported: true, players: [], now: null } });
+      case 'spotify': {
+        const action = String(request.action || 'status');
+        if (action === 'status') return r({ connected: false, playback: null });
+        if (action === 'devices') return r({ connected: false, devices: [] });
+        if (action === 'queue') return r({ connected: false, currently_playing: null, queue: [] });
+        if (action === 'playlists') return r({ connected: false, playlists: [] });
+        if (action === 'playlist_items' || action === 'recent') return r({ connected: false, tracks: [] });
+        if (action === 'search') return r({ connected: false, results: { tracks: [], albums: [], playlists: [] } });
+        if (action === 'like_check' || action === 'like_set') return r({ connected: false, saved: false });
+        return r({ connected: false, ok: true });
+      }
       case 'notification_settings': return r({ settings: { approval_waiting: true, turn_finished: true, turn_finished_min_minutes: 2, limit_low: true, limit_reset: true, session_stopped: true, needs_attention: true, budget_alert: true, managed_only: false } });
       case 'terminal_screen': return r({ terminal_data: Array.from(new TextEncoder().encode(request.after ? '' : '\x1b[1mclaude\x1b[0m  ~/code/storefront\r\n\r\n> Writing the keyboard navigation test...\r\n')), cursor: 1, reset: !request.after });
       case 'git_branches': return r({ branches: ['main', 'feat/checkout-a11y'], dirty: id === 'checkout', details: [{ name: 'main', upstream: 'origin/main', ahead: 0, behind: 0, current: id !== 'checkout' }, { name: 'feat/checkout-a11y', upstream: 'origin/feat/checkout-a11y', ahead: 1, behind: 0, current: id === 'checkout' }] });

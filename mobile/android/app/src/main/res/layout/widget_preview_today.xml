@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="14dp" android:background="@drawable/widget_bg">
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Today" android:textColor="#9AA1B2" android:textSize="12sp" />
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="$4.82" android:textColor="#E6E8EE" android:textSize="26sp" android:textStyle="bold" android:layout_marginTop="4dp" />
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="1.2M tokens" android:textColor="#E6E8EE" android:textSize="13sp" />
+    <View android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Claude Code, Codex" android:textColor="#BDAEE0" android:textSize="12sp" />
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Updated 2 min ago" android:textColor="#9AA1B2" android:textSize="11sp" android:layout_marginTop="2dp" />
+</LinearLayout>

@@ -6,9 +6,9 @@ export type ToolLayout = { dock: DockEdge; split: boolean; order: ToolName[] };
 
 export const toolNames = ['file', 'diff', 'terminal'] as const;
 export type ToolName = typeof toolNames[number];
-export type WorkspacePane = Pane | ToolName | 'git' | 'workers' | `terminal:${string}` | `file:${string}` | `browser:${string}` | `chat:${string}` | `pr:${string}` | `graph:${string}` | `plugin:${string}`;
+export type WorkspacePane = Pane | ToolName | 'git' | 'workers' | 'spotify' | 'device' | `terminal:${string}` | `file:${string}` | `browser:${string}` | `chat:${string}` | `pr:${string}` | `graph:${string}` | `plugin:${string}`;
 export const GRID_LIMIT = 9;
-const isPane = (value: unknown): value is WorkspacePane => typeof value === 'string' && (value === 'git' || value === 'workers' || workspacePanes.includes(value as Pane | ToolName) || /^(terminal|file|browser|chat|pr|graph|plugin):[^\x00-\x1f]{1,1024}$/.test(value));
+const isPane = (value: unknown): value is WorkspacePane => typeof value === 'string' && (value === 'git' || value === 'workers' || value === 'spotify' || value === 'device' || workspacePanes.includes(value as Pane | ToolName) || /^(terminal|file|browser|chat|pr|graph|plugin):[^\x00-\x1f]{1,1024}$/.test(value));
 export const workspacePanes = ['chat', 'overview', ...toolNames] as const;
 
 export type SplitTree = { tabs: WorkspacePane[] } | {
