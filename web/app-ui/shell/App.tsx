@@ -18,6 +18,7 @@ import { useRefreshOnReturn } from '../ui/live';
 import { announceChange, useDataChanged, wasDeleted, type DataTopic } from '../data/changes';
 import { useBusy } from '../ui/busy';
 import { desktopBrowser } from '../ui/BrowserPane';
+import { playOnThisComputer } from '../ui/spotify';
 import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
 import { usePluginThemeSync } from '../data/plugins';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
@@ -555,9 +556,9 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           overflow menu; search and the computer move into that menu (see .titlebar[data-chat]). */}
       <header className="titlebar" data-chat={Boolean(current && route.view === 'chat')}>
         <Mark />
-        <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={backToChats ? 'Back to chats' : sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-expanded={sidebarOpen} aria-controls="app-sidebar-shell" aria-pressed={backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={backToChats ? 'back' : 'sidebar'} size={18} /></button>
-        <button type="button" className="icon-btn history-button" aria-label="Back" onClick={() => (embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
-        {!embedded && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
+        {!settingsOpen && <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={backToChats ? 'Back to chats' : sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-expanded={sidebarOpen} aria-controls="app-sidebar-shell" aria-pressed={backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={backToChats ? 'back' : 'sidebar'} size={18} /></button>}
+        <button type="button" className="icon-btn history-button" style={settingsOpen ? { marginLeft: 12 } : undefined} aria-label={settingsOpen ? 'Close settings' : 'Back'} onClick={() => (settingsOpen ? closeSettings() : embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
+        {!embedded && !settingsOpen && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
         {current && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} phoneItems={(close) => <>
@@ -645,9 +646,12 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
                 title: 'Spotify: Play / Pause',
                 detail: 'Spotify',
                 action: () => {
-                  void source.command({ type: 'spotify', action: 'status' }, 'spotify').then((r) => {
-                    const playing = Boolean((r.playback as { is_playing?: boolean } | null)?.is_playing);
-                    return source.command({ type: 'spotify', action: playing ? 'pause' : 'play' }, 'spotify');
+                  void source.command({ type: 'spotify', action: 'status' }, 'spotify').then(async (r) => {
+                    const playback = r.playback as { is_playing?: boolean; track?: unknown } | null;
+                    if (playback?.is_playing) return void await source.command({ type: 'spotify', action: 'pause' }, 'spotify');
+                    if (playback?.track) return void await source.command({ type: 'spotify', action: 'play' }, 'spotify');
+                    const failure = await playOnThisComputer(source);
+                    if (failure) setToast(failure);
                   }).catch((e) => setToast(e instanceof Error ? e.message : 'Spotify did not respond.'));
                 },
               },
@@ -670,8 +674,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
                 },
               },
               ...(route.view !== 'chat' ? [
-                { id: 'spotify-switch-device', title: 'Spotify: Switch device', detail: 'Spotify', action: () => openSettings('Spotify') },
-                { id: 'spotify-open-player', title: 'Spotify: Open player', detail: 'Spotify', action: () => openSettings('Spotify') },
+                { id: 'spotify-settings', title: 'Spotify: Settings', detail: 'Spotify', action: () => openSettings('Spotify') },
               ] : []),
             ] : []),
           ]}

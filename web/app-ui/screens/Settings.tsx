@@ -174,7 +174,8 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
       read<{ configured?: boolean }>('settings/bitbucket', (v) => Boolean(v?.configured)),
       read<JiraConfigPublic>('jira/config', (v) => Boolean(v?.site_url && v?.has_token)),
       read<{ has_secret?: boolean }>('settings/slack', (v) => Boolean(v?.has_secret)),
-    ]).then(([gitlab, bitbucket, jira, slack]) => { if (live) setStatus((prev) => ({ ...prev, GitLab: gitlab, Bitbucket: bitbucket, Jira: jira, Slack: slack })); });
+      read<{ connected?: boolean }>('spotify/config', (v) => Boolean(v?.connected)),
+    ]).then(([gitlab, bitbucket, jira, slack, spotify]) => { if (live) setStatus((prev) => ({ ...prev, GitLab: gitlab, Bitbucket: bitbucket, Jira: jira, Slack: slack, Spotify: spotify })); });
     return () => { live = false; };
   }, [api, section]);
   useEffect(() => {
@@ -267,6 +268,8 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
   return (
     <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className={`modal settings${section ? ' has-section' : ''}`} role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog} tabIndex={-1}>
+        <div className="set-side">
+        <button type="button" className="set-exit" onClick={onClose}><Icon name="back" size={16} />Back</button>
         <nav className="set-nav" aria-label="Settings sections">
           <div className="set-nav-label">Settings</div>
           <div className="set-nav-head"><h1>Settings</h1><button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button></div>
@@ -306,6 +309,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
           })}
           {source.kind === 'account' && <p className="set-desc set-nav-note">Agents and advanced settings are changed in Noyce on your desktop.</p>}
         </nav>
+        </div>
         {section && <SearchQueryContext.Provider value={query}><div className="set-body">
           <div className="set-head">
             <button type="button" className="icon-btn set-back" aria-label="Back to settings" onClick={() => setSection(null)}><Icon name="back" size={18} /></button>
@@ -316,7 +320,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
                 <Icon name="external" size={14} />Setup guide
               </a>
             )}
-            <button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button>
+            <button type="button" className="icon-btn set-close" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button>
           </div>
           {section === 'Account' && source.account && <AccountWeb source={source} />}
           {section === 'Notifications' && source.kind === 'account' && <DevicePush />}
