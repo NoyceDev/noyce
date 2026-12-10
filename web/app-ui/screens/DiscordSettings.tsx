@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Source } from '../data/source';
 import { PasswordInput } from '../ui/PasswordInput';
+import { Field, IntegrationActions, IntegrationCard, IntegrationStatus } from '../ui/Integration';
 import { SkRows } from '../ui/Skeleton';
 import { Switch } from './Settings';
 
@@ -111,55 +112,49 @@ export function DiscordSettings({ source }: { source: Source }) {
 
   return (
     <>
-      <section className="set-group" aria-labelledby="discord-title">
-        <h2 id="discord-title">Discord bot</h2>
-        <div className="set-card">
-          <div className="set-form">
-            <p className="set-desc">
-              People mention the bot, message it directly, or type <code>/noyce run</code>, and it replies in a thread for each request.
-              Noyce connects out to Discord, so it needs no public address. In the Discord developer portal, create an application,
-              open its Bot page and choose Reset Token. The Message Content intent can stay off. Then add the bot in Automations, Bots.
-            </p>
-            <label htmlFor="discord-token">Bot token</label>
-            {showInput ? (
-              <>
-                <PasswordInput id="discord-token" autoComplete="off" placeholder="Paste the token from the Bot page" value={token} onChange={(e) => setToken(e.target.value)} />
-                <p className="set-desc">Saved in {phone ? "the connected computer's" : "this computer's"} credential store, never in Noyce's files or logs.</p>
-                <div className="slack-actions">
-                  <button type="button" className="btn primary" disabled={busy || !token.trim()} onClick={() => void save()}>Save</button>
-                  {editing && <button type="button" className="btn outline" disabled={busy} onClick={() => { setEditing(false); setToken(''); }}>Cancel</button>}
-                </div>
-              </>
+      <IntegrationStatus connected={saved} />
+      <IntegrationCard
+        title="Discord bot"
+        intro={<>People mention the bot, message it directly, or type <code>/noyce run</code>, and it replies in a thread for each request. Noyce connects out to Discord, so it needs no public address. In the Discord developer portal, create an application, open its Bot page and choose Reset Token. The Message Content intent can stay off. Then add the bot in Automations, Bots.</>}
+      >
+        {showInput ? (
+          <>
+            <Field label="Bot token" htmlFor="discord-token" hint={`Saved in ${phone ? "the connected computer's" : "this computer's"} credential store, never in Noyce's files or logs.`}>
+              <PasswordInput id="discord-token" autoComplete="off" placeholder="Paste the token from the Bot page" value={token} onChange={(e) => setToken(e.target.value)} />
+            </Field>
+            <IntegrationActions>
+              <button type="button" className="btn primary" disabled={busy || !token.trim()} onClick={() => void save()}>Save</button>
+              {editing && <button type="button" className="btn outline" disabled={busy} onClick={() => { setEditing(false); setToken(''); }}>Cancel</button>}
+            </IntegrationActions>
+          </>
+        ) : (
+          <>
+            <Field label="Bot token"><p className="set-desc" id="discord-token">Set. Stored in the credential store.</p></Field>
+            {confirmRemove ? (
+              <div className="int-actions" role="group" aria-label="Remove the bot token">
+                <span className="set-desc">Remove the token? The Discord bot stops listening.</span>
+                <button type="button" className="btn outline" disabled={busy} onClick={() => setConfirmRemove(false)}>Cancel</button>
+                <button type="button" className="btn danger" disabled={busy} onClick={() => void remove()}>Remove</button>
+              </div>
             ) : (
-              <>
-                <p className="set-desc" id="discord-token">Set. Stored in the credential store.</p>
-                {confirmRemove ? (
-                  <div className="slack-actions" role="group" aria-label="Remove the bot token">
-                    <span className="set-desc">Remove the token? The Discord bot stops listening.</span>
-                    <button type="button" className="btn danger" disabled={busy} onClick={() => void remove()}>Remove</button>
-                    <button type="button" className="btn outline" disabled={busy} onClick={() => setConfirmRemove(false)}>Cancel</button>
-                  </div>
-                ) : (
-                  <div className="slack-actions">
-                    <button type="button" className="btn outline" disabled={busy} onClick={() => void test()}>{busy ? 'Working...' : 'Test connection'}</button>
-                    <button type="button" className="btn outline" disabled={busy} onClick={() => { setEditing(true); setNotice(null); }}>Replace</button>
-                    <button type="button" className="btn danger" disabled={busy} onClick={() => setConfirmRemove(true)}>Remove</button>
-                  </div>
-                )}
-              </>
+              <IntegrationActions>
+                <button type="button" className="btn outline" disabled={busy} onClick={() => void test()}>{busy ? 'Working...' : 'Test connection'}</button>
+                <button type="button" className="btn outline" disabled={busy} onClick={() => { setEditing(true); setNotice(null); }}>Replace</button>
+                <button type="button" className="btn danger" disabled={busy} onClick={() => setConfirmRemove(true)}>Remove</button>
+              </IntegrationActions>
             )}
-            {notice && <p className={notice.ok ? 'set-desc' : 'error'} role={notice.ok ? 'status' : 'alert'}>{notice.text}</p>}
-            {saved && status?.state === 'error' && <p className="error" role="alert">{status.last_error} {status.recovery}</p>}
-            {saved && status?.state === 'connected' && <p className="set-desc">{status.detail}{status.note ? `. ${status.note}` : ''}</p>}
-            {link && (
-              <p className="set-desc">
-                <a href={link} target="_blank" rel="noreferrer">Add the bot to a server</a>. The link asks for these permissions:{' '}
-                {(data?.permissions ?? []).join(', ')}, and the <code>applications.commands</code> scope for <code>/noyce</code>.
-              </p>
-            )}
-          </div>
-        </div>
-      </section>
+          </>
+        )}
+        {notice && <p className={notice.ok ? 'set-desc' : 'error'} role={notice.ok ? 'status' : 'alert'}>{notice.text}</p>}
+        {saved && status?.state === 'error' && <p className="error" role="alert">{status.last_error} {status.recovery}</p>}
+        {saved && status?.state === 'connected' && <p className="set-desc">{status.detail}{status.note ? `. ${status.note}` : ''}</p>}
+        {link && (
+          <p className="set-desc">
+            <a href={link} target="_blank" rel="noreferrer">Add the bot to a server</a>. The link asks for these permissions:{' '}
+            {(data?.permissions ?? []).join(', ')}, and the <code>applications.commands</code> scope for <code>/noyce</code>.
+          </p>
+        )}
+      </IntegrationCard>
 
       {saved && lease && (
         <section className="set-group" aria-labelledby="discord-machine-title">

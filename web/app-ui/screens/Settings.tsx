@@ -41,6 +41,7 @@ import { deleteAccount, exportAccountData } from '../data/account-privacy';
 import { saveToDevice } from '../ui/save';
 
 import { explainServiceError } from '../ui/service-error';
+import { Field, IntegrationActions, IntegrationCard, IntegrationStatus, TOKEN_STORAGE } from '../ui/Integration';
 import { isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
 import { SpotifySettings } from './SpotifySettings';
 /** Where account requests go when the app cannot do them (matches the privacy notice). */
@@ -49,7 +50,7 @@ const PRIVACY_EMAIL = 'privacy@noyce.dev';
 const GROUPS = [
   { name: 'General', sections: ['General', 'Appearance', 'Notifications'] },
   { name: 'Agents', sections: ['Agents', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins'] },
-  { name: 'Integrations', sections: ['GitLab', 'Bitbucket', 'Jira', 'Slack', 'Discord', 'Spotify'] },
+  { name: 'Integrations', sections: ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'Spotify'] },
   { name: 'Phone and account', sections: ['Devices and phone', 'Account', 'Security'] },
   { name: 'Advanced', sections: ['Advanced', 'Diagnostics'] },
   { name: 'Help', sections: ['Report a problem', 'About'] },
@@ -69,6 +70,8 @@ const SECTION_TERMS: Record<Section, string> = {
   'Quick actions': 'saved prompts slash commands review',
   'MCP servers': 'mcp tools servers',
   Plugins: 'add plugin extensions install update remove',
+  GitHub: 'gh cli issues pull requests tasks sign in auth login forge',
+  Linear: 'tickets issues api key tasks LINEAR_API_KEY',
   GitLab: 'merge requests personal access token host forge',
   Bitbucket: 'pull requests workspace api token atlassian forge',
   Jira: 'issues site api token transitions atlassian',
@@ -340,6 +343,8 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
               {section === 'Devices and phone' && api && <Devices api={api} source={source} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance source={source} />}
+              {section === 'GitHub' && <ConnectionNote name="GitHub" how={<>Noyce reads issues and pull requests through the GitHub CLI, so there is no token to paste here. Sign in once with <code>gh auth login</code> in a terminal, on the computer or WSL distro the project lives in.</>} used="Used by the Tasks list, pull request panes and merging." />}
+              {section === 'Linear' && <ConnectionNote name="Linear" how={<>Noyce reads Linear tickets with a personal API key from the <code>LINEAR_API_KEY</code> environment variable (read-only scope is enough). Create one in Linear under Settings, Security and access, set the variable, then restart Noyce.</>} used="Used by the Tasks list. The key is never written to Noyce's files or logs." />}
               {section === 'GitLab' && api && <GitLabSettings api={api} />}
               {section === 'Jira' && api && <JiraSettings api={api} onOpenIssues={onOpenJira} />}
               {section === 'Spotify' && api && <SpotifySettings api={api} />}
@@ -1638,6 +1643,15 @@ function FormResult({ error, notice }: { error?: string; notice?: string }) {
   );
 }
 
+/** GitHub and Linear have no token field: they use the person's own gh sign-in or environment key. */
+function ConnectionNote({ name, how, used }: { name: string; how: ReactNode; used: string }) {
+  return (
+    <IntegrationCard title={`${name} connection`} intro={how}>
+      <p className="set-desc">{used}</p>
+    </IntegrationCard>
+  );
+}
+
 interface GitLabStatus {
   configured: boolean;
   host: string;
@@ -1710,30 +1724,19 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
   const hostChanged = Boolean(value?.configured) && gitlabApiBase(host) !== gitlabApiBase(value?.host || '');
 
   return (
-    <Group title="GitLab connection">
-      <Row
-        title="GitLab host"
-        desc="Use gitlab.com or your self-hosted GitLab URL (for example, https://git.example.com)."
-      >
-        <input
-          id="gitlab-host"
-          aria-label="GitLab host"
-          type="text"
-          value={host}
-          onChange={(e) => setHost(e.target.value)}
-          placeholder="gitlab.com"
-          style={{ width: '100%', maxWidth: 260 }}
-        />
-      </Row>
-      <Row
-        title="Personal access token"
-        desc={
-          value?.configured
-            ? 'Token is saved on this computer, readable only by your user account. Enter a new token to replace it. If you change the host, paste a token for the new host too.'
-            : 'Stored on this computer, readable only by your user account (not the OS keychain), never in logs. Requires the api scope.'
-        }
-      >
-        <div style={{ width: '100%', maxWidth: 260 }}>
+    <>
+      <IntegrationStatus connected={value ? Boolean(value.configured) : null} detail={value?.configured ? value.host : undefined} />
+      <IntegrationCard title="GitLab connection" intro="Lets Noyce read and merge merge requests. Use gitlab.com or your self-hosted GitLab URL.">
+        <Field label="GitLab host" htmlFor="gitlab-host" hint="For example gitlab.com or https://git.example.com.">
+          <input id="gitlab-host" aria-label="GitLab host" type="text" value={host} onChange={(e) => setHost(e.target.value)} placeholder="gitlab.com" />
+        </Field>
+        <Field
+          label="Personal access token"
+          htmlFor="gitlab-token"
+          hint={value?.configured
+            ? `${TOKEN_STORAGE} Enter a new token to replace it. If you change the host, paste a token for the new host too.`
+            : `${TOKEN_STORAGE} Needs the api scope.`}
+        >
           <PasswordInput
             id="gitlab-token"
             aria-label="GitLab personal access token"
@@ -1742,47 +1745,26 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
             placeholder={value?.configured ? 'Saved (enter to replace)' : 'glpat-...'}
             autoComplete="off"
           />
-        </div>
-      </Row>
-      <div className="set-row">
-        <div className="row-actions" style={{ flexWrap: 'wrap', gap: 8 }}>
-          <button
-            type="button"
-            className="btn primary sm"
-            disabled={busy || !token.trim()}
-            onClick={() => void saveToken()}
-          >
+        </Field>
+        <IntegrationActions>
+          <button type="button" className="btn primary sm" disabled={busy || !token.trim()} onClick={() => void saveToken()}>
             {busy ? 'Working...' : 'Save token'}
           </button>
-          <button
-            type="button"
-            className="btn sm"
-            disabled={busy || (!token.trim() && (!value?.configured || hostChanged))}
-            onClick={() => void testConnection()}
-          >
+          <button type="button" className="btn sm" disabled={busy || (!token.trim() && (!value?.configured || hostChanged))} onClick={() => void testConnection()}>
             Test connection
           </button>
           {value?.configured && (
-            <button
-              type="button"
-              className="btn sm"
-              disabled={busy}
-              onClick={() => void clearToken()}
-            >
-              Remove token
-            </button>
+            <button type="button" className="btn danger sm" disabled={busy} onClick={() => void clearToken()}>Remove token</button>
           )}
-        </div>
-      </div>
-      {hostChanged && !token.trim() && (
-        <div className="set-row">
+        </IntegrationActions>
+        {hostChanged && !token.trim() && (
           <p className="small" role="status">
             The host changed from {value?.host} to {host.trim()}. Paste a personal access token for the new host to save or test it. Noyce only sends a saved token to the host it was saved for.
           </p>
-        </div>
-      )}
-      <FormResult error={err || loadError} notice={notice} />
-    </Group>
+        )}
+        <FormResult error={err || loadError} notice={notice} />
+      </IntegrationCard>
+    </>
   );
 }
 
@@ -1989,58 +1971,43 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
   };
 
   const connected = Boolean(cfg.value?.site_url && cfg.value?.has_token);
+  // Nothing to save until a field differs from what is stored (or a token is typed).
+  const dirty = !connected || apiToken.trim() !== '' || normSite(siteUrl) !== normSite(cfg.value?.site_url || '') || email.trim() !== (cfg.value?.email || '');
 
   return (
     <>
-      <Group title="Jira Cloud connection">
-        <Row title="Site URL" desc="Your Atlassian Cloud site, e.g. https://your-team.atlassian.net.">
-          <input
-            type="url"
-            aria-label="Jira site URL"
-            placeholder="https://your-team.atlassian.net"
-            value={siteUrl}
-            onChange={(e) => setSiteUrl(e.target.value)}
-            style={{ width: '100%', maxWidth: 260 }}
+      <IntegrationStatus connected={cfg.value ? connected : null} detail={connected ? cfg.value?.site_url : undefined} />
+      <IntegrationCard title="Jira Cloud connection" intro="Lets Noyce browse your Jira issues and move them when a pull request opens or merges.">
+        <Field label="Site URL" hint="Your Atlassian Cloud site, for example https://your-team.atlassian.net.">
+          <input type="url" aria-label="Jira site URL" placeholder="https://your-team.atlassian.net" value={siteUrl} onChange={(e) => setSiteUrl(e.target.value)} />
+        </Field>
+        <Field label="Account email" hint="The Atlassian email the API token belongs to.">
+          <input type="email" aria-label="Jira account email" placeholder="you@company.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+        </Field>
+        <Field label="API token" hint={`${TOKEN_STORAGE}${connected ? ' Enter a new token to replace it.' : ''}`}>
+          <PasswordInput
+            aria-label="Jira API token"
+            placeholder={cfg.value?.has_token ? 'Saved (enter new token to replace)' : 'Paste Atlassian API token'}
+            value={apiToken}
+            onChange={(e) => setApiToken(e.target.value)}
           />
-        </Row>
-        <Row title="Account email" desc="The Atlassian email associated with your API token.">
-          <input
-            type="email"
-            aria-label="Jira account email"
-            placeholder="you@company.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            style={{ width: '100%', maxWidth: 260 }}
-          />
-        </Row>
-        <Row title="API token" desc="Stored in a private file on this computer, never in settings or logs.">
-          <div style={{ width: '100%', maxWidth: 260 }}>
-            <PasswordInput
-              aria-label="Jira API token"
-              placeholder={cfg.value?.has_token ? 'Saved (enter new token to replace)' : 'Paste Atlassian API token'}
-              value={apiToken}
-              onChange={(e) => setApiToken(e.target.value)}
-            />
-          </div>
-        </Row>
-        <Row title="Connection" desc={connected ? 'API token saved on this computer.' : 'Test your credentials before saving.'}>
-          <div className="jira-actions">
-            <button type="button" className="btn" disabled={busy !== ''} onClick={testConnection}>
-              {busy === 'test' ? 'Testing...' : 'Test connection'}
+        </Field>
+        <IntegrationActions>
+          <button type="button" className="btn primary" disabled={busy !== '' || !dirty} onClick={() => void saveConfig()}>
+            {busy === 'save' ? 'Saving...' : 'Save'}
+          </button>
+          <button type="button" className="btn" disabled={busy !== ''} onClick={testConnection}>
+            {busy === 'test' ? 'Testing...' : 'Test connection'}
+          </button>
+          {connected && onOpenIssues && (
+            <button type="button" className="btn" onClick={onOpenIssues}>Browse issues</button>
+          )}
+          {connected && (
+            <button type="button" className="btn danger" disabled={busy !== ''} onClick={disconnect}>
+              {busy === 'disconnect' ? 'Disconnecting...' : 'Disconnect'}
             </button>
-            <button type="button" className="btn primary" disabled={busy !== ''} onClick={() => void saveConfig()}>
-              {busy === 'save' ? 'Saving...' : 'Save'}
-            </button>
-            {connected && onOpenIssues && (
-              <button type="button" className="btn" onClick={onOpenIssues}>Browse issues</button>
-            )}
-            {connected && (
-              <button type="button" className="btn danger" disabled={busy !== ''} onClick={disconnect}>
-                {busy === 'disconnect' ? 'Disconnecting...' : 'Disconnect'}
-              </button>
-            )}
-          </div>
-        </Row>
+          )}
+        </IntegrationActions>
         {(err || cfg.error) ? (
           <div className="set-row" role="alert">
             <div className="grow"><p className="error small">{err || cfg.error}</p></div>
@@ -2049,7 +2016,7 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
         ) : (
           <FormResult notice={notice} />
         )}
-      </Group>
+      </IntegrationCard>
 
       <Group title="Automatic transitions per project">
         <Row title="Transition rules" desc="Optionally move the linked Jira issue when its pull request is opened or merged. Load a project's transitions, then pick one for each event.">

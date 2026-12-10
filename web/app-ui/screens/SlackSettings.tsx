@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { DesktopApi } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { PasswordInput } from '../ui/PasswordInput';
+import { Field, IntegrationActions, IntegrationStatus } from '../ui/Integration';
 import { SkRows } from '../ui/Skeleton';
 import { explainServiceError } from '../ui/service-error';
 import { Row, Segmented, Switch } from './Settings';
@@ -370,46 +371,39 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
       <section className="set-group" aria-labelledby="slack-connection-title">
         <h2 id="slack-connection-title">Connection</h2>
         <div className="set-card">
-          <Row
-            title="Status"
-            desc={
-              settings.has_secret
+          <div className="int-body">
+            <IntegrationStatus connected={settings.has_secret} detail={settings.has_secret ? formatSlackStatusLabel(settings) : undefined} />
+            <p className="set-desc">
+              {settings.has_secret
                 ? 'Credentials are stored in your OS keychain and never written to plain files.'
-                : 'Connect a Slack bot token or incoming webhook to receive agent notifications.'
-            }
-          >
-            <span className={`slack-status${settings.has_secret ? ' connected' : ''}`}>
-              {formatSlackStatusLabel(settings)}
-            </span>
-          </Row>
-          <Row title="Connection method" desc="Bot token lets you pick channels; incoming webhook posts to one fixed channel.">
-            <Segmented<SlackMode>
-              label="Slack connection method"
-              value={draftMode}
-              options={[
-                ['bot_token', 'Bot token (xoxb)'],
-                ['webhook', 'Incoming webhook'],
-              ]}
-              onChange={(mode) => setDraftMode(mode)}
-            />
-          </Row>
-          <div className="set-form">
-            <label htmlFor="slack-secret-input">
-              {draftMode === 'bot_token' ? 'Bot User OAuth Token' : 'Incoming Webhook URL'}
-            </label>
-            <PasswordInput
-              id="slack-secret-input"
-              placeholder={
-                storedFits
-                  ? 'Stored in OS keychain (enter a new value to replace)'
-                  : draftMode === 'bot_token'
-                    ? 'xoxb-...'
-                    : 'https://hooks.slack.com/services/...'
-              }
-              value={secretInput}
-              onChange={(e) => setSecretInput(e.target.value)}
-              autoComplete="off"
-            />
+                : 'Connect a Slack bot token or incoming webhook to receive agent notifications.'}
+            </p>
+            <Field label="Connection method" hint="Bot token lets you pick channels; incoming webhook posts to one fixed channel.">
+              <Segmented<SlackMode>
+                label="Slack connection method"
+                value={draftMode}
+                options={[
+                  ['bot_token', 'Bot token (xoxb)'],
+                  ['webhook', 'Incoming webhook'],
+                ]}
+                onChange={(mode) => setDraftMode(mode)}
+              />
+            </Field>
+            <Field label={draftMode === 'bot_token' ? 'Bot User OAuth Token' : 'Incoming Webhook URL'} htmlFor="slack-secret-input">
+              <PasswordInput
+                id="slack-secret-input"
+                placeholder={
+                  storedFits
+                    ? 'Stored in OS keychain (enter a new value to replace)'
+                    : draftMode === 'bot_token'
+                      ? 'xoxb-...'
+                      : 'https://hooks.slack.com/services/...'
+                }
+                value={secretInput}
+                onChange={(e) => setSecretInput(e.target.value)}
+                autoComplete="off"
+              />
+            </Field>
             {modeChanged && (
               <p className="set-desc slack-hint" role="status">
                 {settings.has_secret
@@ -417,19 +411,19 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
                   : 'Nothing changes until you press Save.'}
               </p>
             )}
-            <div className="slack-actions">
-              <button type="button" className="btn outline" disabled={busy} onClick={() => void handleTestConnection()}>
-                Test connection
-              </button>
+            <IntegrationActions>
               <button type="button" className="btn primary" disabled={busy} onClick={() => void handleSaveConnection()}>
                 Save
+              </button>
+              <button type="button" className="btn outline" disabled={busy} onClick={() => void handleTestConnection()}>
+                Test connection
               </button>
               {settings.has_secret && !confirmDisconnect && (
                 <button type="button" className="btn danger" disabled={busy} onClick={() => setConfirmDisconnect(true)}>
                   Disconnect
                 </button>
               )}
-            </div>
+            </IntegrationActions>
             {confirmDisconnect && (
               <div className="slack-confirm" role="alertdialog" aria-label="Confirm disconnect">
                 <p className="set-desc">
