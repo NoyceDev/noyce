@@ -110,3 +110,13 @@ export function jiraErrorCode(err: unknown): string {
 export function jiraErrorNeedsSettings(code: string): boolean {
   return code === 'jira_not_configured' || code === 'jira_bad_token' || code === 'jira_site_unreachable';
 }
+
+/** A status colour from its words, since Jira workflows are free text. Always shown with the label. */
+export function jiraStatusTone(status: string): 'ok' | 'info' | 'danger' | 'warn' | 'muted' {
+  const s = status.toLowerCase();
+  if (/(done|closed|resolved|complete|released|shipped)/.test(s)) return 'ok';
+  if (/(block|reject|won't|wont|cancel)/.test(s)) return 'danger';
+  if (/(review|qa|test|verify|validation)/.test(s)) return 'warn';
+  if (/(progress|doing|develop|started)/.test(s)) return 'info';
+  return 'muted';
+}
