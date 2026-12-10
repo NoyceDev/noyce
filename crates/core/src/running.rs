@@ -49,8 +49,42 @@ pub fn tracks_jobs(agent: &str) -> bool {
 #[must_use]
 pub fn lifecycle_gap(agent: &str) -> Option<&'static str> {
     (agent == "antigravity").then_some(
-        "Antigravity records when a command moves to the background but not when it ends, so its background jobs show as unknown.",
+        "Antigravity records when a command moves to the background but not when it ends. A job shows as running while a process of the chat started when it did is alive (estimated), and as unknown otherwise.",
     )
+}
+
+/// Seconds a command may run before Antigravity moves it to the background
+/// (`WaitMsBeforeAsync` is at most 10 s), plus slack for clock granularity.
+const BACKGROUND_WAIT_SECS: i64 = 12;
+
+/// Confirms jobs whose end the log never records by their process: a job of unknown state is
+/// running while one of `starts` (Unix start seconds of the agent's live descendant processes,
+/// the agent itself left out) began in the wait before the job moved to the background. The
+/// match is by time, so it is an estimate; a job with no such process stays unknown.
+pub fn confirm_by_process(tasks: &mut [BackgroundTask], starts: &[u64], now: &str) {
+    let Ok(now) = DateTime::parse_from_rfc3339(now) else {
+        return;
+    };
+    for task in tasks.iter_mut().filter(|task| task.state == "unknown") {
+        let Some(launch) = task
+            .started_at
+            .as_deref()
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.timestamp())
+        else {
+            continue;
+        };
+        let started = starts
+            .iter()
+            .filter_map(|start| i64::try_from(*start).ok())
+            .filter(|start| (launch - BACKGROUND_WAIT_SECS..=launch + 1).contains(start))
+            .min();
+        if let Some(started) = started {
+            task.state = "running".into();
+            task.elapsed_seconds = Some((now.timestamp() - started).max(0));
+            task.trust = "estimated";
+        }
+    }
 }
 
 /// What Antigravity's `RUN_COMMAND` step says when a command outlives `WaitMsBeforeAsync`:
@@ -630,6 +664,48 @@ mod tests {
             (None, "unknown")
         );
         assert!(lifecycle_gap("antigravity").is_some() && lifecycle_gap("codex").is_none());
+    }
+
+    /// Antigravity never records a job's end, so its process says whether it still runs.
+    #[test]
+    fn a_job_with_no_recorded_end_runs_while_its_process_lives() {
+        let mut jobs = TaskMonitor::default();
+        jobs.observe(
+            "antigravity",
+            &json!({"type":"RUN_COMMAND","created_at":"2026-12-10T17:00:10Z",
+            "content":"Tool is running as a background task with task id c/task-1"}),
+        );
+        let launch = DateTime::parse_from_rfc3339("2026-12-10T17:00:10Z")
+            .unwrap()
+            .timestamp();
+        let start = |offset: i64| u64::try_from(launch + offset).unwrap();
+        let now = "2026-12-10T17:01:00Z";
+        // The command started 5 s before it moved to the background: running, estimated.
+        let mut tasks = jobs.at(now);
+        confirm_by_process(&mut tasks, &[start(-3600), start(-5)], now);
+        assert_eq!(
+            (
+                tasks[0].state.as_str(),
+                tasks[0].elapsed_seconds,
+                tasks[0].trust
+            ),
+            ("running", Some(55), "estimated")
+        );
+        // Its process is gone, or only processes from other times are alive: unknown.
+        for starts in [vec![], vec![start(-3600), start(30)]] {
+            let mut tasks = jobs.at(now);
+            confirm_by_process(&mut tasks, &starts, now);
+            assert_eq!(
+                (tasks[0].state.as_str(), tasks[0].trust),
+                ("unknown", "unknown")
+            );
+        }
+        // A job whose end is recorded is never changed by processes.
+        let mut done = TaskMonitor::default();
+        done.observe("claude-code", &json!({"type":"user","timestamp":"2026-12-10T17:00:10Z","message":{"content":"<task-notification><task-id>j</task-id><status>completed</status></task-notification>"}}));
+        let mut tasks = done.at(now);
+        confirm_by_process(&mut tasks, &[start(0)], now);
+        assert_eq!(tasks[0].state, "completed");
     }
 
     #[test]

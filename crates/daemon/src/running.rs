@@ -159,7 +159,7 @@ fn inspect(inputs: Vec<ChatInput>, all: bool) -> Value {
             complete &= read_jobs(Path::new(source), &input.agent, &mut monitor).unwrap_or(false);
         }
         complete &= monitor.tasks().len() < 256;
-        let tasks = monitor.at(&now);
+        let mut tasks = monitor.at(&now);
         let tasks_notice = if !noyce_core::running::tracks_jobs(&input.agent) {
             Some("Background task status unknown: this agent has no verified job lifecycle schema.")
         } else if let Some(gap) = noyce_core::running::lifecycle_gap(&input.agent)
@@ -209,6 +209,16 @@ fn inspect(inputs: Vec<ChatInput>, all: bool) -> Value {
             .take(256)
             .map(|p| json!({"pid":p.pid,"name":p.name,"started_at":p.started_at}))
             .collect();
+        // A job whose end the log never records runs while a process started with it lives.
+        if noyce_core::running::lifecycle_gap(&input.agent).is_some() && !roots.is_empty() {
+            let starts: Vec<u64> = snapshot
+                .owned_processes(&roots)
+                .into_iter()
+                .filter(|p| !roots.contains(&p.pid))
+                .map(|p| p.started_at)
+                .collect();
+            noyce_core::running::confirm_by_process(&mut tasks, &starts, &now);
+        }
         let ports: BTreeSet<_> = snapshot
             .listeners
             .iter()
@@ -360,6 +370,78 @@ mod tests {
             );
         }
         assert!(!reply.to_string().contains("PRIVATE_HOST_TOKEN"));
+    }
+
+    /// Antigravity never records a job's end: the job runs while its process lives.
+    #[test]
+    fn an_antigravity_job_runs_while_its_process_lives() {
+        // A shell stands in for the agent; the command it starts is the background job.
+        let mut agent = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/c", "ping -n 30 127.0.0.1 >nul"])
+                .spawn()
+        } else {
+            std::process::Command::new("sh")
+                .args(["-c", "sleep 30 & wait"])
+                .spawn()
+        }
+        .unwrap();
+        let root = agent.id();
+        let started = |snapshot: &listening_ports::Snapshot| {
+            let owned = snapshot.owned_processes(&HashSet::from([root]));
+            let at = |p: &&listening_ports::Process| {
+                chrono::DateTime::from_timestamp(i64::try_from(p.started_at).unwrap(), 0).unwrap()
+            };
+            (
+                owned.iter().find(|p| p.pid == root).map(at),
+                owned.iter().find(|p| p.pid != root).map(at),
+            )
+        };
+        let mut seen = (None, None);
+        for _ in 0..50 {
+            seen = started(&listening_ports::process_snapshot());
+            if seen.1.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let agent_started = seen.0.expect("agent process");
+        let job_started = seen.1.expect("the job process did not start");
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("transcript.jsonl");
+        // The command moved to the background in the second it started (never after now).
+        let step = json!({"type":"RUN_COMMAND","created_at":job_started.to_rfc3339(),
+            "content":"Tool is running as a background task with task id c/task-7"});
+        std::fs::write(&transcript, format!("{step}\n")).unwrap();
+        let input = || ChatInput {
+            id: "antigravity-fixture".into(),
+            agent: "antigravity".into(),
+            sources: vec![transcript.to_string_lossy().into_owned()],
+            host: Some(noyce_pty::SessionRecord {
+                session_id: "antigravity-fixture".into(),
+                agent: "antigravity".into(),
+                repo_path: std::env::temp_dir().to_string_lossy().into_owned(),
+                model: None,
+                host_pid: root,
+                child_pid: root,
+                port: 0,
+                token: "fixture".into(),
+                started_at: agent_started.to_rfc3339(),
+                native_id: None,
+                first_input_at: None,
+            }),
+        };
+        let reply = inspect(vec![input()], false);
+        let task = &reply["chats"][0]["tasks"][0];
+        assert_eq!(
+            (task["state"].as_str(), task["trust"].as_str()),
+            (Some("running"), Some("estimated"))
+        );
+        // Once the agent and its job are gone, nothing says the job still runs.
+        agent.kill().unwrap();
+        agent.wait().unwrap();
+        let reply = inspect(vec![input()], false);
+        assert_eq!(reply["chats"][0]["tasks"][0]["state"], "unknown");
     }
 
     #[test]
