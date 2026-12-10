@@ -6,6 +6,7 @@ import type {
   ProofSummary,
   Source,
 } from '../data/source';
+import { useDataChanged } from '../data/changes';
 import { copyText as copyPlainText } from './Copy';
 import { Icon } from './Icon';
 import { ImageViewer } from './ImageViewer';
@@ -80,12 +81,13 @@ export function ProofSection({
   const [submitting, setSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const load = useCallback(async () => {
+  // `quiet` refreshes in place, for proof an agent added while the list is open.
+  const load = useCallback(async (quiet = false) => {
     if (!source.proofList) {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!quiet) setLoading(true);
     setError('');
     try {
       const res = await source.proofList(sessionId);
@@ -103,6 +105,7 @@ export function ProofSection({
   useEffect(() => {
     void load();
   }, [load]);
+  useDataChanged(source, ['proof'], () => void load(true));
 
   // Load screenshot thumbnails. A failure is kept per screenshot and shown with Retry, never as an endless spinner.
   useEffect(() => {

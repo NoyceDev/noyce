@@ -407,6 +407,7 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         "cloud_env_provision" | "cloud_env_teardown" | "cloud_env_reconcile" => CLOUD,
         "dictation_configure" | "playwright_configure" | "notification_settings" => SETTINGS,
         "remove_device" => DEVICES,
+        "proof_changed" => PROOF,
         "git_stage"
         | "git_unstage"
         | "git_commit"
@@ -650,6 +651,7 @@ mod tests {
         assert_eq!(command_topics("worktree_merge"), WORKTREES);
         assert_eq!(command_topics("automation_job_pause"), AUTOMATIONS);
         assert_eq!(command_topics("plugin_remove"), PLUGINS);
+        assert_eq!(command_topics("proof_changed"), PROOF);
     }
 
     #[tokio::test]

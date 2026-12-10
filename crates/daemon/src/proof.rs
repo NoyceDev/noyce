@@ -282,6 +282,20 @@ fn infer_mime_type(filename: &str, kind: ProofKind) -> String {
     }
 }
 
+/// Tells the running app that proof changed, so an open proof list refreshes. Proof the agent
+/// tool server or `noyce proof add` writes goes straight to the database, which the app does not
+/// watch. Best effort and bounded by the hook-client budgets: with no app running there is
+/// nothing open to refresh.
+pub fn announce_change(endpoint: &crate::approvals::client::Endpoint) {
+    let _ = crate::approvals::client::call(
+        endpoint,
+        "POST",
+        "/api/v1/command",
+        Some(&json!({ "type": "proof_changed" })),
+        crate::approvals::client::REPLY_BUDGET,
+    );
+}
+
 /// Copies a local file into the session's proof folder under `root` and stores metadata in `db`.
 ///
 /// # Errors

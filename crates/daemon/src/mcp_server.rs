@@ -466,6 +466,13 @@ async fn call_tool(
             match result {
                 Ok(item) => {
                     let summary = guard.proof_summary(session_id).unwrap_or_default();
+                    drop(guard);
+                    if let Some(endpoint) = daemon() {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            crate::proof::announce_change(&endpoint);
+                        })
+                        .await;
+                    }
                     tool_ok(json!({ "item": item, "summary": summary }))
                 }
                 Err(e) => tool_err(&e.to_string()),
@@ -949,6 +956,27 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         Endpoint { port, token }
+    }
+
+    /// Issue: proof an agent attached never showed in the open chat's Overview ("No proof")
+    /// because the tool server writes the database directly and the app was never told.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn announcing_proof_tells_open_views_to_refresh() {
+        let daemon = daemon_with(&["sess-proof"]).await;
+        let mut changes = crate::changes::subscribe();
+        tokio::task::spawn_blocking(move || crate::proof::announce_change(&daemon))
+            .await
+            .expect("announce");
+        let heard = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let change = changes.recv().await.expect("change");
+                if change.topics.contains(&"proof") {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(heard.is_ok(), "no proof change was announced");
     }
 
     /// The pending approval `reply` created, so a test can read and then answer it.

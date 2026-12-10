@@ -69,6 +69,8 @@ async function attachScreenshotProof(page: import('@playwright/test').Page, titl
   const img = proofSection.locator('.proof-image-stage img');
   await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await expect(proofSection.getByText('Could not load this image')).toHaveCount(0);
+  // Issue: the picture decoded but its stage collapsed to 0px, so the preview showed an empty box.
+  await expect.poll(() => proofSection.locator('.proof-image-stage .img-stage').evaluate((el) => el.clientHeight)).toBeGreaterThan(100);
   return proofSection;
 }
 
