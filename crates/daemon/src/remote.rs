@@ -2076,6 +2076,9 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
         Some("spending_limit_hits" | "spending_limit_resume") => {
             crate::spend_watch::remote_command(db, &request).await
         }
+        Some("habit_notices" | "habit_notice_dismiss") => {
+            crate::agent_habits::remote_command(db, &request).await
+        }
         Some(
             "automation_jobs_list"
             | "automation_job_create"

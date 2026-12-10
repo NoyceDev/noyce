@@ -18,6 +18,7 @@ for (const width of [1280, 390]) {
     await expect(settings.getByRole('alert').filter({ hasText: 'Install the CLI on PATH' })).toBeVisible();
     await settings.getByLabel('Executable', { exact: true }).fill(process.execPath);
     await settings.getByLabel('Arguments (one per line)', { exact: true }).fill("-e\nconsole.log('fixture-ready'); process.stdin.resume(); process.stdin.on('data', () => process.exit(7))");
+    await settings.locator('details.set-advanced > summary').first().click();
     await expect(settings.getByText('Arguments preview')).toContainText('fixture-ready');
     await settings.getByRole('button', { name: 'Save profile' }).click();
     await expect(settings.getByText('Profile saved.')).toBeVisible();

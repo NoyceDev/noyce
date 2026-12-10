@@ -680,6 +680,13 @@ a.btn { text-decoration: none; cursor: pointer; }
 .set-head h1 { flex: 1; margin: 0; font-size: var(--t-title); font-weight: 600; }
 .set-head .set-guide { display: inline-flex; align-items: center; gap: 6px; margin-right: var(--s2); text-decoration: none; white-space: nowrap; }
 .set-group h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+.set-advanced { border-top: 1px solid var(--line); padding-top: var(--s3); }
+.set-advanced-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 4px; font-size: 14px; font-weight: 600; color: var(--muted); cursor: pointer; list-style: none; border-radius: var(--r-sm); }
+.set-advanced-toggle::-webkit-details-marker { display: none; }
+.set-advanced-toggle:hover { color: var(--text); }
+.set-advanced-toggle:focus-visible { outline: 2px solid var(--attention); outline-offset: 2px; }
+.set-advanced[open] > .set-advanced-toggle svg { transform: rotate(90deg); }
+.set-advanced-body { display: flex; flex-direction: column; gap: var(--s5); padding-top: var(--s3); }
 .set-card { border: 1px solid var(--line); border-radius: var(--r-md); }
 .set-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s4); padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .set-row:last-child { border-bottom: 0; }

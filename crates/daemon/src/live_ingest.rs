@@ -41,6 +41,7 @@ fn announce(db: &Database, sessions: BTreeSet<String>) {
     if sessions.is_empty() {
         return;
     }
+    crate::agent_habits::check_sessions_turns(db, &sessions);
     if sessions.len() > MAX_NAMED {
         crate::changes::notify_messages(vec!["*".to_owned()]);
         return;

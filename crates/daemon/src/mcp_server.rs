@@ -632,6 +632,7 @@ mod tests {
             noyce_core::agent_habits::Habits {
                 check_limits: true,
                 attach_proof: false,
+                ..noyce_core::agent_habits::Habits::default()
             },
         );
         db.conn_execute_pref(
@@ -672,6 +673,7 @@ mod tests {
             noyce_core::agent_habits::Habits {
                 check_limits: true,
                 attach_proof: false,
+                ..noyce_core::agent_habits::Habits::default()
             },
         );
         shared

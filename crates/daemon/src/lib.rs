@@ -106,7 +106,6 @@ mod worktree_session;
 mod wsl_launch;
 
 use chrono::Utc;
-use noyce_ingest::ingest_all;
 use noyce_platform::noyce_home;
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
@@ -1625,12 +1624,13 @@ impl DaemonOrchestrator {
         let db_path = self.db_path.clone();
         tokio::task::spawn_blocking(move || {
             let mut db = Database::open(&db_path).map_err(Error::Store)?;
-            ingest_all(&mut db)?;
+            let report = noyce_ingest::ingest_all_report(&mut db, &|_| false)?;
             db.reconcile_antigravity_projects().map_err(Error::Store)?;
             noyce_ingest::reproject_all(&mut db)?;
             if let Err(error) = pro::run_guardrails(&db) {
                 tracing::warn!("guardrail evaluation failed: {error}");
             }
+            agent_habits::check_sessions_turns(&db, &report.sessions);
             if let Err(error) = pro::run_context_relay(&db) {
                 tracing::warn!("context relay evaluation failed: {error}");
             }
