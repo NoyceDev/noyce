@@ -133,7 +133,9 @@ impl SpotifyError {
             SpotifyErrorKind::PremiumRequired | SpotifyErrorKind::Forbidden => {
                 StatusCode::FORBIDDEN
             }
-            SpotifyErrorKind::NoActiveDevice => StatusCode::NOT_FOUND,
+            SpotifyErrorKind::NoActiveDevice | SpotifyErrorKind::DeviceNotFound => {
+                StatusCode::NOT_FOUND
+            }
             SpotifyErrorKind::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             SpotifyErrorKind::Network => StatusCode::BAD_GATEWAY,
         }
@@ -1044,7 +1046,17 @@ async fn api_request(
                 SpotifyErrorKind::Forbidden => {
                     "Spotify rejected the request (check Development Mode allowlist or permissions)."
                 }
+                SpotifyErrorKind::DeviceNotFound => {
+                    "The selected device is not reachable. Open Spotify on it, or pick another device."
+                }
                 SpotifyErrorKind::Network => "Spotify Web API request failed.",
+            };
+            // Spotify says what went wrong; keep its words rather than a generic failure.
+            let msg = match (kind, noyce_core::spotify::api_error_reason(&text)) {
+                (SpotifyErrorKind::Network, Some(reason)) => {
+                    format!("Spotify: {}.", reason.trim_end_matches('.'))
+                }
+                _ => msg.to_owned(),
             };
             return Err(SpotifyError::new(kind, msg));
         }

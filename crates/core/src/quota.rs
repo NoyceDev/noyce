@@ -141,6 +141,16 @@ pub fn quota_state(s: &QuotaSnapshot, now: DateTime<Utc>) -> QuotaState {
 /// Pace for a snapshot, when it can be computed honestly.
 #[must_use]
 pub fn quota_pace(s: &QuotaSnapshot, now: DateTime<Utc>) -> Option<QuotaPace> {
+    quota_pace_with_history(s, &[], now)
+}
+
+/// Compares the whole-window pace with consumption over the last 15 minutes of the same window.
+#[must_use]
+pub fn quota_pace_with_history(
+    s: &QuotaSnapshot,
+    history: &[QuotaSnapshot],
+    now: DateTime<Utc>,
+) -> Option<QuotaPace> {
     if !matches!(quota_state(s, now), QuotaState::Ok | QuotaState::Low)
         || !matches!(s.basis, TrustLevel::Exact | TrustLevel::Api)
     {
@@ -165,12 +175,29 @@ pub fn quota_pace(s: &QuotaSnapshot, now: DateTime<Utc>) -> Option<QuotaPace> {
     };
     let stale = is_stale(s, now);
     let stale_reason = stale.then(|| "Observation is older than 2 minutes.".to_owned());
-    let runs_out_at = (!stale && verdict == PaceVerdict::Ahead && s.used_pct > 0.0)
-        .then(|| {
-            let rate = s.used_pct / (now - start).num_seconds() as f64;
-            now + Duration::seconds((remaining / rate) as i64)
+    let recent_rate = history
+        .iter()
+        .filter(|sample| {
+            sample.provider == s.provider
+                && sample.limit_id == s.limit_id
+                && sample.window == s.window
+                && sample.origin == s.origin
+                && sample.resets_at == s.resets_at
+                && sample.basis == s.basis
+                && sample.used_pct.is_finite()
+                && sample.observed_at >= s.observed_at - Duration::minutes(15)
+                && sample.observed_at <= s.observed_at - Duration::minutes(2)
         })
-        .filter(|eta| *eta < resets_at);
+        .min_by_key(|sample| sample.observed_at)
+        .map_or(0.0, |sample| {
+            (s.used_pct - sample.used_pct)
+                / (s.observed_at - sample.observed_at).num_seconds() as f64
+        });
+    let rate = (s.used_pct / (now - start).num_seconds() as f64).max(recent_rate);
+    let runs_out_at = (!stale && rate > 0.0)
+        .then(|| (remaining / rate) as i64)
+        .filter(|seconds| *seconds < (resets_at - now).num_seconds())
+        .map(|seconds| now + Duration::seconds(seconds));
     Some(QuotaPace {
         pace_remaining_pct,
         delta_pct,
@@ -444,6 +471,29 @@ mod tests {
         assert!((pace.pace_remaining_pct - 50.0).abs() < 1e-9);
         assert!(pace.delta_pct.abs() < 1e-9);
         assert_eq!(pace.runs_out_at, None);
+    }
+
+    #[test]
+    fn recent_burn_predicts_exhaustion_even_when_whole_window_is_on_pace() {
+        let recent = QuotaSnapshot {
+            provider: "claude-code".into(),
+            limit_id: "claude".into(),
+            window: QuotaWindow::FiveHour,
+            used_pct: 87.0,
+            resets_at: Some(now() + Duration::minutes(30)),
+            plan: None,
+            basis: TrustLevel::Exact,
+            observed_at: now(),
+            origin: "host".into(),
+        };
+        let previous = QuotaSnapshot {
+            used_pct: 83.0,
+            observed_at: now() - Duration::minutes(8),
+            ..recent.clone()
+        };
+        let pace = quota_pace_with_history(&recent, &[previous], now()).expect("pace");
+        assert_eq!(pace.verdict, PaceVerdict::OnPace);
+        assert_eq!(pace.runs_out_at, Some(now() + Duration::minutes(26)));
     }
 
     #[test]

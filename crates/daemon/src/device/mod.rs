@@ -129,6 +129,26 @@ pub(crate) async fn take_session_stopped(session_id: &str) -> bool {
     STOPPED_SESSIONS.lock().await.remove(session_id)
 }
 
+/// Like [`remote_command`], but first maps a native, original or continued chat ID to the host
+/// session, as [`handle_agent_command`] does. Otherwise the pane binds under one ID and the agent
+/// looks under another, and the agent is told no device is bound while the pane shows one.
+pub(crate) async fn remote_command_for_conversation(
+    db: &std::sync::Arc<Mutex<noyce_store::Database>>,
+    mut request: Value,
+) -> Value {
+    if let Some(id) = request.get("session_id").and_then(Value::as_str) {
+        let target = db.lock().await.conversation_target(id);
+        match target {
+            Ok(Some((host, _, _))) => request["session_id"] = json!(host),
+            Ok(None) => {}
+            Err(_) => {
+                return json!({"type":"error","message":"Could not resolve this chat's device. Retry."});
+            }
+        }
+    }
+    remote_command(&request).await
+}
+
 /// Handles `device_*`, `android_*`, and `ios_*` remote commands.
 ///
 /// Remote viewers get the screenshot loop only (D5): the live H.264 stream and its control
@@ -321,6 +341,11 @@ const READ_ONLY_ACTIONS: &[&str] = &[
 ];
 
 /// Handles `noyce_device` MCP tool requests routed through the daemon.
+/// What the agent is told when this chat's Device pane has no device picked.
+const NO_DEVICE: &str = "No device is picked in this chat's Device pane. Ask the user to open the Device pane and choose a device and the app to test.";
+/// What the agent is told when a device is picked but no app is.
+const NO_TARGET_APP: &str = "No app is picked in the Device pane, so launch and install have no target. Screenshots, taps and typing still work. Ask the user to enter the app's package name (Android) or bundle ID (iOS) in the Device pane.";
+
 pub(crate) async fn handle_agent_command(
     db: &std::sync::Arc<Mutex<noyce_store::Database>>,
     request: &Value,
@@ -387,7 +412,7 @@ pub(crate) async fn handle_agent_command(
                 "type": "device_agent_ack",
                 "action": "status",
                 "bound": false,
-                "message": "No device bound to this chat. Open the Device pane to pick a device and target app.",
+                "message": NO_DEVICE,
             });
         };
         let readiness = match b.kind {
@@ -401,10 +426,14 @@ pub(crate) async fn handle_agent_command(
         } else {
             None
         };
+        // A device with no app picked still works for screenshots and taps, but launch and
+        // install need the app, so say so before the agent tries.
+        let message = b.target_app.is_none().then_some(NO_TARGET_APP);
         return json!({
             "type": "device_agent_ack",
             "action": "status",
             "bound": true,
+            "message": message,
             "binding": b,
             "foreground_app": foreground,
             "readiness": readiness,
@@ -414,7 +443,7 @@ pub(crate) async fn handle_agent_command(
     let Some(b) = binding else {
         return json!({
             "type": "error",
-            "message": "No device bound to this chat. Open the Device pane to pick a device and target app.",
+            "message": NO_DEVICE,
         });
     };
 
@@ -576,6 +605,34 @@ mod tests {
                 "{action}"
             );
         }
+    }
+
+    /// Issue: the Device pane showed a live phone while the agent was told no device was bound,
+    /// because the pane bound under the chat's continued ID and the agent read the host ID.
+    #[tokio::test]
+    async fn the_pane_binds_under_the_same_session_the_agent_reads() {
+        let database = noyce_store::Database::open_in_memory().expect("database");
+        database
+            .save_conversation_launch("device-host", "claude-code", "/work", None)
+            .expect("launch");
+        database
+            .bind_conversation_host("device-host", "claude-code:device-native")
+            .expect("binding");
+        let db = std::sync::Arc::new(Mutex::new(database));
+        let reply = remote_command_for_conversation(
+            &db,
+            json!({"type":"device_bind","session_id":"claude-code:device-native","kind":"android","device_id":"emulator-5554"}),
+        )
+        .await;
+        assert_eq!(reply["type"], "device_binding");
+        assert_eq!(reply["session_id"], "device-host");
+        assert!(get_binding("device-host").await.is_some());
+        let read = remote_command_for_conversation(
+            &db,
+            json!({"type":"device_binding","session_id":"claude-code:device-native"}),
+        )
+        .await;
+        assert_eq!(read["binding"]["device_id"], "emulator-5554");
     }
 
     #[tokio::test]

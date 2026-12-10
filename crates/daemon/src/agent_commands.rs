@@ -655,7 +655,7 @@ async fn chat_host(db: &Arc<Mutex<Database>>, id: &str) -> Option<Host> {
             .flatten()
             .cloned()
     }?;
-    Some(if noyce_pty::turn_busy(&record).await.is_some() {
+    Some(if noyce_pty::is_protocol(&record).await == Some(true) {
         Host::Protocol
     } else {
         Host::Terminal

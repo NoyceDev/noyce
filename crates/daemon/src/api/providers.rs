@@ -453,7 +453,7 @@ pub(crate) fn provider_usage_overviews(
     let today = db.usage_report_providers("today", None, None)?;
     let last_30_days = db.usage_report_providers("30d", None, None)?;
     Ok(provider_overviews(
-        quota_views_at(quota, now),
+        super::quota::quota_views_from_db(db, quota, now)?,
         provider_costs(&today, &last_30_days),
         crate::vendor_limits::enabled("claude"),
         claude_statusline_enabled(),
@@ -467,9 +467,13 @@ pub(super) async fn providers_overview_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     // A read connection of its own: the cards never wait behind the shared database lock.
-    let (quota, today, last_30_days) = crate::reads::read(&state.db, |db| {
+    let (views, today, last_30_days) = crate::reads::read(&state.db, |db| {
         Ok::<_, noyce_store::Error>((
-            db.get_latest_quota_snapshots()?,
+            super::quota::quota_views_from_db(
+                db,
+                db.get_latest_quota_snapshots()?,
+                chrono::Utc::now(),
+            )?,
             db.usage_report_providers("today", None, None)?,
             db.usage_report_providers("30d", None, None)?,
         ))
@@ -477,7 +481,6 @@ pub(super) async fn providers_overview_handler(
     .await
     .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let views = quota_views_at(quota, chrono::Utc::now());
     // Account lookup reads files, so keep it off the async worker threads.
     let overviews = tokio::task::spawn_blocking(move || {
         provider_overviews(

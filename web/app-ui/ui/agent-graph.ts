@@ -215,7 +215,7 @@ export function parseSessionDetail(reply: Record<string, unknown>): SessionDetai
 export const CARD_W = 248;
 export const CARD_H = 60;
 export const COL_GAP = 72;
-export const ROW_GAP = 12;
+export const ROW_GAP = 32;
 /** Space between the trees of separate chats in the all-active view. */
 export const TREE_GAP = 28;
 /** Room left of the session column for the handoff arcs. */
@@ -361,7 +361,7 @@ export function initialView(layout: Layout, nodes: GraphNode[], w: number, h: nu
   const fit = fitTransform(layout, w, h);
   const focus = focusNode(nodes);
   const r = focus ? layout.rects.get(focus) : undefined;
-  if (fit.scale >= 0.7 || !r) return { transform: fit, focus };
+  if (w >= 1000 || fit.scale >= 0.7 || !r) return { transform: fit, focus };
   const scale = w < 700 ? 0.75 : 0.9;
   const cy = r.y + r.h / 2;
   // The focused card near the right edge, so the cards that lead to it fill the view.

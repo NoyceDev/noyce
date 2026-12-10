@@ -37,14 +37,15 @@ export function selectStreamMode(opts) {
 
 /**
  * Summarizes readiness checklist items into wizard visibility and first actionable fix.
- * @param {Array<{ id: string, label: string, state: 'ok' | 'missing' | 'failed', fix?: string }>} items
+ * @param {Array<{ id: string, label: string, state: 'ok' | 'missing' | 'failed' | 'fallback', fix?: string }>} items
  * @returns {{ allReady: boolean, pendingCount: number, firstFix: string | null }}
  */
 export function summarizeReadiness(items) {
   if (!Array.isArray(items) || items.length === 0) {
     return { allReady: false, pendingCount: 0, firstFix: null };
   }
-  const pending = items.filter((item) => item.state !== 'ok');
+  // A fallback that works (screenshots instead of video) is nothing for the user to fix.
+  const pending = items.filter((item) => item.state !== 'ok' && item.state !== 'fallback');
   return {
     allReady: pending.length === 0,
     pendingCount: pending.length,

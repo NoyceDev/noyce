@@ -363,3 +363,29 @@ test('stacking a pane below chat preserves the full-height Overview column', () 
   assert.equal(terminal.row, chat.row + 1);
   assert.deepEqual(readLayout(JSON.stringify(moved)).grid, moved.grid);
 });
+
+// Issue: panes dropped at another pane's side joined its tab group instead. The grid keeps a
+// closed pane's cell so it reopens in place, and a long-used workspace had filled all nine rows and
+// all nine columns of its top row with closed panes, so every side drop hit the grid limit.
+test('closed panes do not stop a pane docking beside another', () => {
+  const closed = (prefix, n) => Array.from({ length: n }, (_, i) => `browser:${prefix}-${i}`);
+  const cells = [
+    { row: 0, col: 0, rowSpan: 1, colSpan: 1, tabs: ['chat', 'overview', 'file', 'diff', 'terminal'] },
+    ...closed('top', 7).map((pane, i) => ({ row: 0, col: i + 1, rowSpan: 1, colSpan: 1, tabs: [pane] })),
+    // The open Device pane, docked on the right at full height, is the top row's ninth cell.
+    { row: 0, col: 8, rowSpan: 9, colSpan: 1, tabs: ['device'] },
+    { row: 1, col: 0, rowSpan: 1, colSpan: 1, tabs: ['browser:dragged'] },
+    ...closed('below', 7).map((pane, i) => ({ row: i + 2, col: 0, rowSpan: 1, colSpan: 1, tabs: [pane] })),
+  ];
+  const layout = { ...defaultLayout, grid: {
+    rowWeights: Array(9).fill(1 / 9),
+    rowColWeights: [Array(9).fill(1 / 9), ...Array.from({ length: 8 }, () => [0.5, 0.5])],
+    cells,
+  } };
+  const open = new Set(['chat', 'device', 'browser:dragged']);
+  for (const side of ['left', 'right', 'top', 'bottom']) {
+    const moved = movePane(layout, 'browser:dragged', 'chat', side, open);
+    assert.equal(computeGridLayout(moved.grid, open, 9).cells.length, 3, `${side}: the dragged pane must get its own cell, not a tab`);
+    assert.equal(readLayout(JSON.stringify(moved)).grid.cells.length, moved.grid.cells.length, `${side}: layout must survive a reload`);
+  }
+});

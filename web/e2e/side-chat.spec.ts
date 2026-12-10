@@ -153,3 +153,29 @@ test("a side chat's first message shows the person's words, with the brief folde
   await chip.click();
   await expect(brief).toBeHidden();
 });
+
+test('/btw sends the question to a side chat while the main agent is working', async ({ page, openApp }) => {
+  const calls: { url: string; body: { text: string } }[] = [];
+  await answerSideChat(page, {
+    plan: (body) => ({ type: 'side_chat_plan', session_id: body.session_id, agent: 'claude-code', folder: '/work/console-demo' }),
+  });
+  await page.route('**/api/v1/sessions?*', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.sessions = data.sessions.map((session: object) => ({ ...session, managed: true, live: { state: 'working' } }));
+    await route.fulfill({ response, json: data });
+  });
+  await page.route('**/api/v1/sessions/*/prompt', async (route) => {
+    const url = route.request().url();
+    calls.push({ url, body: route.request().postDataJSON() });
+    await route.fulfill({ json: { status: url.includes('claude-code-side-1') ? 'sent' : 'queued' } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const composer = page.locator('[data-pane="chat"] .chat-composer textarea');
+  await composer.fill('/btw How long will this take?');
+  await composer.press('Enter');
+  await expect.poll(() => calls.map(({ url, body }) => [url.split('/').at(-2), body.text])).toEqual([
+    ['claude-code-side-1', 'How long will this take?'],
+  ]);
+});

@@ -280,6 +280,7 @@ async fn main() -> Result<()> {
     ) {
         attach_parent_console();
     }
+    noyce_platform::keep_std_handles_private();
 
     let exe_is_installer = std::env::current_exe()
         .ok()
@@ -2247,6 +2248,9 @@ fn cmd_proof(db_path: &Path, action: ProofCommands) -> Result<()> {
                 note.as_deref(),
                 noyce_store::ProofSource::Agent,
             )?;
+            if let Some(endpoint) = noyce_daemon::approvals::client::Endpoint::from_daemon_info() {
+                noyce_daemon::proof::announce_change(&endpoint);
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&item)?);
             } else {

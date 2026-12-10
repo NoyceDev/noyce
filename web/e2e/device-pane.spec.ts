@@ -20,8 +20,13 @@ test('Device pane opens from Overview, renders screenshot frames, and shows draw
     delete (window as unknown as { VideoDecoder?: unknown }).VideoDecoder;
   });
 
+  const boundApps: unknown[] = [];
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'device_bind') {
+      boundApps.push(body.target_app);
+      return route.fulfill({ json: { type: 'device_binding', session_id: body.session_id, binding: body } });
+    }
     if (body.type === 'android_devices') {
       return route.fulfill({
         json: {
@@ -42,6 +47,7 @@ test('Device pane opens from Overview, renders screenshot frames, and shows draw
           items: [
             { id: 'adb_found', label: 'ADB installed', state: 'ok' },
             { id: 'device_authorized', label: 'USB debugging authorized', state: 'ok' },
+            { id: 'target_installed', label: 'Target app installed', state: 'missing', fix: 'Enter the target app package name.' },
           ],
         },
       });
@@ -93,7 +99,7 @@ test('Device pane opens from Overview, renders screenshot frames, and shows draw
 
   const pane = page.getByRole('region', { name: 'Device' });
   await expect(pane).toBeVisible();
-  await expect(pane.locator('.device-mode-badge')).toHaveText('FRAMES');
+  await expect(pane).toHaveAttribute('data-mode', 'frames');
   await expect(pane.locator('img.device-img')).toBeVisible();
 
   await pane.getByRole('button', { name: 'Logs' }).click();
@@ -101,4 +107,11 @@ test('Device pane opens from Overview, renders screenshot frames, and shows draw
 
   await pane.getByRole('button', { name: 'UI tree' }).click();
   await expect(pane.getByRole('complementary', { name: 'Device UI tree' })).toContainText('Sign In');
+
+  // The checklist asks for the package, so the field to type it in is right there.
+  await expect(pane.getByRole('textbox', { name: 'App package name' })).toHaveAttribute('placeholder', 'Package name');
+  await pane.getByRole('button', { name: /^Setup/ }).click();
+  await pane.getByRole('complementary', { name: 'Device setup and readiness' })
+    .getByRole('textbox', { name: 'Package name to test' }).fill('dev.example.app');
+  await expect.poll(() => boundApps.at(-1)).toBe('dev.example.app');
 });

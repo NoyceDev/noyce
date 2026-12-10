@@ -508,7 +508,7 @@ function General({ api }: { api: DesktopApi }) {
   return (
     <>
       <Group title="When a limit runs out">
-        <Row title="Switch to the next agent" desc="One press in the chat, or on its own. The conversation carries over.">
+        <Row title="Switch to the next agent" desc="Automatically hands off an idle chat at 5% or less when a fallback has capacity. The next message carries the conversation to that agent.">
           <Segmented label="Switch to the next agent" value={routing.value?.policy || 'ask_first'} options={[['ask_first', 'Ask me'], ['automatic', 'Automatically'], ['deny_cross_provider', 'Never']]} onChange={(p) => saveRouting(p, order)} />
         </Row>
         <Row title="Fallback order" desc="The first one with enough left is suggested, on the model you pick for it. You can still change the model in any chat.">

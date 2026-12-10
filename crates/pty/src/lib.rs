@@ -1881,8 +1881,23 @@ fn native_turn_state(agent: &str, protocol: bool, rows: &[String]) -> NativeTurn
     let can_background = !protocol
         && matches!(agent, "claude" | "claude-code" | "agy" | "antigravity")
         && text.contains("ctrl+b to run in background");
+    let busy = if !claude || protocol {
+        None
+    } else if text.contains("esc to interrupt") {
+        Some(true)
+    } else if rows
+        .iter()
+        .rev()
+        .filter(|row| !row.trim().is_empty())
+        .take(3)
+        .any(|row| row.contains("? for shortcuts"))
+    {
+        Some(false)
+    } else {
+        None
+    };
     NativeTurnState {
-        busy: (claude && text.contains("esc to interrupt")).then_some(true),
+        busy,
         can_background,
         native_queue: claude
             && (text.contains("ctrl+x ctrl+s to send now")
@@ -1945,8 +1960,7 @@ async fn host_health_handler(
         "setup": setup,
         "limit_message": limit_message,
         "auth_failed": auth_failed,
-        // Only a protocol host knows this for certain; a PTY host reports null and the
-        // daemon keeps reading the transcript for it.
+        // Fall back to the transcript when the terminal has neither a working nor an idle marker.
         "busy": if limit_message.is_some() || auth_failed {
             Some(false)
         } else {
@@ -1954,7 +1968,7 @@ async fn host_health_handler(
                 .turn
                 .as_ref()
                 .map(|turn| turn.busy.load(Ordering::Relaxed))
-                .or(native.busy)
+                .or(if setup.is_none() { native.busy } else { None })
         },
         "can_background": native.can_background,
         "native_queue": native.native_queue,
@@ -3551,6 +3565,17 @@ mod tests {
         let idle = super::native_turn_state("claude-code", false, &["> ready".into()]);
         assert_eq!(idle.busy, None);
         assert!(!idle.can_background);
+        let composer = super::native_turn_state(
+            "claude-code",
+            false,
+            &[
+                "─".repeat(20),
+                "> ".into(),
+                "─".repeat(20),
+                "? for shortcuts".into(),
+            ],
+        );
+        assert_eq!(composer.busy, Some(false));
         assert_eq!(
             super::native_turn_state("antigravity", true, &rows).send_now_mode,
             "interrupt"

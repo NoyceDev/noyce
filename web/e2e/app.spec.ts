@@ -428,6 +428,40 @@ test('a queued message lists in send order and Send now asks the computer to sen
   await expect.poll(() => sentNow).toMatchObject({ type: 'send_now', id: 'q-2' });
 });
 
+test('the composer Send now button and Alt+Enter prioritize the current draft', async ({ page, openApp }) => {
+  const drafts: string[] = [];
+  const immediate: string[] = [];
+  await page.route('**/api/v1/sessions?page=1*', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const session of body.sessions ?? []) Object.assign(session, { managed: true, live: { state: 'working' } });
+    await route.fulfill({ response, json: body });
+  });
+  await page.route('**/api/v1/sessions/*/prompt', (route) => {
+    const request = route.request().postDataJSON();
+    drafts.push(request.text);
+    return route.fulfill({ json: { status: 'queued', id: request.text } });
+  });
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'setup') return route.fulfill({ json: { type: 'setup', busy: true, blocker: null } });
+    if (body.type !== 'send_now') return route.fallback();
+    immediate.push(body.id);
+    return route.fulfill({ json: { type: 'send_now_ack', send_now_mode: 'steer' } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const composer = page.locator('[data-pane="chat"] .chat-composer');
+  const draft = composer.locator('textarea');
+  await draft.fill('first');
+  await composer.getByRole('button', { name: 'Send now', exact: true }).click();
+  await expect.poll(() => immediate).toEqual(['first']);
+  await draft.fill('second');
+  await draft.press('Alt+Enter');
+  await expect.poll(() => immediate).toEqual(['first', 'second']);
+  expect(drafts).toEqual(['first', 'second']);
+});
+
 test('a chat says why its agent ended and offers Resume; an automatic restart is reported once', async ({ page, openApp }) => {
   let exit: Record<string, unknown> | null = { reason: 'interrupted', at: '2026-12-02T10:00:00Z' };
   let resumed: Record<string, unknown> | null = null;
@@ -3224,4 +3258,36 @@ test('on desktop an open chat puts Approval settings inside the composer with lo
   await expect(composer.locator('.model-btn .agent-mark')).toBeVisible();
   await expect(composer.getByRole('button', { name: 'Approval settings', exact: true })).toBeVisible();
   await expect(page.getByTestId('composer-limit-warning')).toContainText('9% left');
+});
+
+// Issue: a chat on claude-opus-5-5 showed the raw ID, no thinking-effort control and no tick in
+// the model menu, because Claude Code lists that model under the alias opus ("Opus 5.5").
+test('a chat on a full Claude model ID finds its aliased model: name, effort and tick', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const s of body.sessions || []) {
+      s.managed = true;
+      s.agent = 'claude-code';
+      s.model = 'claude-opus-5-5';
+    }
+    return route.fulfill({ response, json: body });
+  });
+  await page.route('**/api/v1/model-catalog', (route) => route.fulfill({ json: { providers: [
+    { agent: 'claude-code', models: [
+      { model: 'sonnet', display_name: 'Sonnet 5.5', aliases: ['claude-sonnet-5-5'], reasoning_effort: { levels: ['low', 'high'] } },
+      { model: 'opus', display_name: 'Opus 5.5', aliases: ['claude-opus-5-5'], reasoning_effort: { levels: ['low', 'high', 'max'] } },
+    ] },
+  ] } }));
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  const composer = page.locator('.composer[data-compact="true"]');
+  await expect(composer.locator('.model-btn').first()).toContainText('Opus 5.5');
+  await expect(composer.locator('.effort-btn')).toBeVisible();
+  await composer.locator('.model-btn').first().click();
+  const models = page.getByRole('group', { name: /models$/ });
+  await expect(models.getByRole('menuitemradio', { name: 'Opus 5.5' })).toHaveAttribute('aria-checked', 'true');
+  await expect(models.getByRole('menuitemradio', { name: 'Sonnet 5.5' })).toHaveAttribute('aria-checked', 'false');
 });

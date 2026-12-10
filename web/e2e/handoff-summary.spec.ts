@@ -176,3 +176,46 @@ test('AI summary failure falls back to Noyce summary without blocking the switch
   await expect(modal).toBeHidden();
   await expect.poll(() => switchBody?.handoff_summary).toBe('Latest plan:\n- [ ] Finish tests');
 });
+
+test('quota warning opens the editable handoff without using outgoing AI quota', async ({ page, openApp }) => {
+  let summaries = 0;
+  let savedSummary: string | undefined;
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const session of body.sessions ?? []) Object.assign(session, { managed: true, agent: 'claude-code' });
+    await route.fulfill({ response, json: body });
+  });
+  await page.route('**/api/v1/providers/overview', (route) => route.fulfill({ json: [
+    { provider: 'claude-code', display_name: 'Claude Code', headline_window: 0, windows: [
+      { remaining_pct: 12, basis: 'exact', stale: false, pace: { runs_out_at: new Date(Date.now() + 600_000).toISOString() } },
+    ] },
+    { provider: 'codex', display_name: 'Codex', headline_window: 0, windows: [{ remaining_pct: 60, basis: 'exact' }] },
+  ] }));
+  await page.route('**/api/v1/command', (route) => route.request().postDataJSON().type === 'switch_target'
+    ? route.fulfill({ json: { type: 'switch_target', agent: 'codex', models: { codex: 'gpt-5.4' } } })
+    : route.fallback());
+  await page.route('**/handoff/prepare', (route) => route.fulfill({ json: {
+    needs_question: true, mode: 'ai', ai_available: true, outgoing_agent_name: 'Claude Code', noyce_summary: 'Carry over the existing plan.',
+  } }));
+  await page.route('**/handoff/summarize', (route) => {
+    summaries++;
+    return route.fulfill({ json: { summary: 'Unexpected automatic summary' } });
+  });
+  await page.route('**/switch', (route) => {
+    savedSummary = route.request().postDataJSON().handoff_summary;
+    return route.fulfill({ json: { ok: true } });
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('button', { name: 'Switch to Codex' }).click();
+  const modal = page.getByRole('dialog', { name: 'Carry over long chat' });
+  const editor = modal.getByRole('textbox', { name: 'Summary for Codex' });
+  await expect(editor).toHaveValue('Carry over the existing plan.');
+  await editor.fill('Resume PR #661 and wait for green CI.');
+  await modal.getByRole('button', { name: 'Switch to Codex' }).click();
+  await expect(modal).toBeHidden();
+  expect(savedSummary).toBe('Resume PR #661 and wait for green CI.');
+  expect(summaries).toBe(0);
+});

@@ -982,7 +982,9 @@ pub(crate) async fn reopen_in_terminal(
         let hosted = noyce_pty::list_active_sessions();
         remote::conversation_host(&guard, id, &sessions, &hosted)?.cloned()
     };
-    if let Some(record) = record {
+    if let Some(record) = record
+        && noyce_pty::is_protocol(&record).await == Some(true)
+    {
         match noyce_pty::turn_busy(&record).await {
             Some(true) => return Err(HandoffError::Busy),
             Some(false) => noyce_pty::stop_session(&record.session_id)
@@ -1044,12 +1046,12 @@ async fn slash_command_prompt(
 ) -> Result<String, HandoffError> {
     use noyce_core::slash_commands::{self, Host};
     let Some((name, args)) = slash_commands::parse(&prompt) else {
-        if noyce_pty::turn_busy(record).await.is_none() {
+        if noyce_pty::is_protocol(record).await != Some(true) {
             return terminal_bang_safe(&record.agent, prompt);
         }
         return Ok(prompt);
     };
-    if noyce_pty::turn_busy(record).await.is_none() {
+    if noyce_pty::is_protocol(record).await != Some(true) {
         // The agent's own terminal app runs every command itself.
         return terminal_bang_safe(&record.agent, prompt);
     }
@@ -1099,9 +1101,6 @@ fn spawn_enter_follow_up(record: noyce_pty::SessionRecord, prompt: String) {
 
 /// Seconds between follow-up checks after a chat send (3 s, then 5 s more).
 const ENTER_FOLLOW_UP_SECS: [u64; 2] = [3, 5];
-
-/// Newest conversation events carried into a handoff to another agent (also scored by the F3 evals).
-pub(crate) const HANDOFF_CONTEXT_EVENTS: usize = 50;
 
 pub(crate) fn continuation_prompt(events: &[noyce_core::ChatEvent], text: &str) -> String {
     continuation_prompt_with_title(events, text, None)

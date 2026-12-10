@@ -1124,6 +1124,100 @@ fn automatic_switch_allowed(
         .allows_automatic(Some(provider(source)), Some(provider(target))))
 }
 
+fn quota_needs_handoff(
+    quota: &noyce_core::QuotaSnapshot,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    use noyce_core::{TrustLevel, quota};
+    matches!(quota.basis, TrustLevel::Exact | TrustLevel::Api)
+        && quota.observed_at <= now
+        && !quota::is_stale(quota, now)
+        && quota.resets_at.is_some_and(|reset| reset > now)
+        && (95.0..=100.0).contains(&quota.used_pct)
+}
+
+fn early_handoff_events(
+    db: &Database,
+    hosted: &[noyce_pty::SessionRecord],
+    quotas: &[noyce_core::QuotaSnapshot],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<(String, String, String, String)>, noyce_store::Error> {
+    let mut events = Vec::new();
+    if !quotas.iter().any(|quota| quota_needs_handoff(quota, now)) {
+        return Ok(events);
+    }
+    let sessions = db.list_active_sessions(1000)?;
+    for record in hosted {
+        let id = crate::remote::active_conversation_id(db, &record.session_id, &sessions, hosted)?;
+        let Some(session) = sessions.iter().find(|session| session.id == id) else {
+            continue;
+        };
+        if session.state != noyce_core::SessionState::Idle
+            || session.parent_session_id.is_some()
+            || db.conversation_launch(&id)?.is_none()
+            || db.conversation_profile(&id)?.is_some()
+        {
+            continue;
+        }
+        let agent = provider(&record.agent);
+        let pool = session
+            .model
+            .as_deref()
+            .map(|model| db.quota_pool_for_model(agent, model))
+            .transpose()?
+            .flatten();
+        let origin = noyce_core::wsl::origin_of(&record.repo_path);
+        if let Some(quota) = quotas.iter().find(|quota| {
+            provider(&quota.provider) == agent
+                && quota.origin == origin
+                && (provider(&quota.limit_id) == agent || pool.as_ref() == Some(&quota.limit_id))
+                && quota_needs_handoff(quota, now)
+        }) {
+            let key = format!(
+                "early:{}:{}",
+                record.session_id,
+                quota.observed_at.timestamp()
+            );
+            events.push((key, id, "quota_low".into(), now.to_rfc3339()));
+        }
+    }
+    Ok(events)
+}
+
+async fn early_handoff_still_ready(db: &Arc<Mutex<Database>>, id: &str, event: &str) -> bool {
+    let lookup = id.to_owned();
+    let event = event.to_owned();
+    let Ok(Some(record)) = store(db, move |db| {
+        let hosted = noyce_pty::try_list_active_sessions().unwrap_or_default();
+        let sessions = db.list_active_sessions(1000)?;
+        let Some(host) = crate::remote::conversation_host(db, &lookup, &sessions, &hosted)? else {
+            return Ok(None);
+        };
+        let current = early_handoff_events(
+            db,
+            std::slice::from_ref(host),
+            &db.get_latest_quota_snapshots()?,
+            chrono::Utc::now(),
+        )?;
+        Ok(current
+            .iter()
+            .any(|(key, id, _, _)| key == &event && id == &lookup)
+            .then(|| host.clone()))
+    })
+    .await
+    else {
+        return false;
+    };
+    !crate::approvals::global().pending().iter().any(|approval| {
+        approval.session_id == id
+            || approval.session_id == record.session_id
+            || id
+                .split_once(':')
+                .is_some_and(|(_, native)| approval.session_id == native)
+    }) && noyce_pty::turn_busy(&record).await != Some(true)
+        && noyce_pty::setup_blocker(&record).await.is_none()
+}
+
 async fn route_limited(db: &Arc<Mutex<Database>>) {
     let hosted = noyce_pty::list_active_sessions();
     route_limited_with(db, &hosted).await;
@@ -1147,33 +1241,57 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
     else {
         return;
     };
-    if events.iter().all(|(_, _, kind, _)| kind == "approval_wait") {
+    if policy != noyce_core::RoutingPolicy::Automatic
+        && events.iter().all(|(_, _, kind, _)| kind == "approval_wait")
+    {
         return;
     }
     let Ok(mut quotas) = store(db, Database::get_latest_quota_snapshots).await else {
         return;
     };
+    let mut events: Vec<_> = events
+        .into_iter()
+        .map(|(event, id, kind, timestamp)| (event.to_string(), id, kind, timestamp))
+        .collect();
+    if policy == noyce_core::RoutingPolicy::Automatic
+        && quotas
+            .iter()
+            .any(|quota| quota_needs_handoff(quota, chrono::Utc::now()))
+    {
+        let hosted = hosted.to_vec();
+        let samples = quotas.clone();
+        if let Ok(early) = store(db, move |db| {
+            early_handoff_events(db, &hosted, &samples, chrono::Utc::now())
+        })
+        .await
+        {
+            events.extend(early);
+        }
+    }
     normalize_quotas(&mut quotas);
     let mut refreshed_limits = false;
     for (event, id, kind, timestamp) in events {
         if kind == "approval_wait" {
             continue;
         }
+        let early = kind == "quota_low";
         let key = format!("event:{event}");
-        notice(
-            db,
-            &key,
-            &id,
-            match kind.as_str() {
-                "rate_limited" => {
-                    "Agent reached a rate limit. Choose another model or reconnect after reset."
-                }
-                "approval_wait" => "Agent needs approval. Review it on your laptop.",
-                _ => "Agent reported an error. Check the conversation on your laptop.",
-            },
-        )
-        .await;
-        if kind != "rate_limited" || policy == noyce_core::RoutingPolicy::AskFirst {
+        if !early {
+            notice(
+                db,
+                &key,
+                &id,
+                match kind.as_str() {
+                    "rate_limited" => {
+                        "Agent reached a rate limit. Choose another model or reconnect after reset."
+                    }
+                    "approval_wait" => "Agent needs approval. Review it on your laptop.",
+                    _ => "Agent reported an error. Check the conversation on your laptop.",
+                },
+            )
+            .await;
+        }
+        if !early && (kind != "rate_limited" || policy == noyce_core::RoutingPolicy::AskFirst) {
             continue;
         }
         let key = format!("route:{event}");
@@ -1205,14 +1323,18 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
             let Some(session) = sessions.iter().find(|s| s.id == source_id) else {
                 return Ok(None);
             };
-            if !matches!(
-                session.state,
-                noyce_core::SessionState::Error | noyce_core::SessionState::Idle
-            ) || chrono::DateTime::parse_from_rfc3339(&timestamp).is_ok_and(|time| {
-                time < session.started_at
-                    || session.last_event_at.signed_duration_since(time)
-                        > chrono::Duration::seconds(10)
-            }) {
+            if (early && session.state != noyce_core::SessionState::Idle)
+                || !matches!(
+                    session.state,
+                    noyce_core::SessionState::Error | noyce_core::SessionState::Idle
+                )
+                || (!early
+                    && chrono::DateTime::parse_from_rfc3339(&timestamp).is_ok_and(|time| {
+                        time < session.started_at
+                            || session.last_event_at.signed_duration_since(time)
+                                > chrono::Duration::seconds(10)
+                    }))
+            {
                 return Ok(None);
             }
             Ok(Some((
@@ -1220,13 +1342,14 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
                 session.model.clone().unwrap_or_default(),
                 db.conversation_launch(&source_id)?
                     .and_then(|launch| launch.model),
+                noyce_core::wsl::origin_of(&record.repo_path),
             )))
         })
         .await
         else {
             continue;
         };
-        if !refreshed_limits {
+        if !early && !refreshed_limits {
             refreshed_limits = true;
             if crate::vendor_limits::refresh_if_stale(db, &quotas, chrono::Duration::minutes(2))
                 .await
@@ -1325,13 +1448,75 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
             .iter()
             .map(|(agent, label)| (agent.as_str(), label.as_str()))
             .collect();
-        let selected = noyce_core::routing::select_failover(
-            (provider(&source.0), &source.1),
-            policy,
-            &candidates,
-            &quotas,
-            chrono::Utc::now(),
-        );
+        let now = chrono::Utc::now();
+        let selected = if early {
+            let safe_quotas: Vec<_> = quotas
+                .iter()
+                .filter(|q| q.origin == source.3)
+                .cloned()
+                .map(|mut q| {
+                    if !matches!(
+                        q.basis,
+                        noyce_core::TrustLevel::Exact | noyce_core::TrustLevel::Api
+                    ) || !q.resets_at.is_some_and(|reset| reset > now)
+                        || q.used_pct > 100.0 - noyce_core::quota::FALLBACK_MIN_LEFT_PCT
+                    {
+                        q.basis = noyce_core::TrustLevel::Unknown;
+                    }
+                    q
+                })
+                .collect();
+            let order = store(db, Database::get_fallback_order)
+                .await
+                .unwrap_or_default();
+            order
+                .iter()
+                .filter(|agent| agent.as_str() != provider(&source.0))
+                .find_map(|agent| {
+                    let matching: Vec<_> = candidates
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter(|(_, (name, _))| name == agent)
+                        .collect();
+                    let options: Vec<_> =
+                        matching.iter().map(|(_, candidate)| *candidate).collect();
+                    noyce_core::routing::select_failover(
+                        (provider(&source.0), &source.1),
+                        policy,
+                        &options,
+                        &safe_quotas,
+                        now,
+                    )
+                    .map(|index| matching[index].0)
+                })
+                .or_else(|| {
+                    let matching: Vec<_> = candidates
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter(|(_, (name, _))| *name != provider(&source.0))
+                        .collect();
+                    let options: Vec<_> =
+                        matching.iter().map(|(_, candidate)| *candidate).collect();
+                    noyce_core::routing::select_failover(
+                        (provider(&source.0), &source.1),
+                        policy,
+                        &options,
+                        &safe_quotas,
+                        now,
+                    )
+                    .map(|index| matching[index].0)
+                })
+        } else {
+            noyce_core::routing::select_failover(
+                (provider(&source.0), &source.1),
+                policy,
+                &candidates,
+                &quotas,
+                now,
+            )
+        };
         let message = if selected.is_some() {
             "Automatic model switch requested. Activation is pending agent confirmation."
         } else {
@@ -1364,6 +1549,9 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
             if !matches!(allowed, Ok(true)) {
                 continue;
             }
+            if early && !early_handoff_still_ready(db, &id, &event).await {
+                continue;
+            }
             let result = async {
                 let prepared =
                     crate::prepare_model_change(db, &id, &choice.model, Some(&choice.agent))
@@ -1374,7 +1562,7 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
             }
             .await;
             notice(db,&format!("route-outcome:{event}"),&id,if result.is_ok(){"Automatic switch accepted by the terminal. Send your next message to continue; the previous task was not replayed."}else{"Automatic switch failed. Check the target agent installation and login on your laptop."}).await;
-        } else {
+        } else if !early {
             let result = command(
                 db,
                 json!({"type":"resume_on_reset","session_id":id,"enabled":true}),
@@ -1389,6 +1577,45 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preemptive_handoff_requires_fresh_unreset_quota_at_five_percent() {
+        let now = chrono::Utc::now();
+        let quota = noyce_core::QuotaSnapshot {
+            provider: "claude-code".into(),
+            limit_id: "claude-code".into(),
+            window: noyce_core::QuotaWindow::FiveHour,
+            used_pct: 95.0,
+            resets_at: Some(now + chrono::Duration::minutes(15)),
+            plan: None,
+            basis: noyce_core::TrustLevel::Exact,
+            observed_at: now,
+            origin: String::new(),
+        };
+        assert!(super::quota_needs_handoff(&quota, now));
+        assert!(!super::quota_needs_handoff(
+            &quota,
+            now + chrono::Duration::minutes(3)
+        ));
+        assert!(!super::quota_needs_handoff(
+            &quota,
+            now + chrono::Duration::minutes(16)
+        ));
+        assert!(!super::quota_needs_handoff(
+            &noyce_core::QuotaSnapshot {
+                used_pct: 94.9,
+                ..quota.clone()
+            },
+            now
+        ));
+        assert!(!super::quota_needs_handoff(
+            &noyce_core::QuotaSnapshot {
+                basis: noyce_core::TrustLevel::Estimated,
+                ..quota
+            },
+            now
+        ));
+    }
+
     #[test]
     fn slack_events_map_from_decisions_without_title_text() {
         use crate::slack::SlackEventKind as K;
@@ -1600,7 +1827,11 @@ mod tests {
                         "/health",
                         axum::routing::get(move || {
                             let busy = Arc::clone(&health_busy);
-                            async move { axum::Json(json!({"busy":busy.load(Ordering::SeqCst)})) }
+                            async move {
+                                axum::Json(
+                                    json!({"protocol":true,"busy":busy.load(Ordering::SeqCst)}),
+                                )
+                            }
                         }),
                     )
                     .route(

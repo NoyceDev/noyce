@@ -42,7 +42,6 @@ import { PluginPane, PluginPrompts } from '../ui/PluginPane';
 import { usePluginContributions } from '../data/plugins';
 import { reviewTargets } from '../ui/diff-review';
 import { ConflictsSection } from '../shell/ConflictsSection';
-import { ProofSection } from '../ui/ProofSection';
 import { SpendLimitNotice } from '../ui/SpendLimitNotice';
 import { HabitNotice } from '../ui/HabitNotice';
 import { GitPane } from '../ui/GitPane';
@@ -779,7 +778,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     };
     return key ? busy.run(key, run).then((done) => done ?? false) : run();
   };
-  const beginSwitch = async (provider: string, model?: string) => {
+  const beginSwitch = async (provider: string, model?: string, quotaWarning = false) => {
     if (switching) return;
     if (provider === chat.agent && (!model || model === chat.model)) return;
     setSwitching(true);
@@ -794,7 +793,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
               targetAgent: provider,
               targetAgentName: agentName(provider),
               targetModel: resolved.id,
-              prep,
+              prep: quotaWarning ? { ...prep, mode: 'noyce' } : prep,
             });
             return;
           }
@@ -834,7 +833,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   onOpenBrowser: (url?: string) => void;
   onOpenTerminal: () => void;
   /** Ask in side chat from the selection toolbar, with the selected text. */
-  onAskSideChat?: (text: string) => void;
+  onAskSideChat?: (text: string, question?: string) => Promise<boolean>;
   /** Opens another chat, e.g. a side chat's main chat. */
   onOpenChat?: (id: string) => void;
 }) {
@@ -915,7 +914,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           {next && (
             <div className="notice" role="status">
               <span className="grow">{agentLimits?.name} runs out around {when(agentLimits?.headline?.runsOutAt ?? null)} (est.). {next.name} has {Math.round(next.headline?.leftPct ?? 0)}% left.</span>
-              <SwitchButton targetName={next.name} busy={switching} onSwitch={() => void beginSwitch(next.provider)} />
+              <SwitchButton targetName={next.name} busy={switching} onSwitch={() => void beginSwitch(next.provider, undefined, true)} />
             </div>
           )}
           {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={chat.id} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
@@ -953,7 +952,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
       <div className="chat-composer">
         <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
         {!watchOnly && setup?.planMode != null && <PlanModeToggle source={source} chat={chat} on={setup.planMode} onChanged={reloadSetup} onError={setError} />}
-        {setup && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
+        {/* A card above answers the agent here, so a banner sending you to its terminal would ask twice. */}
+        {setup && !(approvals.length > 0 && (setup.blocker === 'permission' || setup.blocker === 'setup')) && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
         {chat.hibernated && (
           <div className="hibernated-banner" role="status">
             <span className="hibernated-badge">Hibernated</span>
@@ -1028,42 +1028,62 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           placeholder={isOffline ? offlineCopy.placeholder : 'Reply, @ to mention files, / for commands'}
           running={chat.state === 'running' && !settled && !setup?.blocker && !setup?.limitMessage}
           sendBlocked={Boolean(setup?.blocker) || isOffline}
-          onStop={() => void act(() => source.interrupt(chat.id), 'interrupt')}
+          onStop={() => void act(() => source.interrupt(chat.id), 'interrupt').finally(reloadSetup)}
           stopping={busy.busy('interrupt')}
           onPreviewFile={(file) => { void previewLocalFile(file).then(openPreview).catch((e: Error) => setError(e.message)); }}
-          onSend={(text, { files, dueAt, signal, shell }) => act(async () => {
-            const message = shell ? text : await withAttachments(source, chat.id, text, files, signal);
-            if (dueAt) {
-              await source.command({ type: 'schedule', session_id: chat.id, id: `s-${Date.now().toString(36)}`, text: message, due_at: dueAt }, 'schedule_ack');
-              setToast(`Scheduled for ${new Date(dueAt * 1000).toLocaleString()}.`);
-            } else {
-              const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: shell ? `!${message}` : message, tool: null, at: new Date().toISOString() };
-              // Sent before the chat loaded: only matching words can tell its saved copy apart.
-              if (loaded !== null) pendingMarks.current.set(local.id, { last: loaded.length ? loaded[loaded.length - 1].id : null, ahead: pendingNow.current.length });
-              setPending((list) => [...list, local]);
-              repliesAtSend.current = new Set((loaded || []).filter((m) => m.role !== 'user').map((m) => m.id));
-              setSentAt(Date.now());
-              atBottom.current = true;
-              try {
-                if (sendId.current?.text !== message) sendId.current = { text: message, id: `ui-${crypto.randomUUID()}` };
-                if (shell && !source.sendWithReceipt) throw new Error('This source cannot run shell commands.');
-                const receipt = source.sendWithReceipt ? await source.sendWithReceipt(chat.id, message, sendId.current.id, shell) : (await source.send(chat.id, message), null);
-                sendId.current = null;
-                if (receipt?.status === 'queued') {
+          onSend={(text, { files, dueAt, signal, shell, sendNow }) => {
+            if (!shell && /^\/btw(?:\s|$)/i.test(text)) {
+              const question = text.slice(4).trim();
+              if (!question || files.length || dueAt || !onAskSideChat) {
+                setError('Type /btw followed by your question in an open chat, with no attachments or schedule.');
+                return Promise.resolve(false);
+              }
+              return onAskSideChat('', question);
+            }
+            return act(async () => {
+              const message = shell ? text : await withAttachments(source, chat.id, text, files, signal);
+              if (dueAt) {
+                await source.command({ type: 'schedule', session_id: chat.id, id: `s-${Date.now().toString(36)}`, text: message, due_at: dueAt }, 'schedule_ack');
+                setToast(`Scheduled for ${new Date(dueAt * 1000).toLocaleString()}.`);
+              } else {
+                const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: shell ? `!${message}` : message, tool: null, at: new Date().toISOString() };
+                // Sent before the chat loaded: only matching words can tell its saved copy apart.
+                if (loaded !== null) pendingMarks.current.set(local.id, { last: loaded.length ? loaded[loaded.length - 1].id : null, ahead: pendingNow.current.length });
+                setPending((list) => [...list, local]);
+                repliesAtSend.current = new Set((loaded || []).filter((m) => m.role !== 'user').map((m) => m.id));
+                setSentAt(Date.now());
+                atBottom.current = true;
+                try {
+                  if (sendId.current?.text !== message) sendId.current = { text: message, id: `ui-${crypto.randomUUID()}` };
+                  if (shell && !source.sendWithReceipt) throw new Error('This source cannot run shell commands.');
+                  const messageId = sendId.current.id;
+                  const receipt = source.sendWithReceipt ? await source.sendWithReceipt(chat.id, message, messageId, shell) : (await source.send(chat.id, message), null);
+                  sendId.current = null;
+                  if (receipt?.status === 'queued') {
+                    setPending((list) => list.filter((p) => p.id !== local.id));
+                    setSentAt(null);
+                    if (sendNow) {
+                      try {
+                        const action = await source.command({ type: 'send_now', session_id: chat.id, id: receipt.id ?? messageId }, 'send_now_ack');
+                        setToast(action.send_now_mode === 'steer' ? 'Sent to the running agent.' : 'Sending at the next available turn boundary.');
+                      } catch (cause) {
+                        setToast(`Message queued. Send now could not be confirmed: ${cause instanceof Error ? cause.message : 'the agent did not respond'}`);
+                      }
+                    } else {
+                      setToast('Queued for the next turn.');
+                    }
+                    window.dispatchEvent(new Event('noyce:queue-changed'));
+                  }
+                } catch (e) {
                   setPending((list) => list.filter((p) => p.id !== local.id));
                   setSentAt(null);
-                  setToast('Queued for the next turn.');
-                  window.dispatchEvent(new Event('noyce:queue-changed'));
+                  reloadSetup();
+                  throw e;
                 }
-              } catch (e) {
-                setPending((list) => list.filter((p) => p.id !== local.id));
-                setSentAt(null);
-                reloadSetup();
-                throw e;
+                load(true);
               }
-              load(true);
-            }
-          })}
+            });
+          }}
         />
         )}
       </div>
@@ -1117,7 +1137,7 @@ function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitche
   onOpenPreview: (p: Preview) => void;
   onOpenBrowser: (url?: string) => void;
   onOpenTerminal: () => void;
-  onAskSideChat?: (text: string) => void;
+  onAskSideChat?: (text: string, question?: string) => Promise<boolean>;
   onOpenChat?: (id: string) => void;
 }) {
   const conv = useConversation({ source, chat, limits, onChanged, onSwitchedSession });
@@ -1173,7 +1193,7 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
   );
 }
 
-export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, onOpenSpotifySettings, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
+export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, onOpenSpotifySettings, spotifyConnected, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
   source: Source;
   chat: ChatT;
   /** Every chat the shell has listed, so chat panes follow their chat's state. */
@@ -1182,6 +1202,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   onOpenChat: (id: string) => void;
   onOpenJiraSettings?: () => void;
   onOpenSpotifySettings?: () => void;
+  spotifyConnected: boolean;
   panelOpen: boolean;
   onOpenPanel?: () => void;
   onClosePanel?: () => void;
@@ -1260,15 +1281,16 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   // What is open right now, for the add-pane paths below (panes is worked out further down).
   const panesRef = useRef<WorkspacePane[]>([]);
   // A pane waiting for room: the grid holds GRID_LIMIT panes, so one must close first.
-  const [roomFor, setRoomFor] = useState<{ label: string; open: () => void } | null>(null);
+  const [roomFor, setRoomFor] = useState<{ label: string; open: () => void; cancel?: () => void } | null>(null);
   /**
    * Every way of adding a pane goes through here. A pane already open just opens; a new one opens
    * when the grid has room, or asks which pane to replace. Phones show one pane at a time.
    */
-  const withRoom = (pane: WorkspacePane | null, label: string, open: () => void) => {
+  const withRoom = (pane: WorkspacePane | null, label: string, open: () => void, cancel?: () => void) => {
     const phoneWidth = typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
     if ((pane && panesRef.current.includes(pane)) || phoneWidth || panesRef.current.length < GRID_LIMIT) { open(); return; }
-    setRoomFor({ label, open });
+    roomFor?.cancel?.();
+    setRoomFor({ label, open, cancel });
   };
   const openChatPane = (id: string) => {
     if (id === chat.id) return;
@@ -1648,7 +1670,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     waiting?.open();
   };
   const replacePickerOpen = roomFor !== null;
-  const setReplacePickerOpen = (open: boolean) => { if (!open) setRoomFor(null); };
+  const setReplacePickerOpen = (open: boolean) => { if (!open) { roomFor?.cancel?.(); setRoomFor(null); } };
 
   useEffect(() => {
     let alive = true;
@@ -1724,10 +1746,6 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         ...(desktopBrowser()?.setAnnotate && browserViews.some((view) => !view.hidden) ? [{ id: 'browser-annotate', title: 'Annotate page in Browser', detail: 'Browser', action: () => window.dispatchEvent(new Event(ANNOTATE_TOGGLE)) }] : []),
         { id: 'agent-graph', title: 'Agent graph', detail: 'This chat, its handoffs, subagents and workers', action: () => openGraphPane(chat.id) },
         { id: 'agent-graph-all', title: 'Agent graph: all active chats', detail: 'Every chat that is working, waiting or recent', action: () => openGraphPane('all') },
-        ...(source.kind !== 'account' ? [
-          { id: 'spotify-open-pane', title: 'Spotify: Open player', detail: 'Spotify', action: openSpotifyPane },
-          { id: 'spotify-switch-device', title: 'Spotify: Switch device', detail: 'Spotify', action: openSpotifyPane },
-        ] : []),
         { id: 'device-open-pane', title: 'Device: Open pane', detail: 'Android and iOS device control', action: openDevicePane },
         { id: 'layout-reset', title: layoutText.reset, detail: 'Layout', action: () => { layout.setMaximized(false); layout.reset(); } },
         ...(layout.canUndo ? [{ id: 'layout-undo', title: layoutText.undo, detail: 'Layout', action: () => layout.undo() }] : []),
@@ -1814,6 +1832,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
             <button type="button" className="btn" disabled={conv.isOffline} onClick={() => openTerminal('workspace', true)}>New workspace terminal</button>
             <button type="button" className="btn" disabled={conv.isOffline} onClick={() => openTerminal('agent')}>Main agent terminal</button>
             <button type="button" className="btn" onClick={() => openBrowser()}>Browser</button>
+            <button type="button" className="btn" onClick={openDevicePane}>Device</button>
+            {spotifyConnected && <button type="button" className="btn" onClick={openSpotifyPane}>Spotify</button>}
             {browserViews.some((view) => !view.hidden) && <button type="button" className="btn" onClick={() => openBrowser(undefined, true)}>New browser pane</button>}
             {pluginPanels.length > 0 && <div className="add-pane-section" role="group" aria-labelledby={`add-pane-plugins-${chat.id}`}>
               <span className="add-pane-heading" id={`add-pane-plugins-${chat.id}`}>Plugin panels</span>
@@ -1878,7 +1898,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         />
         <Conversation conv={conv} source={source} chat={chat} limits={limits} onChanged={onChanged} focusEventId={focusEventId}
           onOpenPreview={openPreview} onOpenBrowser={openBrowser} onOpenTerminal={() => openTerminal()}
-          onAskSideChat={(text) => sideChats.ask(chat, text)} onOpenChat={(target) => (findChat(target) ? openChatPane(target) : onOpenChat(target))} />
+          onAskSideChat={(text, question) => sideChats.ask(chat, text, question)} onOpenChat={(target) => (findChat(target) ? openChatPane(target) : onOpenChat(target))} />
       </section>
 
       {workersPaneOpen && (
@@ -1999,7 +2019,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           // Files from another chat open read-only here: saving would write into this chat's folder.
           onOpenPreview={(p) => openPreview({ ...p, inRepo: false })} onOpenBrowser={openBrowser}
           onOpenTerminal={() => attachTerminal(other.hostedId || other.id, other, false)}
-          onAskSideChat={(text) => sideChats.ask(other, text)}
+          onAskSideChat={(text, question) => sideChats.ask(other, text, question)}
           onOpenChat={(target) => (target === chat.id || target === chat.hostedId ? activatePane('chat') : findChat(target) ? openChatPane(target) : onOpenChat(target))} />;
       })}
       {pluginViews.map((key) => {
@@ -2186,8 +2206,6 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <SourcesSection source={source} chat={chat} messages={messages} onOpen={onPreview} onUpdatePreview={onUpdatePreview} />
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
       <McpSection source={source} chat={chat} />
-      {source.proofList && <div className="ov-sep" />}
-      <ProofSection source={source} sessionId={chat.id} compact />
       <TasksSection source={source} chat={chat} onToast={onToast} />
       <PrLoopSection source={source} chat={chat} onOpenPr={onOpenPr} />
       {/* Workers need a project folder to branch from, so a chat without one has no Workers row. */}

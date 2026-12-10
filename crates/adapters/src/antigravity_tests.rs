@@ -261,3 +261,29 @@ fn a_path_outside_any_project_has_no_root() {
     let root = dir.path().ancestors().last().expect("root");
     assert_eq!(find_repo_root_from_path(&root.to_string_lossy()), None);
 }
+
+#[test]
+fn a_model_selection_change_updates_the_session_before_the_next_reply() {
+    let lines = [
+        serde_json::json!({
+            "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "created_at": "2026-11-12T00:00:00Z", "content": "Done."
+        }),
+        serde_json::json!({
+            "step_index": 2, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+            "created_at": "2026-11-12T00:01:00Z",
+            "content": "<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from Claude Opus 5.5 (Medium) to Gemini 4 Argon (High). No need to comment on this change.\n</USER_SETTINGS_CHANGE>"
+        }),
+    ];
+    let ctx = FileCtx {
+        source_path: "/h/.gemini/antigravity/brain/c/.system_generated/logs/transcript.jsonl"
+            .into(),
+        fallback_model: Some("Claude Opus 5.5 (Medium)".into()),
+        ..FileCtx::default()
+    };
+    let text = lines.map(|l| l.to_string()).join("\n");
+    let batch = AntigravityAdapter::new().parse(&ctx, text.as_bytes());
+    let session = &batch.sessions[0];
+    assert_eq!(session.model.as_deref(), Some("Gemini 4 Argon (High)"));
+    assert_eq!(session.state, noyce_core::SessionState::Idle);
+}

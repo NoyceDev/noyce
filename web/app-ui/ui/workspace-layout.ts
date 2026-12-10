@@ -10,6 +10,7 @@ export type WorkspacePane = Pane | ToolName | 'git' | 'workers' | 'spotify' | 'd
 export const GRID_LIMIT = 9;
 const isPane = (value: unknown): value is WorkspacePane => typeof value === 'string' && (value === 'git' || value === 'workers' || value === 'spotify' || value === 'device' || workspacePanes.includes(value as Pane | ToolName) || /^(terminal|file|browser|chat|pr|graph|plugin):[^\x00-\x1f]{1,1024}$/.test(value));
 export const workspacePanes = ['chat', 'overview', ...toolNames] as const;
+const isCorePane = (pane: WorkspacePane) => (workspacePanes as readonly string[]).includes(pane);
 
 export type SplitTree = { tabs: WorkspacePane[] } | {
   axis: 'row' | 'column';
@@ -754,7 +755,12 @@ export function renamePane(layout: Layout, from: WorkspacePane, to: WorkspacePan
   return { ...layout, grid: { ...layout.grid, cells } };
 }
 
-export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspacePane, placement: Placement): Layout {
+/**
+ * Moves `pane` beside, into or in place of `target`. `open` lists the panes on screen: the grid
+ * keeps a closed pane's cell so it reopens where it was, but at the grid limit those cells give up
+ * their room, so a drop at a pane's side always docks there instead of joining its tab group.
+ */
+export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspacePane, placement: Placement, open?: ReadonlySet<WorkspacePane>): Layout {
   if (pane === target) return layout;
   const grid: GridModel = {
     rowWeights: [...layout.grid.rowWeights],
@@ -785,6 +791,10 @@ export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspaceP
 
   const targetCell = grid.cells.find((c) => c.tabs.includes(target));
   if (!targetCell) return layout;
+  const forgetClosed = () => {
+    // The core panes always keep a cell: a saved layout without one is thrown away on load.
+    if (open) grid.cells = grid.cells.filter((c) => c === targetCell || c.tabs.some((t) => open.has(t) || isCorePane(t)));
+  };
 
   if (placement === 'tab') {
     targetCell.tabs.push(pane);
@@ -792,8 +802,9 @@ export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspaceP
   }
 
   if (placement === 'left' || placement === 'right') {
-    const rowCells = grid.cells.filter((c) => c.row === targetCell.row);
-    if (rowCells.length >= GRID_LIMIT) {
+    const rowCells = () => grid.cells.filter((c) => c.row === targetCell.row);
+    if (rowCells().length >= GRID_LIMIT) forgetClosed();
+    if (rowCells().length >= GRID_LIMIT) {
       // At the grid limit: group into target cell if row is full.
       targetCell.tabs.push(pane);
       return { ...layout, version: 4, grid: normalizeGrid(grid) };
@@ -807,8 +818,9 @@ export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspaceP
   }
 
   // placement === 'top' || 'bottom'
-  const usedRows = [...new Set(grid.cells.map((c) => c.row))];
-  if (usedRows.length >= GRID_LIMIT) {
+  const usedRows = () => new Set(grid.cells.map((c) => c.row)).size;
+  if (usedRows() >= GRID_LIMIT) forgetClosed();
+  if (usedRows() >= GRID_LIMIT) {
     targetCell.tabs.push(pane);
     return { ...layout, version: 4, grid: normalizeGrid(grid) };
   }

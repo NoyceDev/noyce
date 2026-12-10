@@ -302,6 +302,30 @@ pub fn middle_highlights(
         sections.push(format!("Decisions:\n{}", decisions.join("\n")));
     }
 
+    let updates: Vec<_> = dropped_indices
+        .iter()
+        .rev()
+        .filter_map(|&idx| {
+            let event = &events[idx];
+            if event.role != ChatRole::User || pinned_ids.contains(&event.event_id) {
+                return None;
+            }
+            let content = redacted_event_content(event);
+            let content = content.trim();
+            (!content.is_empty()).then(|| format!("- {}", take_chars(content, 350)))
+        })
+        .take(4)
+        .collect();
+    if !updates.is_empty() {
+        sections.insert(
+            0,
+            format!(
+                "Recent user updates before the carried-over turns:\n{}",
+                updates.into_iter().rev().collect::<Vec<_>>().join("\n")
+            ),
+        );
+    }
+
     take_chars(&sections.join("\n\n"), max_chars)
 }
 
@@ -524,6 +548,22 @@ mod tests {
             assert_eq!(HandoffSummaryMode::parse_mode(mode.as_str()), Some(mode));
         }
         assert_eq!(HandoffSummaryMode::parse_mode("unknown"), None);
+    }
+
+    #[test]
+    fn middle_highlights_preserve_user_corrections_without_decision_keywords() {
+        let events = [
+            event(0, ChatRole::User, "Only show Spotify when connected."),
+            event(1, ChatRole::Assistant, "Working on the change."),
+            event(
+                2,
+                ChatRole::User,
+                "Build the APK locally and put it on my Desktop.",
+            ),
+        ];
+        let summary = middle_highlights(&events, &[0, 1, 2], &[], 1_000);
+        assert!(summary.contains("Only show Spotify when connected."));
+        assert!(summary.contains("Build the APK locally and put it on my Desktop."));
     }
 
     #[test]

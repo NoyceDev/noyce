@@ -1,23 +1,19 @@
-// The strip along the bottom of the desktop window: how much of each agent's limit is left, which
+// The strip along the bottom of the desktop window: how much of each agent's limit is used (the bar
+// fills as it is used, and the number says the same), which
 // computer this is, and the other machines agents can run on.
 import { useEffect, useRef, useState } from 'react';
 import type { ProviderLimits, Source } from '../data/source';
 import { AgentMark } from '../ui/AgentMark';
 import { Icon } from '../ui/Icon';
-import { ago } from '../ui/format';
+import { ago, usedTone } from '../ui/format';
 import { condenseUsage, leftWithWindow, windowTipLabel } from '../ui/status-usage';
+import type { SpotifyController } from '../ui/useSpotify';
 import { MediaPlayer } from './MediaPlayer';
 import { usePref } from '../ui/prefs';
 import { loadTargets, targetLabel, type SshCheck } from './RemoteSession';
 
 /** `reachable` is set for SSH hosts: true or false from the last Test, null when never tested. */
 interface Host { key: string; label: string; detail: string; reachable?: boolean | null; checkedAt?: string }
-
-function usedTone(used: number): '' | 'warn' | 'danger' {
-  if (used >= 90) return 'danger';
-  if (used >= 70) return 'warn';
-  return '';
-}
 
 /** One letter for the limit window the bar shows: S for the short session window, W for weekly. */
 export function windowLetter(label: string): { letter: string; name: string } {
@@ -41,7 +37,7 @@ function resetText(iso: string | null): string {
   return ` Resets ${sameDay ? '' : at.toLocaleDateString([], { weekday: 'short' }) + ' '}${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
 }
 
-export function StatusBar({ source, limits, onOpenInsights, onReport }: { source: Source; limits: ProviderLimits[] | null; onOpenInsights: () => void; onReport?: () => void }) {
+export function StatusBar({ source, spotify, limits, onOpenInsights, onReport }: { source: Source; spotify: SpotifyController; limits: ProviderLimits[] | null; onOpenInsights: () => void; onReport?: () => void }) {
   const [name, setName] = useState<string | null>(null);
   const [hosts, setHosts] = useState<Host[] | null>(null);
   const [open, setOpen] = useState(false);
@@ -101,15 +97,15 @@ export function StatusBar({ source, limits, onOpenInsights, onReport }: { source
           const who = `${p.name}${p.account ? ` (${p.account})` : ''}`;
           const state = used == null
             ? `no current reading for the ${win.name.toLowerCase()} limit.${resetText(head.resetsAt)}`
-            : `${100 - used}% of the ${win.name.toLowerCase()} limit left.${resetText(head.resetsAt)}${head.stale ? ' This number may be out of date.' : ''}`;
+            : `${used}% of the ${win.name.toLowerCase()} limit used.${resetText(head.resetsAt)}${head.stale ? ' This number may be out of date.' : ''}`;
           const label = `${who}: ${state} Open Insights for details.`;
           const tipId = `status-tip-${p.provider}-${p.account ?? ''}`.replace(/[^a-zA-Z0-9_-]/g, '-');
           return (
             <span key={`${p.provider}:${p.account ?? ''}`} className="status-agent-wrap">
               <button type="button" className={`status-agent ${used == null ? '' : usedTone(used)}${used == null || head.stale ? ' stale' : ''}`} aria-label={label} aria-describedby={tipId} onClick={onOpenInsights}>
                 <AgentMark agent={p.provider} name={p.name} />
-                <span className="status-meter" aria-hidden="true"><span style={{ width: `${used == null ? 0 : 100 - used}%` }} /></span>
-                <span className="status-pct" aria-hidden="true">{used == null ? '–' : `${100 - used}%`}</span>
+                <span className="status-meter" aria-hidden="true"><span style={{ width: `${used ?? 0}%` }} /></span>
+                <span className="status-pct" aria-hidden="true">{used == null ? '–' : `${used}%`}</span>
                 <span className="status-win" aria-hidden="true">{win.letter}</span>
               </button>
               <span className="status-tip" role="tooltip" id={tipId}>
@@ -120,7 +116,7 @@ export function StatusBar({ source, limits, onOpenInsights, onReport }: { source
                   return (
                     <span key={w.label} className={`status-tip-row ${w === head ? 'shown' : ''}`}>
                       <span className="status-tip-name">{windowTipLabel(wn.name, w.label)}</span>
-                      <span className="status-tip-val">{u == null ? 'No reading' : `${100 - u}% left`}</span>
+                      <span className="status-tip-val">{u == null ? 'No reading' : `${u}% used`}</span>
                       {(w.resetsAt || w.stale) && <span className="status-tip-sub">{resetText(w.resetsAt).trim()}{w.stale ? ' May be out of date.' : ''}</span>}
                     </span>
                   );
@@ -134,7 +130,7 @@ export function StatusBar({ source, limits, onOpenInsights, onReport }: { source
           <button type="button" className="status-more" aria-label={`${more} more ${more === 1 ? 'account' : 'accounts'} with limits. Open Insights for the full list.`} onClick={onOpenInsights}>+{more}</button>
         )}
       </div>
-      <MediaPlayer source={source} />
+      <MediaPlayer source={source} spotify={spotify} />
       {source.desktop && (
         <div className="status-hosts" ref={box}>
           {onReport && (

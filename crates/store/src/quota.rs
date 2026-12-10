@@ -18,6 +18,42 @@ const LATEST_QUOTA_SQL: &str = r#"
             ORDER BY q1.provider, q1.limit_id, q1.origin
             "#;
 
+fn quota_snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QuotaSnapshot> {
+    let win_str: String = row.get(2)?;
+    let window = match win_str.as_str() {
+        "five_hour" => QuotaWindow::FiveHour,
+        "monthly" => QuotaWindow::Monthly,
+        _ => QuotaWindow::Weekly,
+    };
+    let resets_str: Option<String> = row.get(4)?;
+    let resets_at = resets_str.and_then(|s| {
+        DateTime::parse_from_rfc3339(&s)
+            .map(|dt| dt.with_timezone(&Utc))
+            .ok()
+    });
+    let obs_str: String = row.get(7)?;
+    let observed_at = DateTime::parse_from_rfc3339(&obs_str)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now());
+
+    Ok(QuotaSnapshot {
+        provider: row.get(0)?,
+        limit_id: row.get(1)?,
+        window,
+        used_pct: row.get(3)?,
+        resets_at,
+        plan: row.get(5)?,
+        basis: match row.get::<_, String>(6)?.as_str() {
+            "exact" => TrustLevel::Exact,
+            "estimated" => TrustLevel::Estimated,
+            "api" => TrustLevel::Api,
+            _ => TrustLevel::Unknown,
+        },
+        observed_at,
+        origin: row.get(8)?,
+    })
+}
+
 impl Database {
     /// Queries the latest quota pool snapshot for each distinct `(provider, limit_id, window)`.
     ///
@@ -26,41 +62,7 @@ impl Database {
     pub fn get_latest_quota_snapshots(&self) -> Result<Vec<QuotaSnapshot>, Error> {
         let mut stmt = self.conn.prepare(LATEST_QUOTA_SQL)?;
 
-        let rows = stmt.query_map([], |row| {
-            let win_str: String = row.get(2)?;
-            let window = match win_str.as_str() {
-                "five_hour" => QuotaWindow::FiveHour,
-                "monthly" => QuotaWindow::Monthly,
-                _ => QuotaWindow::Weekly,
-            };
-            let resets_str: Option<String> = row.get(4)?;
-            let resets_at = resets_str.and_then(|s| {
-                DateTime::parse_from_rfc3339(&s)
-                    .map(|dt| dt.with_timezone(&Utc))
-                    .ok()
-            });
-            let obs_str: String = row.get(7)?;
-            let observed_at = DateTime::parse_from_rfc3339(&obs_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-
-            Ok(QuotaSnapshot {
-                provider: row.get(0)?,
-                limit_id: row.get(1)?,
-                window,
-                used_pct: row.get(3)?,
-                resets_at,
-                plan: row.get(5)?,
-                basis: match row.get::<_, String>(6)?.as_str() {
-                    "exact" => TrustLevel::Exact,
-                    "estimated" => TrustLevel::Estimated,
-                    "api" => TrustLevel::Api,
-                    _ => TrustLevel::Unknown,
-                },
-                observed_at,
-                origin: row.get(8)?,
-            })
-        })?;
+        let rows = stmt.query_map([], quota_snapshot_from_row)?;
 
         let mut out = Vec::new();
         for r in rows {
@@ -70,6 +72,37 @@ impl Database {
         out.retain(|q| !q.limit_id.to_lowercase().contains("placeholder"));
         self.apply_antigravity_resource_exhausted_crosscheck(&mut out)?;
         Ok(out)
+    }
+
+    /// Returns recent observations for the same source, pool and window as `latest`.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the observations cannot be read.
+    pub fn recent_quota_samples(
+        &self,
+        latest: &QuotaSnapshot,
+    ) -> Result<Vec<QuotaSnapshot>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT provider, limit_id, window, used_pct, resets_at, plan, basis, observed_at, origin
+             FROM quota_snapshot WHERE provider=?1 AND limit_id=?2 AND window=?3 AND origin=?4
+               AND observed_at >= ?5 AND observed_at < ?6",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                latest.provider,
+                latest.limit_id,
+                match latest.window {
+                    QuotaWindow::FiveHour => "five_hour",
+                    QuotaWindow::Weekly => "weekly",
+                    QuotaWindow::Monthly => "monthly",
+                },
+                latest.origin,
+                (latest.observed_at - chrono::Duration::minutes(15)).to_rfc3339(),
+                latest.observed_at.to_rfc3339(),
+            ],
+            quota_snapshot_from_row,
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Replaces `provider`'s pool membership (`(pool, model name)` pairs) as reported by its limits

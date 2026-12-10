@@ -122,6 +122,24 @@ test('the graph shows the handoff, rolled-up session stats, a subagent, a result
   await expect(pane.locator('.ag-summary')).toHaveText('1 needs you · 1 error · 1 working');
 });
 
+test('the handoff label fits between graph cards without covering the controls', async ({ page, openApp }) => {
+  await answerGraph(page);
+  await openApp();
+  const pane = await openGraph(page);
+  await pane.getByRole('button', { name: 'Fit', exact: true }).click();
+  const label = pane.locator('.ag-edge-label');
+  await expect(label).toBeVisible();
+  const overlaps = await label.evaluate((el) => {
+    const labelBox = el.getBoundingClientRect();
+    return Array.from(el.parentElement!.querySelectorAll('.ag-node, .ag-collapse')).some((node) => {
+      const box = node.getBoundingClientRect();
+      return labelBox.left < box.right && labelBox.right > box.left &&
+        labelBox.top < box.bottom && labelBox.bottom > box.top;
+    });
+  });
+  expect(overlaps).toBe(false);
+});
+
 test('clicking a session opens the side panel with turns and steps', async ({ page, openApp }) => {
   const { seen } = await answerGraph(page);
   await openApp();
