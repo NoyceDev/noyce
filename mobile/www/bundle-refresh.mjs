@@ -1,0 +1,143 @@
+// Signed background refresh for the bundled Android console (`mobile/www`).
+// Mirrors desktop update-authenticity rules (crates/core/src/update.rs): SemVer check,
+// approved HTTPS origin, SHA-256 + Ed25519 signature over downloaded bytes, staged for next open.
+
+const BUNDLE_DB = 'noyce-console-bundle-v1';
+const BUNDLE_STORE = 'bundle';
+const BUNDLE_KEY = 'staged';
+const MAX_MANIFEST_BYTES = 256 * 1024;
+const MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
+
+export function parseStableSemver(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/^v/, '');
+  const parts = trimmed.split('.');
+  if (parts.length !== 3) return null;
+  const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : NaN));
+  return nums.every((n) => Number.isSafeInteger(n)) ? nums : null;
+}
+
+export function isNewerSemver(current, candidate) {
+  const cur = parseStableSemver(current);
+  const cand = parseStableSemver(candidate);
+  if (!cur || !cand) return false;
+  for (let i = 0; i < 3; i++) {
+    if (cand[i] !== cur[i]) return cand[i] > cur[i];
+  }
+  return false;
+}
+
+export function isAllowedConsoleUrl(url, allowedPrefixes) {
+  if (typeof url !== 'string' || !url.startsWith('https://') || url.length > 1024) return false;
+  if (url.includes('@') || url.includes('?') || url.includes('#')) return false;
+  return allowedPrefixes.some((prefix) => {
+    if (!prefix) return false;
+    if (!url.startsWith(prefix)) return false;
+    const rest = url.slice(prefix.length);
+    return rest === '' || rest.startsWith('/');
+  });
+}
+
+function decodeHex(hex, expectedBytes) {
+  if (typeof hex !== 'string') return null;
+  const trimmed = hex.trim();
+  if (trimmed.length !== expectedBytes * 2 || !/^[0-9a-fA-F]+$/.test(trimmed)) return null;
+  const out = new Uint8Array(expectedBytes);
+  for (let i = 0; i < expectedBytes; i++) {
+    out[i] = parseInt(trimmed.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export async function verifyBundleBytes(bytes, expectedSha256Hex, signatureHex, publicKeyHex, cryptoObj = globalThis.crypto) {
+  if (!cryptoObj?.subtle) return false;
+  const expectedHash = decodeHex(expectedSha256Hex, 32);
+  const sigBytes = decodeHex(signatureHex, 64);
+  const keyBytes = decodeHex(publicKeyHex, 32);
+  if (!expectedHash || !sigBytes || !keyBytes) return false;
+  try {
+    const digest = new Uint8Array(await cryptoObj.subtle.digest('SHA-256', bytes));
+    if (digest.length !== expectedHash.length || digest.some((b, i) => b !== expectedHash[i])) return false;
+    const key = await cryptoObj.subtle.importKey('raw', keyBytes, { name: 'Ed25519' }, false, ['verify']);
+    return await cryptoObj.subtle.verify('Ed25519', key, sigBytes, bytes);
+  } catch {
+    return false;
+  }
+}
+
+export function createIdbBundleStage(idb = globalThis.indexedDB) {
+  const open = () => new Promise((resolve, reject) => {
+    if (!idb) return reject(new Error('IndexedDB unavailable'));
+    const req = idb.open(BUNDLE_DB, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(BUNDLE_STORE)) req.result.createObjectStore(BUNDLE_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return {
+    async read() {
+      try {
+        const db = await open();
+        return await new Promise((resolve) => {
+          const tx = db.transaction(BUNDLE_STORE, 'readonly');
+          const req = tx.objectStore(BUNDLE_STORE).get(BUNDLE_KEY);
+          req.onsuccess = () => resolve(req.result ?? null);
+          req.onerror = () => resolve(null);
+        });
+      } catch {
+        return null;
+      }
+    },
+    async write(bundle) {
+      const db = await open();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(BUNDLE_STORE, 'readwrite');
+        tx.objectStore(BUNDLE_STORE).put(bundle, BUNDLE_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    },
+  };
+}
+
+export async function refreshConsoleBundle({
+  currentVersion,
+  publicKeyHex,
+  manifestUrl = 'https://noyce.dev/downloads/latest.json',
+  allowedOrigins = ['https://noyce.dev'],
+  fetchFn = globalThis.fetch,
+  cryptoObj = globalThis.crypto,
+  stage = createIdbBundleStage(),
+}) {
+  if (!publicKeyHex || !fetchFn || typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  try {
+    const manifestRes = await fetchFn(manifestUrl, { cache: 'no-store' });
+    if (!manifestRes.ok) return false;
+    const manifestBytes = new Uint8Array(await manifestRes.arrayBuffer());
+    if (manifestBytes.byteLength > MAX_MANIFEST_BYTES) return false;
+    const manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
+    const asset = manifest?.platforms?.['android-console'];
+    if (!asset || !isNewerSemver(currentVersion, manifest.version)) return false;
+    if (!isAllowedConsoleUrl(asset.url, allowedOrigins)) return false;
+
+    const existing = await stage.read();
+    if (existing?.version && !isNewerSemver(existing.version, manifest.version)) return false;
+
+    const assetRes = await fetchFn(asset.url, { cache: 'no-store' });
+    if (!assetRes.ok) return false;
+    const bytes = new Uint8Array(await assetRes.arrayBuffer());
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_BUNDLE_BYTES) return false;
+
+    const ok = await verifyBundleBytes(bytes, asset.sha256, asset.signature, publicKeyHex, cryptoObj);
+    if (!ok) return false;
+
+    const payload = JSON.parse(new TextDecoder().decode(bytes));
+    if (typeof payload?.js !== 'string' || !payload.js || typeof payload?.css !== 'string') return false;
+    await stage.write({ version: manifest.version, js: payload.js, css: payload.css, stagedAt: Date.now() });
+    return true;
+  } catch {
+    return false;
+  }
+}

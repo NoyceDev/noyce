@@ -99,6 +99,7 @@ export class RemoteLink {
   state: LinkState = 'finding';
   desktopName = '';
   desktopId = '';
+  connectStep: 1 | 2 | 3 = 1;
   /** A desktop the person switched to this session: kept even while it is away. */
   private switchedTo = '';
   hosts: PairedHost[] = [];
@@ -180,8 +181,11 @@ export class RemoteLink {
     void this.connect();
   }
 
-  private set(state: LinkState) {
-    if (state === 'ready') { this.reason = ''; this.failures = 0; }
+  private set(state: LinkState, step?: 1 | 2 | 3) {
+    if (state === 'ready') { this.reason = ''; this.failures = 0; this.connectStep = 3; }
+    else if (step) this.connectStep = step;
+    else if (state === 'finding') this.connectStep = 1;
+    else if (state === 'connecting' && this.connectStep < 2) this.connectStep = 2;
     this.state = state;
     this.listeners.forEach((fn) => fn());
   }
@@ -487,7 +491,7 @@ export class RemoteLink {
       if (epoch !== this.epoch) return;
       // Removed since it was looked up (another tab, sign-out, app lock); the next try pairs again.
       if (!saved?.proofKey && !saved?.enrollment) throw new Error(PAIRING_GONE);
-      this.set('connecting');
+      this.set('connecting', 2);
       await this.openSocket(epoch, session.user.id, link, saved.proofKey || null, saved.proofKey ? undefined : saved.enrollment);
     } catch (error) {
       early?.cancel();
@@ -530,7 +534,7 @@ export class RemoteLink {
     let helloTimer: ReturnType<typeof setInterval> | undefined;
     const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
     let opened = false;
-    ws.onopen = () => { opened = true; hello(); helloTimer = setInterval(hello, 2000); };
+    ws.onopen = () => { opened = true; if (ws === this.socket && this.state === 'connecting') this.set('connecting', 3); hello(); helloTimer = setInterval(hello, 2000); };
     ws.onmessage = (event) => {
       this.incoming = this.incoming.then(async () => {
         if (ws !== this.socket || epoch !== this.epoch) return;

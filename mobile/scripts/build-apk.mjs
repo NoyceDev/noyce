@@ -29,6 +29,20 @@ if (!debug && !existsSync(process.env.NOYCE_ANDROID_SIGNING || '')) fail('NOYCE_
 writeFileSync(path.join(android, 'local.properties'), `sdk.dir=${process.env.ANDROID_HOME.replaceAll('\\', '/')}\n`);
 if (process.env.NOYCE_GOOGLE_SERVICES) copyFileSync(process.env.NOYCE_GOOGLE_SERVICES, path.join(android, 'app', 'google-services.json'));
 
+const repoRoot = path.resolve(root, '..');
+const www = path.join(root, 'www');
+const appJs = path.join(repoRoot, 'crates', 'daemon', 'src', 'app-ui.js');
+const appCss = path.join(repoRoot, 'web', 'app-ui', 'app.css');
+if (!existsSync(appJs) || !existsSync(appCss)) fail('Run node scripts/build-local-console.mjs before building the APK');
+copyFileSync(appJs, path.join(www, 'app-ui.js'));
+copyFileSync(appCss, path.join(www, 'app.css'));
+const indexHtmlPath = path.join(www, 'index.html');
+const pubKey = (process.env.NOYCE_UPDATE_PUBLIC_KEY || '').trim();
+const indexHtml = readFileSync(indexHtmlPath, 'utf8')
+  .replace(/<meta name="noyce-version" content="[^"]*">/, `<meta name="noyce-version" content="${version}">`)
+  .replace(/<meta name="noyce-update-key" content="[^"]*">/, `<meta name="noyce-update-key" content="${pubKey}">`);
+writeFileSync(indexHtmlPath, indexHtml);
+
 const shell = process.platform === 'win32';
 execFileSync('npx', ['cap', 'sync', 'android'], { cwd: root, stdio: 'inherit', shell });
 execFileSync(shell ? path.join(android, 'gradlew.bat') : './gradlew', [debug ? 'assembleDebug' : 'assembleRelease', '-q'], { cwd: android, stdio: 'inherit', shell });

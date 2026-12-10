@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
+import test from 'node:test';
+
+const {
+  isAllowedConsoleUrl,
+  isNewerSemver,
+  refreshConsoleBundle,
+  verifyBundleBytes,
+} = await import(new URL('../../mobile/www/bundle-refresh.mjs', import.meta.url));
+
+function toHex(buf) {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function signBytes(bytes) {
+  const pair = await webcrypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  const pubRaw = await webcrypto.subtle.exportKey('raw', pair.publicKey);
+  const sigRaw = await webcrypto.subtle.sign('Ed25519', pair.privateKey, bytes);
+  const hashRaw = await webcrypto.subtle.digest('SHA-256', bytes);
+  return {
+    publicKeyHex: toHex(pubRaw),
+    signatureHex: toHex(sigRaw),
+    sha256Hex: toHex(hashRaw),
+  };
+}
+
+function makeMemoryStage() {
+  let staged = null;
+  return {
+    read: async () => staged,
+    write: async (bundle) => { staged = bundle; },
+  };
+}
+
+test('semver and URL rules match desktop update authenticity', () => {
+  assert.equal(isNewerSemver('2.1.1', '2.1.2'), true);
+  assert.equal(isNewerSemver('2.1.1', '2.1.1'), false);
+  assert.equal(isNewerSemver('2.2.0', '2.1.9'), false);
+  assert.equal(isAllowedConsoleUrl('https://noyce.dev/downloads/console-2.1.2.json', ['https://noyce.dev']), true);
+  assert.equal(isAllowedConsoleUrl('http://noyce.dev/downloads/console.json', ['https://noyce.dev']), false);
+  assert.equal(isAllowedConsoleUrl('https://evil.example/console.json', ['https://noyce.dev']), false);
+  assert.equal(isAllowedConsoleUrl('https://noyce.dev/downloads/console.json?x=1', ['https://noyce.dev']), false);
+});
+
+test('verifies SHA-256 and Ed25519 signature over downloaded bundle bytes', async () => {
+  const bytes = new TextEncoder().encode(JSON.stringify({ version: '2.1.2', js: 'console.log(1)', css: 'body{}' }));
+  const { publicKeyHex, signatureHex, sha256Hex } = await signBytes(bytes);
+
+  assert.equal(await verifyBundleBytes(bytes, sha256Hex, signatureHex, publicKeyHex, webcrypto), true);
+  assert.equal(await verifyBundleBytes(bytes, '0'.repeat(64), signatureHex, publicKeyHex, webcrypto), false);
+  assert.equal(await verifyBundleBytes(bytes, sha256Hex, '0'.repeat(128), publicKeyHex, webcrypto), false);
+  const tampered = new TextEncoder().encode(JSON.stringify({ version: '2.1.2', js: 'alert(1)', css: 'body{}' }));
+  assert.equal(await verifyBundleBytes(tampered, sha256Hex, signatureHex, publicKeyHex, webcrypto), false);
+});
+
+test('background refresh stages verified newer bundle for next open and rejects tampered or unconfigured', async () => {
+  const bundle = JSON.stringify({ version: '2.1.2', js: '/* v2.1.2 */', css: 'body{color:#fff}' });
+  const bytes = new TextEncoder().encode(bundle);
+  const { publicKeyHex, signatureHex, sha256Hex } = await signBytes(bytes);
+
+  const stage = makeMemoryStage();
+  const manifest = {
+    version: '2.1.2',
+    platforms: {
+      'android-console': {
+        url: 'https://noyce.dev/downloads/console-2.1.2.json',
+        sha256: sha256Hex,
+        signature: signatureHex,
+      },
+    },
+  };
+  const fakeFetch = async (url) => {
+    if (url === 'https://noyce.dev/downloads/latest.json') {
+      return new Response(JSON.stringify(manifest), { status: 200 });
+    }
+    if (url === 'https://noyce.dev/downloads/console-2.1.2.json') {
+      return new Response(bytes, { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const staged = await refreshConsoleBundle({
+    currentVersion: '2.1.1',
+    publicKeyHex,
+    manifestUrl: 'https://noyce.dev/downloads/latest.json',
+    allowedOrigins: ['https://noyce.dev'],
+    fetchFn: fakeFetch,
+    cryptoObj: webcrypto,
+    stage,
+  });
+  assert.equal(staged, true);
+  const saved = await stage.read();
+  assert.equal(saved.version, '2.1.2');
+  assert.equal(saved.js, '/* v2.1.2 */');
+
+  // Missing public key or tampered signature fails open without overwriting staged bundle
+  const stage2 = makeMemoryStage();
+  assert.equal(await refreshConsoleBundle({
+    currentVersion: '2.1.1',
+    publicKeyHex: '',
+    manifestUrl: 'https://noyce.dev/downloads/latest.json',
+    allowedOrigins: ['https://noyce.dev'],
+    fetchFn: fakeFetch,
+    cryptoObj: webcrypto,
+    stage: stage2,
+  }), false);
+  assert.equal(await stage2.read(), null);
+});
