@@ -29,6 +29,7 @@ test('every provider has the same switch, and a signed-out one says how to recov
   await openApp('#/');
   await page.getByRole('button', { name: /Settings/i }).first().click();
   await page.getByRole('button', { name: 'Agents', exact: true }).click();
+  await page.locator('details.set-advanced > summary').first().click();
   const group = section(page);
   await expect(group).toBeVisible();
   for (const name of ['Claude', 'Codex', 'Antigravity']) {

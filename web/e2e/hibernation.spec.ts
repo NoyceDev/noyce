@@ -10,6 +10,7 @@ test('hibernation setting persists via styled switch and segmented timeout contr
   await openApp('#/');
   await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Settings' }).click();
   const dialog = page.getByRole('dialog');
+  await dialog.locator('details.set-advanced > summary').click();
   await expect(dialog.getByText('Session hibernation', { exact: true })).toBeVisible();
 
   const toggle = dialog.getByRole('switch', { name: 'Auto-hibernate idle sessions' });
@@ -68,6 +69,7 @@ test('hibernation setting works on 390px phone viewport', async ({ page, openApp
   await page.getByRole('button', { name: 'Settings' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'General' }).click();
+  await dialog.locator('details.set-advanced > summary').click();
   await expect(dialog.getByText('Session hibernation', { exact: true })).toBeVisible();
   await expect(dialog.getByRole('radiogroup', { name: 'Hibernate after' })).toBeVisible();
 });

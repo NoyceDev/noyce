@@ -129,6 +129,16 @@ export function Group({ title, children }: { title?: string; children: ReactNode
   );
 }
 
+/** Collapsed Advanced area at the bottom of a Settings page for diagnostic or rarely changed rows. */
+export function AdvancedArea({ children }: { children: ReactNode }) {
+  return (
+    <details className="set-advanced">
+      <summary className="set-advanced-toggle"><Icon name="chevronRight" size={14} /><span>Advanced</span></summary>
+      <div className="set-advanced-body">{children}</div>
+    </details>
+  );
+}
+
 /** Step-by-step setup guides on noyce.dev for the integration sections. */
 const INTEGRATION_GUIDES: Record<string, string> = { Slack: 'slack-integration', Discord: 'discord-integration', Jira: 'jira-integration', GitLab: 'gitlab-integration', Bitbucket: 'bitbucket-integration', 'MCP servers': 'mcp-servers' };
 
@@ -509,29 +519,6 @@ function General({ api }: { api: DesktopApi }) {
           />
         </Row>
       </Group>
-      <Group title="Session hibernation">
-        <Row title="Auto-hibernate idle sessions" desc="Stops idle agents to free memory. Working sessions, pending approvals and queued messages are never stopped. Send or clear a draft before you step away.">
-          {hibernation.value ? (
-            <Switch
-              label="Auto-hibernate idle sessions"
-              on={Boolean(hibernation.value.enabled)}
-              onChange={(enabled) => hibernation.save(() => api.post('settings/hibernation', { ...hibernation.value, enabled }))}
-            />
-          ) : hibernation.error ? (
-            <button type="button" className="btn outline" onClick={hibernation.reload}>Retry</button>
-          ) : <SkInline w={44} />}
-        </Row>
-        <Row title="Hibernate after" desc="Idle time before a managed session is hibernated.">
-          <Segmented
-            label="Hibernate after"
-            value={String(hibernation.value?.idle_minutes ?? 30)}
-            disabled={hibernation.value ? !hibernation.value.enabled : false}
-            options={hibernationOptions(hibernation.value?.idle_minutes ?? 30)}
-            onChange={(v) => hibernation.save(() => api.post('settings/hibernation', { enabled: hibernation.value?.enabled ?? true, idle_minutes: Number(v) }))}
-          />
-        </Row>
-        {hibernation.error && <p className="error small" role="alert">{hibernation.error}</p>}
-      </Group>
       {(login !== null || loginReadError) && (
         <Group title="Desktop">
           <Row title="Open at login" desc="Start Noyce when you sign in to this computer.">
@@ -549,6 +536,31 @@ function General({ api }: { api: DesktopApi }) {
           {loginError && <p className="error small" role="alert">{loginError}</p>}
         </Group>
       )}
+      <AdvancedArea>
+        <Group title="Session hibernation">
+          <Row title="Auto-hibernate idle sessions" desc="Stops idle agents to free memory. Working sessions, pending approvals and queued messages are never stopped. Send or clear a draft before you step away.">
+            {hibernation.value ? (
+              <Switch
+                label="Auto-hibernate idle sessions"
+                on={Boolean(hibernation.value.enabled)}
+                onChange={(enabled) => hibernation.save(() => api.post('settings/hibernation', { ...hibernation.value, enabled }))}
+              />
+            ) : hibernation.error ? (
+              <button type="button" className="btn outline" onClick={hibernation.reload}>Retry</button>
+            ) : <SkInline w={44} />}
+          </Row>
+          <Row title="Hibernate after" desc="Idle time before a managed session is hibernated.">
+            <Segmented
+              label="Hibernate after"
+              value={String(hibernation.value?.idle_minutes ?? 30)}
+              disabled={hibernation.value ? !hibernation.value.enabled : false}
+              options={hibernationOptions(hibernation.value?.idle_minutes ?? 30)}
+              onChange={(v) => hibernation.save(() => api.post('settings/hibernation', { enabled: hibernation.value?.enabled ?? true, idle_minutes: Number(v) }))}
+            />
+          </Row>
+          {hibernation.error && <p className="error small" role="alert">{hibernation.error}</p>}
+        </Group>
+      </AdvancedArea>
       {(routing.error || notify.error) && <p className="error" role="alert">{routing.error || notify.error}</p>}
       <p className="saved-note" role="status" aria-live="polite">{routing.saved && !routing.error ? 'Saved' : ''}</p>
     </>
@@ -599,7 +611,6 @@ function Agents({ api }: { api: DesktopApi }) {
           })}
         </Group>
       ))}
-      <LimitsSettings api={api} />
       <ClaudeTokenSettings api={api} />
       {(status.value?.providers || []).some((p) => !p.ready || p.steps.some((s) => s.state !== 'done')) && (
         <Group>
@@ -638,13 +649,29 @@ function Agents({ api }: { api: DesktopApi }) {
         {approvals.error && <p className="error" role="alert">{approvals.error}</p>}
       </Group>
       {status.error && <p className="error">{status.error}</p>}
+      <AdvancedArea>
+        <LimitsSettings api={api} />
+      </AdvancedArea>
     </>
   );
 }
 
-type Habits = { check_limits: boolean; attach_proof: boolean };
+type Habits = {
+  check_limits: boolean;
+  enforce_check_limits?: boolean;
+  attach_proof: boolean;
+  enforce_attach_proof?: boolean;
+  enforce_forbidden_commands?: boolean;
+  forbidden_commands?: string[];
+  enforce_protected_files?: boolean;
+  protected_files?: string[];
+};
 type HabitSettings = { defaults: Habits; projects: Record<string, Habits> };
 type HabitView = { settings: HabitSettings; projects: string[]; resolved: Habits; project: string; tools_enabled: boolean };
+
+function parsePatterns(raw: string): string[] {
+  return raw.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
+}
 
 function AgentHabits({ api }: { api: DesktopApi }) {
   const [project, setProject] = useState('');
@@ -655,6 +682,9 @@ function AgentHabits({ api }: { api: DesktopApi }) {
   const settings = value?.settings;
   const override = project ? settings?.projects[project] : undefined;
   const current = override ?? (project ? value?.resolved : settings?.defaults);
+  const [cmdDraft, setCmdDraft] = useState<string | null>(null);
+  const [fileDraft, setFileDraft] = useState<string | null>(null);
+  useEffect(() => { setCmdDraft(null); setFileDraft(null); }, [project, value]);
   const save = async (next: HabitSettings) => {
     if (busy || !value) return;
     setBusy(true);
@@ -666,13 +696,14 @@ function AgentHabits({ api }: { api: DesktopApi }) {
     });
     setBusy(false);
   };
-  const change = (key: keyof Habits, on: boolean) => {
+  const updateHabits = (patch: Partial<Habits>) => {
     if (!settings || !current) return;
-    const next = { ...current, [key]: on };
+    const next = { ...current, ...patch };
     void save(project ? { ...settings, projects: { ...settings.projects, [project]: next } } : { ...settings, defaults: next });
   };
+  const disabled = busy || (!!project && !override);
   return <Group>
-    <Row title="Instructions for agents" desc="Sent to chats Noyce starts and to agents using Noyce tools. Running chats get changes when they restart. Agents are asked to follow them, not forced." />
+    <Row title="Instructions for agents" desc="Sent to chats Noyce starts and to agents using Noyce tools. Running chats get changes when they restart. Opt-in checks flag a note in chat after a turn without blocking the agent." />
     {value?.tools_enabled === false && <p className="set-desc" role="status">Turn on Give agents Noyce tools to deliver habits.</p>}
     {!value ? <LoadingState loading={!habits.error} error={habits.loadReason} what="agent habits" onRetry={habits.reload} skeleton={<SkSettings rows={2} />} /> : <>
       <Row title="Habits for" desc="Inherits the closest project override or All projects. Saved only in Noyce.">
@@ -690,10 +721,44 @@ function AgentHabits({ api }: { api: DesktopApi }) {
         }} />
       </Row>}
       <Row title="Check limits before long work" desc="Ask agents to check remaining provider limits and propose a handoff when capacity is low.">
-        <Switch label="Check limits before long work" on={current?.check_limits === true} disabled={busy || (!!project && !override)} onChange={(on) => change('check_limits', on)} />
+        <Switch label="Check limits before long work" on={current?.check_limits === true} disabled={disabled} onChange={(on) => updateHabits({ check_limits: on })} />
+      </Row>
+      <Row title="Flag when limits are not checked" desc="Show a note in chat after a long turn that did not check provider limits.">
+        <Switch label="Flag when limits are not checked" on={current?.enforce_check_limits === true} disabled={disabled || current?.check_limits !== true} onChange={(on) => updateHabits({ enforce_check_limits: on })} />
       </Row>
       <Row title="Attach proof before a pull request" desc="Ask agents to attach tests, screenshots, logs or traces for you to review before opening a pull request.">
-        <Switch label="Attach proof before a pull request" on={current?.attach_proof === true} disabled={busy || (!!project && !override)} onChange={(on) => change('attach_proof', on)} />
+        <Switch label="Attach proof before a pull request" on={current?.attach_proof === true} disabled={disabled} onChange={(on) => updateHabits({ attach_proof: on })} />
+      </Row>
+      <Row title="Flag when PR lacks proof" desc="Show a note in chat if a turn opens a pull request without attached proof.">
+        <Switch label="Flag when PR lacks proof" on={current?.enforce_attach_proof === true} disabled={disabled || current?.attach_proof !== true} onChange={(on) => updateHabits({ enforce_attach_proof: on })} />
+      </Row>
+      <Row title="Flag forbidden commands" desc={<>
+        <span className="desc-line">Show a note in chat if a turn runs a matching command (comma-separated).</span>
+        <input
+          type="text"
+          aria-label="Forbidden commands"
+          placeholder="rm -rf, git push --force"
+          disabled={disabled}
+          value={cmdDraft ?? (current?.forbidden_commands ?? []).join(', ')}
+          onChange={(e) => setCmdDraft(e.target.value)}
+          onBlur={() => { if (cmdDraft !== null) { updateHabits({ forbidden_commands: parsePatterns(cmdDraft) }); setCmdDraft(null); } }}
+        />
+      </>}>
+        <Switch label="Flag forbidden commands" on={current?.enforce_forbidden_commands === true} disabled={disabled} onChange={(on) => updateHabits({ enforce_forbidden_commands: on })} />
+      </Row>
+      <Row title="Flag protected files" desc={<>
+        <span className="desc-line">Show a note in chat if a turn edits a matching file or path (comma-separated).</span>
+        <input
+          type="text"
+          aria-label="Protected files"
+          placeholder=".env, secrets/"
+          disabled={disabled}
+          value={fileDraft ?? (current?.protected_files ?? []).join(', ')}
+          onChange={(e) => setFileDraft(e.target.value)}
+          onBlur={() => { if (fileDraft !== null) { updateHabits({ protected_files: parsePatterns(fileDraft) }); setFileDraft(null); } }}
+        />
+      </>}>
+        <Switch label="Flag protected files" on={current?.enforce_protected_files === true} disabled={disabled} onChange={(on) => updateHabits({ enforce_protected_files: on })} />
       </Row>
     </>}
     {habits.error && value && <p className="error" role="alert">{habits.error}</p>}
@@ -1114,12 +1179,6 @@ function Advanced({ api }: { api: DesktopApi }) {
   if (user.value === null) return <LoadingState loading={!user.error} error={user.loadReason} what="advanced settings" onRetry={user.reload} skeleton={<SkSettings rows={3} />} />;
   return (
     <>
-      <Group title="Plans">
-        {(planError || user.error) && <p className="error small" role="alert">{planError || user.error}</p>}
-        {plan('claude_plan_usd', 'Claude plan')}
-        {plan('openai_plan_usd', 'ChatGPT plan')}
-        {plan('google_plan_usd', 'Google AI plan')}
-      </Group>
       <Group title="Data">
         <Row title="Export usage" desc="All recorded usage as CSV.">
           <button type="button" className="btn outline" onClick={async () => {
@@ -1134,11 +1193,21 @@ function Advanced({ api }: { api: DesktopApi }) {
             } finally { setBusy(''); }
           }}>{busy === 'export' ? 'Exporting...' : 'Export'}</button>
         </Row>
-        <Row title="Re-read agent logs" desc="Use if numbers look stale.">
-          <button type="button" className="btn outline" disabled={busy === 'reconcile'} onClick={() => { setBusy('reconcile'); api.post('reconcile').finally(() => setBusy('')); }}>{busy === 'reconcile' ? 'Reading...' : 'Re-read'}</button>
-        </Row>
       </Group>
       <ChatAttachments api={api} />
+      <AdvancedArea>
+        <Group title="Plans">
+          {(planError || user.error) && <p className="error small" role="alert">{planError || user.error}</p>}
+          {plan('claude_plan_usd', 'Claude plan')}
+          {plan('openai_plan_usd', 'ChatGPT plan')}
+          {plan('google_plan_usd', 'Google AI plan')}
+        </Group>
+        <Group title="Diagnostics">
+          <Row title="Re-read agent logs" desc="Use if numbers look stale.">
+            <button type="button" className="btn outline" disabled={busy === 'reconcile'} onClick={() => { setBusy('reconcile'); api.post('reconcile').finally(() => setBusy('')); }}>{busy === 'reconcile' ? 'Reading...' : 'Re-read'}</button>
+          </Row>
+        </Group>
+      </AdvancedArea>
     </>
   );
 }

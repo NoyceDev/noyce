@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { DesktopApi, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { Select, SelectOption } from '../ui/Select';
+import { AdvancedArea } from './Settings';
 
 type Profile = {
   id: string; name: string; command: string; args: string[]; directory: string;
@@ -101,7 +102,6 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
         <input id="cli-command" value={profile.command} placeholder="Command on PATH or full path" onChange={(event) => setProfile({ ...profile, command: event.target.value })} />
         <label htmlFor="cli-args">Arguments (one per line)</label>
         <textarea id="cli-args" rows={3} value={args} onChange={(event) => setArgs(event.target.value)} />
-        <div className="set-desc">Arguments preview <code className="cli-preview">{JSON.stringify([profile.command, ...lines(args)])}</code></div>
         <details className="cli-profile-options">
           <summary className="btn outline">Launch options</summary>
           <label htmlFor="cli-directory">Working folder (relative to workspace)</label>
@@ -130,6 +130,9 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
           <button className="btn primary" value="launch" disabled={busy}>Launch session</button>
           {resume && <button className="btn" value="resume" disabled={busy}>Run resume command</button>}
         </div>
+        <AdvancedArea>
+          <div className="set-desc">Arguments preview <code className="cli-preview">{JSON.stringify([profile.command, ...lines(args)])}</code></div>
+        </AdvancedArea>
       </form>
     </div>
   </section>;
