@@ -584,6 +584,7 @@ jobs:
       - name: Install idb
         run: |
           brew tap facebook/fb
+          brew trust facebook/fb
           brew install idb-companion pipx
           pipx install fb-idb
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"

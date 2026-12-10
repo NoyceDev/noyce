@@ -39,9 +39,8 @@ const CODEC_H264: u32 = 0x6832_3634;
 pub(crate) const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 /// Frames buffered per viewer before it lags.
 const CHANNEL_FRAMES: usize = 16;
-/// Upper bound on bytes queued per viewer (`CHANNEL_FRAMES` frames of at most `MAX_FRAME_BYTES`).
-const MAX_CHANNEL_BYTES: usize = CHANNEL_FRAMES * MAX_FRAME_BYTES;
-const _: () = assert!(MAX_CHANNEL_BYTES <= 64 * 1024 * 1024);
+// Upper bound on bytes queued per viewer (`CHANNEL_FRAMES` frames of at most `MAX_FRAME_BYTES`).
+const _: () = assert!(CHANNEL_FRAMES * MAX_FRAME_BYTES <= 64 * 1024 * 1024);
 /// A frame body must arrive within this long once its header was read.
 const PAYLOAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// `SC_CONTROL_MSG_TYPE_RESET_VIDEO`: asks the encoder for a fresh keyframe.
@@ -577,7 +576,7 @@ fn spawn_child_watch(stream: Arc<ActiveStream>) {
 }
 
 /// Stops the stream for `serial`, if any.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) async fn stop_stream(serial: &str) {
     let stream = STREAMS.lock().await.remove(serial);
     if let Some(stream) = stream {
@@ -667,6 +666,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     /// The stream registry is process-global; stream tests must not overlap.
+    #[cfg(unix)]
     static SERIAL: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
     fn frame(is_config: bool, is_keyframe: bool) -> ScrcpyFrame {
@@ -757,6 +757,7 @@ mod tests {
     }
 
     /// Fake scrcpy-server: accepts the video then control socket and speaks the handshake.
+    #[cfg(unix)]
     async fn fake_server(
         codec: u32,
         frames: Vec<(bool, bool, Vec<u8>)>,
@@ -834,8 +835,15 @@ mod tests {
             return false;
         };
         let pid: i32 = raw.trim().parse().unwrap();
-        // A zombie still has /proc/<pid>; the kill path reaps the child so it must be gone.
-        Path::new(&format!("/proc/{pid}")).exists()
+        // `ps` works on Linux and macOS (no /proc on macOS). A zombie still shows up in `ps`
+        // with state Z; the kill path reaps the child so it must be gone.
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        let stat = stat.trim();
+        !stat.is_empty() && !stat.starts_with('Z')
     }
 
     #[cfg(unix)]
