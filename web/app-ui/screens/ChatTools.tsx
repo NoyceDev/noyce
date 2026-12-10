@@ -1,3 +1,4 @@
+import { buildListGallery } from '../data/image-gallery';
 import { agentTerminalAvailable, terminalNote } from './terminal-note';
 import { attachmentPreviewKind, collectSessionSources, splitAttachmentsText } from '../shell/sources';
 import { OpenExternalFile } from '../ui/OpenExternalFile';
@@ -719,11 +720,32 @@ export function SourcesSection({ source, chat, messages, onOpen }: { source: Sou
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   const [lastPath, setLastPath] = useState('');
+  const loadedImages = useRef(new Map<string, string>());
+  useEffect(() => { loadedImages.current.clear(); }, [chat.id]);
   const show = (path: string) => {
     setError('');
     setLastPath(path);
-    openWorkspaceFile(source, chat.hostedId || chat.id, path)
-      .then(onOpen)
+    const chatId = chat.hostedId || chat.id;
+    const clicked = items.find((it) => it.path === path);
+    const imageItems = items.filter((it) => it.kind === 'image');
+    const others = clicked?.kind === 'image' && imageItems.length > 1
+      ? Promise.allSettled(imageItems.filter((it) => it.path !== path && !loadedImages.current.has(it.path)).map((it) =>
+          openWorkspaceFile(source, chatId, it.path).then((p) => { if (p.dataUrl) loadedImages.current.set(it.path, p.dataUrl); })
+        ))
+      : Promise.resolve();
+    Promise.all([openWorkspaceFile(source, chatId, path), others])
+      .then(([opened]) => {
+        if ((opened.kind === 'image' || opened.kind === 'svg') && opened.dataUrl) {
+          loadedImages.current.set(path, opened.dataUrl);
+          const gallery = buildListGallery(
+            imageItems.map((it) => ({ name: it.name, dataUrl: loadedImages.current.get(it.path), focusKey: `source:${it.path}` })),
+            `source:${path}`,
+          );
+          onOpen({ ...opened, gallery });
+        } else {
+          onOpen(opened);
+        }
+      })
       .catch((e: Error) => {
         const offline = Boolean(source.connection && source.connection.state !== 'ready');
         setError(offline
@@ -746,7 +768,7 @@ export function SourcesSection({ source, chat, messages, onOpen }: { source: Sou
           {error && lastPath && !hasNoFolder(error) && <button type="button" className="ov-file" onClick={() => show(lastPath)}>Retry opening source</button>}
           {open && items.length === 0 && <p className="ov-empty">Files attached to this chat appear here.</p>}
           {open && items.map((item) => (
-            <button key={item.path} type="button" className="ov-file" title={item.path} onClick={() => show(item.path)}>
+            <button key={item.path} type="button" className="ov-file" data-thumb-key={`source:${item.path}`} title={item.path} onClick={() => show(item.path)}>
               <Icon name="attach" size={14} /><span className="grow ellipsis">{item.name}</span>
               {item.kind !== 'text' && <span className="meta">{item.kind}</span>}
             </button>
@@ -792,11 +814,28 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
       {(open || failed) && (
         <div className="ov-tree">
           {failed && <LoadError what="artifacts" reason={failed} recovery="" onRetry={() => setRetry((n) => n + 1)} compact />}
-          {open && (all ? visible : visible.slice(0, 5)).map((a) => (
-            <button key={str(a.id) || str(a.path)} type="button" className="ov-file" title={str(a.path)} onClick={() => onOpen(toPreview(a))}>
-              <Icon name="file" size={14} /><span className="grow ellipsis">{str(a.title) || str(a.path)}</span>{str(a.kind) !== 'other' && <span className="meta">{str(a.kind)}</span>}
-            </button>
-          ))}
+          {open && (all ? visible : visible.slice(0, 5)).map((a) => {
+            const p = toPreview(a);
+            const openArtifact = () => {
+              if ((p.kind === 'image' || p.kind === 'svg') && p.dataUrl) {
+                const gallery = buildListGallery(
+                  visible.map((item) => {
+                    const ip = toPreview(item);
+                    return { name: ip.name, dataUrl: (ip.kind === 'image' || ip.kind === 'svg') ? ip.dataUrl : undefined, focusKey: `artifact:${str(item.path)}` };
+                  }),
+                  `artifact:${str(a.path)}`,
+                );
+                onOpen({ ...p, gallery });
+              } else {
+                onOpen(p);
+              }
+            };
+            return (
+              <button key={str(a.id) || str(a.path)} type="button" className="ov-file" data-thumb-key={`artifact:${str(a.path)}`} title={str(a.path)} onClick={openArtifact}>
+                <Icon name="file" size={14} /><span className="grow ellipsis">{str(a.title) || str(a.path)}</span>{str(a.kind) !== 'other' && <span className="meta">{str(a.kind)}</span>}
+              </button>
+            );
+          })}
           {open && visible.length > 5 && <button type="button" className="ov-file" onClick={() => setAll((v) => !v)}><span className="grow">{all ? 'Show fewer' : `Show all ${visible.length}`}</span></button>}
         </div>
       )}

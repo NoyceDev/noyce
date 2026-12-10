@@ -1055,6 +1055,72 @@ test('the images of a message can be browsed with the keyboard, in the group and
   await expect(thumbs.nth(2)).toBeFocused();
 });
 
+test('images can be browsed across a whole reply, whole chat, Sources and Artifacts', async ({ page, openApp }) => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
+    json: [
+      { event_id: 'u-1', role: 'user', content: 'compare\n\nAttached files:\n- docs/a.png\n- docs/b.png\n\n[Image]', tool_name: null, created_at: new Date().toISOString() },
+      { event_id: 't-1', role: 'tool', content: '[Image]', tool_name: 'image', created_at: new Date().toISOString() },
+      { event_id: 'a-1', role: 'assistant', content: 'first check', tool_name: null, created_at: new Date().toISOString() },
+      { event_id: 't-2', role: 'tool', content: '[Image][Image]', tool_name: 'image', created_at: new Date().toISOString() },
+    ],
+  }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'chat_image') return route.fulfill({ json: { type: 'chat_image', event_id: body.event_id, index: body.index, data_url: png } });
+    if (body.type === 'repo_file') {
+      const name = String(body.path || '').split('/').pop() || 'img.png';
+      return route.fulfill({ json: { type: 'repo_file', path: body.path, name, kind: 'image', language: '', data_url: png, truncated: false } });
+    }
+    if (body.type === 'artifacts') {
+      return route.fulfill({
+        json: {
+          type: 'artifacts',
+          session_id: body.session_id,
+          artifacts: [
+            { id: 'art-1', path: 'out/one.png', title: 'one.png', kind: 'image', status: 'referenced', data_url: png, truncated: false },
+            { id: 'art-2', path: 'out/two.png', title: 'two.png', kind: 'image', status: 'referenced', data_url: png, truncated: false },
+          ],
+        },
+      });
+    }
+    return route.continue();
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  // Whole reply + whole chat: 1 user image + 1 tool image + 2 tool images = 4 images.
+  const firstThumb = page.locator('[data-thumb-key="t-1:0"]');
+  await expect(firstThumb).toBeVisible();
+  await firstThumb.click();
+  await expect(page.locator('.img-position')).toHaveText('2 of 4');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.img-position')).toHaveText('3 of 4');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.img-position')).toHaveText('4 of 4');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-thumb-key="t-2:1"]')).toBeFocused();
+
+  // Sources gallery.
+  await page.getByRole('button', { name: /Sources/ }).click();
+  await page.locator('[data-thumb-key="source:docs/a.png"]').click();
+  await expect(page.locator('.img-position')).toHaveText('1 of 2');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.img-position')).toHaveText('2 of 2');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-thumb-key="source:docs/b.png"]')).toBeFocused();
+
+  // Artifacts gallery.
+  await page.getByRole('button', { name: /Artifacts/ }).click();
+  await page.locator('[data-thumb-key="artifact:out/one.png"]').click();
+  await expect(page.locator('.img-position')).toHaveText('1 of 2');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.img-position')).toHaveText('2 of 2');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-thumb-key="artifact:out/two.png"]')).toBeFocused();
+});
+
 test('pasted screenshots get their own names in the message box', async ({ page, openApp }) => {
   await openApp();
   const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
