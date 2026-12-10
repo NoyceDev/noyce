@@ -162,7 +162,19 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
                     bot.kind == crate::bots::ConnectorKind::Discord && bot.enabled && bot.intake
                 })
         }),
-        spotify: home.join("spotify-credentials.json").exists(),
+        spotify: home.join("spotify-credentials.json").exists()
+            || home
+                .join("secrets")
+                .join("spotify_oauth_tokens.dpapi")
+                .exists()
+            || db.is_some_and(|db| {
+                db.conn_query_pref("spotify_config")
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                    .and_then(|v| v["client_id"].as_str().map(|s| !s.trim().is_empty()))
+                    .unwrap_or(false)
+            }),
     }
 }
 
@@ -306,8 +318,14 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         ),
         entry(
             "Spotify",
-            &["accounts.spotify.com", "api.spotify.com", "i.scdn.co"],
-            "OAuth sign-in, Spotify Connect playback control, library browsing, and album art when connected.",
+            &[
+                "accounts.spotify.com",
+                "api.spotify.com",
+                "i.scdn.co",
+                "mosaic.scdn.co",
+                "image-cdn-*.spotifycdn.com",
+            ],
+            "OAuth sign-in, Spotify Connect playback control, and library browsing; the daemon fetches album art from the CDN hosts when connected.",
             Use::from(setup.spotify),
         ),
         entry(
@@ -482,5 +500,29 @@ mod tests {
         assert!(setup_with_spotify.spotify);
         let dests = destinations(&endpoints(), &setup_with_spotify);
         assert_eq!(state(&dests, "Spotify"), Use::On);
+    }
+
+    #[test]
+    fn spotify_destination_lists_all_art_proxy_hosts_and_daemon_fetch_note() {
+        let dests = destinations(&endpoints(), &Setup::default());
+        let spotify = dests
+            .iter()
+            .find(|d| d.name == "Spotify")
+            .expect("Spotify destination");
+        for host in [
+            "accounts.spotify.com",
+            "api.spotify.com",
+            "i.scdn.co",
+            "mosaic.scdn.co",
+            "image-cdn-*.spotifycdn.com",
+        ] {
+            assert!(
+                spotify.hosts.iter().any(|h| h == host),
+                "missing host {host} in {:?}",
+                spotify.hosts
+            );
+        }
+        assert!(spotify.purpose.contains("daemon"));
+        assert!(spotify.purpose.contains("album art"));
     }
 }

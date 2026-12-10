@@ -1448,13 +1448,6 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                     Some(mode) => Some(noyce_platform::media::Action::Repeat(mode)),
                     None => return json!({"type":"error","message":"Unknown repeat setting."}),
                 },
-                Some("volume") => match request["volume"]
-                    .as_u64()
-                    .and_then(|v| u8::try_from(v).ok())
-                {
-                    Some(pct) if pct <= 100 => Some(noyce_platform::media::Action::Volume(pct)),
-                    _ => return json!({"type":"error","message":"Volume must be 0..=100."}),
-                },
                 Some(_) => return json!({"type":"error","message":"Unsupported media action."}),
             };
             let outcome = tokio::task::spawn_blocking(move || match action {
@@ -5961,5 +5954,17 @@ mod stable_identity_tests {
         db.hide_conversation("host-1").expect("hide");
         let gone = conversation_sessions(&db, &both, &[record("codex:second")]).expect("rows");
         assert!(gone.is_empty(), "a deleted chat stays deleted: {gone:?}");
+    }
+
+    #[tokio::test]
+    async fn remote_media_volume_is_unsupported() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let resp = dispatch(
+            &db,
+            json!({ "type": "media", "action": "volume", "volume": 50 }),
+        )
+        .await;
+        assert_eq!(resp["type"], "error");
+        assert_eq!(resp["message"], "Unsupported media action.");
     }
 }
