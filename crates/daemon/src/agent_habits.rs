@@ -7,7 +7,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use noyce_core::agent_habits::{HabitSettings, PREF_KEY, check_turn_habits};
-use noyce_core::{ChatEvent, ChatRole};
+use noyce_core::{ChatEvent, ChatRole, SessionState};
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -143,6 +143,8 @@ pub(crate) struct HabitNotice {
 struct HabitNoticeStore {
     notes: Vec<HabitNotice>,
     checked_ids: BTreeSet<String>,
+    last_checked_turn: Option<i64>,
+    limits_checked: bool,
 }
 
 fn load_notice_store(
@@ -166,15 +168,45 @@ fn save_notice_store(
     db.conn_execute_pref(&key, &text)
 }
 
+fn any_enforced_anywhere(settings: &HabitSettings) -> bool {
+    settings.defaults.any_enforced()
+        || settings
+            .projects
+            .values()
+            .any(noyce_core::agent_habits::Habits::any_enforced)
+}
+
+fn turn_checks_limits(turn_events: &[ChatEvent]) -> bool {
+    turn_events.iter().any(|e| {
+        e.role == ChatRole::Tool
+            && (e
+                .tool_name
+                .as_deref()
+                .is_some_and(|t| t.contains("noyce_quota_status"))
+                || e.content
+                    .to_ascii_lowercase()
+                    .contains("noyce_quota_status"))
+    })
+}
+
 /// Evaluates completed turns for `session_id` against opted-in habits and records chat notes.
 /// Never blocks or escalates the agent.
+#[cfg(test)]
 pub(crate) fn check_session_turns(
     db: &Database,
     session_id: &str,
 ) -> Result<bool, noyce_store::Error> {
     let settings = load(db)?;
+    check_session_turns_with(&settings, db, session_id)
+}
+
+fn check_session_turns_with(
+    settings: &HabitSettings,
+    db: &Database,
+    session_id: &str,
+) -> Result<bool, noyce_store::Error> {
     let workspace = crate::workspace_files::resolve_session_workspace(db, session_id).ok();
-    let habits = settings.effective(project_key(&settings, workspace.as_deref()));
+    let habits = settings.effective(project_key(settings, workspace.as_deref()));
     if !habits.any_enforced() {
         return Ok(false);
     }
@@ -186,15 +218,45 @@ pub(crate) fn check_session_turns(
     for event in events {
         by_turn.entry(event.turn_index).or_default().push(event);
     }
-    let has_proof = !db.list_proof(session_id)?.is_empty();
+    let Some(latest_turn) = by_turn.keys().next_back().copied() else {
+        return Ok(false);
+    };
+    let session_idle = db.session_state(session_id)?.is_some_and(|s| {
+        matches!(
+            s,
+            SessionState::Idle | SessionState::Ended | SessionState::Error
+        )
+    });
     let mut store = load_notice_store(db, session_id)?;
+    let max_evaluable_turn = if session_idle {
+        latest_turn
+    } else {
+        latest_turn - 1
+    };
+    if store
+        .last_checked_turn
+        .is_some_and(|last| max_evaluable_turn <= last)
+    {
+        return Ok(false);
+    }
+    let has_proof = !db.list_proof(session_id)?.is_empty();
+    let mut has_limits_check = store.limits_checked;
     let mut added = false;
+    let mut store_dirty = false;
     for (turn_index, turn_events) in by_turn {
-        let complete = turn_events.iter().any(|e| e.role == ChatRole::Assistant);
-        if !complete {
+        if turn_index > max_evaluable_turn {
+            break;
+        }
+        if turn_checks_limits(&turn_events) {
+            has_limits_check = true;
+        }
+        if store
+            .last_checked_turn
+            .is_some_and(|last| turn_index <= last)
+        {
             continue;
         }
-        for v in check_turn_habits(&habits, &turn_events, has_proof) {
+        for v in check_turn_habits(&habits, &turn_events, has_proof, has_limits_check) {
             let id = format!("{turn_index}:{}", v.kind);
             if store.checked_ids.insert(id.clone()) {
                 store.notes.push(HabitNotice {
@@ -207,8 +269,14 @@ pub(crate) fn check_session_turns(
                 added = true;
             }
         }
+        store.last_checked_turn = Some(turn_index);
+        store_dirty = true;
     }
-    if added {
+    if has_limits_check && !store.limits_checked {
+        store.limits_checked = true;
+        store_dirty = true;
+    }
+    if store_dirty {
         save_notice_store(db, session_id, &store)?;
     }
     Ok(added)
@@ -216,29 +284,19 @@ pub(crate) fn check_session_turns(
 
 /// Checks completed turns for every recently updated session.
 pub(crate) fn check_sessions_turns(db: &Database, sessions: &BTreeSet<String>) {
-    for session_id in sessions {
-        if let Err(error) = check_session_turns(db, session_id) {
-            tracing::warn!(%error, session_id, "habit turn check failed");
-        }
+    if sessions.is_empty() {
+        return;
     }
-}
-
-/// Checks completed turns for active sessions after a reconcile pass.
-pub(crate) fn check_active_sessions(db: &Database) {
     let Ok(settings) = load(db) else {
         return;
     };
-    let any_active = settings.defaults.any_enforced()
-        || settings
-            .projects
-            .values()
-            .any(noyce_core::agent_habits::Habits::any_enforced);
-    if !any_active {
+    if !any_enforced_anywhere(&settings) {
         return;
     }
-    if let Ok(sessions) = db.list_active_sessions(500) {
-        let ids: BTreeSet<String> = sessions.into_iter().map(|s| s.id).collect();
-        check_sessions_turns(db, &ids);
+    for session_id in sessions {
+        if let Err(error) = check_session_turns_with(&settings, db, session_id) {
+            tracing::warn!(%error, session_id, "habit turn check failed");
+        }
     }
 }
 
@@ -250,7 +308,12 @@ pub(crate) fn list_notices(
     if let Ok(members) = db.conversation_member_ids(session_id) {
         for member in members {
             if member != session_id {
-                all.extend(load_notice_store(db, &member)?.notes);
+                match load_notice_store(db, &member) {
+                    Ok(store) => all.extend(store.notes),
+                    Err(error) => {
+                        tracing::warn!(%error, member, "skipping unreadable habit notice store");
+                    }
+                }
             }
         }
     }
@@ -272,7 +335,13 @@ pub(crate) fn dismiss_notice(
         }
     }
     for target in targets {
-        let mut store = load_notice_store(db, &target)?;
+        let mut store = match load_notice_store(db, &target) {
+            Ok(store) => store,
+            Err(error) => {
+                tracing::warn!(%error, target, "skipping unreadable habit notice store on dismiss");
+                continue;
+            }
+        };
         let mut changed = false;
         for note in &mut store.notes {
             if note.id == id && !note.dismissed {
@@ -537,5 +606,193 @@ mod tests {
         .await;
         assert_eq!(dismissed["type"], "habit_notice_dismissed");
         assert_eq!(dismissed["notices"].as_array().expect("empty").len(), 0);
+    }
+
+    #[test]
+    fn mid_turn_assistant_is_not_evaluated_until_idle_or_newer_turn_and_limits_is_session_aware() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut db = Database::open(&dir.path().join("state.db")).expect("db");
+        let now = chrono::Utc::now();
+        let project = noyce_core::Project::from_origin(None, &dir.path().to_string_lossy(), None);
+        let mut session = noyce_core::Session {
+            id: "sess-midturn".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            pid: None,
+            title: Some("Midturn".into()),
+            model: None,
+            state: noyce_core::SessionState::Thinking,
+            started_at: now,
+            last_event_at: now,
+        };
+        let checkpoint = noyce_store::SourceCheckpoint {
+            file_path: "fixture".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fixture".into(),
+            last_ingested_at: now,
+        };
+        db.commit_batch(
+            std::slice::from_ref(&project),
+            std::slice::from_ref(&session),
+            &[],
+            &[],
+            &[],
+            &checkpoint,
+        )
+        .expect("commit");
+        db.record_session_cwd(&session.id, &dir.path().to_string_lossy())
+            .expect("cwd");
+
+        let mut settings = HabitSettings::default();
+        settings.defaults.enforce_check_limits = true;
+        settings.defaults.enforce_attach_proof = true;
+        db.conn_execute_pref(PREF_KEY, &serde_json::to_string(&settings).expect("json"))
+            .expect("save settings");
+
+        // Turn 1 is still active (Thinking), has an Assistant text and 3 tool calls before noyce_quota_status.
+        for (idx, role, tool, content) in [
+            (0, ChatRole::Assistant, None, "Thinking..."),
+            (1, ChatRole::Tool, Some("Read"), "a.rs"),
+            (2, ChatRole::Tool, Some("Read"), "b.rs"),
+            (3, ChatRole::Tool, Some("Read"), "c.rs"),
+        ] {
+            db.insert_chat_event(&ChatEvent {
+                event_id: format!("t1-{idx}"),
+                session_id: session.id.clone(),
+                turn_index: 1,
+                role,
+                content: content.into(),
+                tool_name: tool.map(str::to_owned),
+                status: Some("success".into()),
+                created_at: now,
+            })
+            .expect("insert");
+        }
+
+        // Must NOT fire mid-turn while Thinking.
+        assert!(!check_session_turns(&db, &session.id).expect("check midturn"));
+        assert!(list_notices(&db, &session.id).expect("list").is_empty());
+
+        // Turn 1 now calls noyce_quota_status and session becomes Idle.
+        db.insert_chat_event(&ChatEvent {
+            event_id: "t1-quota".into(),
+            session_id: session.id.clone(),
+            turn_index: 1,
+            role: ChatRole::Tool,
+            content: "{}".into(),
+            tool_name: Some("noyce_quota_status".into()),
+            status: Some("success".into()),
+            created_at: now,
+        })
+        .expect("insert quota");
+        session.state = noyce_core::SessionState::Idle;
+        db.commit_batch(&[project], &[session.clone()], &[], &[], &[], &checkpoint)
+            .expect("idle");
+
+        // Turn 1 is now clean (quota was checked before idle) and high-water mark is persisted.
+        assert!(!check_session_turns(&db, &session.id).expect("check idle clean"));
+        assert!(list_notices(&db, &session.id).expect("list").is_empty());
+        let saved_store = load_notice_store(&db, &session.id).expect("load store");
+        assert_eq!(saved_store.last_checked_turn, Some(1));
+        assert!(saved_store.limits_checked);
+
+        // Turn 2 runs 3 tool calls without calling noyce_quota_status again; session-aware check_limits must NOT fire.
+        for (idx, content) in ["x.rs", "y.rs", "z.rs"].into_iter().enumerate() {
+            db.insert_chat_event(&ChatEvent {
+                event_id: format!("t2-{idx}"),
+                session_id: session.id.clone(),
+                turn_index: 2,
+                role: ChatRole::Tool,
+                content: content.into(),
+                tool_name: Some("Read".into()),
+                status: Some("success".into()),
+                created_at: now,
+            })
+            .expect("insert t2");
+        }
+        assert!(!check_session_turns(&db, &session.id).expect("check t2"));
+        assert!(list_notices(&db, &session.id).expect("list").is_empty());
+        assert_eq!(
+            load_notice_store(&db, &session.id)
+                .expect("load store 2")
+                .last_checked_turn,
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn list_notices_skips_corrupt_member_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("state.db")).expect("db");
+        let c1 = "sess-conv-1".to_owned();
+        let c2 = "sess-conv-2".to_owned();
+        db.continue_conversation(&c1, &c2)
+            .expect("link conversation");
+
+        let valid = HabitNoticeStore {
+            notes: vec![HabitNotice {
+                id: "1:check_limits".into(),
+                turn_index: 1,
+                kind: "check_limits".into(),
+                message: "Valid notice".into(),
+                dismissed: false,
+            }],
+            ..HabitNoticeStore::default()
+        };
+        save_notice_store(&db, &c1, &valid).expect("save c1");
+        db.conn_execute_pref(&format!("{NOTICES_PREF_PREFIX}{c2}"), "{not valid json")
+            .expect("corrupt c2");
+
+        let notices = list_notices(&db, &c1).expect("list_notices should skip corrupt member");
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].message, "Valid notice");
+    }
+
+    #[tokio::test]
+    async fn validate_patterns_rejects_oversize_lists_and_long_or_nul_entries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(Mutex::new(
+            Database::open(&dir.path().join("state.db")).expect("db"),
+        ));
+        let app = build_router(AppState {
+            db,
+            bearer_token: "pat-test".into(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let post = |body: Value| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/settings/agent-habits")
+                .header("authorization", "Bearer pat-test")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request")
+        };
+
+        let too_many: Vec<String> = (0..101).map(|i| format!("cmd-{i}")).collect();
+        let resp = app
+            .clone()
+            .oneshot(post(json!({"defaults":{"forbidden_commands": too_many}})))
+            .await
+            .expect("resp");
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        let too_long = "a".repeat(257);
+        let resp = app
+            .clone()
+            .oneshot(post(json!({"defaults":{"protected_files": [too_long]}})))
+            .await
+            .expect("resp");
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        let resp = app
+            .oneshot(post(json!({"defaults":{"forbidden_commands": ["rm\0rf"]}})))
+            .await
+            .expect("resp");
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 }
