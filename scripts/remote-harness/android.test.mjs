@@ -7,13 +7,16 @@ import test from 'node:test';
 const { findWebViewSocket, attachWithRetry } = await import('./android.mjs');
 const { prepareBuildWww } = await import('../../mobile/scripts/build-apk.mjs');
 
-test('findWebViewSocket matches pid-specific or fallback webview_devtools_remote socket', () => {
+test('findWebViewSocket matches pid-specific socket at token boundary and rejects foreign sockets', () => {
   const unix = [
     '0000000000000000: 00000002 00000000 00010000 0001 01 12345 @webview_devtools_remote_4321',
-    '0000000000000000: 00000002 00000000 00010000 0001 01 12346 @other_socket',
+    '0000000000000000: 00000002 00000000 00010000 0001 01 12346 @webview_devtools_remote_43210',
+    '0000000000000000: 00000002 00000000 00010000 0001 01 12347 @other_socket',
   ].join('\n');
   assert.equal(findWebViewSocket(unix, '4321'), 'webview_devtools_remote_4321');
-  assert.equal(findWebViewSocket(unix, '9999'), 'webview_devtools_remote_4321');
+  assert.equal(findWebViewSocket(unix, '432'), null);
+  assert.equal(findWebViewSocket(unix, '9999'), null);
+  assert.equal(findWebViewSocket(unix, '9999', ['9999', '4321']), 'webview_devtools_remote_4321');
   assert.equal(findWebViewSocket('no sockets here', '4321'), null);
 });
 

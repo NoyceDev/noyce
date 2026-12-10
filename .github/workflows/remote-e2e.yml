@@ -117,11 +117,7 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: |
-            node scripts/remote-harness/android.mjs measure || {
-              adb logcat -d -t 200 || true
-              exit 1
-            }
+          script: node scripts/remote-harness/android.mjs measure
       - name: Stop the stack
         if: always()
         run: |

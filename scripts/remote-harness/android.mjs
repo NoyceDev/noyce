@@ -40,14 +40,20 @@ const shot = (name) => {
   writeFileSync(path.join(outDir, `android-${name}.png`), execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 64 << 20 }));
 };
 
-export function findWebViewSocket(unixOutput, pid) {
+export function findWebViewSocket(unixOutput, pid, packagePids = []) {
   if (typeof unixOutput !== 'string') return null;
-  if (pid) {
-    const exact = `webview_devtools_remote_${pid}`;
-    if (unixOutput.includes(exact)) return exact;
+  const candidates = new Set();
+  if (pid) candidates.add(String(pid).trim());
+  for (const p of packagePids) {
+    if (p) candidates.add(String(p).trim());
   }
-  const match = unixOutput.match(/webview_devtools_remote(?:_\d+)?/);
-  return match ? match[0] : null;
+  for (const candidatePid of candidates) {
+    if (!/^\d+$/.test(candidatePid)) continue;
+    const exact = `webview_devtools_remote_${candidatePid}`;
+    const re = new RegExp(`(?:^|[\\s@])${exact}(?=$|\\s)`);
+    if (re.test(unixOutput)) return exact;
+  }
+  return null;
 }
 
 export async function attachWithRetry(chromium, {
@@ -62,9 +68,10 @@ export async function attachWithRetry(chromium, {
   let lastError = '';
   for (let i = 0; i < attempts; i++) {
     try {
-      lastPid = adbFn('shell', 'pidof', appId).split(/\s+/)[0] || '';
+      const pids = adbFn('shell', 'pidof', appId).trim().split(/\s+/).filter(Boolean);
+      lastPid = pids[0] || '';
       const unix = adbFn('shell', 'cat', '/proc/net/unix');
-      lastSocket = findWebViewSocket(unix, lastPid);
+      lastSocket = findWebViewSocket(unix, lastPid, pids);
       if (lastSocket) {
         try { adbFn('forward', '--remove', 'tcp:9222'); } catch { /* not yet forwarded */ }
         adbFn('forward', 'tcp:9222', `localabstract:${lastSocket}`);
