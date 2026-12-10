@@ -506,6 +506,7 @@ export class RemoteLink {
     } catch (error) {
       early?.cancel();
       if (epoch !== this.epoch) return;
+      console.warn('[remote] link setup failed:', error instanceof Error ? `${error.name}: ${error.message}` : String(error));
       this.reason = setupFailureReason(error, navigator.onLine !== false);
       // The first failure of a cold open is retried quickly and quietly: it is often one slow step.
       this.set(this.failures === 0 && this.state !== 'ready' ? 'connecting' : 'offline');

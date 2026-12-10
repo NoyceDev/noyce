@@ -233,7 +233,7 @@ async function measure() {
     try { console.error('[android-harness] page snapshot:', await current.page?.snapshot()); } catch (e) { console.error('[android-harness] snapshot failed:', e instanceof Error ? e.message : e); }
     try {
       const st = JSON.parse(readFileSync(path.join(outDir, 'state.json'), 'utf8'));
-      console.error('[android-harness] probe:', await current.page?.probe([`${st.supabaseUrl}/auth/v1/health`, st.relayUrl, st.relayUrl.replace('ws:', 'http:').replace('/relay', '/health')]));
+      console.error('[android-harness] probe:', await current.page?.probe([`${st.supabaseUrl}/auth/v1/health`, `${st.relayUrl}/harness-probe-room-0000?role=phone`, st.relayUrl.replace('ws:', 'http:').replace('/relay', '/health')]));
     } catch (e) { console.error('[android-harness] probe failed:', e instanceof Error ? e.message : e); }
     dumpLogcat();
     throw err;
