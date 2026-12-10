@@ -195,10 +195,6 @@ fn load_prefs_in(db: &Database, scope: &Scope) -> Result<Prefs, ApiError> {
         .unwrap_or_default())
 }
 
-fn save_prefs(db: &Database, prefs: &Prefs) -> Result<(), ApiError> {
-    save_prefs_in(db, &Scope::Host, prefs)
-}
-
 fn save_prefs_in(db: &Database, scope: &Scope, prefs: &Prefs) -> Result<(), ApiError> {
     let text = serde_json::to_string(prefs)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?;
@@ -238,11 +234,7 @@ fn in_use(prefs: &Prefs) -> bool {
     prefs.configured && prefs.enabled && prefs.failing.is_none()
 }
 
-/// Hands the token to new Claude launches, or stops doing so.
-fn apply(prefs: &Prefs) {
-    apply_in(&Scope::Host, prefs);
-}
-
+/// Hands the token to new Claude launches in `scope`, or stops doing so.
 fn apply_in(scope: &Scope, prefs: &Prefs) {
     let token = if in_use(prefs) { saved_in(scope) } else { None };
     match scope {
@@ -318,10 +310,17 @@ async fn load_scope_at_start(scope: &Scope, prefs: &Prefs) {
     apply_in(scope, prefs);
 }
 
-/// Records that Claude refused the token, so later launches use the normal sign-in.
-pub(crate) async fn mark_failing(db: &Mutex<Database>) {
+/// The scope (this computer, or a WSL distro) for a launch in `repo`.
+pub(crate) fn scope_for_repo(repo: &std::path::Path) -> Scope {
+    noyce_pty::wsl::target(repo)
+        .and_then(|(distro, _)| Scope::wsl(&distro))
+        .unwrap_or(Scope::Host)
+}
+
+/// Records that Claude refused the token for `scope`, so later launches there use the normal sign-in.
+pub(crate) async fn mark_failing_in(db: &Mutex<Database>, scope: &Scope) {
     let guard = db.lock().await;
-    let Ok(mut prefs) = load_prefs(&guard) else {
+    let Ok(mut prefs) = load_prefs_in(&guard, scope) else {
         return;
     };
     if prefs.failing.is_none() {
@@ -329,10 +328,15 @@ pub(crate) async fn mark_failing(db: &Mutex<Database>) {
             reason: FAILING_REASON.to_owned(),
             at: now(),
         });
-        let _ = save_prefs(&guard, &prefs);
-        tracing::warn!("Claude refused the long-lived token; using the normal sign-in");
+        let _ = save_prefs_in(&guard, scope, &prefs);
+        tracing::warn!(scope = %scope.key(), "Claude refused the long-lived token; using the normal sign-in");
     }
-    apply(&prefs);
+    apply_in(scope, &prefs);
+}
+
+/// Records that Claude refused the token, so later launches use the normal sign-in.
+pub(crate) async fn mark_failing(db: &Mutex<Database>) {
+    mark_failing_in(db, &Scope::Host).await;
 }
 
 /// [`mark_failing`] for callers without the database (headless runs).
@@ -356,7 +360,11 @@ pub(crate) async fn watch(db: Arc<Mutex<Database>>) {
                 continue;
             };
             if noyce_pty::auth_failed(&record).await {
-                mark_failing(&db).await;
+                let scope = pty_token::launched_distro(&id)
+                    .as_deref()
+                    .and_then(Scope::wsl)
+                    .unwrap_or_else(|| scope_for_repo(std::path::Path::new(&record.repo_path)));
+                mark_failing_in(&db, &scope).await;
             }
         }
     }

@@ -428,3 +428,47 @@ async fn each_wsl_distro_keeps_its_own_token_apart_from_this_computers() {
     assert_eq!(saved_in(&Scope::Host).as_deref(), Some(host_token.as_str()));
     remove(&db, &host_store).await.expect("remove host");
 }
+
+#[tokio::test]
+async fn distro_token_failure_marks_only_that_distro_failing() {
+    let _lock = LOCK.lock().await;
+    let (db, host_store) = fresh();
+    let ubuntu_store: Store = Arc::new(MemoryStore::default());
+    let ubuntu = Scope::wsl("Ubuntu-22.04").expect("valid distro");
+    let host_token = fake_token();
+    let distro_token = ["fake", "ubuntu", "token", "for", "tests", "only", "uuuu"].join("_");
+    save(
+        &db,
+        &host_store,
+        SaveRequest {
+            token: Some(host_token),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .expect("host save");
+    save_in(
+        &db,
+        &ubuntu_store,
+        &ubuntu,
+        SaveRequest {
+            token: Some(distro_token),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .expect("distro save");
+    mark_failing_in(&db, &ubuntu).await;
+    assert_eq!(pty_token::distro_token("Ubuntu-22.04"), None);
+    assert!(pty_token::active(), "host token stays active");
+    let ubuntu_view = get_view_in(&db, &ubuntu_store, &ubuntu)
+        .await
+        .expect("ubuntu view");
+    assert!(ubuntu_view["failing"].is_object());
+    let host_view = get_view(&db, &host_store).await.expect("host view");
+    assert!(host_view["failing"].is_null());
+    remove_in(&db, &ubuntu_store, &ubuntu)
+        .await
+        .expect("remove ubuntu");
+    remove(&db, &host_store).await.expect("remove host");
+}
