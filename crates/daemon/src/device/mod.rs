@@ -130,6 +130,9 @@ pub(crate) async fn take_session_stopped(session_id: &str) -> bool {
 }
 
 /// Handles `device_*`, `android_*`, and `ios_*` remote commands.
+///
+/// Remote viewers get the screenshot loop only (D5): the live H.264 stream and its control
+/// channel are local-only and have no remote command.
 pub(crate) async fn remote_command(request: &Value) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("android_devices" | "android_action") => android::remote_command(request).await,
@@ -210,9 +213,6 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
             mark_session_stopped(session_id).await;
             json!({"type":"device_stop_agent_ack","session_id":session_id,"stopped":true})
         }
-        Some("device_scrcpy_start") => scrcpy::remote_start(request).await,
-        Some("device_scrcpy_stop") => scrcpy::remote_stop(request).await,
-        Some("device_scrcpy_control") => scrcpy::remote_control(request).await,
         _ => json!({"type":"error","message":"Unsupported device command"}),
     }
 }
@@ -575,6 +575,19 @@ mod tests {
                     .contains("not available to agents"),
                 "{action}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_has_no_scrcpy_start_or_control() {
+        for t in [
+            "device_scrcpy_start",
+            "device_scrcpy_stop",
+            "device_scrcpy_control",
+        ] {
+            let r = remote_command(&json!({"type": t, "serial": "emulator-5554"})).await;
+            assert_eq!(r["type"], "error", "{t}");
+            assert_eq!(r["message"], "Unsupported device command");
         }
     }
 
