@@ -35,6 +35,16 @@ fn read_jobs(path: &Path, agent: &str, monitor: &mut TaskMonitor) -> std::io::Re
     Ok(complete)
 }
 
+/// The ingested files that can hold job records: JSONL logs, never Antigravity's trajectory
+/// databases, newest two.
+fn job_logs(paths: Vec<String>) -> Vec<String> {
+    paths
+        .into_iter()
+        .filter(|path| path.to_ascii_lowercase().ends_with(".jsonl"))
+        .take(2)
+        .collect()
+}
+
 struct ChatInput {
     id: String,
     agent: String,
@@ -94,11 +104,11 @@ fn inputs(
                     .map(|l| noyce_core::canonical_agent(&l.agent).to_owned())
             })
             .unwrap_or_else(|| "unknown".into());
-        let sources = if agent == "claude-code" {
+        let sources = if noyce_core::running::tracks_jobs(&agent) {
             let raw = native
                 .split_once(':')
                 .map_or(native.as_str(), |(_, raw)| raw);
-            db.source_files_naming(raw, 2)?
+            job_logs(db.source_files_naming(raw, 4)?)
         } else {
             vec![]
         };
@@ -152,6 +162,10 @@ fn inspect(inputs: Vec<ChatInput>, all: bool) -> Value {
         let tasks = monitor.at(&now);
         let tasks_notice = if !noyce_core::running::tracks_jobs(&input.agent) {
             Some("Background task status unknown: this agent has no verified job lifecycle schema.")
+        } else if let Some(gap) = noyce_core::running::lifecycle_gap(&input.agent)
+            && !tasks.is_empty()
+        {
+            Some(gap)
         } else if !complete {
             Some(
                 "Background task status may be incomplete: no full readable ingested log is available. Missing jobs remain unknown.",
@@ -370,6 +384,53 @@ mod tests {
         let mut replacement = TaskMonitor::default();
         read_jobs(&path, "claude-code", &mut replacement).unwrap();
         assert!(replacement.tasks().is_empty());
+    }
+
+    /// Issue: only Claude chats had their logs read, so other agents never showed a job.
+    #[test]
+    fn codex_and_antigravity_chats_show_jobs_from_their_logs() {
+        assert_eq!(
+            job_logs(vec![
+                "/a/trajectory.db".into(),
+                "/a/transcript.JSONL".into(),
+                "/b/rollout.jsonl".into(),
+                "/c/old.jsonl".into(),
+            ]),
+            ["/a/transcript.JSONL", "/b/rollout.jsonl"]
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now();
+        let at = |seconds: i64| (now - chrono::Duration::seconds(seconds)).to_rfc3339();
+        let rollout = dir.path().join("rollout.jsonl");
+        let call = json!({"timestamp":at(60),"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"npm run dev\"}","call_id":"call_a"}});
+        let output = json!({"timestamp":at(59),"type":"response_item","payload":{"type":"function_call_output","call_id":"call_a","output":"Process running with session ID 7\nOutput:\n"}});
+        std::fs::write(&rollout, format!("{call}\n{output}\n")).unwrap();
+        let transcript = dir.path().join("transcript.jsonl");
+        let step = json!({"type":"RUN_COMMAND","created_at":at(30),"content":"Tool is running as a background task with task id brain/c/task-3"});
+        std::fs::write(&transcript, format!("{step}\n")).unwrap();
+        let chat = |agent: &str, path: &Path| ChatInput {
+            id: format!("{agent}-chat"),
+            agent: agent.into(),
+            host: None,
+            sources: vec![path.to_string_lossy().into_owned()],
+        };
+        let reply = inspect(
+            vec![chat("codex", &rollout), chat("antigravity", &transcript)],
+            false,
+        );
+        let codex = &reply["chats"][0];
+        assert_eq!(codex["tasks"][0]["label"], "npm run dev");
+        assert_eq!(codex["tasks"][0]["state"], "running");
+        assert!(codex["tasks_notice"].is_null());
+        let antigravity = &reply["chats"][1];
+        assert_eq!(antigravity["tasks"][0]["id"], "task-3");
+        assert_eq!(antigravity["tasks"][0]["state"], "unknown");
+        assert!(
+            antigravity["tasks_notice"]
+                .as_str()
+                .unwrap()
+                .contains("not when it ends")
+        );
     }
 }
 

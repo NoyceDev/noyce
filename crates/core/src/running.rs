@@ -34,14 +34,28 @@ pub struct TaskMonitor {
     codex_calls: BTreeMap<String, CodexCall>,
     /// The job each live Codex terminal session belongs to, by session ID.
     codex_sessions: BTreeMap<u64, String>,
+    /// The command line of Antigravity's latest `run_command` call, to name the job it starts.
+    antigravity_command: Option<String>,
 }
 
 /// Agents whose logs carry explicit background-job records that [`TaskMonitor`] reads.
-/// Antigravity and OpenCode logs have no verified record of a job's lifecycle.
+/// OpenCode's log has no record of background jobs.
 #[must_use]
 pub fn tracks_jobs(agent: &str) -> bool {
-    matches!(agent, "claude-code" | "codex")
+    matches!(agent, "claude-code" | "codex" | "antigravity")
 }
+
+/// What an agent's log cannot say about its jobs, when it records only part of their lifecycle.
+#[must_use]
+pub fn lifecycle_gap(agent: &str) -> Option<&'static str> {
+    (agent == "antigravity").then_some(
+        "Antigravity records when a command moves to the background but not when it ends, so its background jobs show as unknown.",
+    )
+}
+
+/// What Antigravity's `RUN_COMMAND` step says when a command outlives `WaitMsBeforeAsync`:
+/// `Tool is running as a background task with task id <path>/task-<n>`.
+const ANTIGRAVITY_BACKGROUND: &str = "running as a background task with task id ";
 
 enum CodexCall {
     /// A new command, named by its command line.
@@ -87,6 +101,7 @@ impl TaskMonitor {
         match agent {
             "claude-code" => self.observe_claude(row),
             "codex" => self.observe_codex(row),
+            "antigravity" => self.observe_antigravity(row),
             _ => {}
         }
     }
@@ -171,6 +186,62 @@ impl TaskMonitor {
                             self.record(&job, &label, "running", timestamp);
                         }
                     }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Antigravity names a command in a `PLANNER_RESPONSE` `run_command` call; its
+    /// `RUN_COMMAND` step says when the command moved to the background. Nothing in the
+    /// transcript marks the end, so the job stays `unknown` rather than claiming `running`.
+    fn observe_antigravity(&mut self, row: &Value) {
+        let timestamp = row
+            .get("created_at")
+            .and_then(Value::as_str)
+            .filter(|s| DateTime::parse_from_rfc3339(s).is_ok());
+        match row.get("type").and_then(Value::as_str) {
+            Some("PLANNER_RESPONSE") => {
+                let command = row
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|call| call.get("name").and_then(Value::as_str) == Some("run_command"))
+                    .filter_map(|call| call.pointer("/args/CommandLine").and_then(Value::as_str))
+                    .filter_map(|cmd| cmd.lines().find(|line| !line.trim().is_empty()))
+                    .next_back();
+                if let Some(command) = command {
+                    self.antigravity_command = Some(command.to_owned());
+                }
+            }
+            Some("RUN_COMMAND") => {
+                let Some(content) = row.get("content").and_then(Value::as_str) else {
+                    return;
+                };
+                let Some((_, rest)) = content.split_once(ANTIGRAVITY_BACKGROUND) else {
+                    return;
+                };
+                let path = rest.split_whitespace().next().unwrap_or("");
+                let id = path
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches(['.', ',', ')']);
+                if !id.starts_with("task-") {
+                    return;
+                }
+                let label = self
+                    .antigravity_command
+                    .take()
+                    .unwrap_or_else(|| "Background command".to_owned());
+                self.record(id, &label, "running", timestamp);
+                if let Some(task) = self.jobs.get_mut(id)
+                    && task.state == "running"
+                {
+                    task.state = "unknown".into();
+                    task.elapsed_seconds = None;
+                    task.trust = "unknown";
                 }
             }
             _ => {}
@@ -529,7 +600,36 @@ mod tests {
             ),
         );
         assert!(other.tasks().is_empty());
-        assert!(tracks_jobs("codex") && tracks_jobs("claude-code") && !tracks_jobs("antigravity"));
+        assert!(tracks_jobs("codex") && tracks_jobs("antigravity") && !tracks_jobs("opencode"));
+    }
+
+    /// Antigravity says when a command moves to the background, never when it ends.
+    #[test]
+    fn antigravity_background_commands_are_recorded_with_an_unknown_end() {
+        let mut jobs = TaskMonitor::default();
+        jobs.observe("antigravity", &json!({"step_index":111,"type":"PLANNER_RESPONSE","created_at":"2026-12-10T17:00:00Z",
+            "tool_calls":[{"name":"run_command","args":{"CommandLine":"npm run build","WaitMsBeforeAsync":5000}}]}));
+        jobs.observe("antigravity", &json!({"step_index":112,"type":"RUN_COMMAND","status":"RUNNING","created_at":"2026-12-10T17:00:05Z",
+            "content":"Tool is running as a background task with task id /h/.gemini/antigravity/brain/c/.system_generated/tasks/task-112"}));
+        // A command that finished within its wait starts no job.
+        jobs.observe("antigravity", &json!({"step_index":114,"type":"RUN_COMMAND","status":"DONE","created_at":"2026-12-10T17:01:00Z",
+            "content":"Exit code: 0\nOutput:\nok"}));
+        let tasks = jobs.tasks();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(
+            (
+                tasks[0].id.as_str(),
+                tasks[0].label.as_str(),
+                tasks[0].state.as_str()
+            ),
+            ("task-112", "npm run build", "unknown")
+        );
+        assert_eq!(tasks[0].started_at.as_deref(), Some("2026-12-10T17:00:05Z"));
+        assert_eq!(
+            (tasks[0].elapsed_seconds, tasks[0].trust),
+            (None, "unknown")
+        );
+        assert!(lifecycle_gap("antigravity").is_some() && lifecycle_gap("codex").is_none());
     }
 
     #[test]
