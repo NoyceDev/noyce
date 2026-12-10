@@ -1,5 +1,6 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
+import { chatMatches } from '../data/snapshot-chats';
 import { sidebarChatHits } from './message-search';
 import { explainServiceError } from '../ui/service-error';
 import { gatedRefresh, newRefreshGate } from './refresh-gate';
@@ -20,7 +21,7 @@ import { desktopBrowser } from '../ui/BrowserPane';
 import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
 import { usePluginThemeSync } from '../data/plugins';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
-import { shouldCollapseSidebar } from '../ui/sidebar-resize';
+import { shouldCollapseSidebar, sidebarOpenFor } from '../ui/sidebar-resize';
 import { Home } from '../screens/Home';
 import { shouldHoldNotFound, type InitialLaunch } from '../screens/new-chat-seed';
 import { Chat } from '../screens/Chat';
@@ -43,24 +44,14 @@ import { useDismissMenus } from '../ui/dismiss';
 import { OPEN_SETUP_EVENT, SetupChecklist, SetupWizard, focusWhenShown, useSetup } from '../ui/Onboarding';
 import { demoBackend, desktopBackend } from '../data/onboarding';
 import { installLinkClicks } from '../ui/links';
+import { legacyLink } from '../ui/deep-link';
+import { linkTone, linkWord } from '../ui/link-status';
 import { LinkMenu } from '../ui/LinkMenu';
 import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
 
 type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare'; chatId: string | null };
 
-/** Links from the tray, notifications and the old console still land in the right place. */
-function legacy(): { route?: string; settings?: boolean; folder?: string } {
-  const raw = window.location.hash.replace(/^#/, '');
-  if (raw.startsWith('/')) return {};
-  const [name, query] = raw.split('?');
-  if (name === 'usage' || name === 'limits' || name === 'projects') return { route: '#/insights' };
-  if (name === 'settings' || name.startsWith('settings-') || name === 'auth') return { route: '#/home', settings: true };
-  if (name === 'sessions' || name === 'chat' || name === 'overview') {
-    const folder = new URLSearchParams(query || '').get('folder') || undefined;
-    return { route: '#/home', folder };
-  }
-  return {};
-}
+const legacy = () => legacyLink(window.location.hash);
 
 function readRoute(): Route {
   const hash = window.location.hash.replace(/^#\/?/, '');
@@ -301,6 +292,18 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     if (phone()) return;
     try { localStorage.setItem('noyce-app-sidebar-open', sidebarOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
   }, [sidebarOpen]);
+  // Crossing between the phone layout and a wide one resets the sidebar for that layout.
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const query = matchMedia('(max-width: 760px)');
+    const onChange = () => {
+      let stored: string | null = null;
+      try { stored = localStorage.getItem('noyce-app-sidebar-open'); } catch { /* storage unavailable */ }
+      setSidebarOpen(sidebarOpenFor(query.matches, stored));
+    };
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const sidebarShellRef = useRef<HTMLDivElement>(null);
   const toggleSidebar = () => {
@@ -440,6 +443,19 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     refreshDesktopAccount();
   }, [source, link, refreshDesktopAccount]);
   latestRefresh.current = refresh;
+  // A message notice moves chats up the list and changes their status; limits, totals and projects
+  // do not change with it, so only the chat list is read (the phone link carries every read).
+  const chatsGate = useRef(newRefreshGate());
+  const latestRefreshChats = useRef<() => void>(() => undefined);
+  const refreshChats = useCallback(() => {
+    if (link === 'signed-out') return;
+    gatedRefresh(chatsGate.current, () => {
+      const read = ++listRead.current;
+      return source.chats().then((list) => { if (read === listRead.current) setChats(list.filter((c) => !wasDeleted(source, c.id, c.hostedId))); })
+        .catch(() => { if (read === listRead.current) setChats((c) => c ?? []); });
+    }, () => latestRefreshChats.current());
+  }, [source, link]);
+  latestRefreshChats.current = refreshChats;
   useEffect(() => {
     const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
     if (!sw) return;
@@ -477,7 +493,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   useDataChanged(source, ['limits'], refresh);
   // New agent messages (stored by the daemon's live ingest) move chats up the list and change
   // their status; a long reply refreshes the lists about once a second, not on every line.
-  useDataChanged(source, ['messages'], () => { refresh(); refreshActivityCount(); }, 800);
+  useDataChanged(source, ['messages'], () => { refreshChats(); refreshActivityCount(); }, 800);
   useEffect(() => {
     refresh();
     source.userName().then(setName).catch(() => undefined);
@@ -491,7 +507,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   }, [refresh, source, embedded]);
 
   // A subagent opens like any chat; it is found inside its parent.
-  const found = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => c.id === route.chatId || c.hostedId === route.chatId) : null;
+  const found = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => chatMatches(c, route.chatId!)) : null;
   // A list read over a wobbly connection can briefly leave out the open chat; keep showing it
   // rather than blanking the screen. A chat that is really gone disappears on the next good read.
   const shown = useRef<{ route: string; chat: ChatItem; misses: number } | null>(null);
@@ -553,19 +569,19 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             <div className="label">Computer</div>
             {switchRows.map((h) => <button key={h.id} type="button" className="menu-item" aria-current={h.current || undefined} disabled={h.disabled}
               onClick={() => { close(); if (!h.current) { source.connection?.selectHost?.(h.id); refresh(); } }}>
-              <span className={`host-dot ${h.current ? (link === 'ready' ? 'online' : 'offline') : h.status === 'Online' ? 'online' : 'offline'}`} aria-hidden="true" />
+              <span className={`host-dot ${h.current ? linkTone(link) : h.status === 'Online' ? 'online' : 'offline'}`} aria-hidden="true" />
               <span className="grow ellipsis">{h.name}</span><span className="sub">{h.status}</span>
               {h.current && <Icon name="check" size={16} />}
             </button>)}
           </div> : <button type="button" className="menu-item" onClick={() => { close(); setSettingsOpen(true); }}>
-            <span className={`host-dot ${link === 'ready' ? 'online' : 'offline'}`} aria-hidden="true" />
-            <span className="grow ellipsis">{hostSnap.name || 'No computer'}</span><span className="sub">{link === 'ready' ? 'Connected' : 'Offline'}</span>
+            <span className={`host-dot ${linkTone(link)}`} aria-hidden="true" />
+            <span className="grow ellipsis">{hostSnap.name || 'No computer'}</span><span className="sub">{linkWord(link)}</span>
           </button>)}
         </>} />}
         <span className="spacer" />
         {source.connection && (
           <div className="host-pill bar-secondary" data-testid="active-host-pill" data-state={link}>
-            <span className={`host-dot ${link === 'ready' ? 'online' : 'offline'}`} aria-hidden="true" />
+            <span className={`host-dot ${linkTone(link)}`} role="img" aria-label={linkWord(link)} title={linkWord(link)} />
             {hostSnap.hosts.length > 1 && source.connection.selectHost ? (
               <Select
                 className="host-select"
@@ -600,9 +616,10 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           <Icon name="activity" size={18} />
           {activityBadge(activityCount) && <span className="activity-toggle-count" aria-hidden="true" data-testid="activity-toggle-count">{activityBadge(activityCount)!.text}</span>}
         </button>
-        {route.view === 'chat' && current && (
+        {/* The Overview button keeps its place when there is no chat open, so Activity never moves. */}
+        {route.view === 'chat' && current ? (
           <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPanelOpen((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /></button>
-        )}
+        ) : <span className="icon-btn titlebar-slot" aria-hidden="true" />}
       </header>
 
       {searchMode && (
@@ -682,7 +699,16 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
               <p>This chat was deleted.</p>
               <button type="button" className="btn primary" onClick={() => go('home')}>New chat</button>
             </div>
-          ) : 'This chat is not on this computer.'}</main>
+          ) : (
+            <div className="gone-state" role="status">
+              <p>This chat is not on this computer.</p>
+              <p className="faint small">It may have been deleted, or the list is out of date. Refresh the list to look again.</p>
+              <div className="row">
+                <button type="button" className="btn" onClick={refresh}>Refresh list</button>
+                <button type="button" className="btn primary" onClick={() => go('home')}>Back to Home</button>
+              </div>
+            </div>
+          )}</main>
         )}
         {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
         {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { condenseUsage, FOOTER_MAX_CHIPS, windowTipLabel } from '../app-ui/ui/status-usage.ts';
+import { condenseUsage, FOOTER_MAX_CHIPS, leftWithWindow, windowTipLabel } from '../app-ui/ui/status-usage.ts';
 
 const row = (provider, left) => ({ provider, headline: { leftPct: left }, windows: [] });
 
@@ -34,4 +34,12 @@ test('status-tip CSS prevents horizontal overflow inside nowrap .status-usage', 
   assert.match(css, /\.status-tip\s*\{[^}]*white-space:\s*normal/);
   assert.match(css, /\.status-tip-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto/);
   assert.match(css, /\.status-tip-val\s*\{[^}]*white-space:\s*nowrap/);
+});
+
+test('every limit number is "left" and names its window', () => {
+  assert.equal(leftWithWindow('Weekly', 24.6), 'Weekly 25% left');
+  assert.equal(leftWithWindow('Session', 86), 'Session 86% left');
+  assert.equal(leftWithWindow('', 40), '40% left');
+  const bar = readFileSync(new URL('../app-ui/shell/StatusBar.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(bar, /% used|limit used/);
 });

@@ -1,3 +1,4 @@
+import { installTooltipGuard } from './ui/tooltip-guard';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AccountSource } from './data/account';
@@ -23,6 +24,7 @@ function carryOverOlderState(): void {
 
 function mount(): void {
   carryOverOlderState();
+  installTooltipGuard();
   const root = document.getElementById('noyce-app');
   if (!root) return;
   // The page says which reader it needs: the desktop serves "local", the website "account".

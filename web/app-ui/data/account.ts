@@ -16,6 +16,7 @@ import {
 import { attachmentPreviewKind } from '../shell/sources';
 import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { diffStats } from './local';
+import { mergeSnapshotChats } from './snapshot-chats';
 
 type Snapshot = {
   generated_at?: string;
@@ -119,10 +120,28 @@ export class AccountSource implements Source {
     return () => { stopLink(); stopNotices(); };
   }
 
-  /** The newest snapshot for the selected desktop (or newest desktop), cached for 20 seconds. */
-  private async snap(): Promise<Snapshot> {
+  onTerminalOutput(fn: (frame: { session_id: string; data_b64: string; cols?: number; rows?: number }) => void): () => void {
+    return this.link.onTerminalOutput(fn);
+  }
+
+  private snapRead: { host: string; promise: Promise<Snapshot> } | null = null;
+
+  /**
+   * The newest snapshot for the selected desktop (or newest desktop), cached for 20 seconds. The
+   * lists, limits, totals and projects all ask for it together on a refresh: one lookup serves them.
+   */
+  private snap(): Promise<Snapshot> {
     const activeHostId = this.link.desktopId || '';
-    if (this.snapshot && this.snapshotHostId === activeHostId && Date.now() - this.snapshotAt < 20000) return this.snapshot;
+    if (this.snapshot && this.snapshotHostId === activeHostId && Date.now() - this.snapshotAt < 20000) return Promise.resolve(this.snapshot);
+    if (this.snapRead && this.snapRead.host === activeHostId) return this.snapRead.promise;
+    const read = { host: activeHostId, promise: this.readSnap(activeHostId) };
+    this.snapRead = read;
+    const done = () => { if (this.snapRead === read) this.snapRead = null; };
+    read.promise.then(done, done);
+    return read.promise;
+  }
+
+  private async readSnap(activeHostId: string): Promise<Snapshot> {
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) throw new Error('Sign in to see your desktop.');
     this.ownerId = session.user.id;
@@ -169,20 +188,10 @@ export class AccountSource implements Source {
       throw err;
     });
     if (!snap) return idle(offline.chats);
-    const offlineById = new Map(offline.chats.map((c) => [c.id, c]));
     // Snapshots omit titles for privacy. A title already seen over the live link or saved in the
     // encrypted local copy is kept; otherwise name the chat by its agent.
-    const snapChats = (snap.sessions || []).filter((s) => !s.parent_session_id).map((s) => {
-      const chat = chatFromRow(s);
-      const saved = offlineById.get(chat.id);
-      if (saved) {
-        offlineById.delete(chat.id);
-        return { ...chat, title: saved.title, state: 'idle' as const };
-      }
-      if (s.title) return chat;
-      return { ...chat, title: this.titles.get(chat.id) || `${NAMES[chat.agent] || chat.agent} chat` };
-    });
-    return idle([...offlineById.values(), ...snapChats]);
+    const snapChats = (snap.sessions || []).filter((s) => !s.parent_session_id).map((s) => ({ ...chatFromRow(s), title: s.title ? chatFromRow(s).title : '' }));
+    return idle(mergeSnapshotChats(snapChats, offline.chats, this.titles, (agent) => NAMES[agent] || agent));
   }
 
   private async reconcileAndSyncOffline(chats: Chat[]): Promise<void> {
@@ -273,8 +282,12 @@ export class AccountSource implements Source {
   }
 
   async messages(chatId: string, before?: string, limit = CHAT_PAGE): Promise<Message[]> {
+    // Over a live link the request goes out at once; looking up which saved copy it belongs to
+    // (which may wait on the account session) runs beside it instead of in front of it.
+    const asking = this.live ? this.link.request({ type: 'chat', session_id: chatId, before: before ?? null, limit }, 'chat', (r) => r.session_id === chatId) : null;
+    asking?.catch(() => undefined);
     const scope = await this.resolveScope();
-    if (!this.live) {
+    if (!asking) {
       if (before) return [];
       if (scope) {
         const saved = await offlineChatStore.getChat(scope, chatId).catch(() => null);
@@ -286,7 +299,7 @@ export class AccountSource implements Source {
       }
       throw new Error('This chat is not saved on this device. Connect to your desktop to read it.');
     }
-    const reply = await this.link.request({ type: 'chat', session_id: chatId, before: before ?? null, limit }, 'chat', (r) => r.session_id === chatId);
+    const reply = await asking;
     const msgs = this.mapMessages(reply);
     // A short read of a chat's end is not a full page: the next full read saves it instead.
     if (scope && isOfflineHistoryEnabled() && limit >= CHAT_PAGE) {

@@ -108,6 +108,58 @@ pub(crate) fn subscribe() -> broadcast::Receiver<Change> {
     BUS.subscribe()
 }
 
+/// How long a burst of changes is gathered before one notice goes to a phone.
+pub(crate) const NOTICE_DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// Gathers the changes of one burst into a single notice for a Remote link: topics, deleted chats
+/// and changed chat ids are merged, so a burst costs the phone one refetch, not one per change.
+/// A missed broadcast (lagged receiver) turns into one reload-everything notice, not a storm.
+#[derive(Default)]
+pub(crate) struct NoticeBatcher {
+    due: Option<tokio::time::Instant>,
+    revision: u64,
+    topics: std::collections::BTreeSet<&'static str>,
+    deleted: std::collections::BTreeSet<String>,
+    chats: std::collections::BTreeSet<String>,
+    reload_all: bool,
+}
+
+impl NoticeBatcher {
+    pub(crate) fn push(&mut self, change: Change, now: tokio::time::Instant) {
+        self.due.get_or_insert(now + NOTICE_DEBOUNCE);
+        self.revision = self.revision.max(change.revision);
+        self.topics.extend(change.topics);
+        self.deleted.extend(change.deleted);
+        self.chats.extend(change.chats);
+    }
+
+    pub(crate) fn lagged(&mut self, now: tokio::time::Instant) {
+        self.due.get_or_insert(now + NOTICE_DEBOUNCE);
+        self.reload_all = true;
+    }
+
+    /// When the pending notice may go out, or `None` when nothing waits.
+    pub(crate) fn due(&self) -> Option<tokio::time::Instant> {
+        self.due
+    }
+
+    /// The merged notice, leaving the batcher empty.
+    pub(crate) fn take(&mut self) -> Option<Value> {
+        self.due.take()?;
+        let this = std::mem::take(self);
+        let mut notice = json!({
+            "type": "changed",
+            "revision": if this.reload_all { this.revision.max(REVISION.load(Ordering::Acquire)) } else { this.revision },
+            "topics": if this.reload_all { vec!["*"] } else { this.topics.into_iter().collect() },
+            "deleted": this.deleted,
+        });
+        if !this.chats.is_empty() {
+            notice["chats"] = json!(this.chats);
+        }
+        Some(notice)
+    }
+}
+
 /// The notice sent when a view missed changes (it fell behind): reload everything.
 pub(crate) fn reload_all_notice() -> Value {
     json!({
@@ -462,5 +514,57 @@ mod tests {
         assert!(seen[1].revision > seen[0].revision);
         assert_eq!(seen[0].notice()["type"], "changed");
         assert_eq!(seen[0].notice()["deleted"][0], "changes-test-a");
+    }
+}
+
+#[cfg(test)]
+mod batcher_tests {
+    use super::*;
+    use tokio::time::Instant;
+
+    fn change(revision: u64, topics: &[&'static str], chats: &[&str]) -> Change {
+        Change {
+            revision,
+            topics: topics.to_vec(),
+            deleted: Vec::new(),
+            chats: chats.iter().map(|c| (*c).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_burst_becomes_one_notice_with_the_chat_ids() {
+        let now = Instant::now();
+        let mut batch = NoticeBatcher::default();
+        assert!(batch.due().is_none());
+        batch.push(change(7, &["messages"], &["a"]), now);
+        batch.push(
+            change(8, &["chats", "activity"], &[]),
+            now + Duration::from_millis(100),
+        );
+        batch.push(
+            change(9, &["messages"], &["b", "a"]),
+            now + Duration::from_millis(200),
+        );
+        // The window runs from the first change; later ones do not push it back.
+        assert_eq!(batch.due(), Some(now + NOTICE_DEBOUNCE));
+        let notice = batch.take().expect("one notice");
+        assert_eq!(notice["revision"], 9);
+        assert_eq!(notice["topics"], json!(["activity", "chats", "messages"]));
+        assert_eq!(notice["chats"], json!(["a", "b"]));
+        assert!(batch.take().is_none());
+        assert!(batch.due().is_none());
+    }
+
+    #[test]
+    fn a_lagged_receiver_costs_one_reload_not_a_storm() {
+        let now = Instant::now();
+        let mut batch = NoticeBatcher::default();
+        batch.lagged(now);
+        batch.lagged(now);
+        batch.push(change(3, &["chats"], &["a"]), now);
+        let notice = batch.take().unwrap();
+        assert_eq!(notice["topics"], json!(["*"]));
+        assert_eq!(notice["chats"], json!(["a"]));
+        assert!(batch.take().is_none());
     }
 }

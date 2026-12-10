@@ -54,25 +54,43 @@ export function Select({ id, className, style, 'aria-label': label, value, disab
     const dismiss = (event: PointerEvent) => {
       if (event.target instanceof Node && !anchor.contains(event.target) && !popup.contains(event.target)) setOpen(false);
     };
+    // A scroll anywhere outside the list closes it, as a native menu would; scrolling the list itself stays open.
+    // Opening can fire a scroll event on an ancestor whose position did not change; only a real move closes the list.
+    const resting = new Map<Element, [number, number]>();
+    for (let el: Element | null = anchor; el; el = el.parentElement) resting.set(el, [el.scrollLeft, el.scrollTop]);
+    const root = document.scrollingElement;
+    if (root) resting.set(root, [root.scrollLeft, root.scrollTop]);
+    const scrolled = (event: Event) => {
+      if (event.target instanceof Node && popup.contains(event.target)) return;
+      const moved = event.target instanceof Document ? document.scrollingElement : event.target;
+      const was = moved instanceof Element ? resting.get(moved) : undefined;
+      if (moved instanceof Element && was && was[0] === moved.scrollLeft && was[1] === moved.scrollTop) return;
+      if (event.target === anchor || event.target instanceof Node && event.target.contains(anchor)) setOpen(false);
+    };
     popup.showPopover();
     position();
     document.addEventListener('pointerdown', dismiss, true);
     window.addEventListener('resize', position);
-    window.addEventListener('scroll', position, true);
+    window.addEventListener('scroll', scrolled, true);
     viewport?.addEventListener('resize', position);
     viewport?.addEventListener('scroll', position);
     return () => {
       popup.hidePopover();
       document.removeEventListener('pointerdown', dismiss, true);
       window.removeEventListener('resize', position);
-      window.removeEventListener('scroll', position, true);
+      window.removeEventListener('scroll', scrolled, true);
       viewport?.removeEventListener('resize', position);
       viewport?.removeEventListener('scroll', position);
     };
   }, [expanded]);
 
   useLayoutEffect(() => {
-    if (expanded) list.current?.querySelector('[data-active]')?.scrollIntoView({ block: 'nearest' });
+    // Scroll only the list itself: scrollIntoView would also scroll a scrollable ancestor, which reads as a page scroll and closes the list.
+    const popup = list.current;
+    const row = popup?.querySelector<HTMLElement>('[data-active]');
+    if (!expanded || !popup || !row) return;
+    if (row.offsetTop < popup.scrollTop) popup.scrollTop = row.offsetTop;
+    else if (row.offsetTop + row.offsetHeight > popup.scrollTop + popup.clientHeight) popup.scrollTop = row.offsetTop + row.offsetHeight - popup.clientHeight;
   }, [active, expanded]);
 
   const show = (index: number) => {

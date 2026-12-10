@@ -161,6 +161,7 @@ export type RawSession = {
   /** True when Noyce can reopen this outside chat in its own terminal (it started in a terminal). */
   can_continue_here?: boolean;
   hosted_id?: string | null;
+  alias_ids?: string[] | null;
   surface_label?: string | null;
   id: string;
   agent?: string;
@@ -223,6 +224,7 @@ export function chatFromRow(raw: RawSession): Chat {
   return {
     id: raw.id,
     ...(raw.hosted_id && { hostedId: raw.hosted_id }),
+    ...(raw.alias_ids?.length && { aliasIds: raw.alias_ids }),
     title,
     parentSessionId: raw.parent_session_id || undefined,
     subagentDescription: rawTitle === 'Subagent' ? undefined : rawTitle,

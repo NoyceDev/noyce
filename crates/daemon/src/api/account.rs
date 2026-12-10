@@ -80,8 +80,7 @@ pub(super) async fn auth_session_post_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let client = reqwest::Client::builder()
-        .https_only(true)
+    let client = crate::loopback_http::client_builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -149,8 +148,7 @@ static PENDING_OAUTH: std::sync::Mutex<Option<(String, std::time::Instant)>> =
 const OAUTH_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
 fn https_client() -> Result<reqwest::Client, StatusCode> {
-    reqwest::Client::builder()
-        .https_only(true)
+    crate::loopback_http::client_builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)

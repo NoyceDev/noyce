@@ -1036,6 +1036,20 @@ impl Scrollback {
         self.parser.set_size(rows, cols);
     }
 
+    /// Every retained byte written since `cursor`, or `None` when that cursor is no longer
+    /// (or not yet) in the buffer.
+    #[must_use]
+    pub fn bytes_after(&self, cursor: u64) -> Option<Vec<u8>> {
+        let oldest = self.total_bytes.saturating_sub(self.bytes.len() as u64);
+        (cursor >= oldest && cursor <= self.total_bytes).then(|| {
+            self.bytes
+                .iter()
+                .skip((cursor - oldest) as usize)
+                .copied()
+                .collect()
+        })
+    }
+
     /// Returns a copy of the buffered bytes in sequence.
     #[must_use]
     pub fn bytes(&self) -> Vec<u8> {
@@ -1075,6 +1089,13 @@ impl Scrollback {
 #[derive(Debug, Deserialize)]
 struct WsQuery {
     token: Option<String>,
+    initial: Option<bool>,
+    /// Replay the bytes written since this cursor (from `/screen`) before going live.
+    after: Option<u64>,
+}
+
+fn should_send_initial(query: &WsQuery) -> bool {
+    query.initial.unwrap_or(true)
 }
 
 /// What a protocol-mode driver lets the host do while a turn is in flight: see that one is
@@ -1501,10 +1522,12 @@ pub async fn run_pty_host_with_env(
                 Ok(0) => break,
                 Ok(count) => {
                     let chunk = buffer[..count].to_vec();
+                    // Sent under the scrollback lock so a viewer that subscribes and reads the
+                    // bytes since its cursor in one step sees each byte exactly once.
                     if let Ok(mut sb) = sb_clone.lock() {
                         sb.append(&chunk);
+                        let _ = tx_clone.send(chunk);
                     }
-                    let _ = tx_clone.send(chunk);
                 }
                 Err(_) => break,
             }
@@ -1550,8 +1573,8 @@ pub async fn run_pty_host_with_env(
                         let chunk = buffer[..count].to_vec();
                         if let Ok(mut sb) = sb_clone.lock() {
                             sb.append(&chunk);
+                            let _ = tx_clone.send(chunk);
                         }
-                        let _ = tx_clone.send(chunk);
                     }
                     Err(_) => break,
                 }
@@ -2689,6 +2712,7 @@ async fn host_stream_handler(
     if !valid_loopback_headers(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let send_initial = should_send_initial(&query);
     let token = query.token.or_else(|| {
         headers
             .get("authorization")
@@ -2703,12 +2727,25 @@ async fn host_stream_handler(
 
     let input_tx = state.input_tx.clone();
     let resize = state.resize.clone();
-    let mut rx = state.output_tx.subscribe();
-    let initial_bytes = state
-        .scrollback
-        .lock()
-        .map(|sb| sb.bytes())
-        .unwrap_or_default();
+    // Subscribe and read the history under one lock: output is broadcast under the same lock,
+    // so nothing is missed or repeated between the replay and the live bytes.
+    let (mut rx, initial_bytes) = match state.scrollback.lock() {
+        Ok(sb) => {
+            let rx = state.output_tx.subscribe();
+            let bytes = if send_initial {
+                sb.bytes()
+            } else if let Some(cursor) = query.after {
+                // A cursor that fell out of the buffer gets the screen redrawn instead.
+                sb.bytes_after(cursor).unwrap_or_else(|| {
+                    serde_json::from_value(sb.snapshot()["data"].clone()).unwrap_or_default()
+                })
+            } else {
+                Vec::new()
+            };
+            (rx, bytes)
+        }
+        Err(_) => (state.output_tx.subscribe(), Vec::new()),
+    };
 
     ws.on_upgrade(move |mut socket: WebSocket| async move {
         if !initial_bytes.is_empty() {
@@ -3555,6 +3592,21 @@ mod tests {
             assert!(validate_effort(agent, "high --yolo").is_err());
         }
         assert!(validate_effort("antigravity", "high").is_err());
+    }
+
+    #[test]
+    fn bytes_after_replays_exactly_what_a_cursor_missed() {
+        let mut output = Scrollback::new(10);
+        output.append(b"abc");
+        let cursor = output.snapshot()["cursor"].as_u64().expect("cursor");
+        assert_eq!(output.bytes_after(cursor), Some(Vec::new()));
+        output.append(b"de");
+        assert_eq!(output.bytes_after(cursor), Some(b"de".to_vec()));
+        assert_eq!(output.bytes_after(0), Some(b"abcde".to_vec()));
+        // A cursor ahead of the buffer, or one that fell out of it, cannot be replayed.
+        assert_eq!(output.bytes_after(99), None);
+        output.append(b"fghijklmnop");
+        assert_eq!(output.bytes_after(cursor), None);
     }
 
     #[tokio::test]
@@ -5704,6 +5756,14 @@ mod launch_effort_tests {
             .expect("dedup ok");
         assert!(rx.try_recv().is_err());
         server.abort();
+    }
+
+    #[test]
+    fn ws_query_initial_flag_defaults_true_and_parses_false() {
+        let default_q: WsQuery = serde_json::from_str("{}").expect("empty");
+        assert!(should_send_initial(&default_q));
+        let false_q: WsQuery = serde_json::from_str(r#"{"initial":false}"#).expect("false");
+        assert!(!should_send_initial(&false_q));
     }
 }
 

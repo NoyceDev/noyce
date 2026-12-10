@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import { register } from 'node:module';
+register('./ts-resolve-hook.mjs', import.meta.url);
+
+const {
   actionsFor, agentOptionLabel, elapsedLabel, finishNote, isActive, limitLabel, parseBounded, planProgress, planWorkerStart, planWorkerState,
-  plansForFolder, stateBadge, stepBadge, workersRowStatus,
-} from '../app-ui/ui/workers.ts';
+  plansForChat, stateBadge, stepBadge, workersRowStatus,
+} = await import('../app-ui/ui/workers.ts');
 
 const step = (name, state) => ({ name, state, detail: '' });
 const worker = (over = {}) => ({
@@ -77,11 +80,23 @@ test('a plan says how far it is and what each waiting worker waits for', () => {
   assert.equal(planWorkerStart(p, p.workers[0]), 'Right away');
 });
 
-test("plans are the chat folder's, matched across slash style and case; no folder shows them all", () => {
-  const mine = plan([], { id: 'a', repo_path: 'C:\\code\\shop' });
+test("a chat shows only the plans it started; older plans fall back to its folder", () => {
+  const mine = plan([], { id: 'a', repo_path: 'C:\\code\\shop', lead_id: 'chat-1' });
+  const sibling = plan([], { id: 'c', repo_path: 'C:\\code\\shop', lead_id: 'chat-2' });
+  const old = plan([], { id: 'd', repo_path: 'c:/code/shop' });
   const other = plan([], { id: 'b', repo_path: '/home/me/infra' });
-  assert.deepEqual(plansForFolder([mine, other], 'c:/code/shop/').map((p) => p.id), ['a']);
-  assert.deepEqual(plansForFolder([mine, other], undefined).map((p) => p.id), ['a', 'b']);
+  const ids = (list) => list.map((p) => p.id);
+  assert.deepEqual(ids(plansForChat([mine, sibling, old, other], { id: 'chat-1' }, 'c:/code/shop/')), ['a', 'd']);
+  assert.deepEqual(ids(plansForChat([mine, sibling, old, other], { id: 'chat-3' }, 'c:/code/shop/')), ['d']);
+  assert.deepEqual(ids(plansForChat([old, other], { id: 'chat-3' }, undefined)), ['d', 'b']);
+});
+
+test('a plan whose lead is the chat host id or an alias still belongs to the chat', () => {
+  const byHost = plan([], { id: 'h', repo_path: '/x', lead_id: 'host-1' });
+  const byAlias = plan([], { id: 'a', repo_path: '/x', lead_id: 'native-old' });
+  const stranger = plan([], { id: 's', repo_path: '/x', lead_id: 'other' });
+  const chat = { id: 'conv-1', hostedId: 'host-1', aliasIds: ['native-old'] };
+  assert.deepEqual(plansForChat([byHost, byAlias, stranger], chat, '/x').map((p) => p.id), ['h', 'a']);
 });
 
 test('bounded numbers reject blanks, text and out-of-range values', () => {
