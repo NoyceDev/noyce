@@ -32,10 +32,10 @@ pub(crate) fn adb_program() -> std::path::PathBuf {
         .unwrap_or_else(|_| std::path::PathBuf::from("adb"))
 }
 
-/// The `adb` program to run.
+/// The `adb` program to run: PATH, else the Android SDK's platform-tools.
 #[cfg(not(test))]
 pub(crate) fn adb_program() -> std::path::PathBuf {
-    std::path::PathBuf::from("adb")
+    noyce_platform::executables::adb_executable()
 }
 
 /// Runs `adb` with argv only (never a shell) and a hard timeout.
@@ -63,7 +63,7 @@ pub(crate) async fn run_adb_with(
         .map_err(|_| format!("adb timed out after {}s", timeout.as_secs()))?
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                "adb not found on PATH. Install Android SDK platform-tools.".to_owned()
+                "adb not found on PATH or in the Android SDK. Install Android SDK platform-tools, or set ANDROID_HOME to your SDK folder.".to_owned()
             } else {
                 format!("Could not run adb: {e}")
             }
