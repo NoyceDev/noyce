@@ -1,7 +1,7 @@
 // Settings: a modal over the app on desktop and web, a pushed screen on phone. Each row is a
 // title, one line of description and one control. Risky actions sit at the end, never first.
 import { Select, SelectOption } from '../ui/Select';
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { DesktopApi, Source } from '../data/source';
 import { ProjectTrustList } from '../ui/ProjectTrust';
 import { openSetup } from '../ui/Onboarding';
@@ -129,10 +129,20 @@ export function Group({ title, children }: { title?: string; children: ReactNode
   );
 }
 
+const SearchQueryContext = createContext('');
+
 /** Collapsed Advanced area at the bottom of a Settings page for diagnostic or rarely changed rows. */
 export function AdvancedArea({ children }: { children: ReactNode }) {
+  const query = useContext(SearchQueryContext);
+  const ref = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length || !ref.current) return;
+    const text = (ref.current.textContent || '').toLowerCase();
+    if (words.every((w) => text.includes(w))) ref.current.open = true;
+  }, [query]);
   return (
-    <details className="set-advanced">
+    <details ref={ref} className="set-advanced">
       <summary className="set-advanced-toggle"><Icon name="chevronRight" size={14} /><span>Advanced</span></summary>
       <div className="set-advanced-body">{children}</div>
     </details>
@@ -289,7 +299,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
           })}
           {source.kind === 'account' && <p className="set-desc set-nav-note">Agents and advanced settings are changed in Noyce on your desktop.</p>}
         </nav>
-        {section && <div className="set-body">
+        {section && <SearchQueryContext.Provider value={query}><div className="set-body">
           <div className="set-head">
             <button type="button" className="icon-btn set-back" aria-label="Back to settings" onClick={() => setSection(null)}><Icon name="back" size={18} /></button>
             <h1 id="settings-title">{section}</h1>
@@ -335,7 +345,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
               {section === 'About' && api && <About api={api} />}
             </>
           )}
-        </div>}
+        </div></SearchQueryContext.Provider>}
       </div>
     </div>
   );
@@ -1195,13 +1205,13 @@ function Advanced({ api }: { api: DesktopApi }) {
         </Row>
       </Group>
       <ChatAttachments api={api} />
+      <Group title="Plans">
+        {(planError || user.error) && <p className="error small" role="alert">{planError || user.error}</p>}
+        {plan('claude_plan_usd', 'Claude plan')}
+        {plan('openai_plan_usd', 'ChatGPT plan')}
+        {plan('google_plan_usd', 'Google AI plan')}
+      </Group>
       <AdvancedArea>
-        <Group title="Plans">
-          {(planError || user.error) && <p className="error small" role="alert">{planError || user.error}</p>}
-          {plan('claude_plan_usd', 'Claude plan')}
-          {plan('openai_plan_usd', 'ChatGPT plan')}
-          {plan('google_plan_usd', 'Google AI plan')}
-        </Group>
         <Group title="Diagnostics">
           <Row title="Re-read agent logs" desc="Use if numbers look stale.">
             <button type="button" className="btn outline" disabled={busy === 'reconcile'} onClick={() => { setBusy('reconcile'); api.post('reconcile').finally(() => setBusy('')); }}>{busy === 'reconcile' ? 'Reading...' : 'Re-read'}</button>
