@@ -63,6 +63,11 @@ test('bots: a default for all bots is saved by the daemon, shown in each bot, an
   const command = (body: object) => page.request.post(`${daemon.base}/api/v1/command`, { headers: { Authorization: `Bearer ${daemon.token}` }, data: body });
   await openApp('#/automations');
   await page.getByRole('tab', { name: 'Bots' }).click();
+  // With no bot yet the default is not offered; it appears once a bot exists.
+  await expect(page.getByRole('region', { name: 'Default for all bots' })).toHaveCount(0);
+  await command({ type: 'bot_connector_save', kind: 'slack', enabled: true, intake: true, name: 'Reviewer', alias: 'reviewer', repo: daemon.home, agent: 'claude-code', allowed_users: ['U012AB3CD'] });
+  await page.reload();
+  await page.getByRole('tab', { name: 'Bots' }).click();
   const section = page.getByRole('region', { name: 'Default for all bots' });
   await expect(section).toBeVisible();
   const agent = section.getByRole('combobox', { name: 'Default agent for all bots' });

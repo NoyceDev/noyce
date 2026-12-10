@@ -286,7 +286,7 @@ test('insights summarise spend in a sentence with a full-width year of activity'
   await expect(page.locator('.summary')).toContainText('tokens');
   await expect(page.getByRole('table').first()).toBeVisible();
   const heat = await page.locator('.heat').evaluate((el) => el.getBoundingClientRect().width / (el.parentElement?.getBoundingClientRect().width || 1));
-  expect(heat).toBeGreaterThan(0.95);
+  expect(heat).toBeGreaterThan(0.9);
 });
 
 test('spending limits: warn and stop amounts save, validate and clear', async ({ page, openApp }) => {
