@@ -176,6 +176,15 @@ function TokenSection({ api, distro }: { api: DesktopApi; distro?: string }) {
         />
       )}
     </Group>
+    {!distro && state.other_providers && state.other_providers.length > 0 && (
+      <Group title="Long-lived tokens for other agents">
+        {state.other_providers.map((p) => (
+          <Row key={p.id} title={p.name} desc={p.note}>
+            <span className="status">{p.supported ? 'Supported' : 'Not available'}</span>
+          </Row>
+        ))}
+      </Group>
+    )}
     </div>
   );
 }

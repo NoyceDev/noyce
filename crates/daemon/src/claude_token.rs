@@ -253,6 +253,7 @@ pub(crate) fn view(prefs: &Prefs, token: Option<&str>) -> Value {
         "last_test": prefs.last_test,
         "failing": prefs.failing,
         "macos": cfg!(target_os = "macos"),
+        "other_providers": crate::vendor_limits::other_long_lived_providers(),
     })
 }
 

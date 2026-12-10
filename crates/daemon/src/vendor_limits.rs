@@ -67,6 +67,40 @@ pub const SOURCES: [Source; 3] = [
     },
 ];
 
+/// Long-lived credential status for providers other than Claude Code, shown in Settings > Agents.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub(crate) struct LongLivedProvider {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub supported: bool,
+    pub note: &'static str,
+}
+
+/// What each other provider offers for a per-launch long-lived sign-in token.
+#[must_use]
+pub(crate) fn other_long_lived_providers() -> Vec<LongLivedProvider> {
+    vec![
+        LongLivedProvider {
+            id: "codex",
+            name: "Codex",
+            supported: false,
+            note: "No per-launch long-lived sign-in token. codex login --with-api-key writes a separately billed OpenAI API key to Codex's own auth file, so Noyce uses your normal codex login sign-in.",
+        },
+        LongLivedProvider {
+            id: "antigravity",
+            name: "Antigravity",
+            supported: false,
+            note: "No long-lived sign-in token. Antigravity uses its own sign-in.",
+        },
+        LongLivedProvider {
+            id: "opencode",
+            name: "OpenCode",
+            supported: false,
+            note: "No single long-lived Noyce token. OpenCode uses the provider API keys or sign-in you set up in OpenCode.",
+        },
+    ]
+}
+
 /// The source for an opt-in name or a quota provider alias (`claude-code`, `agy`).
 #[must_use]
 pub fn source(id: &str) -> Option<&'static Source> {
@@ -1235,6 +1269,18 @@ mod source_tests {
         assert_eq!(source("agy").map(|s| s.id), Some("antigravity"));
         let rows = view();
         assert_eq!(rows.as_array().map(Vec::len), Some(PROVIDERS.len()));
+    }
+
+    #[test]
+    fn other_long_lived_providers_explain_each_provider_plainly() {
+        let providers = other_long_lived_providers();
+        let ids: Vec<&str> = providers.iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["codex", "antigravity", "opencode"]);
+        for provider in providers {
+            assert!(!provider.supported);
+            assert!(!provider.note.is_empty());
+            assert!(!provider.note.contains('\u{2014}'));
+        }
     }
 }
 
