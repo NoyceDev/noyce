@@ -63,3 +63,12 @@ test('generateKeyPair falls back to software X25519 when WebCrypto cannot, and i
   const frame = await a.seal({ type: 'ping' });
   assert.deepEqual(await b.open(frame), { type: 'ping' });
 });
+
+test('software X25519 path rejects a small-order peer key', async () => {
+  const original = crypto.subtle.generateKey;
+  crypto.subtle.generateKey = async () => { throw new DOMException('Unrecognized name', 'NotSupportedError'); };
+  let soft;
+  try { soft = await generateKeyPair(); } finally { crypto.subtle.generateKey = original; }
+  await assert.rejects(createChannel(soft, '00'.repeat(32), 'room-x', 'phone'), /Invalid peer/);
+  await assert.rejects(createChannel(soft, '01' + '00'.repeat(31), 'room-x', 'phone'), /Invalid peer/);
+});
