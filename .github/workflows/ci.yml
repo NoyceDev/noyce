@@ -60,7 +60,7 @@ jobs:
               - '.github/workflows/ci.yml'
             device:
               - 'crates/daemon/src/device/**'
-              - 'crates/daemon/src/api/device.rs'
+              - 'crates/daemon/src/remote.rs'
               - 'crates/core/src/device*'
               - 'web/app-ui/**/Device*'
               - 'web/e2e/device-pane.spec.ts'
@@ -635,22 +635,35 @@ jobs:
       - name: Run device unit tests
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           cargo test -p noyce-core device::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p noyce-daemon device::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build the real binary and a fake adb.exe, drive the daemon
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           cargo build -p noyce
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force fake-bin, device-artifacts | Out-Null
           rustc fixtures/device/fake-adb/fake_adb.rs -o fake-bin/adb.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH = (Resolve-Path fake-bin).Path + ";" + $env:PATH
           node scripts/ci/device-smoke.mjs --binary (Resolve-Path target\debug\noyce.exe).Path --platform android --device emulator-5554 --app dev.noyce.sample --repo $PWD.Path --out device-artifacts --tap false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Windows Device pane e2e
         shell: pwsh
         run: |
-          cd web; npm ci; npx playwright install chromium
+          $ErrorActionPreference = 'Stop'
+          cd web
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx playwright install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:NOYCE_BINARY = (Resolve-Path "..\target\debug\noyce.exe").Path
           npx playwright test e2e/device-pane.spec.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - if: always()
         uses: actions/upload-artifact@v7
         with:
