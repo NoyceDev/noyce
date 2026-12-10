@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { linkBannerText, linkTone, linkWord } from '../app-ui/ui/link-status.ts';
+import { cachedChatBanner, linkBannerText, linkTone, linkWord } from '../app-ui/ui/link-status.ts';
 
 test('the header dot is green only when the banner is gone', () => {
   assert.equal(linkTone('ready'), 'online');
@@ -28,4 +28,22 @@ test('connection banner shows one stepped message while connecting and offline o
     'Your desktop is offline. Showing the last numbers it shared.',
   );
   assert.equal(linkBannerText('ready', 'Workstation', 3), '');
+});
+
+test('cached chat banner clearly distinguishes connecting from offline', () => {
+  assert.deepEqual(cachedChatBanner('connecting', '2m'), {
+    badge: 'Saved copy, as of 2m',
+    text: 'Saved copy. Connecting...',
+    placeholder: 'Saved copy. Connecting...',
+  });
+  assert.deepEqual(cachedChatBanner('finding', ''), {
+    badge: 'Saved copy',
+    text: 'Saved copy. Connecting...',
+    placeholder: 'Saved copy. Connecting...',
+  });
+  assert.deepEqual(cachedChatBanner('offline', '5m'), {
+    badge: 'Offline, as of 5m',
+    text: 'Read-only while your desktop is off.',
+    placeholder: 'Offline, read-only while your desktop is off',
+  });
 });

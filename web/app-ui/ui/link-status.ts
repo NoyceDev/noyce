@@ -37,3 +37,20 @@ export function linkBannerText(link: string, desktopName = '', step: 1 | 2 | 3 =
       return '';
   }
 }
+
+/** Read-only banner copy for a cached chat while the link is connecting or offline. */
+export function cachedChatBanner(link: string, offlineStamp = ''): { badge: string; text: string; placeholder: string } {
+  const age = offlineStamp ? `, as of ${offlineStamp === 'now' ? 'just now' : offlineStamp}` : '';
+  if (link === 'offline') {
+    return {
+      badge: `Offline${age}`,
+      text: 'Read-only while your desktop is off.',
+      placeholder: 'Offline, read-only while your desktop is off',
+    };
+  }
+  return {
+    badge: `Saved copy${age}`,
+    text: 'Saved copy. Connecting...',
+    placeholder: 'Saved copy. Connecting...',
+  };
+}

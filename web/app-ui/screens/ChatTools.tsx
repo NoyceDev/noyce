@@ -55,6 +55,7 @@ export interface Setup {
 export function useSetup(source: Source, chat: Chat): [Setup | null, () => void] {
   const [setup, setSetup] = useState<Setup | null>(null);
   const load = useCallback(() => {
+    if (source.connection && source.connection.state !== 'ready') return Promise.resolve();
     // Stamped when the request goes out, not when it lands: `busy` describes the agent at the
     // moment it was sampled, and a reply that arrives after a message was sent still describes
     // the moment before it. Stamping on arrival made a fresh send look already finished.
@@ -825,6 +826,7 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   const [sendingAll, setSendingAll] = useState(false);
   const [error, setError] = useState('');
   const load = useCallback(() => {
+    if (source.connection && source.connection.state !== 'ready') return Promise.resolve();
     const sequence = ++loadSequence.current;
     return source.command({ type: 'schedules', session_id: chat.id }, 'schedules')
       .then((r) => {
