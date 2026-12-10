@@ -131,6 +131,7 @@ test('Jira issue picker filters issues, starts a chat, and shows linked issue in
   await openApp();
   await page.getByRole('button', { name: 'Jira issues' }).click();
   await expect(page.getByRole('dialog', { name: 'Jira issues' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Project folder' })).toBeEnabled();
   const issueRow = page.getByRole('button', { name: /ENG-42/ });
   await expect(issueRow).toContainText('Fix login timeout');
 
