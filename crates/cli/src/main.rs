@@ -280,6 +280,7 @@ async fn main() -> Result<()> {
     ) {
         attach_parent_console();
     }
+    noyce_platform::keep_std_handles_private();
 
     let exe_is_installer = std::env::current_exe()
         .ok()

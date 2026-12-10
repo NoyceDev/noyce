@@ -768,6 +768,38 @@ pub fn attach_parent_console() {
 #[cfg(not(target_os = "windows"))]
 pub fn attach_parent_console() {}
 
+/// Stops programs Noyce starts from inheriting its own stdin, stdout and stderr on Windows.
+///
+/// Windows hands every inheritable handle to a child, not only the ones set as its standard
+/// streams, so a long-lived grandchild such as the adb server would keep the pipe Noyce writes to
+/// open after Noyce exits, and whoever reads that pipe would wait forever. Children that should
+/// share the streams still get them: `Stdio::inherit` passes a fresh inheritable duplicate.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+pub fn keep_std_handles_private() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(std_handle: u32) -> isize;
+        fn SetHandleInformation(handle: isize, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 0x1;
+    // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE.
+    for id in [-10i32 as u32, -11i32 as u32, -12i32 as u32] {
+        // SAFETY: GetStdHandle only reads this process's standard handle table.
+        let handle = unsafe { GetStdHandle(id) };
+        if handle != 0 && handle != -1 {
+            // SAFETY: clears one flag on a handle this process owns; failure is harmless.
+            unsafe {
+                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+/// No-op on non-Windows platforms.
+#[cfg(not(target_os = "windows"))]
+pub fn keep_std_handles_private() {}
+
 #[cfg(target_os = "windows")]
 fn windows_focus_prelude() -> &'static str {
     r#"$ErrorActionPreference='Stop'; Add-Type 'using System; using System.Runtime.InteropServices; public class NoyceFocus { [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int command); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }'; $shell=New-Object -ComObject WScript.Shell; $focus={ param([int]$targetId) $window=Get-Process -Id $targetId -ErrorAction SilentlyContinue; if(!$window -or $window.MainWindowHandle -eq 0){return $false}; if([NoyceFocus]::IsIconic($window.MainWindowHandle)){[NoyceFocus]::ShowWindowAsync($window.MainWindowHandle,9)|Out-Null}; $null=$shell.AppActivate($targetId); [NoyceFocus]::SetForegroundWindow($window.MainWindowHandle)|Out-Null; return ([NoyceFocus]::GetForegroundWindow() -eq $window.MainWindowHandle) }; "#
