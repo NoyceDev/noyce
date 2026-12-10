@@ -86,3 +86,29 @@ test('every command has a plan, and none is dropped without a notice', () => {
   assert.equal(planCommand({ ...terminal, run: 'limits' }, 'protocol').action, 'show-limits');
   for (const plan of [inTerminal, protocol]) assert.ok(!plan.notice.includes('—'));
 });
+
+const { shellQuery, shellCommand, planShell } = await import(new URL('../app-ui/shell/slash-menu.ts', import.meta.url));
+
+test('shell mode activates on leading ! and routes by host', () => {
+  assert.equal(shellQuery('!'), '');
+  assert.equal(shellQuery('!git status'), 'git status');
+  assert.equal(shellQuery('  ! ls'), 'ls');
+  assert.equal(shellQuery('run !ls'), null);
+  assert.equal(shellCommand('!'), null);
+  assert.equal(shellCommand('!   '), null);
+  assert.equal(shellCommand('!git status'), 'git status');
+
+  assert.deepEqual(planShell('!git status', 'protocol'), { action: 'send' });
+  assert.deepEqual(planShell('!git status', null), { action: 'send' });
+  const term = planShell('!git status', 'terminal');
+  assert.equal(term.action, 'send-and-open-terminal');
+  assert.match(term.notice, /agent's terminal/);
+  assert.deepEqual(planShell('hello', 'terminal'), { action: 'send' });
+});
+
+test('Codex skills ($name) appear in the Skills group and are not matched as slash commands', () => {
+  const codexSkill = { kind: 'skill', name: 'lint', insert: '$lint ', description: 'Lint repo', source: 'project' };
+  const groups = filterSlash('li', actions, [codexSkill]);
+  assert.deepEqual(groups.skills.map((s) => s.insert), ['$lint ']);
+  assert.equal(commandFor('$lint ', [codexSkill]), null);
+});

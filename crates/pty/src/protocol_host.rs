@@ -810,6 +810,10 @@ where
                 term.emit("[RUN] compacting the conversation\r\n\r\n> ");
                 continue;
             }
+            let prompt = match noyce_core::slash_commands::shell_command(&prompt) {
+                Some(cmd) => noyce_core::slash_commands::shell_prompt(cmd),
+                None => prompt,
+            };
             let id = match ctx.kind {
                 Kind::Codex => {
                     let prompt = match tools_note.take() {
@@ -1571,6 +1575,47 @@ mod tests {
         driver.abort();
         assert_eq!(request["method"], "thread/compact/start");
         assert_eq!(request["params"], json!({"threadId":"t1"}));
+    }
+
+    #[tokio::test]
+    async fn bang_shell_mode_runs_via_sandboxed_turn_never_shell_command() {
+        let (host_out, agent_in) = duplex(64 * 1024);
+        let (mut agent_out, host_in) = duplex(64 * 1024);
+        let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
+        prompt_tx.send("!git status".into()).unwrap();
+        let (_cancel_tx, cancel_rx) = mpsc::unbounded_channel();
+        let driver = tokio::spawn(drive(
+            context(Kind::Codex, Arc::new(|| None)),
+            term(),
+            BufReader::new(host_in),
+            host_out,
+            prompt_rx,
+            cancel_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(crate::PlanMode::default()),
+        ));
+        let mut lines = BufReader::new(agent_in).lines();
+        for result in [json!({}), json!({"thread":{"id":"t1"}})] {
+            let request: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            agent_out
+                .write_all(format!("{}\n", json!({"id":request["id"],"result":result})).as_bytes())
+                .await
+                .unwrap();
+            if request["method"] == "initialize" {
+                let _ = lines.next_line().await.unwrap();
+            }
+        }
+        let request: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        driver.abort();
+        assert_eq!(request["method"], "turn/start");
+        assert_ne!(request["method"], "thread/shellCommand");
+        let text = request["params"]["input"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(text.contains("git status"));
+        assert!(text.contains("sandbox"));
     }
 
     #[tokio::test]

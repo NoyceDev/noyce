@@ -227,6 +227,23 @@ pub fn parse(text: &str) -> Option<(&str, &str)> {
     valid.then_some((name, args))
 }
 
+/// Extracts `<command>` from `!<command>` shell mode; `None` when `text` is not a shell command.
+#[must_use]
+pub fn shell_command(text: &str) -> Option<&str> {
+    let rest = text.trim_start().strip_prefix('!')?;
+    let cmd = rest.trim();
+    (!cmd.is_empty()).then_some(cmd)
+}
+
+/// Turns a `!<command>` into a prompt that runs in the chat's working directory through the
+/// agent's own sandboxed tool call and approval path, never unsandboxed.
+#[must_use]
+pub fn shell_prompt(command: &str) -> String {
+    format!(
+        "Run this shell command in the current working directory using your shell tool (never bypass the sandbox or approvals) and return its output:\n\n{command}"
+    )
+}
+
 /// How `/name` runs for `agent` in a chat hosted as `host`. `reported` is true when the agent
 /// itself listed the command (a skill, custom command, plugin or MCP prompt counts too): those
 /// are prompts unless they are a known panel.
@@ -419,5 +436,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn shell_mode_parses_bang_commands_and_builds_sandboxed_prompt() {
+        assert_eq!(shell_command("!git status"), Some("git status"));
+        assert_eq!(shell_command("  ! npm test "), Some("npm test"));
+        assert_eq!(shell_command("!"), None);
+        assert_eq!(shell_command("!   "), None);
+        assert_eq!(shell_command("hello !git status"), None);
+
+        let prompt = shell_prompt("git status");
+        assert!(prompt.contains("git status"));
+        assert!(prompt.contains("working directory"));
+        assert!(prompt.contains("sandbox"));
+        assert!(refusal("codex", Host::Protocol, "!git status").is_none());
     }
 }
