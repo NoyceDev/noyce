@@ -66,7 +66,7 @@ export const cdpDriver = {
     });
     const evaluate = async (expression) => {
       const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-      if (r.exceptionDetails) throw new Error(r.exceptionDetails.text || 'evaluate failed');
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'evaluate failed');
       return r.result.value;
     };
     const waitUntil = async (expression, timeout) => {
@@ -81,7 +81,10 @@ export const cdpDriver = {
     };
     const textExpr = (t) => `(document.body && document.body.innerText || '').includes(${JSON.stringify(t)})`;
     const page = {
-      setStorage: (k, v) => evaluate(`localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)})`),
+      setStorage: async (k, v) => {
+        await waitUntil("location.protocol === 'http:' && location.hostname === '127.0.0.1'", 60_000).catch(async (e) => { throw new Error(`${e.message}; at ${await evaluate('location.href').catch(() => '?')}`); });
+        return evaluate(`localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)})`);
+      },
       reload: () => send('Page.reload'),
       waitForSelector: (sel, { timeout = 30_000 } = {}) => waitUntil(`!!document.querySelector(${JSON.stringify(sel)})`, timeout),
       hasText: (t) => evaluate(textExpr(t)),
