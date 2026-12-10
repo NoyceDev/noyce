@@ -7,12 +7,12 @@ const SCREENS = [['home', '#/'], ['insights', '#/insights'], ['settings', '#/set
 
 for (const width of WIDTHS) {
   for (const [name, hash] of SCREENS) {
-    test(`${name} fits a ${width} px window`, async ({ page, openApp }, info) => {
+    test(`${name} fits a ${width} px window`, async ({ page, openApp }) => {
       await page.setViewportSize({ width, height: width < 500 ? 812 : 900 });
       await openApp(hash);
       await page.waitForTimeout(400);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
-      await page.screenshot({ path: info.outputPath(`../ui-pass/${name}-${width}.png`) });
+      await page.screenshot({ path: `test-results/ui-pass/${name}-${width}.png` });
     });
   }
 }

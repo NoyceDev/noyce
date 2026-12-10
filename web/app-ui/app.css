@@ -672,8 +672,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 @media (min-width: 761px) {
   .modal-backdrop:has(> .settings) { top: var(--top-bar); padding: 0; background: var(--canvas); align-items: stretch; }
   .settings { max-width: none; height: 100%; border: 0; border-radius: 0; box-shadow: none; background: var(--canvas); }
+  .settings .set-head { background: var(--canvas); }
   .settings .set-nav { position: sticky; top: 0; align-self: stretch; width: 260px; }
-  .settings .set-search { position: sticky; top: -18px; z-index: 1; background: var(--canvas); padding: 0 0 var(--s2); }
   .settings .set-body > * { width: 100%; max-width: 880px; margin-left: auto; margin-right: auto; }
 }
 .set-nav { width: 240px; flex-shrink: 0; background: var(--canvas); border-right: 1px solid var(--line); padding: 18px var(--s3); display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
@@ -3935,9 +3935,7 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
   .chat-workspace[data-overview="true"]:not([data-maximized="true"]):not([data-dock="left"]):not([data-dock="top"]):not([data-dock="bottom"]) > .overview-divider { display: none; }
 }
 
-/* Phone: a chat has a back button to the chat list, and the model picker never collapses away. */
-.titlebar .phone-back { display: none; }
+/* Phone: the chat header's sidebar button is the way back to the chat list, and the model picker never collapses away. */
 @media (max-width: 760px) {
-  .titlebar[data-chat='true'] .phone-back { display: grid; }
   .composer .bar > .model-btn { flex: 0 1 auto; min-width: 44px; max-width: 46%; }
 }
