@@ -13,6 +13,18 @@ const RANGES: [Range, string][] = [['today', 'Today'], ['7d', '7 days'], ['30d',
 const SPANS: [Span, string][] = [['6m', '6 months'], ['1y', 'Year']];
 const RANGE_TEXT: Record<Range, string> = { today: 'Today', '7d': 'In the last 7 days', '30d': 'In the last 30 days', all: 'Since you started' };
 
+/** One short month name above the first week of each month. Columns are whole weeks starting on Sunday. */
+function monthLabels(days: { date: string }[]): [number, string][] {
+  const out: [number, string][] = [];
+  let last = -1;
+  for (let col = 0; col * 7 < days.length; col += 1) {
+    const d = new Date(`${days[col * 7].date}T00:00:00Z`);
+    const month = d.getUTCMonth();
+    if (month !== last) { if (last !== -1 || d.getUTCDate() <= 7) out.push([col, d.toLocaleString(undefined, { month: 'short', timeZone: 'UTC' })]); last = month; }
+  }
+  return out;
+}
+
 /** A reading is stale or not exact: say so in plain text next to the number. */
 function trustChip(w: ProviderLimits['windows'][number]): string | null {
   if (w.stale) return 'Stale';
@@ -37,11 +49,11 @@ function Limits({ limits, error, onRetry, children }: { limits: ProviderLimits[]
           {p.windows.length === 0 && <p className="faint small">{p.note === 'No reading yet' ? 'No reading yet. Run the agent once, or turn on its limits source in Settings > Agents.' : p.note || 'No limits reported yet.'}</p>}
           {p.windows.map((w, i) => (
             <div key={i} className="limit-row">
-              <div className="limit-line"><span className="grow">{w.label}</span><span className={`left ${leftTone(w.leftPct)}`}>{w.leftPct == null ? 'Not reported' : `${Math.round(w.leftPct)}% left`}</span>{w.leftPct != null && trustChip(w) && <span className="faint small">{trustChip(w)}</span>}</div>
+              <div className="limit-line"><span className="grow">{w.label}</span><span className={`left ${leftTone(w.leftPct)}`}>{w.leftPct == null ? 'Not reported' : `${Math.round(w.leftPct)}% left`}</span></div>
               {w.leftPct != null && <div className="meter" role="img" aria-label={`${Math.round(w.leftPct)}% left`}><span className={leftTone(w.leftPct)} style={{ width: `${Math.max(0, Math.min(100, w.leftPct))}%` }} /></div>}
               {w.leftPct == null && w.resetsAt && new Date(w.resetsAt).getTime() < Date.now()
                 ? <div className="faint small">Reset passed, waiting for a new reading</div>
-                : (w.runsOutAt || w.resetsAt) && <div className="faint small">{[w.resetsAt && `Resets ${when(w.resetsAt)}`, w.runsOutAt && `Runs out ~${when(w.runsOutAt)} (estimate)`].filter(Boolean).join(' · ')}</div>}
+                : (w.runsOutAt || w.resetsAt || (w.leftPct != null && trustChip(w))) && <div className="faint small">{[w.leftPct != null && trustChip(w), w.resetsAt && `Resets ${when(w.resetsAt)}`, w.runsOutAt && `Runs out ~${when(w.runsOutAt)} (estimate)`].filter(Boolean).join(' · ')}</div>}
             </div>
           ))}
         </section>
@@ -103,8 +115,14 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
             {data.days.length > 0 && (
               <section aria-label="Activity" className="heat-wrap">
                 <div className="heat-head"><h2>Activity</h2><Segmented label="Activity span" value={span} options={SPANS} onChange={setSpan} /></div>
-                <div className="heat" role="img" aria-label={`Activity over ${shown.length} days`} style={{ ['--weeks' as string]: Math.ceil(shown.length / 7) }}>
-                  {shown.map((d) => <span key={d.date} className={`cell l${d.level}`} title={`${d.date}: ${compact(d.tokens)} tokens`} />)}
+                <div className="heat-frame" style={{ ['--weeks' as string]: Math.ceil(shown.length / 7) }}>
+                  <div className="heat-months" aria-hidden="true">
+                    {monthLabels(shown).map(([col, name]) => <span key={col} style={{ gridColumn: col + 1 }}>{name}</span>)}
+                  </div>
+                  <div className="heat-weekdays" aria-hidden="true"><span>Mon</span><span>Wed</span><span>Fri</span></div>
+                  <div className="heat" role="img" aria-label={`Activity over ${shown.length} days`}>
+                    {shown.map((d) => <span key={d.date} className={`cell l${d.level}`} title={`${d.date}: ${compact(d.tokens)} tokens`} />)}
+                  </div>
                 </div>
                 <div className="heat-foot"><span>{data.activeDays} active days · {data.streak} day streak</span><span className="legend" aria-hidden="true">Less <i className="cell l0" /><i className="cell l1" /><i className="cell l2" /><i className="cell l3" /><i className="cell l4" /> More</span></div>
               </section>

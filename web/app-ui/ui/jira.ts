@@ -19,6 +19,8 @@ export interface JiraIssue {
   url: string;
   issue_type?: string;
   assignee?: string;
+  priority?: string;
+  updated?: string;
 }
 
 export interface JiraTransition {
@@ -119,4 +121,10 @@ export function jiraStatusTone(status: string): 'ok' | 'info' | 'danger' | 'warn
   if (/(review|qa|test|verify|validation)/.test(s)) return 'warn';
   if (/(progress|doing|develop|started)/.test(s)) return 'info';
   return 'muted';
+}
+
+/** Jira sends `2026-12-09T14:30:24.000+0000`; show it as a local, readable date. */
+export function jiraUpdated(value: string): string {
+  const time = Date.parse(value.replace(/([+-]\d\d)(\d\d)$/, '$1:$2'));
+  return Number.isNaN(time) ? value : new Date(time).toLocaleDateString(undefined, { dateStyle: 'medium' });
 }

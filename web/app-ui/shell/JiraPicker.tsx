@@ -11,6 +11,7 @@ import {
   jiraErrorCode,
   jiraErrorNeedsSettings,
   jiraStatusTone,
+  jiraUpdated,
   type JiraIssue,
   type JiraSessionLink,
 } from '../ui/jira';
@@ -307,6 +308,7 @@ export function JiraPicker({
                   {issue.assignee && <span className="faint jira-assignee">{issue.assignee}</span>}
                 </div>
                 <div className="jira-issue-summary" title={issue.summary}>{issue.summary}</div>
+                {(issue.priority || issue.updated) && <div className="faint jira-issue-sub">{[issue.priority, issue.updated ? `Updated ${jiraUpdated(issue.updated)}` : ''].filter(Boolean).join(' - ')}</div>}
               </button>
             );
           })}
@@ -320,7 +322,7 @@ export function JiraPicker({
                 {selected.issue_type && <span className="faint">{selected.issue_type}</span>}
               </div>
               <h2 className="jira-preview-title">{selected.summary}</h2>
-              <p className="faint">{selected.assignee ? `Assigned to ${selected.assignee}` : 'Unassigned'}</p>
+              <p className="faint">{[selected.assignee ? `Assigned to ${selected.assignee}` : 'Unassigned', selected.priority ? `Priority ${selected.priority}` : '', selected.updated ? `Updated ${jiraUpdated(selected.updated)}` : ''].filter(Boolean).join(' - ')}</p>
               {selected.description.trim()
                 ? <div className="jira-preview-body">{selected.description}</div>
                 : <p className="set-desc">This issue has no description.</p>}

@@ -141,7 +141,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
         </div>
         {shown.length > 0 && <button type="button" className="btn primary" onClick={() => setEditing('new')}>Add a bot</button>}
       </div>
-      {!failed && bots !== null && <AllBotsDefault source={source} defaults={defaults} onSaved={load} />}
+      {!failed && bots !== null && shown.length > 0 && <AllBotsDefault source={source} defaults={defaults} onSaved={load} />}
       {failed && <LoadError what="your bots" onRetry={load} />}
       {!failed && bots !== null && shown.length === 0 && (
         <div className="automation-empty bots-empty">

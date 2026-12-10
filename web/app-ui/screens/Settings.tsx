@@ -63,9 +63,9 @@ const SECTIONS: readonly Section[] = GROUPS.flatMap((g) => g.sections);
 const ACCOUNT_SECTIONS: Section[] = ['Account', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'Discord', 'About'];
 /** Words each page answers to in the settings search, besides its own and its group's name. */
 const SECTION_TERMS: Record<Section, string> = {
-  General: 'limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary long chat switching agents ai summary tokens',
+  General: 'phone model models theme notification limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary long chat switching agents ai summary tokens',
   Appearance: 'theme mode light dark system high contrast accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
-  Notifications: 'alerts approvals needs you finished limit push this device send a test only chats started in noyce',
+  Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce',
   Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop',
   'Agent habits': 'instructions check limits attach proof pull request project overrides',
   'Quick actions': 'saved prompts slash commands review',
@@ -85,7 +85,7 @@ const SECTION_TERMS: Record<Section, string> = {
   Advanced: 'plans price subscription export usage csv re-read agent logs chat attachments data',
   Diagnostics: 'doctor checks problems handoff evals',
   'Report a problem': 'bug feedback logs support',
-  About: 'version updates update automatically check for updates timing latency remote',
+  About: 'release notes docs documentation licence license source code github version updates update automatically check for updates timing latency remote',
 };
 /** The pages that match a search, in nav order; an empty query matches every page. */
 function matchSections(query: string, sections: readonly Section[]): Set<Section> {
@@ -843,6 +843,13 @@ const NOTIFY: [string, string, string][] = [
   ['budget_alert', 'Budget warnings and limits', 'When an orchestration or session budget nears or hits its limit.'],
 ];
 
+/** The alert types, grouped by what they are about, so a long list of switches is scannable. */
+const NOTIFY_GROUPS: [string, string[]][] = [
+  ['An agent needs you', ['approval_waiting', 'needs_attention']],
+  ['Progress', ['turn_finished', 'session_stopped']],
+  ['Limits and budgets', ['limit_low', 'limit_reset', 'budget_alert']],
+];
+
 /** Background notifications for this browser or phone (web push or the Android app). */
 function DevicePush() {
   const [on, setOn] = useState(() => getNotificationPermission() === 'granted');
@@ -899,10 +906,14 @@ function Notifications({ source }: { source: Source }) {
   if (!value) return <LoadingState loading={!error} error={error} what="notification settings" onRetry={load} skeleton={<SkSettings rows={4} />} />;
   return (
     <>
-      <Group>
-        {NOTIFY.map(([key, title, desc]) => (
-          <Row key={key} title={title} desc={desc}><Switch label={title} on={Boolean(n.value?.[key])} onChange={(on) => set({ [key]: on })} /></Row>
-        ))}
+      {NOTIFY_GROUPS.map(([heading, keys]) => (
+        <Group key={heading} title={heading}>
+          {NOTIFY.filter(([key]) => keys.includes(key)).map(([key, title, desc]) => (
+            <Row key={key} title={title} desc={desc}><Switch label={title} on={Boolean(n.value?.[key])} onChange={(on) => set({ [key]: on })} /></Row>
+          ))}
+        </Group>
+      ))}
+      <Group title="Which chats">
         <Row title="Only chats started in Noyce" desc="Ignore chats you run directly in the agents' own apps.">
           <Switch label="Only chats started in Noyce" on={Boolean(n.value?.managed_only)} onChange={(on) => set({ managed_only: on })} />
         </Row>
@@ -1408,6 +1419,13 @@ function RemoteAbout() {
   );
 }
 
+const ABOUT_LINKS: [string, string][] = [
+  ['Release notes', 'https://github.com/NoyceDev/noyce/releases'],
+  ['Docs', 'https://github.com/NoyceDev/noyce/tree/main/docs'],
+  ['Licence', 'https://github.com/NoyceDev/noyce/blob/main/LICENSE'],
+  ['Source', 'https://github.com/NoyceDev/noyce'],
+];
+
 function About({ api }: { api: DesktopApi }) {
   const u = useSetting<UpdateStatus>(api, 'update/status');
   const bridge = (window as { noyceDesktop?: { restartToUpdate?: () => void } }).noyceDesktop;
@@ -1443,6 +1461,11 @@ function About({ api }: { api: DesktopApi }) {
       {u.error && <p className="error" role="alert">Could not check for updates: {u.error.replace(/\.$/, '')}. Check that Noyce is still running, then select Check now again.</p>}
       <Row title={auto.title} desc={auto.desc}>
         <Switch label={auto.title} on={Boolean(status.auto_update_enabled)} onChange={(on) => u.save(() => api.post('settings/update', { enabled: on }))} />
+      </Row>
+      <Row title="Links" desc="Release notes, documentation, the licence and the source code.">
+        <span className="row-actions about-links">
+          {ABOUT_LINKS.map(([label, href]) => <a key={label} className="btn outline" data-external href={href} target="_blank" rel="noopener noreferrer" aria-label={`${label}, opens in your browser`}>{label}</a>)}
+        </span>
       </Row>
     </Group>
   );

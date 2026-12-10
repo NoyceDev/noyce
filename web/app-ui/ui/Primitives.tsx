@@ -26,12 +26,12 @@ export function ListRow({ title, meta, lead, trail, quiet, onClick, selected }: 
   const body = (
     <>
       {lead}
-      <span className="grow"><span className="title" style={{ display: 'block' }}>{title}</span>{meta ? <span className="meta" style={{ display: 'block' }}>{meta}</span> : null}</span>
+      <span className="grow"><span className="title">{title}</span>{meta ? <span className="meta">{meta}</span> : null}</span>
     </>
   );
   return (
     <div className={`list-row${quiet ? ' row-quiet-actions' : ''}`} aria-current={selected ? 'true' : undefined}>
-      {onClick ? <button type="button" className="list-row-main" onClick={onClick} style={{ all: 'unset', display: 'flex', alignItems: 'center', gap: 12, flex: 1, minWidth: 0, cursor: 'pointer' }}>{body}</button> : body}
+      {onClick ? <button type="button" className="list-row-main" onClick={onClick}>{body}</button> : body}
       {trail}
     </div>
   );

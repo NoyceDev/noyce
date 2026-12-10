@@ -285,24 +285,18 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     if (phone()) return;
     try { localStorage.setItem('noyce-app-sidebar-open', sidebarOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
   }, [sidebarOpen]);
-  // Crossing between the phone layout and a wide one resets the sidebar for that layout.
-  useEffect(() => {
-    if (typeof matchMedia !== 'function') return;
-    const query = matchMedia('(max-width: 760px)');
-    const onChange = () => {
-      let stored: string | null = null;
-      try { stored = localStorage.getItem('noyce-app-sidebar-open'); } catch { /* storage unavailable */ }
-      setSidebarOpen(sidebarOpenFor(query.matches, stored));
-    };
-    query.addEventListener('change', onChange);
-    return () => query.removeEventListener('change', onChange);
-  }, []);
-  // On a phone inside a chat the sidebar button is the way back to the chat list, so it is a back arrow.
+  // Crossing between the phone layout and a wide one resets the sidebar for that layout and
+  // flips isPhone (on a phone inside a chat the sidebar button is a back arrow).
   const [isPhone, setIsPhone] = useState(phone);
   useEffect(() => {
     if (typeof matchMedia !== 'function') return;
     const query = matchMedia('(max-width: 760px)');
-    const onChange = () => setIsPhone(query.matches);
+    const onChange = () => {
+      setIsPhone(query.matches);
+      let stored: string | null = null;
+      try { stored = localStorage.getItem('noyce-app-sidebar-open'); } catch { /* storage unavailable */ }
+      setSidebarOpen(sidebarOpenFor(query.matches, stored));
+    };
     query.addEventListener('change', onChange);
     return () => query.removeEventListener('change', onChange);
   }, []);
