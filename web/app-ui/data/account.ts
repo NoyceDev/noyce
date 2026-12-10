@@ -5,6 +5,7 @@ import { publishWidgetSnapshot } from '../../lib/widget-bridge';
 import { forgetDevice } from '../../lib/remote-device';
 import { removeDevicePushBeforeSignOut } from '../../lib/notifications';
 import { RemoteLink } from './remote';
+import { remoteTiming } from './remote-timing';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
 import {
   isOfflineHistoryEnabled,
@@ -171,6 +172,7 @@ export class AccountSource implements Source {
         const chats = ((reply.sessions as RawSession[]) || []).map(chatFromRow);
         for (const c of chats) this.titles.set(c.id, c.title);
         this.liveChats = chats;
+        remoteTiming.markFirstData();
         void this.reconcileAndSyncOffline(chats);
         return chats;
       }
@@ -183,6 +185,7 @@ export class AccountSource implements Source {
     const offline = scope ? await offlineChatStore.listChats(scope).catch(() => ({ chats: [], savedAtByChat: {}, newestSavedAt: undefined })) : { chats: [], savedAtByChat: {}, newestSavedAt: undefined };
     this.offlineSavedAt = offline.savedAtByChat;
     this.newestOfflineSavedAt = offline.newestSavedAt;
+    if (offline.chats.length > 0) remoteTiming.markFirstData();
     const snap = await this.snap().catch((err) => {
       if (offline.chats.length > 0) return null;
       throw err;

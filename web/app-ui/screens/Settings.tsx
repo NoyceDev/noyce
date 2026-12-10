@@ -25,6 +25,7 @@ import { Confirm } from '../ui/Confirm';
 import { CopyButton } from '../ui/Copy';
 import { checkRank, checkStatus, codeSegments, stepAction, stepState, type SetupStep } from '../ui/setup-steps';
 import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-status';
+import { remoteTiming } from '../data/remote-timing';
 import { GenericCliSettings } from './GenericCliSettings';
 import { PluginsPanel, PluginThemes } from './PluginsSettings';
 import { WorkersSettings } from './WorkersSettings';
@@ -56,7 +57,7 @@ export type SettingsSection = (typeof GROUPS)[number]['sections'][number];
 type Section = SettingsSection;
 const SECTIONS: readonly Section[] = GROUPS.flatMap((g) => g.sections);
 /** What the website and phone can change; the rest is set on the desktop itself. */
-const ACCOUNT_SECTIONS: Section[] = ['Account', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'Discord'];
+const ACCOUNT_SECTIONS: Section[] = ['Account', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'Discord', 'About'];
 /** Words each page answers to in the settings search, besides its own and its group's name. */
 const SECTION_TERMS: Record<Section, string> = {
   General: 'limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary long chat switching agents ai summary tokens',
@@ -78,7 +79,7 @@ const SECTION_TERMS: Record<Section, string> = {
   Advanced: 'plans price subscription export usage csv re-read agent logs chat attachments data',
   Diagnostics: 'doctor checks problems handoff evals',
   'Report a problem': 'bug feedback logs support',
-  About: 'version updates update automatically check for updates',
+  About: 'version updates update automatically check for updates timing latency remote',
 };
 /** The pages that match a search, in nav order; an empty query matches every page. */
 function matchSections(query: string, sections: readonly Section[]): Set<Section> {
@@ -304,7 +305,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
           {section === 'Plugins' && <PluginsPanel source={source} />}
           {section === 'Discord' && <DiscordSettings source={source} />}
           {section === 'Notifications' && <Notifications source={source} />}
-          {['Security', 'Quick actions', 'Notifications', 'Plugins', 'Discord'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
+          {['Security', 'Quick actions', 'Notifications', 'Plugins', 'Discord'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
@@ -323,6 +324,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
               {section === 'Diagnostics' && api && <Diagnostics api={api} />}
               {section === 'Report a problem' && api && <ReportProblem api={api} />}
               {section === 'About' && api && <About api={api} />}
+              {section === 'About' && source.kind === 'account' && <RemoteAbout />}
             </>
           )}
         </div>}
@@ -1272,6 +1274,31 @@ function Diagnostics({ api }: { api: DesktopApi }) {
           <button type="button" className="btn outline" disabled={running} onClick={runEvals}>{running ? 'Running...' : 'Run evals'}</button>
         </Row>
         {evals.error && <p className="error" role="alert">{evals.error} Select Run evals to try again.</p>}
+      </Group>
+    </>
+  );
+}
+
+function RemoteAbout() {
+  const [summary, setSummary] = useState(() => remoteTiming.summary());
+  const fmt = (ms: number | null) => (ms === null ? 'Waiting...' : `${ms} ms`);
+  return (
+    <>
+      <Group title="Remote timing">
+        <Row title="First paint" desc={fmt(summary.firstPaintMs)} />
+        <Row title="Socket open" desc={fmt(summary.socketOpenMs)} />
+        <Row title="Link ready" desc={fmt(summary.readyMs)} />
+        <Row title="First data" desc={fmt(summary.firstDataMs)} />
+        <Row title="Refresh view" desc="Stored in memory on this device only. Nothing is sent anywhere.">
+          <button type="button" className="btn outline" onClick={() => setSummary(remoteTiming.summary())}>Refresh</button>
+        </Row>
+      </Group>
+      <Group title="Request round trip (last 100)">
+        {summary.byType.length === 0 ? (
+          <Row title="No requests recorded yet" desc="Open a chat or refresh a list, then select Refresh." />
+        ) : summary.byType.map((row) => (
+          <Row key={row.type} title={row.type} desc={`${row.count} ${row.count === 1 ? 'request' : 'requests'} · p50 ${row.p50Ms} ms · p95 ${row.p95Ms} ms`} />
+        ))}
       </Group>
     </>
   );

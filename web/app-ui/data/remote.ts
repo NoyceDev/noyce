@@ -10,6 +10,7 @@ import { offlineChatStore } from './offline-history';
 import { ago } from '../ui/format';
 import { CommandError } from './source';
 import { dedupeKey, isWrite, requestPriority, RequestLane } from './request-lane';
+import { remoteTiming } from './remote-timing';
 
 export type LinkState = 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
 
@@ -274,7 +275,13 @@ export class RemoteLink {
       // desktop reads them concurrently, and `type` alone would hand one the other's answer.
       const id = typeof value.request_id === 'string' ? value.request_id : `rq-${(this.nextRequestId += 1).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const sent = { ...value, request_id: id };
-      const waiter: Waiter = { id, requestType: typeof value.type === 'string' ? value.type : undefined, type, match, resolve, reject, timer: setTimeout(() => {
+      const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const reqType = typeof value.type === 'string' ? value.type : type;
+      const done = (fn: (v: Reply) => void) => (v: Reply) => {
+        remoteTiming.recordRequest(reqType, (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt);
+        fn(v);
+      };
+      const waiter: Waiter = { id, requestType: typeof value.type === 'string' ? value.type : undefined, type, match, resolve: done(resolve), reject, timer: setTimeout(() => {
         this.waiters = this.waiters.filter((w) => w !== waiter);
         reject(new Error('Your desktop did not answer. Check that it is awake.'));
       }, timeoutMs) };
@@ -534,7 +541,7 @@ export class RemoteLink {
     let helloTimer: ReturnType<typeof setInterval> | undefined;
     const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
     let opened = false;
-    ws.onopen = () => { opened = true; if (ws === this.socket && this.state === 'connecting') this.set('connecting', 3); hello(); helloTimer = setInterval(hello, 2000); };
+    ws.onopen = () => { opened = true; remoteTiming.markSocketOpen(); if (ws === this.socket && this.state === 'connecting') this.set('connecting', 3); hello(); helloTimer = setInterval(hello, 2000); };
     ws.onmessage = (event) => {
       this.incoming = this.incoming.then(async () => {
         if (ws !== this.socket || epoch !== this.epoch) return;
@@ -558,10 +565,12 @@ export class RemoteLink {
         if (reply.type === 'trusted' && typeof reply.secret === 'string') {
           proofKey = await this.deps.rememberDevice(link, reply.secret);
           writeLastLink({ owner, desktop: link.desktop_id! });
+          remoteTiming.markReady();
           this.set('ready');
           void this.refreshCapabilities();
         } else if (reply.type === 'resumed') {
           writeLastLink({ owner, desktop: link.desktop_id! });
+          remoteTiming.markReady();
           this.set('ready');
           void this.refreshCapabilities();
         }
