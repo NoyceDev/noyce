@@ -96,3 +96,51 @@ test('buildPaletteItems surfaces Spotify commands in commands mode', () => {
   assert.equal(items.length, 2);
   assert.equal(items[0].title, 'Spotify: Play / Pause');
 });
+
+test('playOnThisComputer starts the Spotify app only when no device here can play', async () => {
+  const { playOnThisComputer } = await import('../app-ui/ui/spotify.ts');
+  const calls = [];
+  const opened = [];
+  const replies = [{ type: 'spotify', needs_launch: true }, { type: 'spotify', ok: true }];
+  const source = { command: async (req) => { calls.push(req); return replies.shift(); } };
+  globalThis.window = { noyceDesktop: { openSpotify: async (uri) => { opened.push(uri); return true; } } };
+  try {
+    assert.equal(await playOnThisComputer(source, { uri: 'spotify:track:abc' }), null);
+    assert.deepEqual(opened, ['spotify:']);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].action, 'play_here');
+    assert.equal(calls[0].uri, 'spotify:track:abc');
+    assert.equal(calls[1].wait_ms, 20000);
+
+    replies.push({ type: 'spotify', ok: true });
+    opened.length = 0;
+    assert.equal(await playOnThisComputer(source), null);
+    assert.deepEqual(opened, [], 'Spotify already running here: no launch');
+
+    replies.push({ type: 'spotify', needs_launch: true }, { type: 'spotify', needs_launch: true });
+    assert.match(await playOnThisComputer(source), /did not start/);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('the demo Spotify plays, pauses, skips and queues like the desktop answers', async () => {
+  const { DemoSpotify } = await import('../app-ui/data/demoSpotify.ts');
+  const s = new DemoSpotify();
+  assert.equal(s.command({ action: 'status' }).playback, null, 'nothing plays until asked');
+  s.command({ action: 'play_here' });
+  const first = s.command({ action: 'status' }).playback;
+  assert.equal(first.is_playing, true);
+  assert.equal(first.device.id, 'demo-desktop');
+  s.command({ action: 'pause' });
+  assert.equal(s.command({ action: 'status' }).playback.is_playing, false);
+  s.command({ action: 'queue_add', uri: 'spotify:track:demo8' });
+  s.command({ action: 'next' });
+  assert.equal(s.command({ action: 'status' }).playback.track.uri, 'spotify:track:demo8');
+  const list = s.command({ action: 'playlists' }).playlists;
+  assert.ok(list.length > 0 && !('tracks' in list[0]));
+  s.command({ action: 'play', context_uri: list[1].uri });
+  assert.equal(s.command({ action: 'status' }).playback.track.uri, 'spotify:track:demo2');
+  assert.ok(s.command({ action: 'search', query: 'harbor' }).results.tracks.length >= 1);
+  assert.match(first.track.art_url, /^data:image\/svg\+xml,/);
+});

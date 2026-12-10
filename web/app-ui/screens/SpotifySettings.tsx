@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { DesktopApi } from '../data/source';
+import { copyText } from '../ui/Copy';
 import { Icon } from '../ui/Icon';
 import { SkSettings } from '../ui/Skeleton';
 import { desktopSpotifyBridge, isValidSpotifyClientId, type SpotifyConfigPublic } from '../ui/spotify';
@@ -9,18 +10,17 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
   const [cfg, setCfg] = useState<SpotifyConfigPublic | null>(null);
   const [loadError, setLoadError] = useState('');
   const [clientId, setClientId] = useState('');
-  const [preferredDeviceId, setPreferredDeviceId] = useState('');
   const [busy, setBusy] = useState<'' | 'save' | 'connect' | 'test' | 'disconnect'>('');
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
+  const [waiting, setWaiting] = useState(false);
 
   const load = async () => {
     try {
       const next = await api.get<SpotifyConfigPublic>('spotify/config');
       setCfg(next);
       setClientId(next.client_id || '');
-      setPreferredDeviceId(next.preferred_device_id || '');
       setLoadError('');
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : 'Could not load Spotify settings.');
@@ -30,6 +30,22 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
   useEffect(() => {
     void load();
   }, [api]);
+
+  // After Connect, watch for the browser sign-in to finish (up to five minutes).
+  useEffect(() => {
+    if (!waiting) return;
+    const started = Date.now();
+    const id = window.setInterval(() => {
+      if (Date.now() - started > 300_000) { setWaiting(false); return; }
+      void api.get<SpotifyConfigPublic>('spotify/config').then((next) => {
+        if (!next.connected) return;
+        setCfg(next);
+        setWaiting(false);
+        setNotice('Connected to Spotify.');
+      }).catch(() => undefined);
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [waiting, api]);
 
   if (!cfg && !loadError) return <SkSettings rows={4} />;
   if (loadError && !cfg) {
@@ -44,11 +60,10 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
   if (!cfg) return null;
 
   const copyRedirectUri = async () => {
-    try {
-      await navigator.clipboard.writeText(cfg.redirect_uri);
+    if (await copyText(cfg.redirect_uri)) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
-    } catch {
+    } else {
       setErr('Copy failed. Select and copy the redirect URI manually.');
     }
   };
@@ -65,7 +80,7 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
     try {
       const saved = await api.put<SpotifyConfigPublic>('spotify/config', {
         client_id: trimmed,
-        preferred_device_id: preferredDeviceId.trim() || null,
+        preferred_device_id: cfg?.preferred_device_id ?? null,
       });
       setCfg(saved);
       setNotice('Spotify settings saved.');
@@ -82,7 +97,7 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
     setErr('');
     setNotice('');
     let current = cfg;
-    if (clientId.trim() !== cfg.client_id || (preferredDeviceId.trim() || null) !== (cfg.preferred_device_id || null)) {
+    if (clientId.trim() !== cfg.client_id) {
       const saved = await saveConfig();
       if (!saved) return;
       current = saved;
@@ -100,7 +115,8 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
       } else {
         window.open(url, '_blank', 'noopener,noreferrer');
       }
-      setNotice('Finish signing in with Spotify in your browser, then click Refresh status.');
+      setNotice('Finish signing in with Spotify in your browser. This page updates when you are done.');
+      setWaiting(true);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not start Spotify sign-in.');
     } finally {
@@ -184,20 +200,6 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
           />
         </Row>
         <Row
-          title="Preferred Connect device ID (optional)"
-          desc="Leave blank to control whichever Spotify Connect device is currently active."
-        >
-          <input
-            type="text"
-            className="input"
-            aria-label="Preferred device ID"
-            placeholder="Optional device ID"
-            value={preferredDeviceId}
-            onChange={(e) => setPreferredDeviceId(e.target.value)}
-            style={{ width: 220 }}
-          />
-        </Row>
-        <Row
           title="4. Save and sign in with PKCE"
           desc={cfg.connected ? 'Status: Connected to Spotify' : cfg.has_tokens ? 'Status: Tokens saved (check Client ID)' : 'Status: Not connected'}
         >
@@ -233,7 +235,7 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
       <Group title="Privacy and local fallback">
         <Row
           title="Desktop-only in this build"
-          desc="OAuth tokens stay in your local credential file and are never synced to your Noyce account or Remote phones. When disconnected or offline, the status bar player falls back to your computer's local OS media controls."
+          desc="Spotify sign-in tokens stay on this computer, in the system keychain (or a private file where there is none), and are never synced to your Noyce account or Remote phones. When disconnected or offline, the status bar player falls back to your computer's local OS media controls."
         />
       </Group>
     </>

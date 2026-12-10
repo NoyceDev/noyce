@@ -56,6 +56,7 @@ import { DeviceSection } from '../shell/DeviceSection';
 import { WorkerOfBanner } from '../shell/WorkersSection';
 import { WorkersPane, WorkersRow } from '../shell/WorkersPane';
 import { SpotifyPane } from './SpotifyPane';
+import { OPEN_SPOTIFY_PANE } from '../ui/useSpotify';
 import { SessionToolbar } from '../shell/SessionToolbar';
 import { isRemoteChat, RemoteChatBar } from '../shell/RemoteSession';
 import { TasksSection } from '../shell/TasksSection';
@@ -1316,6 +1317,14 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const openWorkersPane = () => withRoom('workers', 'Workers', () => { setWorkersPaneOpen(true); activatePane('workers'); });
   const openSpotifyPane = () => withRoom('spotify', 'Spotify', () => { setSpotifyPaneOpen(true); activatePane('spotify'); });
   const openDevicePane = () => withRoom('device', 'Device', () => { setDevicePaneOpen(true); activatePane('device'); });
+  const openSpotifyRef = useRef(openSpotifyPane);
+  openSpotifyRef.current = openSpotifyPane;
+  useEffect(() => {
+    if (source.kind === 'account') return;
+    const open = () => openSpotifyRef.current();
+    window.addEventListener(OPEN_SPOTIFY_PANE, open);
+    return () => window.removeEventListener(OPEN_SPOTIFY_PANE, open);
+  }, [source.kind]);
   /** A worker's chat opens beside this one when Noyce lists it; otherwise the app switches to it. */
   const openWorkerChat = (id: string) => (findChat(id) ? openChatPane(id) : onOpenChat(id));
   /** The create form became a pull request: its tab now shows that pull request. */

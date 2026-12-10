@@ -14,6 +14,8 @@ export function SpotifyArt({
 }) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const proxyPath = spotifyArtProxyPath(url);
+  // The website demo's covers are SVG data URLs it made itself; the daemon never sends these.
+  const inline = url?.startsWith('data:image/svg+xml,') ? url : null;
 
   useEffect(() => {
     if (!proxyPath || !source.desktop?.file) {
@@ -35,6 +37,7 @@ export function SpotifyArt({
     };
   }, [source, proxyPath]);
 
+  if (inline) return <img className={className} src={inline} alt="" />;
   if (!blobUrl) return null;
   return <img className={className} src={blobUrl} alt="" />;
 }
