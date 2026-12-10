@@ -39,4 +39,6 @@ test('the section copy follows the writing rules', async () => {
   assert.ok(!source.includes('—'), 'no em dashes');
   assert.ok(!/coming soon/i.test(source), 'never "coming soon"');
   assert.ok(source.includes('Use a long-lived Claude token for every Claude run in Noyce'));
+  assert.ok(source.includes('Long-lived tokens for other agents'));
+  assert.ok(source.includes('other_providers'));
 });
