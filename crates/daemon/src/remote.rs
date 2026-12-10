@@ -1511,6 +1511,14 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             }
         }
         Some("sessions") => {
+            let since = request.get("since").and_then(Value::as_str);
+            let cursor = crate::changes::current_cursor();
+            if let Some((changed_ids, deleted_ids)) =
+                since.and_then(crate::changes::sessions_delta_since)
+                && changed_ids.is_empty()
+            {
+                return json!({"type":"sessions","sessions":[],"deleted":deleted_ids,"cursor":cursor,"delta":true});
+            }
             let result = db.lock().await.list_active_sessions(usize::MAX);
             match result {
                 Ok(sessions) => {
@@ -1547,9 +1555,37 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                         }
                     }
                     nest_subagents(&mut visible);
-                    let mut page = conversation_page(visible, &request);
-                    page["type"] = json!("sessions");
-                    page
+                    if let Some((changed_ids, deleted_ids)) =
+                        since.and_then(crate::changes::sessions_delta_since)
+                    {
+                        let changed_parents: Vec<String> = visible
+                            .iter()
+                            .filter(|row| {
+                                row["id"]
+                                    .as_str()
+                                    .is_some_and(|id| changed_ids.iter().any(|c| c == id))
+                            })
+                            .filter_map(|row| row["parent_session_id"].as_str().map(str::to_owned))
+                            .collect();
+                        visible.retain(|row| {
+                            row["id"].as_str().is_some_and(|id| {
+                                changed_ids.iter().any(|c| c == id)
+                                    || changed_parents.iter().any(|p| p == id)
+                            })
+                        });
+                        let mut page = conversation_page(visible, &request);
+                        page["type"] = json!("sessions");
+                        page["deleted"] = json!(deleted_ids);
+                        page["cursor"] = json!(cursor);
+                        page["delta"] = json!(true);
+                        page
+                    } else {
+                        let mut page = conversation_page(visible, &request);
+                        page["type"] = json!("sessions");
+                        page["cursor"] = json!(cursor);
+                        page["delta"] = json!(false);
+                        page
+                    }
                 }
                 Err(_) => json!({"type":"error","message":"Could not load sessions"}),
             }
@@ -1726,6 +1762,15 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             if before.is_some_and(|value| value.len() > 256) {
                 return json!({"type":"error","message":"Invalid cursor"});
             }
+            let since = request.get("since").and_then(Value::as_str);
+            let after_turn = request.get("after_turn").and_then(Value::as_u64);
+            let cursor = crate::changes::current_cursor();
+            if before.is_none()
+                && let Some(since_rev) = since.and_then(crate::changes::parse_cursor)
+                && since_rev >= crate::changes::current_revision()
+            {
+                return json!({"type":"chat","session_id":session_id,"before":before,"events":[],"deleted":[],"cursor":cursor,"delta":true});
+            }
             let limit = request
                 .get("limit")
                 .and_then(Value::as_u64)
@@ -1744,10 +1789,30 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 before,
             ) {
                 Ok(events) => {
-                    let events = noyce_adapters::codex::clean_stored_conversation(
+                    let raw_len = events.len();
+                    let mut events = noyce_adapters::codex::clean_stored_conversation(
                         noyce_adapters::antigravity::clean_stored_conversation(events),
                     );
-                    json!({"type":"chat","session_id":session_id,"before":before,"events":events})
+                    if before.is_none()
+                        && let Some(since_rev) = since.and_then(crate::changes::parse_cursor)
+                        && let Some(turn) = after_turn
+                        && crate::changes::chat_allows_delta(session_id, since_rev, turn)
+                    {
+                        let delta_count = events
+                            .iter()
+                            .filter(|e| u64::try_from(e.turn_index).unwrap_or(0) >= turn)
+                            .count();
+                        let truncated_by_limit = raw_len >= limit as usize
+                            && (delta_count >= limit as usize
+                                || events.first().is_some_and(|e| {
+                                    u64::try_from(e.turn_index).unwrap_or(0) > turn
+                                }));
+                        if !truncated_by_limit {
+                            events.retain(|e| u64::try_from(e.turn_index).unwrap_or(0) >= turn);
+                            return json!({"type":"chat","session_id":session_id,"before":before,"events":events,"deleted":[],"cursor":cursor,"delta":true});
+                        }
+                    }
+                    json!({"type":"chat","session_id":session_id,"before":before,"events":events,"cursor":cursor,"delta":false})
                 }
                 Err(_) => json!({"type":"error","message":"Could not load chat"}),
             }
@@ -5269,6 +5334,317 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, "req-2");
         assert_eq!(pending[0].text, "follow up");
+    }
+
+    #[tokio::test]
+    async fn delta_sync_sessions_and_chat_accept_since_cursor_and_return_deletions() {
+        let mut db_raw = Database::open_in_memory().expect("db");
+        let now = chrono::Utc::now();
+        let project = Project::from_origin(None, "/tmp/proj", None);
+        let s1 = Session {
+            id: "s-delta-1".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: Some("First".into()),
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let s2 = Session {
+            id: "s-delta-2".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: Some("Second".into()),
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now + chrono::Duration::seconds(1),
+        };
+        let events = vec![
+            noyce_core::ChatEvent {
+                event_id: "e1".into(),
+                session_id: "s-delta-1".into(),
+                turn_index: 1,
+                role: noyce_core::ChatRole::User,
+                content: "hello".into(),
+                tool_name: None,
+                created_at: now,
+                status: None,
+            },
+            noyce_core::ChatEvent {
+                event_id: "e2".into(),
+                session_id: "s-delta-1".into(),
+                turn_index: 2,
+                role: noyce_core::ChatRole::Assistant,
+                content: "world".into(),
+                tool_name: None,
+                created_at: now + chrono::Duration::seconds(1),
+                status: None,
+            },
+        ];
+        let cp = noyce_store::SourceCheckpoint {
+            file_path: "/tmp/proj/s1.jsonl".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fixture".into(),
+            last_ingested_at: now,
+        };
+        db_raw
+            .commit_batch_with_chat(&[project], &[s1, s2], &[], &[], &[], &cp, &events)
+            .expect("seed");
+        let db = Arc::new(Mutex::new(db_raw));
+
+        let full = dispatch(&db, json!({"type":"sessions","page":1,"limit":50})).await;
+        assert_eq!(full["delta"], false);
+        let cursor1 = full["cursor"].as_str().expect("cursor").to_owned();
+        assert_eq!(full["sessions"].as_array().unwrap().len(), 2);
+
+        // No changes since cursor1 -> empty delta
+        let empty = dispatch(&db, json!({"type":"sessions","since":cursor1})).await;
+        assert_eq!(empty["delta"], true);
+        assert_eq!(empty["sessions"], json!([]));
+        assert_eq!(empty["deleted"], json!([]));
+
+        // Stale/other-boot cursor -> full list fallback
+        let stale = dispatch(&db, json!({"type":"sessions","since":"9999999999999:1"})).await;
+        assert_eq!(stale["delta"], false);
+        assert_eq!(stale["sessions"].as_array().unwrap().len(), 2);
+
+        // Announce a message update on s-delta-1 and deletion of s-delta-2 (non-list topic)
+        crate::changes::notify_messages(vec!["s-delta-1".into()]);
+        crate::changes::notify(&["graph"], vec!["s-delta-2".into()]);
+        let delta = dispatch(&db, json!({"type":"sessions","since":cursor1})).await;
+        assert_eq!(delta["delta"], true);
+        assert_eq!(delta["deleted"], json!(["s-delta-2"]));
+        let changed_ids: Vec<_> = delta["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        assert_eq!(changed_ids, vec!["s-delta-1"]);
+
+        // Chat delta: unchanged cursor returns empty, older cursor with after_turn filters
+        let chat_full = dispatch(
+            &db,
+            json!({"type":"chat","session_id":"s-delta-1","limit":50}),
+        )
+        .await;
+        let chat_cursor = chat_full["cursor"]
+            .as_str()
+            .expect("chat cursor")
+            .to_owned();
+        assert_eq!(chat_full["events"].as_array().unwrap().len(), 2);
+        let chat_empty = dispatch(
+            &db,
+            json!({"type":"chat","session_id":"s-delta-1","since":chat_cursor,"after_turn":2}),
+        )
+        .await;
+        assert_eq!(chat_empty["delta"], true);
+        assert_eq!(chat_empty["events"], json!([]));
+
+        crate::changes::notify_messages(vec!["s-delta-1".into()]);
+        let chat_delta = dispatch(
+            &db,
+            json!({"type":"chat","session_id":"s-delta-1","since":chat_cursor,"after_turn":2}),
+        )
+        .await;
+        assert_eq!(chat_delta["delta"], true);
+        let event_ids: Vec<_> = chat_delta["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["event_id"].as_str())
+            .collect();
+        assert_eq!(event_ids, vec!["e2"]);
+    }
+
+    #[tokio::test]
+    async fn sessions_delta_includes_parent_when_subagent_changes() {
+        let mut db_raw = Database::open_in_memory().expect("db");
+        let now = chrono::Utc::now();
+        let project = Project::from_origin(None, "/tmp/proj-sub", None);
+        let parent = Session {
+            id: "p-sub-1".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: Some("Parent".into()),
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let child = Session {
+            id: "c-sub-1".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: Some("p-sub-1".into()),
+            model: None,
+            title: Some("Child".into()),
+            state: noyce_core::SessionState::Thinking,
+            pid: None,
+            started_at: now,
+            last_event_at: now + chrono::Duration::seconds(1),
+        };
+        let cp = noyce_store::SourceCheckpoint {
+            file_path: "/tmp/proj-sub/p.jsonl".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fixture".into(),
+            last_ingested_at: now,
+        };
+        db_raw
+            .commit_batch_with_chat(&[project], &[parent, child], &[], &[], &[], &cp, &[])
+            .expect("seed");
+        let db = Arc::new(Mutex::new(db_raw));
+
+        let full = dispatch(&db, json!({"type":"sessions","page":1,"limit":50})).await;
+        let cursor = full["cursor"].as_str().expect("cursor").to_owned();
+
+        crate::changes::notify_messages(vec!["c-sub-1".into()]);
+        let delta = dispatch(&db, json!({"type":"sessions","since":cursor})).await;
+        assert_eq!(delta["delta"], true);
+        let ids: Vec<_> = delta["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"p-sub-1"), "parent row missing from {ids:?}");
+    }
+
+    #[tokio::test]
+    async fn chat_delta_exceeding_limit_returns_full_read_signal() {
+        let mut db_raw = Database::open_in_memory().expect("db");
+        let now = chrono::Utc::now();
+        let project = Project::from_origin(None, "/tmp/proj-cap", None);
+        let s1 = Session {
+            id: "s-cap-1".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: Some("Cap".into()),
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let events: Vec<_> = (1..=5)
+            .map(|i| noyce_core::ChatEvent {
+                event_id: format!("ec-{i}"),
+                session_id: "s-cap-1".into(),
+                turn_index: i,
+                role: noyce_core::ChatRole::User,
+                content: format!("msg {i}"),
+                tool_name: None,
+                created_at: now + chrono::Duration::seconds(i),
+                status: None,
+            })
+            .collect();
+        let cp = noyce_store::SourceCheckpoint {
+            file_path: "/tmp/proj-cap/s.jsonl".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fixture".into(),
+            last_ingested_at: now,
+        };
+        db_raw
+            .commit_batch_with_chat(&[project], &[s1], &[], &[], &[], &cp, &events)
+            .expect("seed");
+        let db = Arc::new(Mutex::new(db_raw));
+
+        let full = dispatch(&db, json!({"type":"chat","session_id":"s-cap-1","limit":3})).await;
+        let cursor = full["cursor"].as_str().expect("cursor").to_owned();
+        crate::changes::notify_messages(vec!["s-cap-1".into()]);
+
+        let delta = dispatch(
+            &db,
+            json!({"type":"chat","session_id":"s-cap-1","since":cursor,"after_turn":1,"limit":3}),
+        )
+        .await;
+        assert_eq!(delta["delta"], false);
+    }
+
+    #[tokio::test]
+    async fn chat_delta_forces_full_read_when_older_turn_edited() {
+        let mut db_raw = Database::open_in_memory().expect("db");
+        let now = chrono::Utc::now();
+        let project = Project::from_origin(None, "/tmp/proj-edit", None);
+        let s1 = Session {
+            id: "s-edit-1".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: Some("Edit".into()),
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let events = vec![
+            noyce_core::ChatEvent {
+                event_id: "ee-1".into(),
+                session_id: "s-edit-1".into(),
+                turn_index: 1,
+                role: noyce_core::ChatRole::User,
+                content: "edited".into(),
+                tool_name: None,
+                created_at: now,
+                status: None,
+            },
+            noyce_core::ChatEvent {
+                event_id: "ee-2".into(),
+                session_id: "s-edit-1".into(),
+                turn_index: 2,
+                role: noyce_core::ChatRole::Assistant,
+                content: "reply".into(),
+                tool_name: None,
+                created_at: now + chrono::Duration::seconds(1),
+                status: None,
+            },
+        ];
+        let cp = noyce_store::SourceCheckpoint {
+            file_path: "/tmp/proj-edit/s.jsonl".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fixture".into(),
+            last_ingested_at: now,
+        };
+        db_raw
+            .commit_batch_with_chat(&[project], &[s1], &[], &[], &[], &cp, &events)
+            .expect("seed");
+        let db = Arc::new(Mutex::new(db_raw));
+
+        let full = dispatch(
+            &db,
+            json!({"type":"chat","session_id":"s-edit-1","limit":50}),
+        )
+        .await;
+        let cursor = full["cursor"].as_str().expect("cursor").to_owned();
+        crate::changes::notify_messages_turns(vec![("s-edit-1".into(), Some(1))]);
+
+        let delta = dispatch(
+            &db,
+            json!({"type":"chat","session_id":"s-edit-1","since":cursor,"after_turn":2,"limit":50}),
+        )
+        .await;
+        assert_eq!(delta["delta"], false);
+        assert_eq!(delta["events"].as_array().unwrap().len(), 2);
     }
 }
 

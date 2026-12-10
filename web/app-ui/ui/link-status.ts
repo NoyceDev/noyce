@@ -18,3 +18,39 @@ export function linkWord(link: string): string {
     default: return 'Offline';
   }
 }
+
+/** One stepped banner while connecting; offline copy only after a real failure. */
+export function linkBannerText(link: string, desktopName = '', step: 1 | 2 | 3 = 1, reason = ''): string {
+  const target = desktopName.trim() || 'your desktop';
+  switch (link) {
+    case 'finding':
+      return `Connecting to ${target}: step 1 of 3`;
+    case 'connecting':
+      return `Connecting to ${target}: step ${step === 3 ? 3 : 2} of 3`;
+    case 'approving':
+      return `Waiting for ${target} to accept this device. Keep Noyce open on it.`;
+    case 'offline':
+      return reason ? `Showing the last numbers it shared. ${reason}` : 'Your desktop is offline. Showing the last numbers it shared.';
+    case 'no-desktop':
+      return 'No desktop is shared with this account yet. On your desktop, open Settings, Devices and phone.';
+    default:
+      return '';
+  }
+}
+
+/** Read-only banner copy for a cached chat while the link is connecting or offline. */
+export function cachedChatBanner(link: string, offlineStamp = ''): { badge: string; text: string; placeholder: string } {
+  const age = offlineStamp ? `, as of ${offlineStamp === 'now' ? 'just now' : offlineStamp}` : '';
+  if (link === 'offline') {
+    return {
+      badge: `Offline${age}`,
+      text: 'Read-only while your desktop is off.',
+      placeholder: 'Offline, read-only while your desktop is off',
+    };
+  }
+  return {
+    badge: `Saved copy${age}`,
+    text: 'Saved copy. Connecting...',
+    placeholder: 'Saved copy. Connecting...',
+  };
+}

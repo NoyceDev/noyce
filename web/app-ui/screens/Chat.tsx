@@ -16,6 +16,7 @@ import { HandoffSummaryDialog } from '../ui/HandoffSummaryDialog';
 import { ago, agentName, stamp, when, reason } from '../ui/format';
 import { QuestionCard } from '../ui/QuestionCard';
 import { Icon } from '../ui/Icon';
+import { cachedChatBanner } from '../ui/link-status';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton, copyText } from '../ui/Copy';
 import { ExportChatMenu } from '../ui/ExportChat';
@@ -808,7 +809,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, settled, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
     pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act,
-    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline,
+    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState,
     onImageLoaded, buildGallery,
   };
 }
@@ -840,11 +841,11 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching,
     onImageLoaded, buildGallery,
     pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act,
-    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, settled,
+    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState, settled,
   } = conv;
   const offlineAt = isOffline ? source.dataAsOf?.(chat.id) : undefined;
   const offlineStamp = offlineAt ? stamp(offlineAt) : '';
-  const offlineLabel = offlineStamp ? `Offline, as of ${offlineStamp === 'now' ? 'just now' : offlineStamp}` : 'Offline';
+  const offlineCopy = cachedChatBanner(linkState, offlineStamp);
   const openPreview = onOpenPreview;
   const pluginPrompts = usePluginContributions(source).commands;
   const openBrowser = onOpenBrowser;
@@ -973,8 +974,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         )}
         {isOffline && (
           <div className="offline-chat-banner" role="status">
-            <span className="offline-badge">{offlineLabel}</span>
-            <span className="grow">Read-only while your desktop is off.</span>
+            <span className="offline-badge">{offlineCopy.badge}</span>
+            <span className="grow">{offlineCopy.text}</span>
           </div>
         )}
         {error && <div className="composer-notice"><p className="error" role="alert">{error}</p></div>}
@@ -984,7 +985,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           <div className="watch-bar">
             <span className="grow">Tokens, cost and limits are not reported.</span>
             <PluginPrompts prompts={pluginPrompts} sending={busy.busy('prompt')} onSend={(prompt) => void act(() => source.send(chat.id, prompt).then(() => setToast('Prompt sent to the agent.')), 'prompt')} />
-            <button type="button" className="btn" onClick={() => openTerminal()}>Open agent terminal</button>
+            <button type="button" className="btn" disabled={isOffline} onClick={() => openTerminal()}>Open agent terminal</button>
             {chat.hostedId && source.desktop && <button type="button" className="btn" disabled={busy.busy('stop')} onClick={() => void act(() => source.desktop!.post(`/api/v1/sessions/${encodeURIComponent(chat.id)}/stop`).then(() => undefined).catch(() => { throw new Error('The terminal host did not accept the stop request. Check whether the session is still running and try again.'); }), 'stop')}>{busy.busy('stop') ? 'Stopping...' : 'Stop session'}</button>}
           </div>
         ) : watchOnly ? (
@@ -1013,7 +1014,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           onAgent={(provider, model) => void beginSwitch(provider, model || undefined)}
           project={chat.project}
           chips={false}
-          onOpenTerminal={chat.hostedId || chat.managed ? () => openTerminal() : undefined}
+          onOpenTerminal={(chat.hostedId || chat.managed) && !isOffline ? () => openTerminal() : undefined}
           disabled={isOffline}
           compact
           approvals={!watchOnly && chat.agent !== 'generic-cli' ? {
@@ -1021,7 +1022,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             onOpenTerminal: () => openTerminal(),
             onEndSession: () => setEndingApprovalSession(true),
           } : undefined}
-          placeholder={isOffline ? 'Offline, read-only while your desktop is off' : 'Reply, @ to mention files, / for commands'}
+          placeholder={isOffline ? offlineCopy.placeholder : 'Reply, @ to mention files, / for commands'}
           running={chat.state === 'running' && !settled && !setup?.blocker && !setup?.limitMessage}
           sendBlocked={Boolean(setup?.blocker) || isOffline}
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt')}
@@ -1384,6 +1385,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
    * shell is shown, else every shell still running (hidden ones included) comes back, else one starts.
    */
   const openTerminal = (kind: 'agent' | 'workspace' = 'agent', fresh = false, shell?: string) => {
+    if (conv.isOffline) return;
     if (kind === 'agent') { withRoom('terminal', 'the agent terminal', () => { setTerminalKind('agent'); activatePane('terminal'); }); return; }
     if (fresh) { withRoom(null, 'a new workspace terminal', () => void startShell(true, shell)); return; }
     const open = terminalViews.filter((view) => view.workspace).at(-1);
@@ -1782,8 +1784,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           onToast={setToast}
           leading={<PaneDragHandle pane="chat" />}
           trailing={<AddPaneMenu onOpen={() => { void source.chats().then(setAgentChoices).catch((e: Error) => setError(`Could not list other chats: ${reason(e, 'no answer')}. Open Add pane again to retry.`)); }}>
-            <button type="button" className="btn" onClick={() => openTerminal('workspace', true)}>New workspace terminal</button>
-            <button type="button" className="btn" onClick={() => openTerminal('agent')}>Main agent terminal</button>
+            <button type="button" className="btn" disabled={conv.isOffline} onClick={() => openTerminal('workspace', true)}>New workspace terminal</button>
+            <button type="button" className="btn" disabled={conv.isOffline} onClick={() => openTerminal('agent')}>Main agent terminal</button>
             <button type="button" className="btn" onClick={() => openBrowser()}>Browser</button>
             {browserViews.some((view) => !view.hidden) && <button type="button" className="btn" onClick={() => openBrowser(undefined, true)}>New browser pane</button>}
             {pluginPanels.length > 0 && <div className="add-pane-section" role="group" aria-labelledby={`add-pane-plugins-${chat.id}`}>
@@ -2015,7 +2017,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       {panelOpen && (
         <>
           <OverviewDivider layout={layout} />
-          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onUpdatePreview={updatePreview} onBrowser={openBrowser} onTerminal={openTerminal} agentTerminalOpen={terminal === 'agent'} workspaceTerminalOpen={workspaceShells.length > 0} onToast={setToast} onOpenPr={openPrPane} onOpenWorkers={openWorkersPane} onOpenGraph={() => openGraphPane(chat.id)} browserHidden={browserViews.length > 0 && browserViews.every((view) => view.hidden)} />
+          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onUpdatePreview={updatePreview} onBrowser={openBrowser} onTerminal={openTerminal} agentTerminalOpen={terminal === 'agent'} workspaceTerminalOpen={workspaceShells.length > 0} terminalDisabled={conv.isOffline} onToast={setToast} onOpenPr={openPrPane} onOpenWorkers={openWorkersPane} onOpenGraph={() => openGraphPane(chat.id)} browserHidden={browserViews.length > 0 && browserViews.every((view) => view.hidden)} />
         </>
       )}
       <SplitDividers highlightEdge={splitPanes.highlightEdge} layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} onClosePane={closePane} />
@@ -2052,7 +2054,7 @@ function changesFromReply(r: Record<string, unknown>): Change[] {
   return parsed.length === 0 && typeof r.status === 'string' ? changesFromStatus(r.status) : parsed;
 }
 
-function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onUpdatePreview, onBrowser, onTerminal, agentTerminalOpen, workspaceTerminalOpen, onToast, onOpenPr, onOpenWorkers, onOpenGraph, browserHidden }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onUpdatePreview?: (p: Preview) => void; onBrowser: (url?: string) => void; onTerminal: (kind: 'agent' | 'workspace') => void; agentTerminalOpen: boolean; workspaceTerminalOpen: boolean; onToast: (m: string) => void; onOpenPr: (target: number | 'new') => void; onOpenWorkers: () => void; onOpenGraph: () => void; browserHidden: boolean }) {
+function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onUpdatePreview, onBrowser, onTerminal, agentTerminalOpen, workspaceTerminalOpen, terminalDisabled, onToast, onOpenPr, onOpenWorkers, onOpenGraph, browserHidden }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onUpdatePreview?: (p: Preview) => void; onBrowser: (url?: string) => void; onTerminal: (kind: 'agent' | 'workspace') => void; agentTerminalOpen: boolean; workspaceTerminalOpen: boolean; terminalDisabled?: boolean; onToast: (m: string) => void; onOpenPr: (target: number | 'new') => void; onOpenWorkers: () => void; onOpenGraph: () => void; browserHidden: boolean }) {
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [changesError, setChangesError] = useState('');
   // The agent runs on an SSH target: its dev server preview is on that machine, so it is not offered.
@@ -2113,8 +2115,8 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
   return (
     <aside className="panel overview" data-pane="overview" style={position} aria-label="Overview">
       <OverviewLayout layout={layout} />
-      <button type="button" className="ov-row" aria-pressed={agentTerminalOpen} title="Opens the agent's own terminal in a pane" onClick={() => onTerminal('agent')}><Icon name="terminal" /><span className="grow">Agent terminal</span>{agentTerminalOpen && <span className="meta">Open</span>}<Icon name="forward" size={14} /></button>
-      <button type="button" className="ov-row" aria-pressed={workspaceTerminalOpen} title={remote ? 'Shows shells in the chat folder on the remote host, or starts one' : 'Shows your workspace shells in a pane, or starts one'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span>{workspaceTerminalOpen && <span className="meta">Open</span>}<Icon name="forward" size={14} /></button>
+      <button type="button" className="ov-row" disabled={terminalDisabled} aria-pressed={agentTerminalOpen} title="Opens the agent's own terminal in a pane" onClick={() => onTerminal('agent')}><Icon name="terminal" /><span className="grow">Agent terminal</span>{agentTerminalOpen && <span className="meta">Open</span>}<Icon name="forward" size={14} /></button>
+      <button type="button" className="ov-row" disabled={terminalDisabled} aria-pressed={workspaceTerminalOpen} title={remote ? 'Shows shells in the chat folder on the remote host, or starts one' : 'Shows your workspace shells in a pane, or starts one'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span>{workspaceTerminalOpen && <span className="meta">Open</span>}<Icon name="forward" size={14} /></button>
       <button type="button" className="ov-row" aria-expanded={showFiles} title={changesError && !noFolder ? `Could not read changes: ${changesError}` : noFolder ? 'This chat has no project folder' : undefined} onClick={() => setShowFiles((v) => !v)}>
         <Icon name="diff" /><span className="grow">Changes</span>
         {changes === null ? <span className="meta"><SkInline /></span> : changes.length === 0 ? <span className="meta">{changesError && !noFolder ? 'Not loaded' : 'None'}</span> : changes.some((c) => c.pending) ? <span className="meta">{changes.length} {changes.length === 1 ? 'file' : 'files'}</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}

@@ -10,6 +10,7 @@ import { offlineChatStore } from './offline-history';
 import { ago } from '../ui/format';
 import { CommandError } from './source';
 import { dedupeKey, isWrite, requestPriority, RequestLane } from './request-lane';
+import { remoteTiming } from './remote-timing';
 
 export type LinkState = 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
 
@@ -99,13 +100,14 @@ export class RemoteLink {
   state: LinkState = 'finding';
   desktopName = '';
   desktopId = '';
+  connectStep: 1 | 2 | 3 = 1;
   /** A desktop the person switched to this session: kept even while it is away. */
   private switchedTo = '';
   hosts: PairedHost[] = [];
   capabilities: HostCapabilities | null = null;
   reason = '';
   private listeners = new Set<() => void>();
-  private changeListeners = new Set<(change: { topics: string[]; deleted: string[]; chats?: string[] }) => void>();
+  private changeListeners = new Set<(change: { topics: string[]; deleted: string[]; chats?: string[]; cursor?: string }) => void>();
   private terminalListeners = new Set<(frame: { session_id: string; data_b64: string; cols?: number; rows?: number }) => void>();
   private socket: WebSocket | null = null;
   private channel: Sealed | null = null;
@@ -147,7 +149,7 @@ export class RemoteLink {
   }
 
   /** Change notices the desktop pushes over the link (see data/changes.ts); older desktops send none. */
-  onDataChanged(fn: (change: { topics: string[]; deleted: string[]; chats?: string[] }) => void): () => void {
+  onDataChanged(fn: (change: { topics: string[]; deleted: string[]; chats?: string[]; cursor?: string }) => void): () => void {
     this.changeListeners.add(fn);
     return () => this.changeListeners.delete(fn);
   }
@@ -180,8 +182,11 @@ export class RemoteLink {
     void this.connect();
   }
 
-  private set(state: LinkState) {
-    if (state === 'ready') { this.reason = ''; this.failures = 0; }
+  private set(state: LinkState, step?: 1 | 2 | 3) {
+    if (state === 'ready') { this.reason = ''; this.failures = 0; this.connectStep = 3; }
+    else if (step) this.connectStep = step;
+    else if (state === 'finding') this.connectStep = 1;
+    else if (state === 'connecting' && this.connectStep < 2) this.connectStep = 2;
     this.state = state;
     this.listeners.forEach((fn) => fn());
   }
@@ -270,7 +275,13 @@ export class RemoteLink {
       // desktop reads them concurrently, and `type` alone would hand one the other's answer.
       const id = typeof value.request_id === 'string' ? value.request_id : `rq-${(this.nextRequestId += 1).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const sent = { ...value, request_id: id };
-      const waiter: Waiter = { id, requestType: typeof value.type === 'string' ? value.type : undefined, type, match, resolve, reject, timer: setTimeout(() => {
+      const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const reqType = typeof value.type === 'string' ? value.type : type;
+      const done = (fn: (v: Reply) => void) => (v: Reply) => {
+        remoteTiming.recordRequest(reqType, (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt);
+        fn(v);
+      };
+      const waiter: Waiter = { id, requestType: typeof value.type === 'string' ? value.type : undefined, type, match, resolve: done(resolve), reject, timer: setTimeout(() => {
         this.waiters = this.waiters.filter((w) => w !== waiter);
         reject(new Error('Your desktop did not answer. Check that it is awake.'));
       }, timeoutMs) };
@@ -307,9 +318,10 @@ export class RemoteLink {
       const topics = Array.isArray(reply.topics) ? reply.topics.map(String) : [];
       const deleted = Array.isArray(reply.deleted) ? reply.deleted.map(String) : [];
       const chats = Array.isArray(reply.chats) ? reply.chats.map(String) : undefined;
+      const cursor = typeof reply.cursor === 'string' ? reply.cursor : undefined;
       // A read started before this notice describes the old state; a refetch must ask again.
       this.markReadsStale();
-      if (topics.length) this.changeListeners.forEach((fn) => fn({ topics, deleted, chats }));
+      if (topics.length) this.changeListeners.forEach((fn) => fn({ topics, deleted, chats, cursor }));
       return;
     }
     if (reply.type === 'terminal_output' && typeof reply.session_id === 'string' && typeof reply.data_b64 === 'string') {
@@ -394,11 +406,13 @@ export class RemoteLink {
       const request = requests.data?.[0];
       if (request?.revoked) {
         await this.deps.forgetDevice(owner, desktop.id);
+        await offlineChatStore.clearScope(owner, desktop.id).catch(() => undefined);
         continue;
       }
       if (!request) {
         if (!saved.enrollment) {
           await this.deps.forgetDevice(owner, desktop.id);
+          await offlineChatStore.clearScope(owner, desktop.id).catch(() => undefined);
           saved = await this.deps.enrollmentDevice(owner, desktop.id);
         }
         const kind = matchMedia('(pointer:coarse)').matches ? 'Phone' : 'Browser';
@@ -487,7 +501,7 @@ export class RemoteLink {
       if (epoch !== this.epoch) return;
       // Removed since it was looked up (another tab, sign-out, app lock); the next try pairs again.
       if (!saved?.proofKey && !saved?.enrollment) throw new Error(PAIRING_GONE);
-      this.set('connecting');
+      this.set('connecting', 2);
       await this.openSocket(epoch, session.user.id, link, saved.proofKey || null, saved.proofKey ? undefined : saved.enrollment);
     } catch (error) {
       early?.cancel();
@@ -530,7 +544,7 @@ export class RemoteLink {
     let helloTimer: ReturnType<typeof setInterval> | undefined;
     const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
     let opened = false;
-    ws.onopen = () => { opened = true; hello(); helloTimer = setInterval(hello, 2000); };
+    ws.onopen = () => { opened = true; remoteTiming.markSocketOpen(); if (ws === this.socket && this.state === 'connecting') this.set('connecting', 3); hello(); helloTimer = setInterval(hello, 2000); };
     ws.onmessage = (event) => {
       this.incoming = this.incoming.then(async () => {
         if (ws !== this.socket || epoch !== this.epoch) return;
@@ -554,10 +568,12 @@ export class RemoteLink {
         if (reply.type === 'trusted' && typeof reply.secret === 'string') {
           proofKey = await this.deps.rememberDevice(link, reply.secret);
           writeLastLink({ owner, desktop: link.desktop_id! });
+          remoteTiming.markReady();
           this.set('ready');
           void this.refreshCapabilities();
         } else if (reply.type === 'resumed') {
           writeLastLink({ owner, desktop: link.desktop_id! });
+          remoteTiming.markReady();
           this.set('ready');
           void this.refreshCapabilities();
         }

@@ -45,7 +45,7 @@ import { OPEN_SETUP_EVENT, SetupChecklist, SetupWizard, focusWhenShown, useSetup
 import { demoBackend, desktopBackend } from '../data/onboarding';
 import { installLinkClicks } from '../ui/links';
 import { legacyLink } from '../ui/deep-link';
-import { linkTone, linkWord } from '../ui/link-status';
+import { linkBannerText, linkTone, linkWord } from '../ui/link-status';
 import { LinkMenu } from '../ui/LinkMenu';
 import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
 
@@ -204,14 +204,6 @@ function NotifyPrompt() {
   );
 }
 
-const LINK_TEXT: Record<string, string> = {
-  finding: 'Finding your desktop...',
-  approving: 'Waiting for your desktop to accept this device. Keep Noyce open on it.',
-  connecting: 'Connecting to your desktop...',
-  offline: 'Your desktop is offline. Showing the last numbers it shared.',
-  'no-desktop': 'No desktop is shared with this account yet. On your desktop, open Settings, Devices and phone.',
-};
-
 /**
  * `embedded` keeps navigation in memory instead of the page URL, for the live demo on the
  * website's landing page.
@@ -225,6 +217,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   const [hostSnap, setHostSnap] = useState(() => ({
     name: source.connection?.desktopName || '',
     id: source.connection?.desktopId || '',
+    step: source.connection?.connectStep ?? 1,
     hosts: source.connection?.hosts || [],
     caps: source.connection?.capabilities || null,
   }));
@@ -233,7 +226,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     if (!c) return;
     const sync = () => {
       setLink(c.state);
-      setHostSnap({ name: c.desktopName, id: c.desktopId || '', hosts: c.hosts || [], caps: c.capabilities || null });
+      setHostSnap({ name: c.desktopName, id: c.desktopId || '', step: c.connectStep ?? 1, hosts: c.hosts || [], caps: c.capabilities || null });
     };
     sync();
     return c.onChange(sync);
@@ -671,12 +664,19 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
       )}
       {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
       {link === 'ready' && <BrowserUseBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
-      {link !== 'ready' && LINK_TEXT[link] && (
-        <div className="link-bar" role="status">
-          <span className="grow">{link === 'offline' && source.connection?.reason ? `Showing the last numbers it shared. ${source.connection.reason}` : LINK_TEXT[link]}{(() => { const at = source.dataAsOf?.(); const rel = at ? ago(at) : ''; return rel ? (rel === 'now' ? ' Last updated just now.' : ` Last updated ${rel} ago.`) : ''; })()}</span>
-          {source.connection?.reconnect && <button type="button" className="btn" onClick={() => source.connection!.reconnect!()}>Reconnect</button>}
-        </div>
-      )}
+      {(() => {
+        const banner = link !== 'ready' ? linkBannerText(link, hostSnap.name, hostSnap.step, source.connection?.reason) : '';
+        if (!banner) return null;
+        const at = source.dataAsOf?.();
+        const rel = at ? ago(at) : '';
+        const age = rel ? (rel === 'now' ? ' Last updated just now.' : ` Last updated ${rel} ago.`) : '';
+        return (
+          <div className="link-bar" role="status">
+            <span className="grow">{banner}{age}</span>
+            {source.connection?.reconnect && <button type="button" className="btn" onClick={() => source.connection!.reconnect!()}>Reconnect</button>}
+          </div>
+        );
+      })()}
       <div className="body" data-sidebar-open={sidebarOpen}>
         <div id="app-sidebar-shell" ref={sidebarShellRef} className="sidebar-shell" data-collapsed={!sidebarOpen}
           style={{ '--sidebar-width': sidebarWidth + 'px' } as CSSProperties}>

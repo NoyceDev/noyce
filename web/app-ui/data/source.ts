@@ -387,6 +387,7 @@ export interface Connection {
   readonly state: 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
   readonly desktopName: string;
   readonly desktopId?: string;
+  readonly connectStep?: 1 | 2 | 3;
   readonly hosts?: PairedHost[];
   readonly capabilities?: HostCapabilities | null;
   /** Why the link is not ready, in plain words (empty when it is, or when nothing is known). */

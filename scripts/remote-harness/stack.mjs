@@ -9,6 +9,9 @@ import { LOCAL_HOST, TEST_USER, ports, repoRoot, harnessDir, outDir } from './co
 import { startSupabase, stopSupabase, seedUser } from './supabase.mjs';
 import { installFakeAgent } from './fake-agent/install.mjs';
 
+const win = process.platform === 'win32';
+const npmCmd = win ? 'npm.cmd' : 'npm';
+const npxCmd = win ? 'npx.cmd' : 'npx';
 const run = promisify(execFile);
 const children = [];
 const closers = [];
@@ -29,7 +32,7 @@ async function waitFor(label, probe, { tries = 300, delay = 200 } = {}) {
 function start(name, command, args, options) {
   const log = createWriteStream(path.join(outDir, `${name}.log`));
   // Own process group, so teardown also reaches grandchildren (npx -> next-server).
-  const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true, ...options });
+  const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: !win, ...options });
   child.stdout.pipe(log);
   child.stderr.pipe(log);
   child.on('error', (error) => console.error(`[harness] ${name} failed to start: ${error.message}`));
@@ -40,7 +43,7 @@ function start(name, command, args, options) {
 function binary() {
   if (process.env.NOYCE_BINARY) return path.resolve(process.env.NOYCE_BINARY);
   const target = process.env.CARGO_TARGET_DIR ?? path.join(repoRoot, 'target');
-  const found = path.join(target, 'debug', 'noyce');
+  const found = path.join(target, 'debug', win ? 'noyce.exe' : 'noyce');
   if (!existsSync(found)) throw new Error(`no noyce binary at ${found}; run cargo build -p noyce or set NOYCE_BINARY`);
   return found;
 }
@@ -81,7 +84,7 @@ export async function up() {
   const deps = path.join(scratch, 'relay-deps');
   await mkdir(deps, { recursive: true });
   await writeFile(path.join(deps, 'package.json'), '{"private":true}');
-  await run('npm', ['install', '--no-audit', '--no-fund', 'ws@^8.18.0'], { cwd: deps });
+  await run(npmCmd, ['install', '--no-audit', '--no-fund', 'ws@^8.18.0'], { cwd: deps, shell: win });
   start('relay', process.execPath, [path.join(repoRoot, 'workers/remote-relay/dev-server.mjs')], {
     env: { ...process.env, PORT: String(ports.relay), NODE_PATH: path.join(deps, 'node_modules') },
   });
@@ -100,9 +103,9 @@ export async function up() {
   };
   const web = path.join(repoRoot, 'web');
   if (process.env.HARNESS_SKIP_BUILD !== '1') {
-    await run('npx', ['next', 'build'], { cwd: web, env: consoleEnv, maxBuffer: 64 << 20, timeout: 900_000 });
+    await run(npxCmd, ['next', 'build'], { cwd: web, env: consoleEnv, maxBuffer: 64 << 20, timeout: 900_000, shell: win });
   }
-  start('console', 'npx', ['next', 'start', '-p', String(ports.console), '-H', LOCAL_HOST], { cwd: web, env: consoleEnv });
+  start('console', npxCmd, ['next', 'start', '-p', String(ports.console), '-H', LOCAL_HOST], { cwd: web, env: consoleEnv, shell: win });
   state.consoleUrl = `http://${LOCAL_HOST}:${ports.console}/console`;
   await waitFor('console', async () => (await fetch(state.consoleUrl)).ok, { tries: 900 });
 
@@ -150,8 +153,16 @@ export async function up() {
   // 5. One live chat with a finished turn, so the phone has something to open and continue.
   const launched = await api(daemon, 'POST', '/api/v1/sessions/launch', { agent: 'claude', repo_path: fake.workspace });
   const sessionId = launched.session_id;
-  await new Promise((resolve) => setTimeout(resolve, 2000));
-  await api(daemon, 'POST', `/api/v1/sessions/${encodeURIComponent(sessionId)}/prompt`, { text: 'Harness seed message' });
+  await waitFor('seed prompt', async () => {
+    const res = await fetch(`${daemon.base}/api/v1/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${daemon.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Harness seed message' }),
+    });
+    if (res.status === 409) return false;
+    if (!res.ok) throw new Error(`POST /prompt -> ${res.status} ${await res.text()}`);
+    return true;
+  }, { tries: 50, delay: 300 });
   state.seedPrompt = 'Harness seed message';
   state.seedReply = 'Fake reply to: Harness seed message';
   Object.assign(state, { daemon, workspace: fake.workspace, sessionId });
@@ -168,6 +179,10 @@ export async function approvePending(daemon) {
 export { api };
 
 const killGroup = (child, signal) => {
+  if (win) {
+    if (child.pid) run('taskkill', ['/T', '/F', '/PID', String(child.pid)]).catch(() => undefined);
+    return;
+  }
   try { process.kill(-child.pid, signal); } catch { /* gone */ }
 };
 
@@ -175,10 +190,10 @@ export async function down() {
   for (const close of closers.splice(0)) await close().catch(() => undefined);
   for (const { child } of [...children].reverse()) killGroup(child, 'SIGTERM');
   // Session hosts outlive the daemon by design; everything of ours runs under the scratch folder.
-  if (scratch) await run('pkill', ['-f', scratch]).catch(() => undefined);
+  if (!win && scratch) await run('pkill', ['-f', scratch]).catch(() => undefined);
   await new Promise((resolve) => setTimeout(resolve, 500));
   for (const { child } of children) killGroup(child, 'SIGKILL');
-  if (scratch) await run('pkill', ['-9', '-f', scratch]).catch(() => undefined);
+  if (!win && scratch) await run('pkill', ['-9', '-f', scratch]).catch(() => undefined);
   children.length = 0;
   if (supabaseDir) await stopSupabase(supabaseDir);
   supabaseDir = null;

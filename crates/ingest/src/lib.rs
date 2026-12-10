@@ -497,6 +497,8 @@ pub struct PassReport {
     pub grown: Vec<(DiscoveredFile, u64, Option<std::time::SystemTime>)>,
     /// Sessions whose chat or metadata were written.
     pub sessions: std::collections::BTreeSet<String>,
+    /// Earliest `turn_index` written per session in this pass, so older-turn edits can force a full chat read.
+    pub min_turns: std::collections::BTreeMap<String, u64>,
     /// The agent roots the pass looked in.
     pub roots: Vec<AgentRoot>,
     /// Logs that could not be read this time (worth trying again).
@@ -892,6 +894,15 @@ fn ingest_file_list(
             report
                 .sessions
                 .extend(batch.chat_events.iter().map(|e| e.session_id.clone()));
+            for event in &batch.chat_events {
+                if let Ok(turn) = u64::try_from(event.turn_index) {
+                    report
+                        .min_turns
+                        .entry(event.session_id.clone())
+                        .and_modify(|min| *min = (*min).min(turn))
+                        .or_insert(turn);
+                }
+            }
             if !archived {
                 let modified = fs::metadata(&file.path).and_then(|m| m.modified()).ok();
                 report

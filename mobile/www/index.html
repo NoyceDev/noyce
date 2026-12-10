@@ -1,4 +1,15 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Noyce</title>
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f1117;color:#e6e8ee;font:16px system-ui,sans-serif;text-align:center;padding:16px}p{color:#9aa1b2}button{margin-top:16px;padding:10px 18px;border-radius:8px;border:1px solid #3a4152;background:#1a1e29;color:#e6e8ee;font:inherit}</style></head>
-<body><main><h1>Noyce is offline</h1><p>Connect to the internet to open Remote. Widgets keep showing the last snapshot.</p><button onclick="location.href='https://noyce.dev/remote'">Try again</button></main></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' https: wss:; img-src 'self' data: blob: https:; font-src 'self' data:;">
+  <meta name="noyce-version" content="2.1.1">
+  <meta name="noyce-update-key" content="">
+  <title>Noyce</title>
+</head>
+<body>
+  <div id="noyce-app" data-source="account"></div>
+  <script type="module" src="./boot.mjs"></script>
+</body>
+</html>

@@ -21,14 +21,20 @@ try {
   if (publicKey !== process.env.NOYCE_UPDATE_PUBLIC_KEY?.trim().toLowerCase()) throw new Error('Signing key does not match NOYCE_UPDATE_PUBLIC_KEY used for the release build.');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   if (!/^\d+\.\d+\.\d+$/.test(manifest.version) || !manifest.platforms || !Object.keys(manifest.platforms).length) throw new Error('Manifest requires a stable version and at least one platform.');
-  for (const asset of Object.values(manifest.platforms)) {
+  for (const [platform, asset] of Object.entries(manifest.platforms)) {
     const name = asset.file_name || new URL(asset.url).pathname.split('/').pop();
     if (!name || !/^[A-Za-z0-9._-]+$/.test(name) || name.includes('..')) throw new Error('Unsafe asset filename.');
     const bytes = readFileSync(path.join(assetsDir, name));
     const hash = createHash('sha256').update(bytes).digest('hex');
     if (!bytes.length || hash !== asset.sha256?.toLowerCase()) throw new Error('Asset checksum mismatch; manifest was not changed.');
     asset.signature = sign(null, bytes, key).toString('hex');
+    asset.asset_signature = sign(
+      null,
+      Buffer.from(`noyce-update-asset:v1\n${manifest.version}\n${platform}\n${hash}`),
+      key,
+    ).toString('hex');
   }
+  manifest.version_signature = sign(null, Buffer.from(`noyce-update-version:${manifest.version}`), key).toString('hex');
   const temporary = `${manifestPath}.signed-part`;
   writeFileSync(temporary, JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
   renameSync(temporary, manifestPath);
