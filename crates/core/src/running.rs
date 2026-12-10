@@ -28,6 +28,8 @@ pub struct BackgroundTask {
 #[derive(Default)]
 pub struct TaskMonitor {
     jobs: BTreeMap<String, BackgroundTask>,
+    /// Descriptions of background tool calls by tool-use ID, so a launch can name its job.
+    launches: BTreeMap<String, String>,
 }
 
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
@@ -47,19 +49,27 @@ impl TaskMonitor {
             .get("timestamp")
             .and_then(Value::as_str)
             .filter(|s| DateTime::parse_from_rfc3339(s).is_ok());
+        if row.get("type").and_then(Value::as_str) == Some("assistant") {
+            self.note_launches(row);
+        }
+        // A background Bash call reports only `backgroundTaskId`; background agents also say
+        // `isAsync: true`. Either is an explicit launch; `isAsync: false` never is.
         if let Some(result) = row.get("toolUseResult")
-            && result.get("isAsync").and_then(Value::as_bool) == Some(true)
+            && result.get("isAsync").and_then(Value::as_bool) != Some(false)
             && let Some(id) = result.get("backgroundTaskId").and_then(Value::as_str)
         {
-            self.record(
-                id,
-                result
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Background task"),
-                "running",
-                timestamp,
-            );
+            let called = row
+                .pointer("/message/content/0/tool_use_id")
+                .and_then(Value::as_str)
+                .and_then(|call| self.launches.get(call))
+                .cloned();
+            let label = result
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or(called)
+                .unwrap_or_else(|| "Background task".to_owned());
+            self.record(id, &label, "running", timestamp);
         }
         // Only harness-delivered notifications count, never assistant text or arbitrary tool output.
         if row.get("type").and_then(Value::as_str) != Some("user")
@@ -87,6 +97,33 @@ impl TaskMonitor {
                 state,
                 timestamp,
             );
+        }
+    }
+
+    /// Remembers the description of each tool call the assistant asked to run in the background.
+    fn note_launches(&mut self, row: &Value) {
+        let Some(blocks) = row.pointer("/message/content").and_then(Value::as_array) else {
+            return;
+        };
+        for block in blocks {
+            let input = block.get("input");
+            if block.get("type").and_then(Value::as_str) != Some("tool_use")
+                || input
+                    .and_then(|i| i.get("run_in_background"))
+                    .and_then(Value::as_bool)
+                    != Some(true)
+            {
+                continue;
+            }
+            if let (Some(id), Some(description)) = (
+                block.get("id").and_then(Value::as_str),
+                input
+                    .and_then(|i| i.get("description"))
+                    .and_then(Value::as_str),
+            ) && (self.launches.len() < 256 || self.launches.contains_key(id))
+            {
+                self.launches.insert(id.to_owned(), description.to_owned());
+            }
         }
     }
 
@@ -118,7 +155,10 @@ impl TaskMonitor {
         if matches!(task.state.as_str(), "completed" | "failed" | "stopped") {
             return;
         }
-        task.label = crate::redact::redact_summary("", label);
+        // A launch names the job; a later notice only names one that was never seen starting.
+        if state == "running" || task.label.is_empty() {
+            task.label = crate::redact::redact_summary("", label);
+        }
         task.state = state.to_owned();
         if state == "running" && task.started_at.is_none() {
             task.started_at = timestamp.map(str::to_owned);
@@ -225,6 +265,35 @@ mod tests {
                 .unwrap()
                 .contains("private output")
         );
+    }
+
+    /// Issue: no background-task pill in Claude chats. Claude Code records a background Bash
+    /// call with `backgroundTaskId` and no `isAsync`, and its completion as an attachment.
+    #[test]
+    fn background_bash_calls_are_tracked_with_their_description() {
+        let mut jobs = TaskMonitor::default();
+        jobs.observe("claude-code", &json!({"type":"assistant","timestamp":"2026-12-10T17:05:20Z","message":{"content":[
+            {"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cargo test","description":"Run the full Rust test suite","run_in_background":true}},
+            {"type":"tool_use","id":"toolu_2","name":"Bash","input":{"command":"ls","description":"List files"}}]}}));
+        jobs.observe("claude-code", &json!({"type":"user","timestamp":"2026-12-10T17:05:25Z",
+            "message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Command running in background"}]},
+            "toolUseResult":{"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"bz3haqs4g","backgroundOutputPath":"C:\\tasks\\bz3haqs4g.output"}}));
+        let task = &jobs.tasks()[0];
+        assert_eq!(
+            (task.id.as_str(), task.state.as_str()),
+            ("bz3haqs4g", "running")
+        );
+        assert_eq!(task.label, "Run the full Rust test suite");
+        jobs.observe("claude-code", &json!({"type":"attachment","timestamp":"2026-12-10T17:15:25Z","attachment":{"type":"queued_command",
+            "prompt":"<task-notification>\n<task-id>bz3haqs4g</task-id>\n<status>completed</status>\n<summary>Background command done</summary>\n</task-notification>"}}));
+        assert_eq!(jobs.tasks()[0].state, "completed");
+        assert_eq!(jobs.tasks()[0].label, "Run the full Rust test suite");
+        assert_eq!(jobs.tasks()[0].elapsed_seconds, Some(600));
+        jobs.observe(
+            "claude-code",
+            &json!({"type":"user","toolUseResult":{"isAsync":false,"backgroundTaskId":"sync1"}}),
+        );
+        assert_eq!(jobs.tasks().len(), 1);
     }
 
     #[test]
