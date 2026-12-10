@@ -1589,7 +1589,17 @@ mod daemon_lock_tests {
         let first = super::open_exclusive_lock(&path).expect("first daemon");
         assert!(super::open_exclusive_lock(&path).is_err());
         drop(first);
-        assert!(super::open_exclusive_lock(&path).is_ok());
+        // Other tests in the same binary spawn child processes. A child forked
+        // while the descriptor was open holds the flock until its exec closes
+        // the close-on-exec descriptor, so allow that brief window to pass.
+        let released = (0..100).any(|_| {
+            if super::open_exclusive_lock(&path).is_ok() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            false
+        });
+        assert!(released, "lock was not released after the first daemon exited");
     }
 }
 
