@@ -145,7 +145,7 @@ export function DevicePane({
   }, [source, kind, deviceId, targetApp]);
 
   const bindToChat = useCallback(async (nextKind: DeviceKind, nextId: string, nextApp: string) => {
-    if (!nextId) return;
+    if (!nextId || isRemote) return;
     try {
       await source.command({
         type: 'device_bind',
@@ -158,7 +158,7 @@ export function DevicePane({
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Failed to bind device');
     }
-  }, [source, chat.id, chat.project]);
+  }, [source, chat.id, chat.project, isRemote]);
 
   useEffect(() => {
     void refreshDevices();
@@ -474,9 +474,11 @@ export function DevicePane({
           <button type="button" className="icon-btn" title="Refresh devices" aria-label="Refresh devices" disabled={loading} onClick={() => { void refreshDevices(); }}>
             <Icon name="refresh" size={14} />
           </button>
-          <button type="button" className="btn sm outline" onClick={() => setShowSetup((v) => !v)} aria-expanded={showSetup}>
-            Setup{readinessSummary.pendingCount > 0 ? ` (${readinessSummary.pendingCount})` : ''}
-          </button>
+          {!isRemote && (
+            <button type="button" className="btn sm outline" onClick={() => setShowSetup((v) => !v)} aria-expanded={showSetup}>
+              Setup{readinessSummary.pendingCount > 0 ? ` (${readinessSummary.pendingCount})` : ''}
+            </button>
+          )}
           {layoutControl}
           <button type="button" className="icon-btn" title="Close Device pane" aria-label="Close Device pane" onClick={onClose}>
             <Icon name="close" size={14} />
@@ -488,13 +490,13 @@ export function DevicePane({
         <div className="device-agent-bar" role="status">
           <span className="device-agent-dot" aria-hidden="true" />
           <span className="grow">Agent is using this device: {agentActivity.action}</span>
-          <button
+          {!isRemote && <button
             type="button"
             className="btn sm outline"
             onClick={() => { void source.command({ type: 'device_stop_agent', session_id: chat.id }, 'device_stop_agent_ack', 5000); }}
           >
             Stop agent
-          </button>
+          </button>}
         </div>
       )}
 
@@ -526,10 +528,10 @@ export function DevicePane({
                   tabIndex={0}
                   role="application"
                   aria-label="Live device screen"
-                  onPointerDown={handlePointerDown}
-                  onPointerUp={handlePointerUp}
-                  onWheel={handleWheel}
-                  onKeyDown={handleKeyDown}
+                  onPointerDown={isRemote ? undefined : handlePointerDown}
+                  onPointerUp={isRemote ? undefined : handlePointerUp}
+                  onWheel={isRemote ? undefined : handleWheel}
+                  onKeyDown={isRemote ? undefined : handleKeyDown}
                 >
                   {mode === 'video' ? (
                     <canvas ref={canvasRef} className="device-canvas" />
@@ -559,7 +561,7 @@ export function DevicePane({
           )}
 
           <div className="device-nav-bar">
-            {kind === 'android' && (
+            {kind === 'android' && !isRemote && (
               <>
                 <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'back' }); }}>Back</button>
                 <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'home' }); }}>Home</button>
@@ -568,8 +570,12 @@ export function DevicePane({
               </>
             )}
             <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void saveScreenshotToProof(); }}>Screenshot</button>
-            <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void openLogs(); }} aria-pressed={drawer === 'logs'}>Logs</button>
-            <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void openTree(); }} aria-pressed={drawer === 'tree'}>UI tree</button>
+            {!isRemote && (
+              <>
+                <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void openLogs(); }} aria-pressed={drawer === 'logs'}>Logs</button>
+                <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void openTree(); }} aria-pressed={drawer === 'tree'}>UI tree</button>
+              </>
+            )}
           </div>
         </div>
 
