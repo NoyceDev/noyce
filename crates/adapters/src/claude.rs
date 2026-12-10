@@ -354,6 +354,11 @@ impl SourceAdapter for ClaudeAdapter {
                             if matches!(subtype, "command" | "interrupt") {
                                 sess.state = SessionState::Idle;
                             }
+                            if subtype == "command"
+                                && let Some(model) = switched_model(&detail)
+                            {
+                                sess.model = Some(model);
+                            }
                             (
                                 ChatRole::System,
                                 if detail.is_empty() {
@@ -904,6 +909,27 @@ fn queued_prompt_text(prompt: &Value) -> Option<String> {
     Some(text)
 }
 
+/// The model ID from Claude Code's `/model` output, such as "Set model to `Opus 5.5`"
+/// (`claude-opus-5-5`). Names without a family and version, like "Default", give `None`.
+fn switched_model(output: &str) -> Option<String> {
+    let name = output.trim().strip_prefix("Set model to ")?;
+    let name = name.trim_start_matches('`');
+    let name = name.split(['`', '(']).next()?.trim();
+    let name = name.split(" and ").next()?.trim();
+    let (family, version) = name.split_once(' ')?;
+    let family_ok = !family.is_empty() && family.chars().all(|c| c.is_ascii_alphabetic());
+    let version_ok = !version.is_empty()
+        && version.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && version.starts_with(|c: char| c.is_ascii_digit());
+    (family_ok && version_ok).then(|| {
+        format!(
+            "claude-{}-{}",
+            family.to_ascii_lowercase(),
+            version.replace('.', "-")
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -925,6 +951,26 @@ mod tests {
             .find(|s| s.id == "claude-code:41d9e154-8329-4c19-be76-f7f0ca88fa01")
             .expect("session");
         assert_eq!(session.state, SessionState::Idle);
+        // The chat shows the new model at once, not after the next reply.
+        assert_eq!(session.model.as_deref(), Some("claude-sonnet-5-5"));
+    }
+
+    #[test]
+    fn model_switch_names_map_to_model_ids() {
+        assert_eq!(
+            switched_model("Set model to `Opus 5.5` and saved as your default").as_deref(),
+            Some("claude-opus-5-5")
+        );
+        assert_eq!(
+            switched_model("Set model to Haiku 5.5").as_deref(),
+            Some("claude-haiku-5-5")
+        );
+        assert_eq!(
+            switched_model("Set model to `Opus 5.5 (1M context)`").as_deref(),
+            Some("claude-opus-5-5")
+        );
+        assert_eq!(switched_model("Set model to `Default (recommended)`"), None);
+        assert_eq!(switched_model("Kept model as Opus 5.5"), None);
     }
 
     #[test]
