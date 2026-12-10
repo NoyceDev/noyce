@@ -172,3 +172,30 @@ test('Notifications groups its switches and About links out', async ({ page, ope
   await expect(page.getByRole('link', { name: /Release notes/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /Source/ })).toBeVisible();
 });
+
+for (const width of [375, 768] as const) {
+  test(`General settings keep names readable and groups inside their frame at ${width} px`, async ({ page, openApp }) => {
+    await page.setViewportSize({ width, height: width < 500 ? 812 : 900 });
+    await openApp('#settings');
+    if (width < 500) await page.getByRole('dialog').getByRole('button', { name: 'General', exact: true }).first().click();
+    const names = page.locator('.order li > .grow');
+    await expect(names.first()).toBeVisible();
+    for (let i = 0; i < await names.count(); i += 1) {
+      const li = page.locator('.order li').nth(i);
+      const name = await names.nth(i).boundingBox();
+      const model = await li.locator('.order-model').boundingBox();
+      expect(name?.width ?? 0).toBeGreaterThanOrEqual(100);
+      const overlap = name && model && name.x < model.x + model.width && model.x < name.x + name.width && name.y < model.y + model.height && model.y < name.y + name.height;
+      expect(overlap).toBeFalsy();
+    }
+    for (const group of await page.locator('.set-row .segmented').all()) {
+      const frame = await group.boundingBox();
+      for (const button of await group.locator('.segment-btn').all()) {
+        const b = await button.boundingBox();
+        expect((b?.y ?? 0) + (b?.height ?? 0)).toBeLessThanOrEqual((frame?.y ?? 0) + (frame?.height ?? 0) + 1);
+      }
+    }
+    expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
+    await page.screenshot({ path: `test-results/ui-pass/settings-general-${width}.png` });
+  });
+}

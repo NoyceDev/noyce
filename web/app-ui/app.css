@@ -3985,3 +3985,11 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 .heat-frame > .heat { grid-column: 2; grid-row: 2; }
 .report-field > span[id$='-type'] { font-weight: 500; }
 .about-links { flex-wrap: wrap; justify-content: flex-end; }
+/* Narrow Settings: the fallback name stays readable and segmented groups stack inside their frame. */
+.order li { flex-wrap: wrap; }
+.order li > .grow { flex: 1 1 120px; min-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.order li .order-model { flex: 1 1 180px; max-width: none; }
+@media (max-width: 900px) {
+  .set-row .segmented { display: flex; flex-direction: column; width: 100%; border: 1px solid var(--line-strong); border-radius: 9px; }
+  .set-row .segmented .segment-btn { width: 100%; text-align: left; }
+}
