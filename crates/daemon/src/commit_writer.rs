@@ -435,6 +435,8 @@ pub(crate) fn candidates(primary: Option<Writer>, order: &[String]) -> Vec<Write
 thread_local! {
     /// Lets a test treat every writer's CLI as installed, so its result does not depend on
     /// which agent CLIs the machine running the tests happens to have.
+    // The initializer is already `const`; clippy 1.99 still flags it (false positive).
+    #[allow(clippy::missing_const_for_thread_local)]
     pub(crate) static ASSUME_INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
