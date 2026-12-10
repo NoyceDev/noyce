@@ -3966,3 +3966,9 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 .mcp-details { display: block; margin-top: 4px; }
 .mcp-details > summary { cursor: pointer; color: var(--muted); font-size: var(--t-small); }
 .mcp-details .mcp-target { white-space: normal; overflow-wrap: anywhere; color: var(--text-2); background: none; }
+
+/* PR pane: the Overview row stays on one line, and the checks pill reads as plain text. */
+.pr-ov-row .pr-ov-status { flex: 0 1 auto; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font); }
+.pr-tab-checks-pill { font-family: var(--font); text-decoration: none; background: none; border: 0; padding: 0; cursor: pointer; }
+.pr-tab-checks-pill:hover { text-decoration: underline; }
+.pr-tab-section-head .pr-check-dur, .pr-check-row .pr-check-dur { font-family: var(--font); }

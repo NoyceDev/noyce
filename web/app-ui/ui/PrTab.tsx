@@ -379,16 +379,6 @@ function PrDetail({
             {view.state === 'CLOSED' && <ActionButton can={caps.reopen} busy={working} onClick={() => void act('reopen')}>{busy === 'reopen' ? 'Reopening...' : 'Reopen'}</ActionButton>}
           </div>
         )}
-        {open && (
-          <div className="pr-tab-watch" role="group" aria-label="Watch checks">
-            <label className="check-item small"><input className="control-check" type="checkbox" checked={watch.watch} onChange={(e) => setWatch({ ...watch, watch: e.target.checked })} /> Re-check every 45 seconds while this tab is open</label>
-            {onSendToAgent && (
-              <label className="check-item small" title="Failures already showing when you turn this on are not sent">
-                <input className="control-check" type="checkbox" checked={watch.autoFix} disabled={!watch.watch} onChange={(e) => toggleAutoFix(e.target.checked)} /> Send new check failures to the agent
-              </label>
-            )}
-          </div>
-        )}
         {offReasons.length > 0 && (
           <ul className="pr-tab-reasons small faint" aria-label="Why some actions are off">
             {offReasons.map(([what, why]) => <li key={what}><b>{what}:</b> {why}</li>)}
@@ -578,6 +568,16 @@ function PrDetail({
               </button>
             )}
           </div>
+          {open && (
+          <div className="pr-tab-watch" role="group" aria-label="Watch checks">
+            <label className="check-item small"><input className="control-check" type="checkbox" checked={watch.watch} onChange={(e) => setWatch({ ...watch, watch: e.target.checked })} /> Re-check every 45 seconds while this tab is open</label>
+            {onSendToAgent && (
+              <label className="check-item small" title="Failures already showing when you turn this on are not sent">
+                <input className="control-check" type="checkbox" checked={watch.autoFix} disabled={!watch.watch} onChange={(e) => toggleAutoFix(e.target.checked)} /> Send new check failures to the agent
+              </label>
+            )}
+          </div>
+          )}
           {!caps.failing_logs.available && failing.length > 0 && <p className="small faint" role="note">{caps.failing_logs.reason}</p>}
           {view.checks.length === 0 && <p className="small faint">No checks have reported on this {w.noun}.</p>}
           <ul className="pr-list">

@@ -43,7 +43,9 @@ test.describe('Overview pull request row', () => {
     await row.click();
     const tab = page.locator('[data-pane="pr:512"]');
     await expect(tab.getByText('feat(daemon): add PR loop').first()).toBeVisible();
-    // Watching CI moved from the old dropdown into the tab.
+    // Watching CI lives on the Checks tab, not in the header.
+    await expect(tab.getByRole('checkbox', { name: /Re-check every 45 seconds/ })).toHaveCount(0);
+    await tab.getByRole('tab', { name: /Checks/ }).click();
     await expect(tab.getByRole('checkbox', { name: /Re-check every 45 seconds/ })).toBeVisible();
   });
 
