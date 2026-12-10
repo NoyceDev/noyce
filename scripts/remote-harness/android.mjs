@@ -141,6 +141,8 @@ export async function attachWithRetry(chromium, {
     try {
       const pids = adbFn('shell', 'pidof', appId).trim().split(/\s+/).filter(Boolean);
       lastPid = pids[0] || '';
+      // The emulator can kill the app when a system process it depends on restarts; start it again.
+      if (!lastPid && i > 0 && i % 8 === 0) adbFn('shell', 'am', 'start', '-n', `${appId}/.MainActivity`);
       const unix = adbFn('shell', 'cat', '/proc/net/unix');
       lastSocket = findWebViewSocket(unix, lastPid, pids);
       if (lastSocket) {

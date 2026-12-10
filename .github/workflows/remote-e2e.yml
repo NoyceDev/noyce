@@ -114,7 +114,9 @@ jobs:
         with:
           api-level: 34
           arch: x86_64
-          target: google_apis
+          # The google_apis image restarts Play services on boot, which kills the app (it depends on
+          # GMS's font provider); nothing here needs GMS, so use the plain AOSP image.
+          target: default
           profile: pixel_6
           disable-animations: true
           script: node scripts/remote-harness/android.mjs measure
