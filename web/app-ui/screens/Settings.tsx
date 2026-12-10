@@ -113,7 +113,7 @@ export function Switch({ on, label, onChange, disabled }: { on: boolean; label: 
 
 export function Segmented<T extends string>({ value, options, label, onChange, disabled }: { value: T; options: [T, string][]; label: string; onChange: (v: T) => void; disabled?: boolean }) {
   return (
-    <div role="radiogroup" aria-label={label} className="segmented">
+    <div role="radiogroup" aria-label={label} className={`segmented${options.reduce((n, [, text]) => n + text.length, 0) > 28 ? ' segmented-long' : ''}`}>
       {options.map(([v, text]) => <button key={v} type="button" className="segment-btn" role="radio" aria-checked={value === v} disabled={disabled} onClick={() => onChange(v)}>{text}</button>)}
     </div>
   );
@@ -512,12 +512,14 @@ function General({ api }: { api: DesktopApi }) {
             {order.map((p, i) => (
               <li key={p}>
                 <span className="faint">{i + 1}</span><span className="grow">{AGENT_NAMES[p] || p}</span>
+                <span className="order-controls">
                 <Select className="order-model" aria-label={`Model to switch to on ${AGENT_NAMES[p] || p}`} value={picks[p] || ''} onValueChange={(nextValue) => pick(p, nextValue)}>
                   <SelectOption value="">Agent default</SelectOption>
                   {modelsFor(p).map((m) => <SelectOption key={m.model} value={m.model}>{m.display_name}</SelectOption>)}
                 </Select>
                 <button type="button" className="icon-btn" aria-label={`Move ${AGENT_NAMES[p] || p} up`} disabled={i === 0} onClick={() => move(i, -1)}><Icon name="chevronUp" size={14} /></button>
                 <button type="button" className="icon-btn" aria-label={`Move ${AGENT_NAMES[p] || p} down`} disabled={i === order.length - 1} onClick={() => move(i, 1)}><Icon name="chevronDown" size={14} /></button>
+                </span>
               </li>
             ))}
           </ol>

@@ -191,6 +191,19 @@ for (const width of [375, 768] as const) {
       const overlap = name && model && name.x < model.x + model.width && model.x < name.x + name.width && name.y < model.y + model.height && model.y < name.y + name.height;
       expect(overlap).toBeFalsy();
     }
+    for (let i = 0; i < await names.count(); i += 1) {
+      const li = page.locator('.order li').nth(i);
+      const select = await li.locator('.order-model').boundingBox();
+      for (const arrow of await li.locator('.icon-btn').all()) {
+        const b = await arrow.boundingBox();
+        expect(Math.abs((b?.y ?? 0) + (b?.height ?? 0) / 2 - ((select?.y ?? 0) + (select?.height ?? 0) / 2))).toBeLessThan(12);
+      }
+    }
+    if (width >= 768) {
+      const short = await page.getByRole('radiogroup', { name: 'Switch to the next agent' }).locator('.segment-btn').all();
+      const ys = await Promise.all(short.map(async (b) => (await b.boundingBox())?.y ?? 0));
+      expect(Math.max(...ys) - Math.min(...ys)).toBeLessThan(4);
+    }
     for (const group of await page.locator('.set-row .segmented').all()) {
       const frame = await group.boundingBox();
       for (const button of await group.locator('.segment-btn').all()) {
