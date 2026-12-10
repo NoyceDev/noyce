@@ -3,11 +3,13 @@ import { webcrypto } from 'node:crypto';
 import test from 'node:test';
 
 const {
+  assetSignaturePayload,
   isAllowedConsoleUrl,
   isNewerSemver,
   markStagedBootOk,
   refreshConsoleBundle,
   selectBootBundle,
+  verifyAssetSignature,
   verifyBundleBytes,
   verifyStagedBundle,
 } = await import(new URL('../../mobile/www/bundle-refresh.mjs', import.meta.url));
@@ -235,4 +237,112 @@ test('staged bundle rolls back to bundled console if previous boot never set boo
   markStagedBootOk('2.1.2', storage);
   const okBoot2 = await selectBootBundle({ currentVersion: '2.1.1', publicKeyHex, stage, storage, cryptoObj: webcrypto });
   assert.equal(okBoot2?.version, '2.1.2');
+});
+
+test('verifies asset_signature across refresh and boot (valid, tampered version/platform/hash, missing)', async () => {
+  const bytes = new TextEncoder().encode(JSON.stringify({ version: '2.1.2', js: '/* v2.1.2 */', css: 'body{}' }));
+  const pair = await webcrypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  const publicKeyHex = toHex(await webcrypto.subtle.exportKey('raw', pair.publicKey));
+  const signatureHex = toHex(await webcrypto.subtle.sign('Ed25519', pair.privateKey, bytes));
+  const sha256Hex = toHex(await webcrypto.subtle.digest('SHA-256', bytes));
+  const signAsset = async (ver, plat, hash) => toHex(
+    await webcrypto.subtle.sign(
+      'Ed25519',
+      pair.privateKey,
+      new TextEncoder().encode(assetSignaturePayload(ver, plat, hash)),
+    ),
+  );
+  const validAssetSig = await signAsset('2.1.2', 'android-console', sha256Hex);
+
+  assert.equal(
+    await verifyAssetSignature({
+      version: '2.1.2',
+      platform: 'android-console',
+      sha256: sha256Hex,
+      assetSignature: validAssetSig,
+    }, publicKeyHex, webcrypto),
+    'valid',
+  );
+  assert.equal(
+    await verifyAssetSignature({
+      version: '2.1.3',
+      platform: 'android-console',
+      sha256: sha256Hex,
+      assetSignature: validAssetSig,
+    }, publicKeyHex, webcrypto),
+    'invalid',
+  );
+  assert.equal(
+    await verifyAssetSignature({
+      version: '2.1.2',
+      platform: 'win32-x64',
+      sha256: sha256Hex,
+      assetSignature: validAssetSig,
+    }, publicKeyHex, webcrypto),
+    'invalid',
+  );
+  assert.equal(
+    await verifyAssetSignature({
+      version: '2.1.2',
+      platform: 'android-console',
+      sha256: 'f'.repeat(64),
+      assetSignature: validAssetSig,
+    }, publicKeyHex, webcrypto),
+    'invalid',
+  );
+  assert.equal(
+    await verifyAssetSignature({
+      version: '2.1.2',
+      platform: 'android-console',
+      sha256: sha256Hex,
+      assetSignature: undefined,
+    }, publicKeyHex, webcrypto),
+    'missing',
+  );
+
+  // refreshConsoleBundle rejects an invalid asset_signature and accepts missing
+  const stageBad = makeMemoryStage();
+  const badManifest = {
+    version: '2.1.2',
+    platforms: {
+      'android-console': {
+        url: 'https://noyce.dev/downloads/console-2.1.2.json',
+        sha256: sha256Hex,
+        signature: signatureHex,
+        asset_signature: await signAsset('2.1.2', 'win32-x64', sha256Hex),
+      },
+    },
+  };
+  assert.equal(await refreshConsoleBundle({
+    currentVersion: '2.1.1',
+    publicKeyHex,
+    fetchFn: async (url) => new Response(url.endsWith('latest.json') ? JSON.stringify(badManifest) : bytes, { status: 200 }),
+    cryptoObj: webcrypto,
+    stage: stageBad,
+  }), false);
+  assert.equal(await stageBad.read(), null);
+
+  // Boot re-verification rejects tampered asset_signature on staged bundle
+  const stageGood = makeMemoryStage();
+  const goodManifest = {
+    version: '2.1.2',
+    platforms: {
+      'android-console': {
+        url: 'https://noyce.dev/downloads/console-2.1.2.json',
+        sha256: sha256Hex,
+        signature: signatureHex,
+        asset_signature: validAssetSig,
+      },
+    },
+  };
+  assert.equal(await refreshConsoleBundle({
+    currentVersion: '2.1.1',
+    publicKeyHex,
+    fetchFn: async (url) => new Response(url.endsWith('latest.json') ? JSON.stringify(goodManifest) : bytes, { status: 200 }),
+    cryptoObj: webcrypto,
+    stage: stageGood,
+  }), true);
+  const saved = await stageGood.read();
+  assert.equal(await verifyStagedBundle(saved, '2.1.1', publicKeyHex, webcrypto), true);
+  assert.equal(await verifyStagedBundle({ ...saved, asset_signature: '0'.repeat(128) }, '2.1.1', publicKeyHex, webcrypto), false);
 });

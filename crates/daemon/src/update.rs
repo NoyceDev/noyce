@@ -14,9 +14,10 @@ use std::time::Duration;
 
 use chrono::Utc;
 use noyce_core::update::{
-    NPM_UPDATE_COMMAND, UPDATE_CHECK_INTERVAL_SECS, UpdateManifest, UpdateMethod, UpdateStateKind,
-    UpdateStatus, VersionSignatureStatus, is_allowed_release_url, is_newer_version,
-    platform_target, safe_asset_filename, verify_ed25519_hex, verify_manifest_version_signature,
+    NPM_UPDATE_COMMAND, UPDATE_CHECK_INTERVAL_SECS, UpdateManifest, UpdateMethod,
+    UpdatePlatformAsset, UpdateStateKind, UpdateStatus, VersionSignatureStatus,
+    is_allowed_release_url, is_newer_version, platform_target, safe_asset_filename,
+    verify_ed25519_hex, verify_manifest_asset_signature, verify_manifest_version_signature,
     verify_sha256_hex,
 };
 use noyce_platform::noyce_home;
@@ -204,6 +205,29 @@ fn default_manifest_url() -> Option<String> {
     noyce_core::branding::branding().map(|b| format!("{}/downloads/latest.json", b.base_url))
 }
 
+fn verify_asset_signature_with_key(
+    version: &str,
+    target: &str,
+    asset: &UpdatePlatformAsset,
+    key_hex: Option<&str>,
+) -> Result<(), &'static str> {
+    let Some(key_hex) = key_hex else {
+        return Ok(());
+    };
+    match verify_manifest_asset_signature(version, target, asset, key_hex) {
+        VersionSignatureStatus::Valid => Ok(()),
+        VersionSignatureStatus::Missing => {
+            tracing::warn!(
+                version = %version,
+                platform = target,
+                "update asset is missing asset_signature; allowing for backward compatibility"
+            );
+            Ok(())
+        }
+        VersionSignatureStatus::Invalid => Err("Update asset signature invalid."),
+    }
+}
+
 /// One update check: whether automatic updates are on, whether the person asked for it, and
 /// how this copy updates.
 #[derive(Debug, Clone, Copy)]
@@ -303,8 +327,13 @@ async fn check_and_stage_update(
     }
     // No installer for this platform in the manifest: the newer version is still real, so
     // point at the downloads page rather than reporting this copy as current.
-    let Some(asset) = platform_target(std::env::consts::OS, std::env::consts::ARCH)
-        .and_then(|target| manifest.platforms.get(target))
+    let Some((target, asset)) = platform_target(std::env::consts::OS, std::env::consts::ARCH)
+        .and_then(|target| {
+            manifest
+                .platforms
+                .get(target)
+                .map(|asset| (target, asset))
+        })
     else {
         return available_status(
             current_version,
@@ -313,6 +342,14 @@ async fn check_and_stage_update(
             UpdateMethod::Download,
         );
     };
+    if let Err(message) = verify_asset_signature_with_key(
+        &manifest.version,
+        target,
+        asset,
+        configured_update_public_key().as_deref(),
+    ) {
+        return fail_open(current_version, &now, message);
+    }
     // Asked by hand with automatic updates off: report the version, download nothing.
     if !check.enabled {
         return available_status(
@@ -733,6 +770,27 @@ mod tests {
         assert!(verify_downloaded_bytes(b"", sha, Some(signature)));
         assert!(!verify_downloaded_bytes(b"", sha, Some(&"0".repeat(128))));
         assert!(!verify_downloaded_bytes(b"tampered", sha, Some(signature)));
+    }
+
+    #[test]
+    fn verify_asset_signature_with_key_rejects_invalid_and_allows_missing() {
+        let public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        let mut asset = UpdatePlatformAsset {
+            url: "https://noyce.dev/downloads/Noyce-Setup.exe".into(),
+            sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            signature: None,
+            asset_signature: None,
+            file_name: Some("Noyce-Setup.exe".into()),
+        };
+        assert!(
+            verify_asset_signature_with_key("2.1.2", "win32-x64", &asset, Some(public_key))
+                .is_ok()
+        );
+        asset.asset_signature = Some("0".repeat(128));
+        assert_eq!(
+            verify_asset_signature_with_key("2.1.2", "win32-x64", &asset, Some(public_key)),
+            Err("Update asset signature invalid.")
+        );
     }
 
     #[test]

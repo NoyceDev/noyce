@@ -20,6 +20,10 @@ pub struct UpdatePlatformAsset {
     /// Optional 64-byte Ed25519 signature encoded as 128-char hex or base64.
     #[serde(default)]
     pub signature: Option<String>,
+    /// Ed25519 signature over `asset_signature_payload(version, platform, &sha256)` (128-char hex).
+    /// Optional for backward compatibility with older manifests.
+    #[serde(default)]
+    pub asset_signature: Option<String>,
     /// Optional explicit asset file name.
     #[serde(default)]
     pub file_name: Option<String>,
@@ -257,6 +261,34 @@ pub fn verify_manifest_version_signature(
     }
 }
 
+/// Canonical message signed by `UpdatePlatformAsset::asset_signature`.
+#[must_use]
+pub fn asset_signature_payload(version: &str, platform: &str, sha256_hex: &str) -> String {
+    format!(
+        "noyce-update-asset:v1\n{version}\n{platform}\n{}",
+        sha256_hex.trim().to_ascii_lowercase()
+    )
+}
+
+/// Verifies `asset.asset_signature` against `public_key_hex` for `(version, platform, asset.sha256)`.
+#[must_use]
+pub fn verify_manifest_asset_signature(
+    version: &str,
+    platform: &str,
+    asset: &UpdatePlatformAsset,
+    public_key_hex: &str,
+) -> VersionSignatureStatus {
+    let Some(sig_hex) = asset.asset_signature.as_deref() else {
+        return VersionSignatureStatus::Missing;
+    };
+    let payload = asset_signature_payload(version, platform, &asset.sha256);
+    if verify_ed25519_hex(payload.as_bytes(), sig_hex, public_key_hex) {
+        VersionSignatureStatus::Valid
+    } else {
+        VersionSignatureStatus::Invalid
+    }
+}
+
 /// Verifies an Ed25519 signature (128-char hex) over `bytes`.
 #[must_use]
 pub fn verify_ed25519_hex(bytes: &[u8], signature_hex: &str, public_key_hex: &str) -> bool {
@@ -439,6 +471,56 @@ mod tests {
         manifest.version_signature = None;
         assert_eq!(
             verify_manifest_version_signature(&manifest, &pub_hex),
+            VersionSignatureStatus::Missing
+        );
+    }
+
+    #[test]
+    fn manifest_asset_signature_binds_version_platform_hash_and_allows_missing() {
+        let signing = SigningKey::from_bytes(&[11_u8; 32]);
+        let pub_hex: String = signing
+            .verifying_key()
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let payload = asset_signature_payload("2.1.2", "win32-x64", sha256);
+        assert_eq!(
+            payload,
+            format!("noyce-update-asset:v1\n2.1.2\nwin32-x64\n{sha256}")
+        );
+        let sig = signing.sign(payload.as_bytes());
+        let sig_hex: String = sig.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+
+        let mut asset = UpdatePlatformAsset {
+            url: "https://noyce.dev/downloads/Noyce-Setup.exe".into(),
+            sha256: sha256.to_uppercase(),
+            signature: None,
+            asset_signature: Some(sig_hex),
+            file_name: Some("Noyce-Setup.exe".into()),
+        };
+
+        assert_eq!(
+            verify_manifest_asset_signature("2.1.2", "win32-x64", &asset, &pub_hex),
+            VersionSignatureStatus::Valid
+        );
+        assert_eq!(
+            verify_manifest_asset_signature("2.1.1", "win32-x64", &asset, &pub_hex),
+            VersionSignatureStatus::Invalid
+        );
+        assert_eq!(
+            verify_manifest_asset_signature("2.1.2", "darwin-arm64", &asset, &pub_hex),
+            VersionSignatureStatus::Invalid
+        );
+        asset.sha256 = "f".repeat(64);
+        assert_eq!(
+            verify_manifest_asset_signature("2.1.2", "win32-x64", &asset, &pub_hex),
+            VersionSignatureStatus::Invalid
+        );
+        asset.asset_signature = None;
+        assert_eq!(
+            verify_manifest_asset_signature("2.1.2", "win32-x64", &asset, &pub_hex),
             VersionSignatureStatus::Missing
         );
     }

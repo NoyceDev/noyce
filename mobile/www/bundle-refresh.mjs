@@ -103,6 +103,30 @@ function decodeHex(hex, expectedBytes) {
   return out;
 }
 
+export function assetSignaturePayload(version, platform, sha256Hex) {
+  return `noyce-update-asset:v1\n${version}\n${platform}\n${String(sha256Hex ?? '').trim().toLowerCase()}`;
+}
+
+export async function verifyAssetSignature(
+  { version, platform, sha256, assetSignature },
+  publicKeyHex,
+  cryptoObj = globalThis.crypto,
+) {
+  if (assetSignature === undefined || assetSignature === null) return 'missing';
+  if (typeof assetSignature !== 'string' || !cryptoObj?.subtle) return 'invalid';
+  const sigBytes = decodeHex(assetSignature, 64);
+  const keyBytes = decodeHex(publicKeyHex, 32);
+  if (!sigBytes || !keyBytes) return 'invalid';
+  try {
+    const key = await cryptoObj.subtle.importKey('raw', keyBytes, { name: 'Ed25519' }, false, ['verify']);
+    const payload = new TextEncoder().encode(assetSignaturePayload(version, platform, sha256));
+    const ok = await cryptoObj.subtle.verify('Ed25519', key, sigBytes, payload);
+    return ok ? 'valid' : 'invalid';
+  } catch {
+    return 'invalid';
+  }
+}
+
 export async function verifyBundleBytes(bytes, expectedSha256Hex, signatureHex, publicKeyHex, cryptoObj = globalThis.crypto) {
   if (!cryptoObj?.subtle) return false;
   const expectedHash = decodeHex(expectedSha256Hex, 32);
@@ -128,6 +152,16 @@ export async function verifyStagedBundle(staged, currentVersion, publicKeyHex, c
     : new Uint8Array(staged.rawBytes.buffer, staged.rawBytes.byteOffset, staged.rawBytes.byteLength);
   const ok = await verifyBundleBytes(bytes, staged.sha256, staged.signature, publicKeyHex, cryptoObj);
   if (!ok) return false;
+  const assetSigStatus = await verifyAssetSignature({
+    version: staged.version,
+    platform: 'android-console',
+    sha256: staged.sha256,
+    assetSignature: staged.asset_signature,
+  }, publicKeyHex, cryptoObj);
+  if (assetSigStatus === 'invalid') return false;
+  if (assetSigStatus === 'missing') {
+    console.warn('[noyce-mobile] staged android-console bundle is missing asset_signature; allowing for backward compatibility');
+  }
   try {
     const payload = JSON.parse(new TextDecoder().decode(bytes));
     return payload?.version === staged.version && payload?.js === staged.js && payload?.css === staged.css;
@@ -210,6 +244,17 @@ export async function refreshConsoleBundle({
     const existing = await stage.read();
     if (existing?.version && !isNewerSemver(existing.version, manifest.version)) return false;
 
+    const assetSigStatus = await verifyAssetSignature({
+      version: manifest.version,
+      platform: 'android-console',
+      sha256: asset.sha256,
+      assetSignature: asset.asset_signature,
+    }, publicKeyHex, cryptoObj);
+    if (assetSigStatus === 'invalid') return false;
+    if (assetSigStatus === 'missing') {
+      console.warn('[noyce-mobile] android-console asset is missing asset_signature; allowing for backward compatibility');
+    }
+
     const assetRes = await fetchFn(asset.url, { cache: 'no-store' });
     if (!assetRes.ok) return false;
     const bytes = new Uint8Array(await assetRes.arrayBuffer());
@@ -228,6 +273,7 @@ export async function refreshConsoleBundle({
       rawBytes: bytes,
       sha256: asset.sha256,
       signature: asset.signature,
+      asset_signature: asset.asset_signature ?? null,
       stagedAt: Date.now(),
     });
     try {

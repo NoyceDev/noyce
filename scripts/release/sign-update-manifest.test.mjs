@@ -55,6 +55,17 @@ test('signer signs both asset bytes and manifest.version', () => {
       verify(null, Buffer.from('noyce-update-version:2.1.2'), publicKey, Buffer.from(signed.version_signature, 'hex')),
       true,
     );
+    const winAsset = signed.platforms['win32-x64'];
+    assert.equal(typeof winAsset.asset_signature, 'string');
+    assert.equal(
+      verify(
+        null,
+        Buffer.from(`noyce-update-asset:v1\n2.1.2\nwin32-x64\n${sha256}`),
+        publicKey,
+        Buffer.from(winAsset.asset_signature, 'hex'),
+      ),
+      true,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
