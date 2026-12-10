@@ -16,17 +16,27 @@ static CANCELLED_IOS_OPS: LazyLock<Mutex<HashSet<String>>> =
 
 #[cfg(target_os = "macos")]
 const IOS_TIMEOUT: Duration = Duration::from_secs(15);
+/// A screenshot of a simulator that has just booted can take 15 s or more while iOS finishes
+/// its first-boot migration (seen on CI: 14 s for one `simctl io screenshot`). It stays under
+/// the 35 s the MCP server waits for the daemon.
+#[cfg(target_os = "macos")]
+const IOS_SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_UI_NODES: usize = 150;
 
 #[cfg(target_os = "macos")]
 pub(crate) async fn run_simctl(args: &[&str]) -> Result<(bool, Vec<u8>, String), String> {
+    let limit = if args.first() == Some(&"io") && args.get(2) == Some(&"screenshot") {
+        IOS_SCREENSHOT_TIMEOUT
+    } else {
+        IOS_TIMEOUT
+    };
     let fut = tokio::process::Command::new("xcrun")
         .arg("simctl")
         .args(args)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();
-    let out = tokio::time::timeout(IOS_TIMEOUT, fut)
+    let out = tokio::time::timeout(limit, fut)
         .await
         .map_err(|_| "xcrun simctl timed out".to_owned())?
         .map_err(|e| format!("Could not run xcrun simctl: {e}"))?;
