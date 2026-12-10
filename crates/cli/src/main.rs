@@ -1439,9 +1439,15 @@ async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<
         open_browser(&console_url);
     }
 
-    axum::serve(listener, router)
-        .await
-        .context("daemon HTTP server terminated unexpectedly")?;
+    let served = tokio::select! {
+        res = axum::serve(listener, router) => Some(res),
+        _ = tokio::signal::ctrl_c() => None,
+    };
+    // Kill scrcpy servers and remove adb forwards instead of leaving them behind.
+    noyce_daemon::shutdown_device_streams().await;
+    if let Some(res) = served {
+        res.context("daemon HTTP server terminated unexpectedly")?;
+    }
     drop(lock);
     Ok(())
 }

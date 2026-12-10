@@ -24,17 +24,34 @@ tokio::task_local! {
     pub(crate) static TEST_ADB_PATH: std::path::PathBuf;
 }
 
+/// The `adb` program to run (overridable per task in tests).
+#[cfg(test)]
+pub(crate) fn adb_program() -> std::path::PathBuf {
+    TEST_ADB_PATH
+        .try_with(|p| p.clone())
+        .unwrap_or_else(|_| std::path::PathBuf::from("adb"))
+}
+
+/// The `adb` program to run.
+#[cfg(not(test))]
+pub(crate) fn adb_program() -> std::path::PathBuf {
+    std::path::PathBuf::from("adb")
+}
+
 /// Runs `adb` with argv only (never a shell) and a hard timeout.
 pub(crate) async fn run_adb_timeout(
     args: &[&str],
     timeout: Duration,
 ) -> Result<(bool, Vec<u8>, String), String> {
-    #[cfg(test)]
-    let program = TEST_ADB_PATH
-        .try_with(|p| p.clone())
-        .unwrap_or_else(|_| std::path::PathBuf::from("adb"));
-    #[cfg(not(test))]
-    let program = std::path::PathBuf::from("adb");
+    run_adb_with(&adb_program(), args, timeout).await
+}
+
+/// Like [`run_adb_timeout`] for an explicit program path (used by background teardown).
+pub(crate) async fn run_adb_with(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(bool, Vec<u8>, String), String> {
     let mut cmd = tokio::process::Command::new(program);
     // kill_on_drop: when the timeout drops the output future, the child is killed, not leaked.
     cmd.args(args)

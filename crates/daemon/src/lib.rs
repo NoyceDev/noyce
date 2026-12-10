@@ -32,6 +32,11 @@ mod conflicts;
 mod continue_here;
 mod desktop_control;
 mod device;
+
+/// Stops live device streams and their `adb` children; call before the daemon exits.
+pub async fn shutdown_device_streams() {
+    device::scrcpy::shutdown_all().await;
+}
 mod dictation;
 mod discord;
 mod discord_catchup;

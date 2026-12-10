@@ -1,12 +1,21 @@
 //! WebSocket H.264 stream relay for the Device pane (`/api/v1/device/stream`).
+//!
+//! Local only: remote viewers get the screenshot loop (D5). Each socket holds a
+//! [`Subscription`]; closing the socket drops it, and the last drop stops the scrcpy stream.
 
 use crate::api::{AppState, validate_pty_auth};
+use crate::device::scrcpy::{FrameGate, ScrcpyFrame, Subscription};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use std::time::Duration;
+use tokio::sync::broadcast::error::RecvError;
+
+/// With no frame for this long the screen is simply static: keep the socket alive and check
+/// the stream, instead of declaring it stalled.
+const IDLE_CHECK: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Deserialize)]
 pub(super) struct DeviceStreamQuery {
@@ -27,52 +36,81 @@ pub(super) async fn device_stream_handler(
     Ok(ws.on_upgrade(move |socket| relay_scrcpy_ws(socket, serial)))
 }
 
+fn packet(frame: &ScrcpyFrame) -> Vec<u8> {
+    let mut pkt = Vec::with_capacity(17 + frame.payload.len());
+    pkt.push(u8::from(frame.is_config) | (u8::from(frame.is_keyframe) << 1));
+    pkt.extend_from_slice(&frame.width.to_le_bytes());
+    pkt.extend_from_slice(&frame.height.to_le_bytes());
+    pkt.extend_from_slice(&frame.pts.to_le_bytes());
+    pkt.extend_from_slice(&frame.payload);
+    pkt
+}
+
+async fn send_fallback(socket: &mut WebSocket, reason: &str) {
+    let msg = serde_json::json!({"type": "fallback", "reason": reason}).to_string();
+    let _ = socket.send(Message::Text(msg.into())).await;
+}
+
 async fn relay_scrcpy_ws(mut socket: WebSocket, serial: String) {
-    let mut rx = match crate::device::scrcpy::subscribe(&serial).await {
-        Some(rx) => rx,
-        None => match crate::device::scrcpy::start_stream(&serial).await {
-            Ok(_) => match crate::device::scrcpy::subscribe(&serial).await {
-                Some(rx) => rx,
-                None => {
-                    let _ = socket
-                        .send(Message::Text(
-                            r#"{"type":"fallback","reason":"Stream ended immediately"}"#.into(),
-                        ))
-                        .await;
-                    return;
-                }
-            },
-            Err(reason) => {
-                let msg = serde_json::json!({"type": "fallback", "reason": reason}).to_string();
-                let _ = socket.send(Message::Text(msg.into())).await;
-                return;
-            }
-        },
+    let mut sub: Subscription = match crate::device::scrcpy::acquire(&serial).await {
+        Ok(sub) => sub,
+        Err(reason) => {
+            send_fallback(&mut socket, &reason).await;
+            return;
+        }
     };
+    let mut gate = FrameGate::new();
+    if let Some(config) = sub.config.take()
+        && socket
+            .send(Message::Binary(packet(&config).into()))
+            .await
+            .is_err()
+    {
+        return;
+    }
 
     loop {
-        match tokio::time::timeout(Duration::from_secs(3), rx.recv()).await {
-            Ok(Ok(frame)) => {
-                let mut pkt = Vec::with_capacity(17 + frame.payload.len());
-                let flags = u8::from(frame.is_config) | (u8::from(frame.is_keyframe) << 1);
-                pkt.push(flags);
-                pkt.extend_from_slice(&frame.width.to_le_bytes());
-                pkt.extend_from_slice(&frame.height.to_le_bytes());
-                pkt.extend_from_slice(&frame.pts.to_le_bytes());
-                pkt.extend_from_slice(&frame.payload);
-                if socket.send(Message::Binary(pkt.into())).await.is_err() {
+        tokio::select! {
+            inbound = socket.recv() => match inbound {
+                Some(Ok(Message::Text(text))) => {
+                    if let Ok(req) = serde_json::from_str::<serde_json::Value>(text.as_str())
+                        && let Err(msg) = crate::device::scrcpy::local_control(&serial, &req).await
+                    {
+                        let err = serde_json::json!({"type": "control_error", "message": msg});
+                        let _ = socket.send(Message::Text(err.to_string().into())).await;
+                    }
+                }
+                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
+            frame = tokio::time::timeout(IDLE_CHECK, sub.rx.recv()) => match frame {
+                Ok(Ok(frame)) => {
+                    if gate.admit(&frame)
+                        && socket.send(Message::Binary(packet(&frame).into())).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(Err(RecvError::Lagged(_))) => {
+                    // Frames were lost: drop deltas until the next keyframe and ask for one.
+                    gate.on_lag();
+                    crate::device::scrcpy::request_keyframe(&serial).await;
+                }
+                Ok(Err(RecvError::Closed)) => {
+                    send_fallback(&mut socket, "Device stream ended").await;
                     break;
                 }
-            }
-            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
-            _ => {
-                let _ = socket
-                    .send(Message::Text(
-                        r#"{"type":"fallback","reason":"H.264 stream stalled > 3s"}"#.into(),
-                    ))
-                    .await;
-                break;
-            }
+                Err(_) => {
+                    // No frame: a static screen. Only a dead stream or viewer ends the relay.
+                    if !crate::device::scrcpy::is_active(&serial).await {
+                        send_fallback(&mut socket, "Device stream ended").await;
+                        break;
+                    }
+                    if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
+                }
+            },
         }
     }
 }
