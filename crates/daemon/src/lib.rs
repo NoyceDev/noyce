@@ -1023,6 +1023,18 @@ pub(crate) async fn reopen_in_terminal(
     delivered
 }
 
+/// A chat message typed into an agent's terminal app must never start with `!`: Claude Code,
+/// Codex and the like read that as their own bang mode and run it with no Noyce sandbox or
+/// approval. Whether or not the UI sent the shell flag, such text takes the same path as shell
+/// mode (a prompt asking the agent's sandboxed shell tool), so the result is the same either way.
+/// Plain shells ("terminal", "shell") are real shells and keep `!` as typed.
+pub(crate) fn terminal_bang_safe(agent: &str, prompt: String) -> Result<String, HandoffError> {
+    if matches!(agent, "terminal" | "shell") || !prompt.trim_start().starts_with('!') {
+        return Ok(prompt);
+    }
+    shell_aware_text(&prompt, true)
+}
+
 /// Checks a slash command against how the chat is hosted. A protocol host (no agent screen)
 /// refuses terminal-only built-ins with a way out instead of sending them to the model as text,
 /// and expands Codex custom prompts the way Codex's own terminal app does.
@@ -1032,10 +1044,14 @@ async fn slash_command_prompt(
 ) -> Result<String, HandoffError> {
     use noyce_core::slash_commands::{self, Host};
     let Some((name, args)) = slash_commands::parse(&prompt) else {
+        if noyce_pty::turn_busy(record).await.is_none() {
+            return terminal_bang_safe(&record.agent, prompt);
+        }
         return Ok(prompt);
     };
     if noyce_pty::turn_busy(record).await.is_none() {
-        return Ok(prompt); // the agent's own terminal app runs every command itself
+        // The agent's own terminal app runs every command itself.
+        return terminal_bang_safe(&record.agent, prompt);
     }
     let agent = match record.agent.as_str() {
         "claude" => "claude-code",
@@ -1679,6 +1695,25 @@ mod tests {
         }
         assert!(shell_aware_text("  ", true).is_err());
         assert!(shell_aware_text("!", true).is_err());
+    }
+
+    #[test]
+    fn bare_bang_never_reaches_a_terminal_hosted_agent() {
+        use super::terminal_bang_safe;
+        for text in ["!ls", "  !ls", "\n\t!rm -rf x", "!!x", "!ls\n!pwd", "!\nls"] {
+            for agent in ["claude", "codex", "agy", "opencode"] {
+                let out = terminal_bang_safe(agent, text.to_owned()).expect("rewritten");
+                assert!(!out.trim_start().starts_with('!'), "{text:?} -> {out}");
+                assert!(out.contains("sandbox"));
+            }
+        }
+        assert!(terminal_bang_safe("claude", "!".into()).is_err());
+        assert!(terminal_bang_safe("claude", "  ! \n".into()).is_err());
+        assert_eq!(
+            terminal_bang_safe("claude", "hi !x".into()).unwrap(),
+            "hi !x"
+        );
+        assert_eq!(terminal_bang_safe("shell", "!ls".into()).unwrap(), "!ls");
     }
 
     #[test]
