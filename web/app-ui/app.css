@@ -3963,3 +3963,6 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 @media (max-width: 760px) {
   .jira-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 1fr) minmax(120px, 1fr); }
 }
+.mcp-details { display: block; margin-top: 4px; }
+.mcp-details > summary { cursor: pointer; color: var(--muted); font-size: var(--t-small); }
+.mcp-details .mcp-target { white-space: normal; overflow-wrap: anywhere; color: var(--text-2); background: none; }

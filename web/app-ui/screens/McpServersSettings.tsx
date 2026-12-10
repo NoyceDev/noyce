@@ -1,5 +1,6 @@
 // Settings > MCP servers: servers Noyce adds to the agents it starts in a chat, the servers the
 // agents already have in their own settings (read only, with Import), and a live Test.
+import { EmptyState } from '../ui/Primitives';
 import { useCallback, useEffect, useId, useState } from 'react';
 import type { DesktopApi } from '../data/source';
 import { useDataChanged, type ChangeFeed } from '../data/changes';
@@ -106,23 +107,26 @@ export function McpServersSettings({ api, source }: { api: DesktopApi; source?: 
         <p className="error" role="alert">Noyce could not read the saved values from your system's secure storage, so servers that need them are left out of new chats. Make sure the secure storage is unlocked, then reopen Settings.</p>
       )}
       <Group title="Your servers">
-        {list.servers.length === 0 && <Row title="No servers yet" desc="Add one, or import one your agents already use (listed below)." />}
+        {list.servers.length === 0 && <EmptyState title="No servers yet" reason="Add one, or import one your agents already use (listed below)." />}
         {list.servers.map((s) => {
           const missing = missingValues(s);
           return (
             <div key={s.id} className="mcp-server">
               <Row title={s.name} desc={<>
-                <span className="desc-line"><span className="mcp-kind">{kindLabel(s.transport.type)}</span> <code className="mcp-target">{transportSummary(s.transport)}</code></span>
-                <span className="desc-line">{scopeSummary(s, list.agents)}</span>
-                {keysOf(s.transport).length > 0 && missing.length === 0 && <span className="desc-line">Saved {s.transport.type === 'stdio' ? 'variables' : 'headers'}: {keysOf(s.transport).join(', ')}</span>}
+                <span className="desc-line"><span className="mcp-kind">{kindLabel(s.transport.type)}</span> {scopeSummary(s, list.agents)}</span>
                 {missing.length > 0 && <span className="desc-line status warn">No saved value for {missing.join(', ')}. Edit the server and enter it, or chats skip this server.</span>}
-                {s.imported_from && <span className="desc-line">Imported from {s.imported_from}</span>}
+                <details className="mcp-details">
+                  <summary>Details</summary>
+                  <span className="desc-line"><code className="mcp-target">{transportSummary(s.transport)}</code></span>
+                  {keysOf(s.transport).length > 0 && missing.length === 0 && <span className="desc-line">Saved {s.transport.type === 'stdio' ? 'variables' : 'headers'}: {keysOf(s.transport).join(', ')}</span>}
+                  {s.imported_from && <span className="desc-line">Imported from {s.imported_from}</span>}
+                </details>
               </>}>
                 <div className="slack-actions">
                   <Switch label={`Add ${s.name} to new chats`} on={s.enabled} disabled={busy === s.id} onChange={(on) => { void toggle(s, on); }} />
                   <button type="button" className="btn outline sm" disabled={tests[s.id]?.busy} onClick={() => { void runTest(s.id, { id: s.id }); }}>{tests[s.id]?.busy ? 'Testing...' : 'Test'}</button>
                   <button type="button" className="btn outline sm" onClick={() => { setDraft(draftFromServer(s)); clearDraftTest(); setNotice(''); setError(''); }}>Edit</button>
-                  <button type="button" className="btn outline sm" disabled={busy === s.id} onClick={() => setRemoving(s)}>Remove</button>
+                  <button type="button" className="btn danger sm" disabled={busy === s.id} onClick={() => setRemoving(s)}>Remove</button>
                 </div>
               </Row>
               <TestResult state={tests[s.id]} />

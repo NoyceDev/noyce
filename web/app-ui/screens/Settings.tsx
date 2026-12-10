@@ -41,6 +41,7 @@ import { deleteAccount, exportAccountData } from '../data/account-privacy';
 import { saveToDevice } from '../ui/save';
 
 import { explainServiceError } from '../ui/service-error';
+import { EmptyState, ListRow } from '../ui/Primitives';
 import { Field, IntegrationActions, IntegrationCard, IntegrationStatus, TOKEN_STORAGE } from '../ui/Integration';
 import { isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
 import { SpotifySettings } from './SpotifySettings';
@@ -965,11 +966,10 @@ function QuickActions({ source }: { source: Source }) {
       <p className="set-desc">Type / in the message box to insert one of these.</p>
       <Group>
         {list === null && <SkRows n={3} icon={false} />}
-        {list?.length === 0 && <Row title="No quick actions yet" desc="Add one below, for example Review this change." />}
+        {list?.length === 0 && <EmptyState title="No quick actions yet" reason="Add one below, for example Review this change." />}
         {list?.map((a) => (
-          <Row key={a.id} title={a.label} desc={a.prompt}>
-            <button type="button" className="btn outline danger" onClick={() => void save((current) => current.filter((x) => x.id !== a.id), `delete ${a.label}`)}>Delete</button>
-          </Row>
+          <ListRow key={a.id} quiet title={a.label} meta={a.prompt}
+            trail={<button type="button" className="btn danger sm" aria-label={`Delete ${a.label}`} onClick={() => void save((current) => current.filter((x) => x.id !== a.id), `delete ${a.label}`)}>Delete</button>} />
         ))}
       </Group>
       <Group title="Add a quick action">
@@ -1027,11 +1027,10 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: Cha
         </Row>
       </Group>
       <Group title="Signed-in devices">
-        {(d.value?.devices || []).length === 0 && <Row title="No other devices yet" desc="Sign in on your phone with the same account." />}
+        {(d.value?.devices || []).length === 0 && <EmptyState title="No other devices yet" reason="Sign in on your phone with the same account." />}
         {(d.value?.devices || []).map((dev) => (
-          <Row key={dev.id} title={dev.label || dev.name || 'Device'} desc={dev.last_seen_at ? `Last seen ${new Date(dev.last_seen_at).toLocaleString()}` : undefined}>
-            <button type="button" className="btn outline danger" disabled={removing !== ''} onClick={() => remove(dev.id)}>{removing === dev.id ? 'Removing...' : 'Remove'}</button>
-          </Row>
+          <ListRow key={dev.id} quiet title={dev.label || dev.name || 'Device'} meta={dev.last_seen_at ? `Last seen ${new Date(dev.last_seen_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}` : undefined}
+            trail={<button type="button" className="btn danger sm" aria-label={`Remove ${dev.label || dev.name || 'device'}`} disabled={removing !== ''} onClick={() => remove(dev.id)}>{removing === dev.id ? 'Removing...' : 'Remove'}</button>} />
         ))}
       </Group>
       {(d.value?.devices || []).length > 0 && <p className="set-desc">A phone or browser that is still signed in to your account reconnects on its own. To keep it out, sign out on that device first.</p>}
@@ -1296,7 +1295,7 @@ function ChatAttachments({ api }: { api: DesktopApi }) {
         <Row key={f.path} title={folderName(f.path)} desc={`${f.path} · ${fileCount(f.files)}, ${bytes(f.bytes)}`}>
           <div className="row-actions">
             <button type="button" className="btn outline" disabled={Boolean(working)} onClick={() => setAsking({ kind: 'move', folder: f })}>{working === f.path ? 'Working...' : 'Move to Noyce'}</button>
-            <button type="button" className="btn outline danger" disabled={Boolean(working)} onClick={() => setAsking({ kind: 'delete', folder: f })}>Delete</button>
+            <button type="button" className="btn danger" disabled={Boolean(working)} onClick={() => setAsking({ kind: 'delete', folder: f })}>Delete</button>
           </div>
         </Row>
       ))}

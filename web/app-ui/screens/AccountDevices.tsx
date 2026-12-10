@@ -1,3 +1,4 @@
+import { EmptyState, ListRow } from '../ui/Primitives';
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { savedDevice } from '../../lib/remote-device';
@@ -65,24 +66,22 @@ export function AccountDevices({ source }: { source?: ChangeFeed } = {}) {
   return (
     <>
       <Group title="Desktops">
-        {dir.desktops.length === 0 && <Row title="No desktops yet" desc="Sign in to Noyce on your computer with this account." />}
+        {dir.desktops.length === 0 && <EmptyState title="No desktops yet" reason="Sign in to Noyce on your computer with this account." />}
         {dir.desktops.map((d) => {
           const online = now - Date.parse(d.last_seen_at) < ONLINE_MS;
           return (
-            <Row key={d.id} title={d.name} desc={online ? 'Online now' : `Last seen ${since(d.last_seen_at)}`}>
-              <button type="button" className="btn outline danger" disabled={busy} onClick={() => setPending({ kind: 'desktop', item: d })}>Remove</button>
-            </Row>
+            <ListRow key={d.id} quiet title={d.name} meta={online ? 'Online now' : `Last seen ${since(d.last_seen_at)}`}
+              trail={<button type="button" className="btn danger sm" aria-label={`Remove ${d.name}`} disabled={busy} onClick={() => setPending({ kind: 'desktop', item: d })}>Remove</button>} />
           );
         })}
       </Group>
       <Group title="Phones and browsers">
-        {dir.devices.length === 0 && <Row title="No paired devices" desc="A phone or browser appears here after it connects to one of your desktops." />}
+        {dir.devices.length === 0 && <EmptyState title="No paired devices" reason="A phone or browser appears here after it connects to one of your desktops." />}
         {dir.devices.map((d) => dir.mine.has(d.id)
-          ? <Row key={`${d.desktop_id}-${d.id}`} title={`${d.name} (this device)`} desc={`Paired with ${desktopName(d.desktop_id)}. Sign out under Account to remove it.`} />
+          ? <ListRow key={`${d.desktop_id}-${d.id}`} title={`${d.name} (this device)`} meta={`Paired with ${desktopName(d.desktop_id)}. Sign out under Account to remove it.`} />
           : (
-            <Row key={`${d.desktop_id}-${d.id}`} title={d.name} desc={`Paired with ${desktopName(d.desktop_id)} ${since(d.created_at)}`}>
-              <button type="button" className="btn outline danger" disabled={busy} onClick={() => setPending({ kind: 'device', item: d })}>Remove</button>
-            </Row>
+            <ListRow key={`${d.desktop_id}-${d.id}`} quiet title={d.name} meta={`Paired with ${desktopName(d.desktop_id)} ${since(d.created_at)}`}
+              trail={<button type="button" className="btn danger sm" aria-label={`Remove ${d.name}`} disabled={busy} onClick={() => setPending({ kind: 'device', item: d })}>Remove</button>} />
           ))}
       </Group>
       {error && <p className="error" role="alert">{error}</p>}
