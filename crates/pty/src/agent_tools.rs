@@ -73,12 +73,13 @@ pub(crate) fn launch_env_for(session_id: &str, repo: &Path) -> Vec<(String, Stri
 }
 
 /// Names of the tools `noyce mcp-server` offers (the daemon's tests keep this in step).
-pub const TOOL_NAMES: [&str; 6] = [
+pub const TOOL_NAMES: [&str; 7] = [
     "noyce_quota_status",
     "noyce_propose_handoff",
     "noyce_proof_add",
     "noyce_proof_list",
     "noyce_browser",
+    "noyce_device",
     "noyce_session_status",
 ];
 

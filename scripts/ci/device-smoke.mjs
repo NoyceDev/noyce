@@ -1,0 +1,133 @@
+#!/usr/bin/env node
+// Drives the real `noyce` binary: starts a daemon on a throwaway home, binds a device the way
+// the Device pane does, then calls the `noyce_device` MCP tool over stdio (status, screenshot,
+// tap, ...). Screenshots are written to --out. Exits non-zero on the first failed check.
+import { spawn } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const args = Object.fromEntries(
+  process.argv.slice(2).reduce((acc, a, i, all) => {
+    if (a.startsWith('--')) acc.push([a.slice(2), all[i + 1]]);
+    return acc;
+  }, []),
+);
+const binary = args.binary;
+const kind = args.platform ?? 'android';
+const device = args.device;
+const app = args.app ?? '';
+const out = path.resolve(args.out ?? 'device-artifacts');
+const apk = args.apk ?? '';
+const repo = path.resolve(args.repo ?? '.');
+const port = Number(args.port ?? 41799);
+const stateful = args.tap !== 'false';
+if (!binary || !device) {
+  console.error('usage: device-smoke.mjs --binary <noyce> --device <serial|udid> [--platform android|ios] [--app id] [--apk path] [--out dir]');
+  process.exit(2);
+}
+mkdirSync(out, { recursive: true });
+const home = mkdtempSync(path.join(tmpdir(), 'noyce-device-smoke-'));
+const env = { ...process.env, NOYCE_HOME: home };
+const daemon = spawn(binary, ['daemon', '--port', String(port)], { env, stdio: 'inherit' });
+let mcp;
+const cleanup = () => {
+  mcp?.kill();
+  daemon.kill();
+  rmSync(home, { recursive: true, force: true });
+};
+const fail = (msg) => {
+  console.error(`FAIL: ${msg}`);
+  cleanup();
+  process.exit(1);
+};
+
+let info;
+for (let i = 0; i < 100 && !info; i += 1) {
+  const file = path.join(home, 'daemon.json');
+  if (existsSync(file)) {
+    try {
+      info = JSON.parse(readFileSync(file, 'utf8'));
+    } catch {
+      /* written atomically soon */
+    }
+  }
+  if (!info) await sleep(200);
+}
+if (!info) fail('daemon did not publish daemon.json');
+
+const session = 'ci-device';
+const bind = await fetch(`http://127.0.0.1:${info.port}/api/v1/command`, {
+  method: 'POST',
+  headers: { authorization: `Bearer ${info.token}`, 'content-type': 'application/json' },
+  body: JSON.stringify({
+    type: 'device_bind',
+    session_id: session,
+    kind,
+    device_id: device,
+    target_app: app || undefined,
+    repo_root: repo,
+  }),
+});
+const bound = await bind.json();
+if (bound.type !== 'device_binding') fail(`device_bind: ${JSON.stringify(bound)}`);
+
+mcp = spawn(binary, ['mcp-server'], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+let buffer = '';
+const waiters = new Map();
+mcp.stdout.on('data', (chunk) => {
+  buffer += chunk;
+  let nl;
+  while ((nl = buffer.indexOf('\n')) >= 0) {
+    const line = buffer.slice(0, nl);
+    buffer = buffer.slice(nl + 1);
+    if (!line.trim()) continue;
+    const msg = JSON.parse(line);
+    waiters.get(msg.id)?.(msg);
+  }
+});
+let nextId = 1;
+const rpc = (method, params) =>
+  new Promise((resolve) => {
+    const id = nextId++;
+    waiters.set(id, resolve);
+    mcp.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+  });
+await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'ci', version: '0' } });
+const call = async (action, extra = {}) => {
+  const reply = await rpc('tools/call', { name: 'noyce_device', arguments: { session_id: session, action, ...extra } });
+  const result = reply.result;
+  if (!result || result.isError) fail(`${action}: ${JSON.stringify(reply)}`);
+  return result.structuredContent;
+};
+
+const status = await call('status');
+if (status.bound !== true) fail(`status not bound: ${JSON.stringify(status)}`);
+console.log('status ok', JSON.stringify(status.binding));
+
+const shot = await call('screenshot');
+const b64 = shot.device_content?.png_base64;
+if (!b64) fail('screenshot returned no png_base64');
+const png = Buffer.from(b64, 'base64');
+if (png.subarray(1, 4).toString() !== 'PNG') fail('screenshot is not a PNG');
+writeFileSync(path.join(out, `${kind}-screenshot.png`), png);
+console.log(`screenshot ok (${png.length} bytes)`);
+
+if (stateful) {
+  await call('tap', { x: 100, y: 300 });
+  console.log('tap ok');
+  if (kind === 'android') {
+    await call('wait_idle', { timeout_ms: 5000 });
+    const tree = await call('ui_tree');
+    if (!(tree.device_content?.count > 0)) fail('ui_tree empty');
+    console.log('ui_tree ok');
+    if (apk) {
+      await call('install', { apk_path: path.resolve(apk) });
+      await call('launch');
+      console.log('install and launch ok');
+    }
+  }
+}
+cleanup();
+console.log('device smoke passed');

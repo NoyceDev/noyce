@@ -29,7 +29,7 @@ const PLATFORMS: { id: Platform; label: string; what: string; help: string }[] =
   { id: 'ssh', label: 'SSH', what: 'SSH targets', help: 'Run agents on a machine you reach over SSH: add it, press Test, then pick it under Runs on in the message box. Noyce uses your own SSH config and keys. You can also forward a port to open a dev server running there.' },
 ];
 
-export function DeviceSection({ source }: { source: Source }) {
+export function DeviceSection({ source, onOpenDevice, deviceOpen = false }: { source: Source; onOpenDevice?: () => void; deviceOpen?: boolean }) {
   const uid = useId();
   const [open, setOpen] = useState(false);
   const [platform, setPlatform] = useState<Platform>('android');
@@ -159,8 +159,15 @@ export function DeviceSection({ source }: { source: Source }) {
 
   return (
     <div>
+      {onOpenDevice && (
+        <button type="button" className="ov-row" aria-pressed={deviceOpen} title="Open the framed Device pane for Android and iOS Simulator" onClick={onOpenDevice}>
+          <Icon name="phone" /><span className="grow">Device</span>
+          <span className="meta">{deviceOpen ? 'Open' : 'Phone / Simulator'}</span>
+          <Icon name="forward" size={14} />
+        </button>
+      )}
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <Icon name="apps" /><span className="grow">Devices</span>
+        <Icon name="apps" /><span className="grow">SSH &amp; targets</span>
         <span className="meta">{current.label}</span>
         <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
       </button>

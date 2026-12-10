@@ -1,0 +1,15 @@
+plugins {
+    id 'com.android.application' version '8.7.2'
+}
+
+android {
+    namespace 'dev.noyce.sample'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'dev.noyce.sample'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+}
