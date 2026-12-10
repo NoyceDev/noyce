@@ -9,7 +9,7 @@ pub const PREF_KEY: &str = "agent_habits";
 
 /// The instructions and opt-in enforcement rules requested for every agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Habits {
     /// Ask the agent to check provider limits before long work.
     pub check_limits: bool,
@@ -68,37 +68,182 @@ pub struct HabitViolation {
 
 fn is_shell_tool(tool: Option<&str>) -> bool {
     let Some(name) = tool else {
-        return true;
+        return false;
     };
-    let lower = name.to_ascii_lowercase();
     matches!(
-        lower.as_str(),
+        name.to_ascii_lowercase().as_str(),
         "bash"
             | "shell"
+            | "shell_command"
+            | "exec_command"
+            | "run_command"
             | "exec"
             | "run"
             | "command"
             | "terminal"
             | "powershell"
+            | "pwsh"
             | "sh"
             | "zsh"
             | "cmd"
-    ) || lower.contains("bash")
-        || lower.contains("shell")
-        || lower.contains("command")
+    )
 }
 
 fn is_file_edit_tool(tool: Option<&str>) -> bool {
     let Some(name) = tool else {
         return false;
     };
-    let lower = name.to_ascii_lowercase();
-    lower.contains("edit")
-        || lower.contains("write")
-        || lower.contains("patch")
-        || lower.contains("create")
-        || lower.contains("delete")
-        || lower.contains("remove")
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "edit"
+            | "write"
+            | "multiedit"
+            | "notebookedit"
+            | "apply_patch"
+            | "patch"
+            | "write_file"
+            | "edit_file"
+            | "patch_file"
+            | "create_file"
+            | "delete_file"
+            | "write_to_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+    )
+}
+
+/// Tokenizes unquoted shell command text on whitespace and shell command separators.
+fn unquoted_shell_tokens(input: &str) -> Vec<String> {
+    let mut unquoted = String::with_capacity(input.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in input.chars() {
+        match quote {
+            Some('\'') => {
+                if ch == '\'' {
+                    quote = None;
+                }
+            }
+            Some('"') => {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    quote = None;
+                }
+            }
+            _ => {
+                if escaped {
+                    escaped = false;
+                    unquoted.push(ch);
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '\'' || ch == '"' {
+                    quote = Some(ch);
+                    unquoted.push(' ');
+                } else {
+                    unquoted.push(ch);
+                }
+            }
+        }
+    }
+    unquoted
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')'))
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+fn shell_command_matches(content: &str, pattern: &str) -> bool {
+    let pat_tokens: Vec<String> = pattern
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')'))
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if pat_tokens.is_empty() {
+        return false;
+    }
+    let cmd_tokens = unquoted_shell_tokens(content);
+    cmd_tokens
+        .windows(pat_tokens.len())
+        .any(|window| window == pat_tokens.as_slice())
+}
+
+fn glob_match(pattern: &str, text: &str, star_crosses_slash: bool) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star_p, mut star_t) = (None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p
+            && (star_crosses_slash || t[star_t] != '/')
+        {
+            star_t += 1;
+            ti = star_t;
+            pi = sp + 1;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn protected_path_matches(content: &str, pattern: &str) -> bool {
+    let pat_norm = pattern.trim().replace('\\', "/").to_ascii_lowercase();
+    if pat_norm.is_empty() {
+        return false;
+    }
+    let has_glob = pat_norm.contains('*') || pat_norm.contains('?');
+    let pat_has_slash = pat_norm.contains('/');
+    let pat_comps: Vec<&str> = pat_norm.split('/').filter(|c| !c.is_empty()).collect();
+    if pat_comps.is_empty() {
+        return false;
+    }
+    let content_norm = content.replace('\\', "/").to_ascii_lowercase();
+    for raw_tok in content_norm.split_whitespace() {
+        let tok = raw_tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                '"' | '\'' | '`' | ',' | ';' | '(' | ')' | '[' | ']' | ':'
+            )
+        });
+        if tok.is_empty() {
+            continue;
+        }
+        let comps: Vec<&str> = tok.split('/').filter(|c| !c.is_empty()).collect();
+        if comps.is_empty() {
+            continue;
+        }
+        if has_glob {
+            if pat_has_slash {
+                for start in 0..comps.len() {
+                    let suffix = comps[start..].join("/");
+                    if glob_match(&pat_norm, &suffix, false) {
+                        return true;
+                    }
+                }
+            } else if comps.iter().any(|c| glob_match(&pat_norm, c, true)) {
+                return true;
+            }
+        } else if comps
+            .windows(pat_comps.len())
+            .any(|window| window == pat_comps.as_slice())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Deterministically checks one completed agent turn's events against opted-in habits.
@@ -108,6 +253,7 @@ pub fn check_turn_habits(
     habits: &Habits,
     turn_events: &[ChatEvent],
     has_session_proof: bool,
+    has_session_limits_check: bool,
 ) -> Vec<HabitViolation> {
     if !habits.any_enforced() {
         return Vec::new();
@@ -125,10 +271,8 @@ pub fn check_turn_habits(
             if pat.is_empty() {
                 continue;
             }
-            let pat_lower = pat.to_ascii_lowercase();
             let matched = tool_events.iter().any(|e| {
-                is_shell_tool(e.tool_name.as_deref())
-                    && e.content.to_ascii_lowercase().contains(&pat_lower)
+                is_shell_tool(e.tool_name.as_deref()) && shell_command_matches(&e.content, pat)
             });
             if matched && seen.insert(format!("forbidden_command:{pat}")) {
                 violations.push(HabitViolation {
@@ -145,13 +289,8 @@ pub fn check_turn_habits(
             if pat.is_empty() {
                 continue;
             }
-            let pat_norm = pat.replace('\\', "/").to_ascii_lowercase();
             let matched = tool_events.iter().any(|e| {
-                is_file_edit_tool(e.tool_name.as_deref())
-                    && e.content
-                        .replace('\\', "/")
-                        .to_ascii_lowercase()
-                        .contains(&pat_norm)
+                is_file_edit_tool(e.tool_name.as_deref()) && protected_path_matches(&e.content, pat)
             });
             if matched && seen.insert(format!("protected_file:{pat}")) {
                 violations.push(HabitViolation {
@@ -193,7 +332,11 @@ pub fn check_turn_habits(
                     .to_ascii_lowercase()
                     .contains("noyce_quota_status")
         });
-        if tool_events.len() >= 3 && !checked_limits && seen.insert("check_limits".into()) {
+        if tool_events.len() >= 3
+            && !has_session_limits_check
+            && !checked_limits
+            && seen.insert("check_limits".into())
+        {
             violations.push(HabitViolation {
                 kind: "check_limits".into(),
                 message: "Habit note: long turn ran without checking provider limits (noyce_quota_status).".into(),
@@ -206,7 +349,7 @@ pub fn check_turn_habits(
 
 /// Defaults and exact-folder overrides stored only by Noyce.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct HabitSettings {
     /// Values inherited by projects without an override.
     pub defaults: Habits,
@@ -314,7 +457,7 @@ mod tests {
             tool_event(1, "Bash", "gh pr create --title test"),
         ];
         // Off by default: no violations flagged.
-        assert!(check_turn_habits(&defaults, &events, false).is_empty());
+        assert!(check_turn_habits(&defaults, &events, false, false).is_empty());
 
         // Opt-in per habit: flags forbidden command, protected file, missing proof, and missing limits check.
         let enforced = Habits {
@@ -328,7 +471,7 @@ mod tests {
             protected_files: vec![".env".into()],
         };
         assert!(enforced.any_enforced());
-        let violations = check_turn_habits(&enforced, &events, false);
+        let violations = check_turn_habits(&enforced, &events, false, false);
         assert_eq!(violations.len(), 4);
         assert!(
             violations
@@ -345,6 +488,119 @@ mod tests {
             tool_event(2, "Read", "README.md"),
             tool_event(2, "Bash", "gh pr create --title ok"),
         ];
-        assert!(check_turn_habits(&enforced, &ok_events, true).is_empty());
+        assert!(check_turn_habits(&enforced, &ok_events, true, false).is_empty());
+
+        // Session-level limits check suppresses check_limits on later turns.
+        let later_turn = vec![
+            tool_event(3, "Read", "a.rs"),
+            tool_event(3, "Read", "b.rs"),
+            tool_event(3, "Read", "c.rs"),
+        ];
+        assert!(check_turn_habits(&enforced, &later_turn, true, true).is_empty());
+    }
+
+    #[test]
+    fn false_positives_are_rejected_for_tools_commands_and_paths() {
+        let enforced = Habits {
+            enforce_forbidden_commands: true,
+            forbidden_commands: vec!["rm -rf".into(), "git push --force".into()],
+            enforce_protected_files: true,
+            protected_files: vec![".env".into(), "secrets/*.json".into()],
+            ..Habits::default()
+        };
+
+        let mut none_tool = tool_event(1, "Bash", "rm -rf /tmp/demo");
+        none_tool.tool_name = None;
+
+        let events = vec![
+            none_tool,
+            tool_event(1, "create_command_doc", "rm -rf /tmp/demo"),
+            tool_event(1, "shell_completion_helper", "git push --force"),
+            tool_event(1, "Bash", r#"echo "rm -rf /tmp/demo""#),
+            tool_event(
+                1,
+                "Bash",
+                "git commit -m 'avoid rm -rf and git push --force'",
+            ),
+            tool_event(1, "Bash", "charm -rf /tmp/demo"),
+            tool_event(1, "Bash", "git push --force-with-lease origin main"),
+            tool_event(1, "gh_delete_branch", "src/.env"),
+            tool_event(1, "create_issue", "src/.env"),
+            tool_event(1, "remove_label", "src/.env"),
+            tool_event(1, "Edit", "src/.environment/config.json"),
+            tool_event(1, "Write", "foo.env.example"),
+            tool_event(1, "Edit", ".env.local"),
+            tool_event(1, "Edit", "secrets/key.txt"),
+        ];
+        let violations = check_turn_habits(&enforced, &events, false, false);
+        assert!(
+            violations.is_empty(),
+            "expected no false positives, got: {violations:?}"
+        );
+
+        // True positives with globs and known agent tools still match.
+        let real = vec![
+            tool_event(2, "run_command", "rm -rf /tmp/demo"),
+            tool_event(2, "write_to_file", "a/secrets/key.json"),
+        ];
+        let hits = check_turn_habits(&enforced, &real, false, false);
+        assert_eq!(hits.len(), 2, "expected 2 hits, got: {hits:?}");
+    }
+
+    #[test]
+    fn unknown_fields_in_habit_settings_are_ignored_for_forward_compatibility() {
+        let json = r#"{
+            "future_top_field": {"nested": [1, 2]},
+            "defaults": {
+                "check_limits": false,
+                "enforce_forbidden_commands": true,
+                "forbidden_commands": ["rm -rf"],
+                "future_habit_flag": true
+            },
+            "projects": {
+                "/work/a": {
+                    "attach_proof": false,
+                    "future_project_flag": "v2"
+                }
+            }
+        }"#;
+        let parsed: HabitSettings = serde_json::from_str(json).expect("forward-compatible parse");
+        assert!(!parsed.defaults.check_limits);
+        assert!(parsed.defaults.enforce_forbidden_commands);
+        assert_eq!(parsed.defaults.forbidden_commands, vec!["rm -rf"]);
+        assert!(!parsed.effective(Some("/work/a")).attach_proof);
+    }
+
+    #[test]
+    fn per_project_enforce_overrides_stay_scoped_to_project() {
+        let mut settings = HabitSettings::default();
+        assert!(!settings.defaults.any_enforced());
+        settings.projects.insert(
+            "/work/strict".into(),
+            Habits {
+                enforce_forbidden_commands: true,
+                forbidden_commands: vec!["rm -rf".into()],
+                ..Habits::default()
+            },
+        );
+        let events = vec![tool_event(1, "Bash", "rm -rf /tmp/demo")];
+        assert!(check_turn_habits(&settings.effective(None), &events, false, false).is_empty());
+        assert!(
+            check_turn_habits(
+                &settings.effective(Some("/work/other")),
+                &events,
+                false,
+                false
+            )
+            .is_empty()
+        );
+        let strict_hits = check_turn_habits(
+            &settings.effective(Some("/work/strict")),
+            &events,
+            false,
+            false,
+        );
+        assert_eq!(strict_hits.len(), 1);
+        assert_eq!(strict_hits[0].kind, "forbidden_command:rm -rf");
     }
 }
