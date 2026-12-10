@@ -43,27 +43,42 @@ const shot = (name) => {
 // Browser.setDownloadBehavior, which WebView rejects), so drive the page target directly.
 export const cdpDriver = {
   async connectOverCDP(base) {
-    const targets = await (await fetch(`${base}/json`, { signal: AbortSignal.timeout(10_000) })).json();
-    const target = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-    if (!target) return { contexts: () => [{ pages: () => [] }], close: async () => undefined };
-    const ws = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => { const t = setTimeout(() => reject(new Error('CDP websocket open timed out')), 10_000); ws.onopen = () => { clearTimeout(t); resolve(); }; ws.onerror = () => { clearTimeout(t); reject(new Error('CDP websocket failed')); }; ws.onclose = () => { clearTimeout(t); reject(new Error('CDP websocket closed before open')); }; });
+    let ws = null;
     let id = 0;
     const pending = new Map();
-    ws.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data);
-      const waiter = pending.get(msg.id);
-      if (!waiter) return;
-      pending.delete(msg.id);
-      if (msg.error) waiter.reject(new Error(msg.error.message)); else waiter.resolve(msg.result);
+    // The activity can be recreated right after launch, which closes the old page target;
+    // reopen against the current page target whenever the socket is gone.
+    const open = async () => {
+      const targets = await (await fetch(`${base}/json`, { signal: AbortSignal.timeout(10_000) })).json();
+      const target = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+      if (!target) throw new Error('no page target');
+      const sock = new WebSocket(target.webSocketDebuggerUrl);
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('CDP websocket open timed out')), 10_000);
+        sock.onopen = () => { clearTimeout(t); resolve(); };
+        sock.onerror = () => { clearTimeout(t); reject(new Error('CDP websocket failed')); };
+        sock.onclose = () => { clearTimeout(t); reject(new Error('CDP websocket closed before open')); };
+      });
+      sock.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        const waiter = pending.get(msg.id);
+        if (!waiter) return;
+        pending.delete(msg.id);
+        if (msg.error) waiter.reject(new Error(msg.error.message)); else waiter.resolve(msg.result);
+      };
+      sock.onclose = () => { for (const w of pending.values()) w.reject(new Error('CDP websocket closed')); pending.clear(); };
+      ws = sock;
     };
-    ws.onclose = () => { for (const w of pending.values()) w.reject(new Error('CDP websocket closed')); pending.clear(); };
-    const send = (method, params = {}) => new Promise((resolve, reject) => {
-      const mine = ++id;
-      const timer = setTimeout(() => { pending.delete(mine); reject(new Error(`CDP ${method} timed out`)); }, 15_000);
-      pending.set(mine, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
-      ws.send(JSON.stringify({ id: mine, method, params }));
-    });
+    try { await open(); } catch { return { contexts: () => [{ pages: () => [] }], close: async () => undefined }; }
+    const send = async (method, params = {}) => {
+      if (!ws || ws.readyState !== 1) await open();
+      return new Promise((resolve, reject) => {
+        const mine = ++id;
+        const timer = setTimeout(() => { pending.delete(mine); reject(new Error(`CDP ${method} timed out`)); }, 15_000);
+        pending.set(mine, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
+        ws.send(JSON.stringify({ id: mine, method, params }));
+      });
+    };
     const evaluate = async (expression) => {
       const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'evaluate failed');
@@ -91,7 +106,7 @@ export const cdpDriver = {
       waitForText: (t, timeout = 60_000) => waitUntil(textExpr(t), timeout),
       clickText: (t) => evaluate(`(() => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT); let best = null; while (w.nextNode()) { const e = w.currentNode; if (e.children.length === 0 && (e.textContent || '').includes(${JSON.stringify(t)})) { best = e; break; } } if (!best) return false; best.click(); return true; })()`),
     };
-    return { contexts: () => [{ pages: () => [page] }], close: async () => { ws.close(); } };
+    return { contexts: () => [{ pages: () => [page] }], close: async () => { ws?.close(); } };
   },
 };
 
