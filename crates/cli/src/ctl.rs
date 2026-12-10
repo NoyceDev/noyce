@@ -193,7 +193,15 @@ pub(crate) enum BrowserAction {
     Open,
     List,
     Text,
+    Snapshot,
     Screenshot,
+    Console,
+    Click,
+    Type,
+    Press,
+    Scroll,
+    Select,
+    Wait,
 }
 
 #[derive(Debug, Args)]
@@ -206,9 +214,51 @@ pub(crate) struct BrowserArgs {
     /// HTTP or HTTPS address for opening a tab.
     #[arg(long, required_if_eq("action", "open"))]
     pub url: Option<String>,
-    /// Tab ID returned by the list action.
-    #[arg(long, required_if_eq_any([("action", "text"), ("action", "screenshot")]))]
+    /// Tab ID returned by the open or list action.
+    #[arg(
+        long,
+        visible_alias = "tab-id",
+        required_if_eq_any([
+            ("action", "text"),
+            ("action", "snapshot"),
+            ("action", "screenshot"),
+            ("action", "console"),
+            ("action", "click"),
+            ("action", "type"),
+            ("action", "press"),
+            ("action", "scroll"),
+            ("action", "select"),
+            ("action", "wait"),
+        ])
+    )]
     pub tab: Option<String>,
+    /// Element ref from the latest snapshot (such as e12).
+    #[arg(long = "ref")]
+    pub element_ref: Option<String>,
+    /// CSS selector for the element, instead of --ref.
+    #[arg(long)]
+    pub selector: Option<String>,
+    /// Text to type (for type) or wait for (for wait).
+    #[arg(long)]
+    pub text: Option<String>,
+    /// Press Enter after typing (for type).
+    #[arg(long)]
+    pub submit: bool,
+    /// Named key to press (for press: Enter, Tab, Shift+Tab, Escape, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown).
+    #[arg(long, required_if_eq("action", "press"))]
+    pub key: Option<String>,
+    /// Scroll direction without an element (up, down, top, bottom).
+    #[arg(long)]
+    pub direction: Option<String>,
+    /// Option value or visible label (for select).
+    #[arg(long, required_if_eq("action", "select"))]
+    pub value: Option<String>,
+    /// Capture the whole page instead of only the viewport (for screenshot).
+    #[arg(long)]
+    pub full_page: bool,
+    /// Wait timeout in milliseconds, up to 15000 (for wait).
+    #[arg(long)]
+    pub timeout_ms: Option<u64>,
 }
 
 pub(crate) enum CtlCommand {
@@ -228,13 +278,55 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
                 BrowserAction::Open => "open",
                 BrowserAction::List => "list",
                 BrowserAction::Text => "text",
+                BrowserAction::Snapshot => "snapshot",
                 BrowserAction::Screenshot => "screenshot",
+                BrowserAction::Console => "console",
+                BrowserAction::Click => "click",
+                BrowserAction::Type => "type",
+                BrowserAction::Press => "press",
+                BrowserAction::Scroll => "scroll",
+                BrowserAction::Select => "select",
+                BrowserAction::Wait => "wait",
             };
-            (
-                json!({"type": "browser_agent", "action": action, "session_id": args.session,
-                "url": args.url, "tab_id": args.tab}),
-                false,
-            )
+            let mut payload = json!({
+                "type": "browser_agent",
+                "action": action,
+                "session_id": args.session,
+            });
+            if let Some(url) = &args.url {
+                payload["url"] = json!(url);
+            }
+            if let Some(tab) = &args.tab {
+                payload["tab_id"] = json!(tab);
+            }
+            if let Some(element_ref) = &args.element_ref {
+                payload["ref"] = json!(element_ref);
+            }
+            if let Some(selector) = &args.selector {
+                payload["selector"] = json!(selector);
+            }
+            if let Some(text) = &args.text {
+                payload["text"] = json!(text);
+            }
+            if args.submit {
+                payload["submit"] = json!(true);
+            }
+            if let Some(key) = &args.key {
+                payload["key"] = json!(key);
+            }
+            if let Some(direction) = &args.direction {
+                payload["direction"] = json!(direction);
+            }
+            if let Some(value) = &args.value {
+                payload["value"] = json!(value);
+            }
+            if args.full_page {
+                payload["full_page"] = json!(true);
+            }
+            if let Some(timeout_ms) = args.timeout_ms {
+                payload["timeout_ms"] = json!(timeout_ms);
+            }
+            (payload, false)
         }
         CtlCommand::Worktree(action) => match action {
             WorktreeAction::Status { session } => (
@@ -375,6 +467,15 @@ pub(crate) async fn execute_against(
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_owned();
+
+    if command_name == "browser_agent"
+        && let Err(msg) = noyce_daemon::browser_commands::agent_request(&payload)
+    {
+        return (
+            EXIT_CONFIRM_OR_INPUT,
+            json!({"ok": false, "command": command_name, "error": msg}),
+        );
+    }
 
     if opts.dry_run {
         return (
@@ -725,5 +826,80 @@ mod tests {
             payload,
             json!({"type": "workspaces", "path": "/home/me/src"})
         );
+    }
+
+    #[test]
+    fn browser_cli_supports_all_mcp_actions_and_shares_validation() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            args: BrowserArgs,
+        }
+        for act in noyce_daemon::browser_commands::ACTIONS {
+            assert!(
+                BrowserAction::from_str(act, true).is_ok(),
+                "missing CLI action: {act}"
+            );
+        }
+        let parsed = Cli::try_parse_from([
+            "browser",
+            "click",
+            "--session",
+            "chat-1",
+            "--tab",
+            "t-1",
+            "--ref",
+            "e4",
+        ]);
+        assert!(parsed.is_ok());
+
+        let (payload, confirm) = build_request(&CtlCommand::Browser(BrowserArgs {
+            action: BrowserAction::Type,
+            session: "chat-1".into(),
+            url: None,
+            tab: Some("t-1".into()),
+            element_ref: Some("e4".into()),
+            selector: None,
+            text: Some("hello".into()),
+            submit: true,
+            key: None,
+            direction: None,
+            value: None,
+            full_page: false,
+            timeout_ms: None,
+        }));
+        assert!(!confirm);
+        assert_eq!(payload["action"], "type");
+        assert_eq!(payload["ref"], "e4");
+        assert_eq!(payload["text"], "hello");
+        assert_eq!(payload["submit"], true);
+        assert!(noyce_daemon::browser_commands::agent_request(&payload).is_ok());
+
+        let (bad_payload, _) = build_request(&CtlCommand::Browser(BrowserArgs {
+            action: BrowserAction::Click,
+            session: "chat-1".into(),
+            url: None,
+            tab: Some("t-1".into()),
+            element_ref: None,
+            selector: None,
+            text: None,
+            submit: false,
+            key: None,
+            direction: None,
+            value: None,
+            full_page: false,
+            timeout_ms: None,
+        }));
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        let (code, env) = rt.block_on(execute_against(
+            "http://127.0.0.1:1",
+            "tok",
+            bad_payload,
+            false,
+            &default_opts(),
+        ));
+        assert_eq!(code, EXIT_CONFIRM_OR_INPUT);
+        assert_eq!(env["ok"], false);
     }
 }

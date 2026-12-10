@@ -84,3 +84,44 @@ test('on a phone the settings list keeps the groups, search and 44px rows', asyn
   await page.getByRole('button', { name: 'Back to settings' }).click();
   await expect(nav.getByRole('button', { name: 'Agent habits', exact: true })).toBeVisible();
 });
+
+test('diagnostic and rarely changed rows sit inside a collapsed Advanced area per page', async ({ page, openApp }) => {
+  await openApp('#settings');
+  const dialog = page.getByRole('dialog');
+  const nav = dialog.getByRole('navigation', { name: 'Settings sections' });
+
+  // General: Session hibernation starts collapsed under Advanced.
+  await expect(dialog.getByText('Session hibernation', { exact: true })).toBeHidden();
+  await dialog.locator('details.set-advanced > summary').click();
+  await expect(dialog.getByText('Session hibernation', { exact: true })).toBeVisible();
+
+  // Agents: Exact limits and raw Arguments preview start collapsed under Advanced.
+  await nav.getByRole('button', { name: 'Agents', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Exact limits', exact: true })).toBeHidden();
+  await expect(dialog.getByText('Arguments preview')).toBeHidden();
+  // Wait for the provider list: the Terminal agents form (and its Advanced area) can render before it does.
+  await expect(dialog.getByRole('button', { name: 'Run setup again' })).toBeVisible();
+  const toggles = dialog.locator('details.set-advanced > summary');
+  await expect(toggles).toHaveCount(2);
+  await toggles.nth(0).click();
+  await expect(dialog.getByRole('heading', { name: 'Exact limits', exact: true })).toBeVisible();
+  await toggles.nth(1).click();
+  await expect(dialog.getByText('Arguments preview')).toBeVisible();
+
+  // Advanced: Plans stays visible outside Advanced; Re-read agent logs starts collapsed under Advanced.
+  await nav.getByRole('button', { name: 'Advanced', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Plans', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Re-read', exact: true })).toBeHidden();
+  await dialog.locator('details.set-advanced > summary').click();
+  await expect(dialog.getByRole('button', { name: 'Re-read', exact: true })).toBeVisible();
+
+  // Searching for a row inside Advanced opens the collapsed Advanced area on that page.
+  const search = nav.getByRole('searchbox', { name: 'Search settings' });
+  await search.fill('hibernation');
+  await nav.getByRole('button', { name: 'General', exact: true }).click();
+  await expect(dialog.getByText('Session hibernation', { exact: true })).toBeVisible();
+  await search.fill('exact limits');
+  await nav.getByRole('button', { name: 'Agents', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Exact limits', exact: true })).toBeVisible();
+  await expect(dialog.getByText('Arguments preview')).toBeHidden();
+});

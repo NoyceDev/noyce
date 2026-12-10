@@ -5,6 +5,8 @@ export type ClaudeTokenOutcome = 'works' | 'rejected' | 'not_installed' | 'error
 
 export type ClaudeTokenTest = { ok: boolean; outcome: ClaudeTokenOutcome; message: string; at: string };
 
+export type LongLivedProvider = { id: string; name: string; supported: boolean; note: string };
+
 export type ClaudeTokenState = {
   configured: boolean;
   hint: string | null;
@@ -15,6 +17,7 @@ export type ClaudeTokenState = {
   macos: boolean;
   store_error?: string;
   result?: ClaudeTokenTest;
+  other_providers?: LongLivedProvider[];
 };
 
 /** The command that prints a token. */

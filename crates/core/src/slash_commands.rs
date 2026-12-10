@@ -227,6 +227,34 @@ pub fn parse(text: &str) -> Option<(&str, &str)> {
     valid.then_some((name, args))
 }
 
+/// Extracts `<command>` from `!<command>` shell mode; `None` when `text` is not a shell command.
+#[must_use]
+pub fn shell_command(text: &str) -> Option<&str> {
+    let rest = text.trim_start().strip_prefix('!')?;
+    let cmd = rest.trim();
+    (!cmd.is_empty()).then_some(cmd)
+}
+
+/// Turns a `!<command>` into a prompt that runs in the chat's working directory through the
+/// agent's own sandboxed tool call and approval path, never unsandboxed.
+#[must_use]
+pub fn shell_prompt(command: &str) -> String {
+    format!(
+        "Run this shell command in the current working directory using your shell tool (never bypass the sandbox or approvals) and return its output:\n\n{command}"
+    )
+}
+
+/// The prompt delivered for a request flagged as shell mode: the command (a leading `!` is
+/// tolerated) asked of the agent's own shell tool under its normal sandbox and approvals. Never
+/// begins with `!`, so no agent terminal app reads it as its own unsandboxed bang mode. `None`
+/// for an empty command.
+#[must_use]
+pub fn shell_request_prompt(text: &str) -> Option<String> {
+    let text = text.trim();
+    let command = text.strip_prefix('!').unwrap_or(text).trim();
+    (!command.is_empty()).then(|| shell_prompt(command))
+}
+
 /// How `/name` runs for `agent` in a chat hosted as `host`. `reported` is true when the agent
 /// itself listed the command (a skill, custom command, plugin or MCP prompt counts too): those
 /// are prompts unless they are a known panel.
@@ -419,5 +447,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn shell_mode_parses_bang_commands_and_builds_sandboxed_prompt() {
+        assert_eq!(shell_command("!git status"), Some("git status"));
+        assert_eq!(shell_command("  ! npm test "), Some("npm test"));
+        assert_eq!(shell_command("!"), None);
+        assert_eq!(shell_command("!   "), None);
+        assert_eq!(shell_command("hello !git status"), None);
+
+        let prompt = shell_prompt("git status");
+        assert!(prompt.contains("git status"));
+        assert!(prompt.contains("working directory"));
+        assert!(prompt.contains("sandbox"));
+        assert!(refusal("codex", Host::Protocol, "!git status").is_none());
+    }
+
+    #[test]
+    fn shell_request_prompt_never_starts_with_bang() {
+        for text in [
+            "git status",
+            "!git status",
+            "  !  git status ",
+            "!!ls",
+            "!important",
+        ] {
+            let prompt = shell_request_prompt(text).expect("prompt");
+            assert!(!prompt.trim_start().starts_with('!'), "{prompt}");
+            assert!(prompt.contains("sandbox"));
+            assert!(prompt.contains("approvals"));
+            assert!(parse(&prompt).is_none());
+        }
+        assert!(
+            shell_request_prompt("git status")
+                .unwrap()
+                .contains("git status")
+        );
+        assert!(
+            shell_request_prompt("!important")
+                .unwrap()
+                .contains("important")
+        );
+        assert_eq!(shell_request_prompt("   "), None);
+        assert_eq!(shell_request_prompt("!"), None);
     }
 }

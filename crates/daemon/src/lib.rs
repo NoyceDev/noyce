@@ -20,7 +20,8 @@ mod bot_inbound;
 mod bot_memory;
 mod bot_publish;
 mod bots;
-mod browser_commands;
+/// Queued browser-pane actions shared by the CLI and the MCP server.
+pub mod browser_commands;
 pub(crate) mod changes;
 mod chat_controls;
 mod chat_export;
@@ -105,7 +106,6 @@ mod worktree_session;
 mod wsl_launch;
 
 use chrono::Utc;
-use noyce_ingest::ingest_all;
 use noyce_platform::noyce_home;
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
@@ -736,13 +736,67 @@ pub(crate) async fn ensure_conversation_running(
     Ok(record)
 }
 
+/// Forgets the chats whose host is gone, so the set holds only live ones. Run when a note is
+/// recorded, which happens once per chat.
+fn prune_tools_note_sent(
+    set: &mut std::collections::HashSet<(String, u32)>,
+    live: &[(String, u32)],
+) {
+    set.retain(|entry| live.contains(entry));
+}
+
+static TERMINAL_TOOLS_NOTE_SENT: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<(String, u32)>>,
+> = std::sync::OnceLock::new();
+
+/// First-prompt tools note for terminal-mode lazy-loading agents (protocol hosts inject it
+/// themselves). Skips slash commands and repeats.
+fn first_prompt_tools_note(
+    record: &noyce_pty::SessionRecord,
+    protocol: bool,
+    prompt: &str,
+    tools_enabled: bool,
+    already_sent: bool,
+) -> Option<String> {
+    if protocol || already_sent || noyce_core::slash_commands::parse(prompt).is_some() {
+        return None;
+    }
+    let tools_attached =
+        noyce_pty::mcp_servers::read_record(&noyce_platform::noyce_home(), &record.session_id)
+            .map_or(tools_enabled, |r| r.noyce_tools);
+    noyce_pty::agent_tools::first_prompt_note(&record.agent, tools_attached)
+}
+
 pub(crate) async fn deliver_conversation_prompt(
     db: &Arc<Mutex<Database>>,
     id: &str,
     text: &str,
 ) -> Result<(), HandoffError> {
+    deliver_conversation_prompt_as(db, id, text, false).await
+}
+
+/// `shell` marks `text` as a `!` shell command from the chat box (or a phone): see
+/// [`shell_aware_text`].
+pub(crate) async fn deliver_conversation_prompt_as(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+    text: &str,
+    shell: bool,
+) -> Result<(), HandoffError> {
     let _control = CONVERSATION_CONTROL.lock().await;
-    deliver_conversation_prompt_locked(db, id, text).await
+    deliver_conversation_prompt_locked(db, id, text, shell).await
+}
+
+/// The text to deliver for a prompt request. A shell request never reaches an agent as `!cmd`,
+/// whose terminal app would run it with no sandbox and no approval: for every host it becomes a
+/// prompt asking the agent to run the command with its own shell tool under its normal sandbox and
+/// approvals. A request without the flag is the user's own text and passes through unchanged.
+pub(crate) fn shell_aware_text(text: &str, shell: bool) -> Result<String, HandoffError> {
+    if !shell {
+        return Ok(text.to_owned());
+    }
+    noyce_core::slash_commands::shell_request_prompt(text)
+        .ok_or_else(|| HandoffError::Command("Type a command after the ! to run it.".into()))
 }
 
 /// Checks live turn state when the host supports it, retaining transcript-only safety gates.
@@ -798,7 +852,10 @@ pub(crate) async fn deliver_conversation_prompt_locked(
     db: &Arc<Mutex<Database>>,
     id: &str,
     text: &str,
+    shell: bool,
 ) -> Result<(), HandoffError> {
+    let text = shell_aware_text(text, shell)?;
+    let text = text.as_str();
     let _ = ensure_conversation_running(db, id).await?;
     if !conversation_accepts_prompt(db, id).await? {
         return Err(HandoffError::Busy);
@@ -806,7 +863,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
     let database = Arc::clone(db);
     let conversation = id.to_owned();
     let message = text.to_owned();
-    let (record, prompt, needs_context, side_seeded) =
+    let (record, prompt, needs_context, side_seeded, tools_enabled) =
         tokio::task::spawn_blocking(move || -> Result<_, HandoffError> {
             let id = conversation.as_str();
             let text = message.as_str();
@@ -824,6 +881,10 @@ pub(crate) async fn deliver_conversation_prompt_locked(
             let side_seed = (!needs_context)
                 .then(|| side_chat::pending_seed(&guard, &record.session_id, text))
                 .flatten();
+            let tools_enabled = guard
+                .get_feature_toggles()
+                .map(|t| t.agent_tools_enabled)
+                .unwrap_or(true);
             let prompt = if needs_context {
                 let (events, title) =
                     remote::conversation_handoff_chat(&guard, id, &native, &sessions)?;
@@ -842,17 +903,52 @@ pub(crate) async fn deliver_conversation_prompt_locked(
             } else {
                 text.to_owned()
             };
-            Ok((record, prompt, needs_context, side_seed.is_some()))
+            Ok((
+                record,
+                prompt,
+                needs_context,
+                side_seed.is_some(),
+                tools_enabled,
+            ))
         })
         .await
         .map_err(|_| HandoffError::Launch("Handoff storage worker stopped".into()))??;
     let prompt = slash_command_prompt(&record, prompt).await?;
+    let host_key = (record.session_id.clone(), record.host_pid);
+    let (prompt, added_tools_note) = if noyce_pty::agent_tools::lists_tools_lazily(&record.agent) {
+        let protocol = noyce_pty::is_protocol(&record)
+            .await
+            .unwrap_or_else(|| noyce_pty::protocol_host::protocol_approvals_enabled(&record.agent));
+        let already_sent = TERMINAL_TOOLS_NOTE_SENT
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+            .lock()
+            .is_ok_and(|set| set.contains(&host_key));
+        match first_prompt_tools_note(&record, protocol, &prompt, tools_enabled, already_sent) {
+            Some(note) => (format!("{note}\n\n{prompt}"), true),
+            None => (prompt, false),
+        }
+    } else {
+        (prompt, false)
+    };
     noyce_pty::send_prompt(&record, &prompt)
         .await
         .map_err(|error| match error {
             noyce_pty::Error::NotReady => HandoffError::NotReady,
             other => HandoffError::Launch(other.to_string()),
         })?;
+    if added_tools_note {
+        let live: Vec<(String, u32)> = noyce_pty::list_active_sessions()
+            .into_iter()
+            .map(|session| (session.session_id, session.host_pid))
+            .collect();
+        if let Ok(mut set) = TERMINAL_TOOLS_NOTE_SENT
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+            .lock()
+        {
+            prune_tools_note_sent(&mut set, &live);
+            set.insert(host_key);
+        }
+    }
     spawn_enter_follow_up(record.clone(), prompt.clone());
     if needs_context {
         let guard = db.lock().await;
@@ -912,7 +1008,7 @@ pub(crate) async fn reopen_in_terminal(
                 "The chat moved to the agent's terminal, but {agent} is asking {question} there first, so {command} was not run. Open the agent terminal, answer it, then type {command} again."
             )));
         }
-        delivered = deliver_conversation_prompt_locked(db, id, text).await;
+        delivered = deliver_conversation_prompt_locked(db, id, text, false).await;
         if !matches!(delivered, Err(HandoffError::NotReady | HandoffError::Busy)) {
             break;
         }
@@ -1528,12 +1624,13 @@ impl DaemonOrchestrator {
         let db_path = self.db_path.clone();
         tokio::task::spawn_blocking(move || {
             let mut db = Database::open(&db_path).map_err(Error::Store)?;
-            ingest_all(&mut db)?;
+            let report = noyce_ingest::ingest_all_report(&mut db, &|_| false)?;
             db.reconcile_antigravity_projects().map_err(Error::Store)?;
             noyce_ingest::reproject_all(&mut db)?;
             if let Err(error) = pro::run_guardrails(&db) {
                 tracing::warn!("guardrail evaluation failed: {error}");
             }
+            agent_habits::check_sessions_turns(&db, &report.sessions);
             if let Err(error) = pro::run_context_relay(&db) {
                 tracing::warn!("context relay evaluation failed: {error}");
             }
@@ -1547,6 +1644,37 @@ impl DaemonOrchestrator {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_tools_note_set_drops_chats_whose_host_ended() {
+        let mut set: std::collections::HashSet<(String, u32)> = [
+            ("a".to_owned(), 1),
+            ("b".to_owned(), 2),
+            ("c".to_owned(), 3),
+        ]
+        .into();
+        super::prune_tools_note_sent(&mut set, &[("b".to_owned(), 2), ("c".to_owned(), 9)]);
+        assert_eq!(set.len(), 1);
+        assert!(set.contains(&("b".to_owned(), 2)));
+    }
+
+    #[test]
+    fn shell_requests_are_rewritten_for_every_host_and_plain_text_is_untouched() {
+        use super::shell_aware_text;
+        // The rewrite is host independent (terminal, protocol, Claude, Codex, Antigravity,
+        // OpenCode): it runs before any host sees the text.
+        for command in ["git status", "!git status", "  !ls -la ", "!!x"] {
+            let delivered = shell_aware_text(command, true).expect("rewritten");
+            assert!(!delivered.trim_start().starts_with('!'), "{delivered}");
+            assert!(delivered.contains("sandbox") && delivered.contains("approvals"));
+        }
+        // No flag: bots, automations and phone plain text pass through as typed.
+        for text in ["!important", "!git status", "hello"] {
+            assert_eq!(shell_aware_text(text, false).unwrap(), text);
+        }
+        assert!(shell_aware_text("  ", true).is_err());
+        assert!(shell_aware_text("!", true).is_err());
+    }
+
     #[test]
     fn a_provider_name_switches_to_that_provider_on_its_default_model() {
         use super::agent_for_model;
@@ -2126,5 +2254,32 @@ mod tests {
             count.load(Ordering::SeqCst) >= 5,
             "fallback must poll every tick"
         );
+    }
+
+    #[test]
+    fn terminal_antigravity_first_prompt_gets_tools_note() {
+        let mut record = noyce_pty::SessionRecord {
+            session_id: "test-agy-term".into(),
+            agent: "agy".into(),
+            repo_path: ".".into(),
+            model: None,
+            host_pid: 2,
+            child_pid: 0,
+            port: 0,
+            token: String::new(),
+            started_at: "2026-12-10T00:00:00Z".into(),
+            native_id: None,
+            first_input_at: None,
+        };
+        let note = super::first_prompt_tools_note(&record, false, "hello", true, false)
+            .expect("terminal antigravity first prompt must get tools note");
+        assert!(note.contains(noyce_core::redact::TOOLS_NOTE_TAG));
+        assert!(super::first_prompt_tools_note(&record, false, "hello", true, true).is_none());
+        assert!(super::first_prompt_tools_note(&record, false, "hello", false, false).is_none());
+        assert!(super::first_prompt_tools_note(&record, false, "/compact", true, false).is_none());
+        assert!(super::first_prompt_tools_note(&record, true, "hello", true, false).is_none());
+
+        record.agent = "claude".into();
+        assert!(super::first_prompt_tools_note(&record, false, "hello", true, false).is_none());
     }
 }

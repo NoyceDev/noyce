@@ -1,3 +1,4 @@
+import { buildListGallery, cacheBounded } from '../data/image-gallery';
 import { agentTerminalAvailable, terminalNote } from './terminal-note';
 import { attachmentPreviewKind, collectSessionSources, splitAttachmentsText } from '../shell/sources';
 import { OpenExternalFile } from '../ui/OpenExternalFile';
@@ -55,6 +56,7 @@ export interface Setup {
 export function useSetup(source: Source, chat: Chat): [Setup | null, () => void] {
   const [setup, setSetup] = useState<Setup | null>(null);
   const load = useCallback(() => {
+    if (source.connection && source.connection.state !== 'ready') return Promise.resolve();
     // Stamped when the request goes out, not when it lands: `busy` describes the agent at the
     // moment it was sampled, and a reply that arrives after a message was sent still describes
     // the moment before it. Stamping on arrival made a fresh send look already finished.
@@ -527,7 +529,13 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
   const [diagnostics, setDiagnostics] = useState<MonacoDiagnostic[]>([]);
   const gallery = preview.gallery && preview.gallery.items.length > 1 ? preview.gallery : null;
   const [shownIndex, setShownIndex] = useState(preview.gallery?.index ?? 0);
-  useEffect(() => { setShownIndex(preview.gallery?.index ?? 0); }, [preview]);
+  const prevPath = useRef(preview.path);
+  useEffect(() => {
+    if (prevPath.current !== preview.path) {
+      prevPath.current = preview.path;
+      setShownIndex(preview.gallery?.index ?? 0);
+    }
+  }, [preview]);
   const shown = gallery ? gallery.items[Math.min(shownIndex, gallery.items.length - 1)] : null;
   const step = (by: number) => gallery && setShownIndex((i) => (i + by + gallery.items.length) % gallery.items.length);
   const closeAndRefocus = () => {
@@ -714,16 +722,71 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
   );
 }
 
-export function SourcesSection({ source, chat, messages, onOpen }: { source: Source; chat: Chat; messages: { role: string; text: string }[] | null; onOpen: (p: Preview) => void }) {
+const MAX_SOURCE_IMAGE_BYTES = 2 * 1024 * 1024;
+const MAX_SOURCE_IMAGE_CACHE = 24;
+const SOURCE_NEIGHBOUR_RADIUS = 2;
+const SOURCE_CONCURRENCY = 2;
+
+export function SourcesSection({ source, chat, messages, onOpen, onUpdatePreview }: { source: Source; chat: Chat; messages: { role: string; text: string }[] | null; onOpen: (p: Preview) => void; onUpdatePreview?: (p: Preview) => void }) {
   const items = useMemo(() => collectSessionSources(messages || []), [messages]);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   const [lastPath, setLastPath] = useState('');
+  const loadedImages = useRef(new Map<string, string>());
+  const lazyToken = useRef(0);
+  useEffect(() => {
+    loadedImages.current.clear();
+    lazyToken.current += 1;
+    return () => { lazyToken.current += 1; };
+  }, [chat.id]);
   const show = (path: string) => {
     setError('');
     setLastPath(path);
-    openWorkspaceFile(source, chat.hostedId || chat.id, path)
-      .then(onOpen)
+    const token = ++lazyToken.current;
+    const chatId = chat.hostedId || chat.id;
+    const imageItems = items.filter((it) => it.kind === 'image');
+    const buildSourcesGallery = () => buildListGallery(
+      imageItems.map((it) => ({ name: it.name, dataUrl: loadedImages.current.get(it.path), focusKey: `source:${it.path}` })),
+      `source:${path}`,
+    );
+    openWorkspaceFile(source, chatId, path)
+      .then((opened) => {
+        if ((opened.kind === 'image' || opened.kind === 'svg') && opened.dataUrl) {
+          if (opened.dataUrl.length <= MAX_SOURCE_IMAGE_BYTES) {
+            cacheBounded(loadedImages.current, path, opened.dataUrl, MAX_SOURCE_IMAGE_CACHE);
+          }
+          onOpen({ ...opened, gallery: buildSourcesGallery() });
+          const clickedIdx = imageItems.findIndex((it) => it.path === path);
+          if (clickedIdx >= 0 && imageItems.length > 1) {
+            const queue = imageItems
+              .map((it, idx) => ({ it, dist: Math.abs(idx - clickedIdx) }))
+              .filter(({ it, dist }) => dist > 0 && dist <= SOURCE_NEIGHBOUR_RADIUS && !loadedImages.current.has(it.path))
+              .sort((a, b) => a.dist - b.dist)
+              .map(({ it }) => it);
+            let cursor = 0;
+            const runWorker = async () => {
+              while (cursor < queue.length && token === lazyToken.current) {
+                const next = queue[cursor++];
+                if (!next) break;
+                try {
+                  const p = await openWorkspaceFile(source, chatId, next.path);
+                  if (token !== lazyToken.current) return;
+                  if (p.dataUrl && p.dataUrl.length <= MAX_SOURCE_IMAGE_BYTES) {
+                    cacheBounded(loadedImages.current, next.path, p.dataUrl, MAX_SOURCE_IMAGE_CACHE);
+                    onUpdatePreview?.({ ...opened, gallery: buildSourcesGallery() });
+                  }
+                } catch {
+                  // Ignore failed neighbour preload; clicked image is already open.
+                }
+              }
+            };
+            const workers = Math.min(SOURCE_CONCURRENCY, queue.length);
+            for (let i = 0; i < workers; i++) void runWorker();
+          }
+        } else {
+          onOpen(opened);
+        }
+      })
       .catch((e: Error) => {
         const offline = Boolean(source.connection && source.connection.state !== 'ready');
         setError(offline
@@ -746,7 +809,7 @@ export function SourcesSection({ source, chat, messages, onOpen }: { source: Sou
           {error && lastPath && !hasNoFolder(error) && <button type="button" className="ov-file" onClick={() => show(lastPath)}>Retry opening source</button>}
           {open && items.length === 0 && <p className="ov-empty">Files attached to this chat appear here.</p>}
           {open && items.map((item) => (
-            <button key={item.path} type="button" className="ov-file" title={item.path} onClick={() => show(item.path)}>
+            <button key={item.path} type="button" className="ov-file" data-thumb-key={`source:${item.path}`} title={item.path} onClick={() => show(item.path)}>
               <Icon name="attach" size={14} /><span className="grow ellipsis">{item.name}</span>
               {item.kind !== 'text' && <span className="meta">{item.kind}</span>}
             </button>
@@ -792,11 +855,28 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
       {(open || failed) && (
         <div className="ov-tree">
           {failed && <LoadError what="artifacts" reason={failed} recovery="" onRetry={() => setRetry((n) => n + 1)} compact />}
-          {open && (all ? visible : visible.slice(0, 5)).map((a) => (
-            <button key={str(a.id) || str(a.path)} type="button" className="ov-file" title={str(a.path)} onClick={() => onOpen(toPreview(a))}>
-              <Icon name="file" size={14} /><span className="grow ellipsis">{str(a.title) || str(a.path)}</span>{str(a.kind) !== 'other' && <span className="meta">{str(a.kind)}</span>}
-            </button>
-          ))}
+          {open && (all ? visible : visible.slice(0, 5)).map((a) => {
+            const p = toPreview(a);
+            const openArtifact = () => {
+              if ((p.kind === 'image' || p.kind === 'svg') && p.dataUrl) {
+                const gallery = buildListGallery(
+                  visible.map((item) => {
+                    const ip = toPreview(item);
+                    return { name: ip.name, dataUrl: (ip.kind === 'image' || ip.kind === 'svg') ? ip.dataUrl : undefined, focusKey: `artifact:${str(item.path)}` };
+                  }),
+                  `artifact:${str(a.path)}`,
+                );
+                onOpen({ ...p, gallery });
+              } else {
+                onOpen(p);
+              }
+            };
+            return (
+              <button key={str(a.id) || str(a.path)} type="button" className="ov-file" data-thumb-key={`artifact:${str(a.path)}`} title={str(a.path)} onClick={openArtifact}>
+                <Icon name="file" size={14} /><span className="grow ellipsis">{str(a.title) || str(a.path)}</span>{str(a.kind) !== 'other' && <span className="meta">{str(a.kind)}</span>}
+              </button>
+            );
+          })}
           {open && visible.length > 5 && <button type="button" className="ov-file" onClick={() => setAll((v) => !v)}><span className="grow">{all ? 'Show fewer' : `Show all ${visible.length}`}</span></button>}
         </div>
       )}
@@ -825,6 +905,7 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   const [sendingAll, setSendingAll] = useState(false);
   const [error, setError] = useState('');
   const load = useCallback(() => {
+    if (source.connection && source.connection.state !== 'ready') return Promise.resolve();
     const sequence = ++loadSequence.current;
     return source.command({ type: 'schedules', session_id: chat.id }, 'schedules')
       .then((r) => {

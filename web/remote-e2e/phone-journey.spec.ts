@@ -26,6 +26,8 @@ const limit = (name: string, fallback: number) => Number(process.env[`HARNESS_LI
 const budgets = {
   // Cold open to the console reporting `ready` for an already paired phone. Goal 5 s.
   coldOpenToReady: { limit: limit('COLD_OPEN', 45_000), goal: 5_000 },
+  // Cold open to the cached chat list rendered from the local IndexedDB store. Goal 1.5 s.
+  coldOpenFromStore: { limit: limit('COLD_OPEN_STORE', 5_000), goal: 1_500 },
   // Tap a chat to its transcript on screen.
   chatOpen: { limit: limit('CHAT_OPEN', 60_000), goal: 2_000 },
   // Send a message to the fake agent's reply on screen (the fake agent itself waits 400 ms).
@@ -131,6 +133,18 @@ test('phone journey: pair, cold open, chat, send, terminal, slow-request probe',
   timings.sendDuringSlowRequestMs = await timeUntilVisible(() => sendMessage(page, probe), page.getByText(`Fake reply to: ${probe}`));
   timings.slowRequestMs = state.slowMs;
   await shot(page, project, '6-slow-request');
+  await page.close();
+
+  // Cold open from local store: after the store is populated, a fresh page paints the cached
+  // session list from IndexedDB before/without waiting on a full network round-trip.
+  const storePage = await context.newPage();
+  const storeStart = Date.now();
+  await storePage.goto(state.consoleUrl);
+  const storeTabs = storePage.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' });
+  if (await storeTabs.isVisible().catch(() => false)) await storeTabs.click();
+  await storePage.getByRole('button', { name: /Harness seed message/ }).first().waitFor({ state: 'visible', timeout: 30_000 });
+  timings.coldOpenFromStoreMs = Date.now() - storeStart;
+  await storePage.close();
   await context.close();
 
   const results = {
@@ -150,6 +164,7 @@ test('phone journey: pair, cold open, chat, send, terminal, slow-request probe',
   console.log(JSON.stringify(results.timings));
 
   expect.soft(timings.coldOpenToReadyMs, 'cold open to ready').toBeLessThanOrEqual(budgets.coldOpenToReady.limit);
+  expect.soft(timings.coldOpenFromStoreMs, 'cold open from store').toBeLessThanOrEqual(budgets.coldOpenFromStore.limit);
   expect.soft(timings.chatOpenMs, 'chat open').toBeLessThanOrEqual(budgets.chatOpen.limit);
   expect.soft(timings.sendToReplyMs, 'send to reply').toBeLessThanOrEqual(budgets.sendToReply.limit);
   expect.soft(timings.terminalEchoMedianMs, 'terminal echo (expected to improve, P2)').toBeLessThanOrEqual(budgets.terminalEchoMedian.limit);

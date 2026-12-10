@@ -428,3 +428,116 @@ async fn each_wsl_distro_keeps_its_own_token_apart_from_this_computers() {
     assert_eq!(saved_in(&Scope::Host).as_deref(), Some(host_token.as_str()));
     remove(&db, &host_store).await.expect("remove host");
 }
+
+#[tokio::test]
+async fn distro_token_failure_marks_only_that_distro_failing() {
+    let _lock = LOCK.lock().await;
+    let (db, host_store) = fresh();
+    let ubuntu_store: Store = Arc::new(MemoryStore::default());
+    let ubuntu = Scope::wsl("Ubuntu-22.04").expect("valid distro");
+    let host_token = fake_token();
+    let distro_token = ["fake", "ubuntu", "token", "for", "tests", "only", "uuuu"].join("_");
+    save(
+        &db,
+        &host_store,
+        SaveRequest {
+            token: Some(host_token),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .expect("host save");
+    save_in(
+        &db,
+        &ubuntu_store,
+        &ubuntu,
+        SaveRequest {
+            token: Some(distro_token),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .expect("distro save");
+    mark_failing_in(&db, &ubuntu).await;
+    assert_eq!(pty_token::distro_token("Ubuntu-22.04"), None);
+    assert!(pty_token::active(), "host token stays active");
+    let ubuntu_view = get_view_in(&db, &ubuntu_store, &ubuntu)
+        .await
+        .expect("ubuntu view");
+    assert!(ubuntu_view["failing"].is_object());
+    let host_view = get_view(&db, &host_store).await.expect("host view");
+    assert!(host_view["failing"].is_null());
+    remove_in(&db, &ubuntu_store, &ubuntu)
+        .await
+        .expect("remove ubuntu");
+    remove(&db, &host_store).await.expect("remove host");
+}
+
+#[test]
+fn a_launch_scope_never_falls_back_to_the_host_for_a_distro_launch() {
+    let repo = std::path::Path::new("/tmp");
+    assert_eq!(
+        launch_scope(Some("Ubuntu-22.04"), repo),
+        Some(Scope::wsl("Ubuntu-22.04").unwrap())
+    );
+    // A launch that recorded a distro the scope rejects has no scope: never the host's.
+    assert_eq!(launch_scope(Some("bad name; rm -rf"), repo), None);
+    assert_eq!(launch_scope(Some(""), repo), None);
+    // A host launch is scoped by where its folder lives.
+    assert_eq!(launch_scope(None, repo), Some(Scope::Host));
+}
+
+#[tokio::test]
+async fn a_refused_distro_launch_with_a_rejected_name_leaves_the_host_prefs_untouched() {
+    let _lock = LOCK.lock().await;
+    let (db, host_store) = fresh();
+    save(
+        &db,
+        &host_store,
+        SaveRequest {
+            token: Some(fake_token()),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .expect("host save");
+    mark_failing_for_launch(&db, Some("bad name; rm -rf"), std::path::Path::new("/tmp")).await;
+    assert!(pty_token::active(), "host token stays active");
+    let view = get_view(&db, &host_store).await.expect("host view");
+    assert!(view["failing"].is_null());
+    // The same call for a valid distro marks that distro only.
+    mark_failing_for_launch(&db, Some("Ubuntu-22.04"), std::path::Path::new("/tmp")).await;
+    let host_view = get_view(&db, &host_store).await.expect("host view");
+    assert!(host_view["failing"].is_null());
+    assert!(pty_token::active());
+    remove(&db, &host_store).await.expect("remove host");
+}
+
+#[tokio::test]
+async fn a_headless_failure_marks_the_scope_it_ran_in() {
+    let _lock = LOCK.lock().await;
+    let (db, host_store) = fresh();
+    save(
+        &db,
+        &host_store,
+        SaveRequest {
+            token: Some(fake_token()),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .expect("host save");
+    let ubuntu = Scope::wsl("Ubuntu-22.04").expect("valid distro");
+    report_failure_in(&db, ubuntu).await;
+    assert!(
+        pty_token::active(),
+        "a distro failure leaves the host token"
+    );
+    let view = get_view(&db, &host_store).await.expect("host view");
+    assert!(view["failing"].is_null());
+    report_failure_in(&db, Scope::Host).await;
+    assert!(!pty_token::active());
+    let view = get_view(&db, &host_store).await.expect("host view");
+    assert!(view["failing"].is_object());
+    remove(&db, &host_store).await.expect("remove host");
+}

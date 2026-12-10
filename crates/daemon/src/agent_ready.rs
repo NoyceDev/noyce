@@ -70,6 +70,22 @@ pub(crate) fn judge(success: bool, output: &str) -> Probe {
     }
 }
 
+/// Probes `provider`'s sign-in status in `repo` without sending a model request.
+///
+/// Antigravity returns [`Probe::Unknown`] without running anything: it has no status command that
+/// answers signed in or out without a model request. A throwaway HOME/GEMINI_HOME still reads
+/// the active session/server, and the local language server hub only exists while an
+/// Antigravity process is running.
+pub(crate) async fn probe_unattended(provider: &str, repo: &Path) -> Probe {
+    let Some((program, args)) = status_args(provider) else {
+        return Probe::Unknown;
+    };
+    let command = check_command(program, args, repo);
+    tokio::task::spawn_blocking(move || run_check(command))
+        .await
+        .unwrap_or(Probe::Unknown)
+}
+
 /// Checks that `agent` can run unattended in `repo` before Noyce starts it.
 ///
 /// # Errors
@@ -88,13 +104,7 @@ pub(crate) async fn check_unattended(agent: &str, repo: &Path) -> Result<(), Str
     if provider == "claude" && long_lived {
         return Ok(());
     }
-    let Some((program, args)) = status_args(provider) else {
-        return Ok(());
-    };
-    let command = check_command(program, args, repo);
-    let probe = tokio::task::spawn_blocking(move || run_check(command))
-        .await
-        .unwrap_or(Probe::Unknown);
+    let probe = probe_unattended(provider, repo).await;
     if ready(probe) {
         Ok(())
     } else {
@@ -247,6 +257,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         assert_eq!(check_unattended("cli:deploy", dir.path()).await, Ok(()));
         assert_eq!(check_unattended("antigravity", dir.path()).await, Ok(()));
+        assert_eq!(
+            probe_unattended("antigravity", dir.path()).await,
+            Probe::Unknown
+        );
+        assert!(ready(Probe::Unknown));
     }
 
     #[test]

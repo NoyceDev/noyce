@@ -39,7 +39,8 @@ static TOKEN: RwLock<Option<String>> = RwLock::new(None);
 /// it never gets this computer's token, and this computer never gets a distro's.
 static DISTRO_TOKENS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
 static SKIP: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-static USED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+type LaunchRecord = (Instant, Option<String>);
+static USED: Mutex<Option<HashMap<String, LaunchRecord>>> = Mutex::new(None);
 
 /// Whether `agent` is Claude Code.
 #[must_use]
@@ -129,18 +130,23 @@ pub fn for_launch(
         forget(session_id);
         return None;
     }
-    if let Some(distro) = distro {
-        // The start-refusal fallback tracks this computer's token only.
-        forget(session_id);
-        return token_for(agent, env_overrides, None, distro_token(distro).as_deref());
-    }
-    let inherited = std::env::var(ENV).ok();
-    let token = TOKEN.read().ok().and_then(|slot| slot.clone());
-    let chosen = token_for(agent, env_overrides, inherited.as_deref(), token.as_deref());
+    let (distro_scope, chosen) = if let Some(distro) = distro {
+        (
+            Some(distro.to_owned()),
+            token_for(agent, env_overrides, None, distro_token(distro).as_deref()),
+        )
+    } else {
+        let inherited = std::env::var(ENV).ok();
+        let token = TOKEN.read().ok().and_then(|slot| slot.clone());
+        (
+            None,
+            token_for(agent, env_overrides, inherited.as_deref(), token.as_deref()),
+        )
+    };
     if chosen.is_some() {
         if let Ok(mut used) = USED.lock() {
             used.get_or_insert_with(HashMap::new)
-                .insert(session_id.to_owned(), Instant::now());
+                .insert(session_id.to_owned(), (Instant::now(), distro_scope));
         }
     } else {
         forget(session_id);
@@ -178,7 +184,18 @@ pub fn launched_with(session_id: &str) -> bool {
     USED.lock().is_ok_and(|used| {
         used.as_ref()
             .and_then(|map| map.get(session_id))
-            .is_some_and(|at| at.elapsed() < START_WINDOW)
+            .is_some_and(|(at, _)| at.elapsed() < START_WINDOW)
+    })
+}
+
+/// The WSL distro whose token started `session_id`, if it was a distro launch within the start window.
+#[must_use]
+pub fn launched_distro(session_id: &str) -> Option<String> {
+    USED.lock().ok().and_then(|used| {
+        used.as_ref()
+            .and_then(|map| map.get(session_id))
+            .filter(|(at, _)| at.elapsed() < START_WINDOW)
+            .and_then(|(_, distro)| distro.clone())
     })
 }
 
@@ -189,7 +206,7 @@ pub fn recent_launches() -> Vec<String> {
         return Vec::new();
     };
     let map = used.get_or_insert_with(HashMap::new);
-    map.retain(|_, at| at.elapsed() < START_WINDOW);
+    map.retain(|_, (at, _)| at.elapsed() < START_WINDOW);
     map.keys().cloned().collect()
 }
 
@@ -315,9 +332,18 @@ mod tests {
             Some(ubuntu.as_str())
         );
         assert!(
-            !launched_with("wsl-a"),
-            "the host fallback never tracks a distro launch"
+            launched_with("wsl-a"),
+            "distro launches are tracked for the start-refusal fallback"
         );
+        assert_eq!(launched_distro("wsl-a").as_deref(), Some("Ubuntu"));
+        skip_next_launch("wsl-a");
+        assert_eq!(
+            for_launch("wsl-a", "claude-code", &[], Some("Ubuntu")),
+            None
+        );
+        assert!(!launched_with("wsl-a"));
+        assert!(for_launch("wsl-a", "claude-code", &[], Some("Ubuntu")).is_some());
+        forget("wsl-a");
         assert_eq!(
             for_launch("wsl-b", "claude-code", &[], Some("Debian")),
             None

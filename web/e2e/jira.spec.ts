@@ -131,6 +131,7 @@ test('Jira issue picker filters issues, starts a chat, and shows linked issue in
   await openApp();
   await page.getByRole('button', { name: 'Jira issues' }).click();
   await expect(page.getByRole('dialog', { name: 'Jira issues' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Project folder' })).toBeEnabled();
   const issueRow = page.getByRole('button', { name: /ENG-42/ });
   await expect(issueRow).toContainText('Fix login timeout');
 
@@ -219,6 +220,8 @@ test('Jira picker shows a failed start beside the buttons, with a reason and Ret
   await page.route(/\/api\/v1\/sessions\/[^/]+\/(jira|prompt)$/, (route) => route.fulfill({ json: { ok: true, issue: null } }));
   await openApp();
   await page.getByRole('button', { name: 'Jira issues' }).click();
+  // The project list loads after the console opens; under load, starting before it arrives is refused with "No project folder is chosen".
+  await expect(page.getByRole('combobox', { name: 'Project folder' })).toBeEnabled();
   await page.getByRole('button', { name: 'Start chat' }).click();
 
   const footer = page.locator('.jira-picker-footer');

@@ -16,6 +16,7 @@ import { HandoffSummaryDialog } from '../ui/HandoffSummaryDialog';
 import { ago, agentName, stamp, when, reason } from '../ui/format';
 import { QuestionCard } from '../ui/QuestionCard';
 import { Icon } from '../ui/Icon';
+import { cachedChatBanner } from '../ui/link-status';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton, copyText } from '../ui/Copy';
 import { ExportChatMenu } from '../ui/ExportChat';
@@ -42,6 +43,7 @@ import { reviewTargets } from '../ui/diff-review';
 import { ConflictsSection } from '../shell/ConflictsSection';
 import { ProofSection } from '../ui/ProofSection';
 import { SpendLimitNotice } from '../ui/SpendLimitNotice';
+import { HabitNotice } from '../ui/HabitNotice';
 import { GitPane } from '../ui/GitPane';
 import { DockTargets, layoutText, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, paneTitles, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
@@ -61,6 +63,7 @@ import { AgentGraphPane, AgentGraphRow } from '../ui/AgentGraphPane';
 import { WorktreeSetupPanel } from '../shell/WorktreeSetupPanel';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
+import { buildChatGallery, cacheBounded, collectChatImageSlots, type GalleryItem } from '../data/image-gallery';
 import { Attachments, followLink, hasNoFolder, onlyWebLinks, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, PlanModeToggle, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
 
 // html: false escapes any HTML in agent output, so rendering it is safe.
@@ -143,7 +146,7 @@ function toolLine(steps: Step[]): string {
 }
 
 /** What the agent called, one line each when opened, with the screenshots its tools returned. */
-function ToolGroup({ source, steps, images, onOpen }: { source: Source; steps: Step[]; images: { id: string; count: number }[]; onOpen: (p: Preview) => void }) {
+function ToolGroup({ source, steps, images, onOpen, onImageLoaded, buildGallery }: { source: Source; steps: Step[]; images: { id: string; count: number }[]; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string) => { items: GalleryItem[]; index: number } | undefined }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="tool-group">
@@ -157,7 +160,7 @@ function ToolGroup({ source, steps, images, onOpen }: { source: Source; steps: S
           {steps.map((s, i) => <li key={i}><b>{s.tool}</b>{s.text && <span className="ellipsis" title={s.text}>{s.text}</span>}</li>)}
         </ul>
       )}
-      {images.length > 0 && <HistoryImages source={source} entries={images.map((img) => ({ eventId: img.id, count: img.count }))} onOpen={onOpen} label={`Screenshot from ${steps[0]?.tool ? steps[0].tool : 'the agent'}`} left compact />}
+      {images.length > 0 && <HistoryImages source={source} entries={images.map((img) => ({ eventId: img.id, count: img.count }))} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} label={`Screenshot from ${steps[0]?.tool ? steps[0].tool : 'the agent'}`} left compact />}
     </div>
   );
 }
@@ -255,7 +258,7 @@ function ClampedBubble({ text }: { text: string }) {
 }
 
 /** Your message, with files attached in Noyce shown under it. */
-function UserMessage({ source, chat, m, onOpen }: { source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void }) {
+function UserMessage({ source, chat, m, onOpen, onImageLoaded, buildGallery }: { source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string) => { items: GalleryItem[]; index: number } | undefined }) {
   const { body, files, images, names, side } = useMemo(() => {
     // A side chat's first message: the brief the desktop sent with it folds into a chip.
     const side = splitSideContext(m.text);
@@ -277,7 +280,7 @@ function UserMessage({ source, chat, m, onOpen }: { source: Source; chat: ChatT;
   return (
     <div className="bubble-wrap" data-ask={m.id} data-event-id={m.id}>
       {side && <SideContextChip context={side}><ReplyMarkdown text={side.brief} /></SideContextChip>}
-      {images > 0 && <HistoryImages source={source} eventId={m.id} count={images} onOpen={onOpen} names={names} label={`Pasted image, ${clock(m.at)}`} />}
+      {images > 0 && <HistoryImages source={source} eventId={m.id} count={images} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} names={names} label={`Pasted image, ${clock(m.at)}`} />}
       {body.trim() && <ClampedBubble text={body} />}
       {files.length > 0 && <Attachments source={source} chat={chat} files={files} onOpen={onOpen} />}
     </div>
@@ -303,7 +306,7 @@ function imageName(eventId: string, index: number, base: string): string {
   return name;
 }
 
-function HistoryImages({ source, eventId, count = 0, entries, onOpen, names, label = 'Image', left = false, compact = false }: { source: Source; eventId?: string; count?: number; entries?: { eventId: string; count: number }[]; onOpen: (p: Preview) => void; names?: (string | null)[]; label?: string; left?: boolean; compact?: boolean }) {
+function HistoryImages({ source, eventId, count = 0, entries, onOpen, onImageLoaded, buildGallery, names, label = 'Image', left = false, compact = false }: { source: Source; eventId?: string; count?: number; entries?: { eventId: string; count: number }[]; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string) => { items: GalleryItem[]; index: number } | undefined; names?: (string | null)[]; label?: string; left?: boolean; compact?: boolean }) {
   const slotsKey = (entries ?? (eventId ? [{ eventId, count }] : [])).map((e) => `${e.eventId}:${e.count}`).join(',');
   const slots = slotsKey ? slotsKey.split(',').flatMap((part) => {
     const sep = part.lastIndexOf(':');
@@ -320,7 +323,12 @@ function HistoryImages({ source, eventId, count = 0, entries, onOpen, names, lab
     setUrls(Array(total).fill(undefined));
     slots.forEach((slot, flatIndex) => {
       source.command({ type: 'chat_image', event_id: slot.eventId, index: slot.index }, 'chat_image', 30000)
-        .then((r) => alive && setUrls((u) => u.map((v, j) => (j === flatIndex ? String(r.data_url) : v))))
+        .then((r) => {
+          if (!alive) return;
+          const dataUrl = String(r.data_url);
+          onImageLoaded?.(`${slot.eventId}:${slot.index}`, { name: nameOf(slot, flatIndex), dataUrl });
+          setUrls((u) => u.map((v, j) => (j === flatIndex ? dataUrl : v)));
+        })
         .catch(() => alive && setUrls((u) => u.map((v, j) => (j === flatIndex ? null : v))));
     });
     return () => { alive = false; };
@@ -335,8 +343,10 @@ function HistoryImages({ source, eventId, count = 0, entries, onOpen, names, lab
   const open = (flatIndex: number, url: string) => {
     const slot = slots[flatIndex];
     if (!slot) return;
+    const focusKey = `${slot.eventId}:${slot.index}`;
     const at = ready.findIndex((r) => r.i === flatIndex);
-    onOpen({ path: nameOf(slot, flatIndex), name: nameOf(slot, flatIndex), kind: 'image', language: '', dataUrl: url, truncated: false, gallery: { items: ready.map(({ name, dataUrl, focusKey }) => ({ name, dataUrl, focusKey })), index: Math.max(0, at) } });
+    const gallery = buildGallery?.(focusKey) ?? { items: ready.map(({ name, dataUrl, focusKey: k }) => ({ name, dataUrl, focusKey: k })), index: Math.max(0, at) };
+    onOpen({ path: nameOf(slot, flatIndex), name: nameOf(slot, flatIndex), kind: 'image', language: '', dataUrl: url, truncated: false, gallery });
   };
   // Arrow keys move between the pictures of the group (Home and End jump to the ends); Enter or Space opens one.
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -714,6 +724,11 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   }, [focusEventId, latest, older, more, loadOlder, onFocused]);
 
   const view = useMemo(() => blocks(messages || []), [messages]);
+  const chatImageSlots = useMemo(() => collectChatImageSlots(messages || []), [messages]);
+  const loadedImages = useRef(new Map<string, { name: string; dataUrl: string }>());
+  useEffect(() => { loadedImages.current.clear(); }, [chat.id]);
+  const onImageLoaded = useCallback((key: string, entry: { name: string; dataUrl: string }) => { cacheBounded(loadedImages.current, key, entry, 32); }, []);
+  const buildGallery = useCallback((clickedKey: string) => buildChatGallery(chatImageSlots, loadedImages.current, clickedKey), [chatImageSlots]);
   const emptyNow = messages !== null && messages.length === 0;
   noMessages.current = emptyNow;
   // A chat that cannot be sent to stays that way when a network wobble reloads its row without the flag.
@@ -794,7 +809,8 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, settled, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
     pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act,
-    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline,
+    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState,
+    onImageLoaded, buildGallery,
   };
 }
 
@@ -823,12 +839,13 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching,
+    onImageLoaded, buildGallery,
     pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act,
-    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, settled,
+    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState, settled,
   } = conv;
   const offlineAt = isOffline ? source.dataAsOf?.(chat.id) : undefined;
   const offlineStamp = offlineAt ? stamp(offlineAt) : '';
-  const offlineLabel = offlineStamp ? `Offline, as of ${offlineStamp === 'now' ? 'just now' : offlineStamp}` : 'Offline';
+  const offlineCopy = cachedChatBanner(linkState, offlineStamp);
   const openPreview = onOpenPreview;
   const pluginPrompts = usePluginContributions(source).commands;
   const openBrowser = onOpenBrowser;
@@ -854,7 +871,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
           {view.map((b, i) => b.kind === 'tools' ? (
             <div key={`t${i}`} data-event-id={focusEventId && b.steps.some((s) => s.id === focusEventId) ? focusEventId : undefined}>
-              <ToolGroup source={source} steps={b.steps} images={b.images} onOpen={openPreview} />
+              <ToolGroup source={source} steps={b.steps} images={b.images} onOpen={openPreview} onImageLoaded={onImageLoaded} buildGallery={buildGallery} />
             </div>
           ) : b.kind === 'thought' ? (
             <ReplyMarkdown key={b.m.id} text={b.m.text} thought />
@@ -865,7 +882,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               chat={chat}
               m={b.m}
               onOpen={openPreview}
-
+              onImageLoaded={onImageLoaded}
+              buildGallery={buildGallery}
             />
           ) : (
             <div key={b.m.id} className="reply" data-event-id={b.m.id}>
@@ -899,6 +917,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           )}
           {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={chat.id} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
           <SpendLimitNotice source={source} chatId={chat.id} />
+          <HabitNotice source={source} chatId={chat.id} />
           {agentLimits?.headline?.leftPct === 0 && !watchOnly && (
             <div className="notice" role="status">
               <span className="grow">{agentLimits.name} limit reached.</span>
@@ -955,8 +974,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         )}
         {isOffline && (
           <div className="offline-chat-banner" role="status">
-            <span className="offline-badge">{offlineLabel}</span>
-            <span className="grow">Read-only while your desktop is off.</span>
+            <span className="offline-badge">{offlineCopy.badge}</span>
+            <span className="grow">{offlineCopy.text}</span>
           </div>
         )}
         {error && <div className="composer-notice"><p className="error" role="alert">{error}</p></div>}
@@ -966,7 +985,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           <div className="watch-bar">
             <span className="grow">Tokens, cost and limits are not reported.</span>
             <PluginPrompts prompts={pluginPrompts} sending={busy.busy('prompt')} onSend={(prompt) => void act(() => source.send(chat.id, prompt).then(() => setToast('Prompt sent to the agent.')), 'prompt')} />
-            <button type="button" className="btn" onClick={() => openTerminal()}>Open agent terminal</button>
+            <button type="button" className="btn" disabled={isOffline} onClick={() => openTerminal()}>Open agent terminal</button>
             {chat.hostedId && source.desktop && <button type="button" className="btn" disabled={busy.busy('stop')} onClick={() => void act(() => source.desktop!.post(`/api/v1/sessions/${encodeURIComponent(chat.id)}/stop`).then(() => undefined).catch(() => { throw new Error('The terminal host did not accept the stop request. Check whether the session is still running and try again.'); }), 'stop')}>{busy.busy('stop') ? 'Stopping...' : 'Stop session'}</button>}
           </div>
         ) : watchOnly ? (
@@ -995,7 +1014,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           onAgent={(provider, model) => void beginSwitch(provider, model || undefined)}
           project={chat.project}
           chips={false}
-          onOpenTerminal={chat.hostedId || chat.managed ? () => openTerminal() : undefined}
+          onOpenTerminal={(chat.hostedId || chat.managed) && !isOffline ? () => openTerminal() : undefined}
           disabled={isOffline}
           compact
           approvals={!watchOnly && chat.agent !== 'generic-cli' ? {
@@ -1003,19 +1022,19 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             onOpenTerminal: () => openTerminal(),
             onEndSession: () => setEndingApprovalSession(true),
           } : undefined}
-          placeholder={isOffline ? 'Offline, read-only while your desktop is off' : 'Reply, @ to mention files, / for commands'}
+          placeholder={isOffline ? offlineCopy.placeholder : 'Reply, @ to mention files, / for commands'}
           running={chat.state === 'running' && !settled && !setup?.blocker && !setup?.limitMessage}
           sendBlocked={Boolean(setup?.blocker) || isOffline}
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt')}
           stopping={busy.busy('interrupt')}
           onPreviewFile={(file) => { void previewLocalFile(file).then(openPreview).catch((e: Error) => setError(e.message)); }}
-          onSend={(text, { files, dueAt, signal }) => act(async () => {
-            const message = await withAttachments(source, chat.id, text, files, signal);
+          onSend={(text, { files, dueAt, signal, shell }) => act(async () => {
+            const message = shell ? text : await withAttachments(source, chat.id, text, files, signal);
             if (dueAt) {
               await source.command({ type: 'schedule', session_id: chat.id, id: `s-${Date.now().toString(36)}`, text: message, due_at: dueAt }, 'schedule_ack');
               setToast(`Scheduled for ${new Date(dueAt * 1000).toLocaleString()}.`);
             } else {
-              const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: message, tool: null, at: new Date().toISOString() };
+              const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: shell ? `!${message}` : message, tool: null, at: new Date().toISOString() };
               // Sent before the chat loaded: only matching words can tell its saved copy apart.
               if (loaded !== null) pendingMarks.current.set(local.id, { last: loaded.length ? loaded[loaded.length - 1].id : null, ahead: pendingNow.current.length });
               setPending((list) => [...list, local]);
@@ -1024,7 +1043,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               atBottom.current = true;
               try {
                 if (sendId.current?.text !== message) sendId.current = { text: message, id: `ui-${crypto.randomUUID()}` };
-                const receipt = source.sendWithReceipt ? await source.sendWithReceipt(chat.id, message, sendId.current.id) : (await source.send(chat.id, message), null);
+                if (shell && !source.sendWithReceipt) throw new Error('This source cannot run shell commands.');
+                const receipt = source.sendWithReceipt ? await source.sendWithReceipt(chat.id, message, sendId.current.id, shell) : (await source.send(chat.id, message), null);
                 sendId.current = null;
                 if (receipt?.status === 'queued') {
                   setPending((list) => list.filter((p) => p.id !== local.id));
@@ -1325,6 +1345,9 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     setActiveTool('file');
     activatePane(`file:${p.path}`);
   });
+  const updatePreview = (p: Preview) => {
+    setPreviews((items) => items.some((item) => item.path === p.path) ? items.map((item) => item.path === p.path ? p : item) : items);
+  };
   const closePreview = (path: string) => {
     const index = previews.findIndex((item) => item.path === path);
     const next = previews.filter((item) => item.path !== path);
@@ -1362,6 +1385,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
    * shell is shown, else every shell still running (hidden ones included) comes back, else one starts.
    */
   const openTerminal = (kind: 'agent' | 'workspace' = 'agent', fresh = false, shell?: string) => {
+    if (conv.isOffline) return;
     if (kind === 'agent') { withRoom('terminal', 'the agent terminal', () => { setTerminalKind('agent'); activatePane('terminal'); }); return; }
     if (fresh) { withRoom(null, 'a new workspace terminal', () => void startShell(true, shell)); return; }
     const open = terminalViews.filter((view) => view.workspace).at(-1);
@@ -1760,8 +1784,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           onToast={setToast}
           leading={<PaneDragHandle pane="chat" />}
           trailing={<AddPaneMenu onOpen={() => { void source.chats().then(setAgentChoices).catch((e: Error) => setError(`Could not list other chats: ${reason(e, 'no answer')}. Open Add pane again to retry.`)); }}>
-            <button type="button" className="btn" onClick={() => openTerminal('workspace', true)}>New workspace terminal</button>
-            <button type="button" className="btn" onClick={() => openTerminal('agent')}>Main agent terminal</button>
+            <button type="button" className="btn" disabled={conv.isOffline} onClick={() => openTerminal('workspace', true)}>New workspace terminal</button>
+            <button type="button" className="btn" disabled={conv.isOffline} onClick={() => openTerminal('agent')}>Main agent terminal</button>
             <button type="button" className="btn" onClick={() => openBrowser()}>Browser</button>
             {browserViews.some((view) => !view.hidden) && <button type="button" className="btn" onClick={() => openBrowser(undefined, true)}>New browser pane</button>}
             {pluginPanels.length > 0 && <div className="add-pane-section" role="group" aria-labelledby={`add-pane-plugins-${chat.id}`}>
@@ -1993,7 +2017,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       {panelOpen && (
         <>
           <OverviewDivider layout={layout} />
-          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onBrowser={openBrowser} onTerminal={openTerminal} agentTerminalOpen={terminal === 'agent'} workspaceTerminalOpen={workspaceShells.length > 0} onToast={setToast} onOpenPr={openPrPane} onOpenWorkers={openWorkersPane} onOpenGraph={() => openGraphPane(chat.id)} browserHidden={browserViews.length > 0 && browserViews.every((view) => view.hidden)} />
+          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onUpdatePreview={updatePreview} onBrowser={openBrowser} onTerminal={openTerminal} agentTerminalOpen={terminal === 'agent'} workspaceTerminalOpen={workspaceShells.length > 0} terminalDisabled={conv.isOffline} onToast={setToast} onOpenPr={openPrPane} onOpenWorkers={openWorkersPane} onOpenGraph={() => openGraphPane(chat.id)} browserHidden={browserViews.length > 0 && browserViews.every((view) => view.hidden)} />
         </>
       )}
       <SplitDividers highlightEdge={splitPanes.highlightEdge} layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} onClosePane={closePane} />
@@ -2030,7 +2054,7 @@ function changesFromReply(r: Record<string, unknown>): Change[] {
   return parsed.length === 0 && typeof r.status === 'string' ? changesFromStatus(r.status) : parsed;
 }
 
-function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onBrowser, onTerminal, agentTerminalOpen, workspaceTerminalOpen, onToast, onOpenPr, onOpenWorkers, onOpenGraph, browserHidden }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onBrowser: (url?: string) => void; onTerminal: (kind: 'agent' | 'workspace') => void; agentTerminalOpen: boolean; workspaceTerminalOpen: boolean; onToast: (m: string) => void; onOpenPr: (target: number | 'new') => void; onOpenWorkers: () => void; onOpenGraph: () => void; browserHidden: boolean }) {
+function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onUpdatePreview, onBrowser, onTerminal, agentTerminalOpen, workspaceTerminalOpen, terminalDisabled, onToast, onOpenPr, onOpenWorkers, onOpenGraph, browserHidden }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onUpdatePreview?: (p: Preview) => void; onBrowser: (url?: string) => void; onTerminal: (kind: 'agent' | 'workspace') => void; agentTerminalOpen: boolean; workspaceTerminalOpen: boolean; terminalDisabled?: boolean; onToast: (m: string) => void; onOpenPr: (target: number | 'new') => void; onOpenWorkers: () => void; onOpenGraph: () => void; browserHidden: boolean }) {
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [changesError, setChangesError] = useState('');
   // The agent runs on an SSH target: its dev server preview is on that machine, so it is not offered.
@@ -2091,8 +2115,8 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
   return (
     <aside className="panel overview" data-pane="overview" style={position} aria-label="Overview">
       <OverviewLayout layout={layout} />
-      <button type="button" className="ov-row" aria-pressed={agentTerminalOpen} title="Opens the agent's own terminal in a pane" onClick={() => onTerminal('agent')}><Icon name="terminal" /><span className="grow">Agent terminal</span>{agentTerminalOpen && <span className="meta">Open</span>}<Icon name="forward" size={14} /></button>
-      <button type="button" className="ov-row" aria-pressed={workspaceTerminalOpen} title={remote ? 'Shows shells in the chat folder on the remote host, or starts one' : 'Shows your workspace shells in a pane, or starts one'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span>{workspaceTerminalOpen && <span className="meta">Open</span>}<Icon name="forward" size={14} /></button>
+      <button type="button" className="ov-row" disabled={terminalDisabled} aria-pressed={agentTerminalOpen} title="Opens the agent's own terminal in a pane" onClick={() => onTerminal('agent')}><Icon name="terminal" /><span className="grow">Agent terminal</span>{agentTerminalOpen && <span className="meta">Open</span>}<Icon name="forward" size={14} /></button>
+      <button type="button" className="ov-row" disabled={terminalDisabled} aria-pressed={workspaceTerminalOpen} title={remote ? 'Shows shells in the chat folder on the remote host, or starts one' : 'Shows your workspace shells in a pane, or starts one'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span>{workspaceTerminalOpen && <span className="meta">Open</span>}<Icon name="forward" size={14} /></button>
       <button type="button" className="ov-row" aria-expanded={showFiles} title={changesError && !noFolder ? `Could not read changes: ${changesError}` : noFolder ? 'This chat has no project folder' : undefined} onClick={() => setShowFiles((v) => !v)}>
         <Icon name="diff" /><span className="grow">Changes</span>
         {changes === null ? <span className="meta"><SkInline /></span> : changes.length === 0 ? <span className="meta">{changesError && !noFolder ? 'Not loaded' : 'None'}</span> : changes.some((c) => c.pending) ? <span className="meta">{changes.length} {changes.length === 1 ? 'file' : 'files'}</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}
@@ -2122,7 +2146,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       {/* Conflicts are predicted between worktrees of a project, so a chat without a folder has no row. */}
       {!noFolder && <ConflictsSection source={source} chat={chat} changes={changes} onOpenFile={onOpenFile} onOpenChat={onOpenChat} onToast={onToast} />}
       <FilesSection source={source} chat={chat} onOpen={onPreview} />
-      <SourcesSection source={source} chat={chat} messages={messages} onOpen={onPreview} />
+      <SourcesSection source={source} chat={chat} messages={messages} onOpen={onPreview} onUpdatePreview={onUpdatePreview} />
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
       <McpSection source={source} chat={chat} />
       {source.proofList && <div className="ov-sep" />}

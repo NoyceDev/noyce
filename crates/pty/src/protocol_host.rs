@@ -1574,6 +1574,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plain_bang_text_reaches_the_agent_unchanged_and_never_as_shell_command() {
+        let (host_out, agent_in) = duplex(64 * 1024);
+        let (mut agent_out, host_in) = duplex(64 * 1024);
+        let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
+        prompt_tx.send("!git status".into()).unwrap();
+        let (_cancel_tx, cancel_rx) = mpsc::unbounded_channel();
+        let driver = tokio::spawn(drive(
+            context(Kind::Codex, Arc::new(|| None)),
+            term(),
+            BufReader::new(host_in),
+            host_out,
+            prompt_rx,
+            cancel_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(crate::PlanMode::default()),
+        ));
+        let mut lines = BufReader::new(agent_in).lines();
+        for result in [json!({}), json!({"thread":{"id":"t1"}})] {
+            let request: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            agent_out
+                .write_all(format!("{}\n", json!({"id":request["id"],"result":result})).as_bytes())
+                .await
+                .unwrap();
+            if request["method"] == "initialize" {
+                let _ = lines.next_line().await.unwrap();
+            }
+        }
+        let request: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        driver.abort();
+        assert_eq!(request["method"], "turn/start");
+        assert_ne!(request["method"], "thread/shellCommand");
+        let text = request["params"]["input"][0]["text"]
+            .as_str()
+            .expect("text");
+        // The daemon rewrites flagged shell requests before delivery; unflagged text is the user's.
+        assert_eq!(text, "!git status");
+    }
+
+    #[tokio::test]
     async fn without_a_daemon_every_approval_is_cancelled_never_allowed() {
         let none: DaemonEndpoint = Arc::new(|| None);
         let codex = run(Kind::Codex, Arc::clone(&none)).await;

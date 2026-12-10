@@ -195,10 +195,6 @@ fn load_prefs_in(db: &Database, scope: &Scope) -> Result<Prefs, ApiError> {
         .unwrap_or_default())
 }
 
-fn save_prefs(db: &Database, prefs: &Prefs) -> Result<(), ApiError> {
-    save_prefs_in(db, &Scope::Host, prefs)
-}
-
 fn save_prefs_in(db: &Database, scope: &Scope, prefs: &Prefs) -> Result<(), ApiError> {
     let text = serde_json::to_string(prefs)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?;
@@ -238,11 +234,7 @@ fn in_use(prefs: &Prefs) -> bool {
     prefs.configured && prefs.enabled && prefs.failing.is_none()
 }
 
-/// Hands the token to new Claude launches, or stops doing so.
-fn apply(prefs: &Prefs) {
-    apply_in(&Scope::Host, prefs);
-}
-
+/// Hands the token to new Claude launches in `scope`, or stops doing so.
 fn apply_in(scope: &Scope, prefs: &Prefs) {
     let token = if in_use(prefs) { saved_in(scope) } else { None };
     match scope {
@@ -261,6 +253,7 @@ pub(crate) fn view(prefs: &Prefs, token: Option<&str>) -> Value {
         "last_test": prefs.last_test,
         "failing": prefs.failing,
         "macos": cfg!(target_os = "macos"),
+        "other_providers": crate::vendor_limits::other_long_lived_providers(),
     })
 }
 
@@ -318,10 +311,42 @@ async fn load_scope_at_start(scope: &Scope, prefs: &Prefs) {
     apply_in(scope, prefs);
 }
 
-/// Records that Claude refused the token, so later launches use the normal sign-in.
-pub(crate) async fn mark_failing(db: &Mutex<Database>) {
+/// The scope (this computer, or a WSL distro) for a launch in `repo`.
+pub(crate) fn scope_for_repo(repo: &std::path::Path) -> Scope {
+    noyce_pty::wsl::target(repo)
+        .and_then(|(distro, _)| Scope::wsl(&distro))
+        .unwrap_or(Scope::Host)
+}
+
+/// The scope a launch ran in. A launch that recorded a WSL distro belongs to that distro: when
+/// the scope rejects the name there is no scope (`None`), never the host's. Without a recorded
+/// distro the launch is scoped by where its folder lives.
+pub(crate) fn launch_scope(launched_distro: Option<&str>, repo: &std::path::Path) -> Option<Scope> {
+    match launched_distro {
+        Some(distro) => Scope::wsl(distro),
+        None => Some(scope_for_repo(repo)),
+    }
+}
+
+/// [`mark_failing_in`] for the scope of a launch. A distro the scope rejects changes nothing
+/// (the host's token is not the one Claude refused) and is logged without any secret.
+pub(crate) async fn mark_failing_for_launch(
+    db: &Mutex<Database>,
+    launched_distro: Option<&str>,
+    repo: &std::path::Path,
+) {
+    match launch_scope(launched_distro, repo) {
+        Some(scope) => mark_failing_in(db, &scope).await,
+        None => tracing::warn!(
+            "Claude refused a token in a WSL distro whose name is not valid; no token was changed"
+        ),
+    }
+}
+
+/// Records that Claude refused the token for `scope`, so later launches there use the normal sign-in.
+pub(crate) async fn mark_failing_in(db: &Mutex<Database>, scope: &Scope) {
     let guard = db.lock().await;
-    let Ok(mut prefs) = load_prefs(&guard) else {
+    let Ok(mut prefs) = load_prefs_in(&guard, scope) else {
         return;
     };
     if prefs.failing.is_none() {
@@ -329,19 +354,33 @@ pub(crate) async fn mark_failing(db: &Mutex<Database>) {
             reason: FAILING_REASON.to_owned(),
             at: now(),
         });
-        let _ = save_prefs(&guard, &prefs);
-        tracing::warn!("Claude refused the long-lived token; using the normal sign-in");
+        let _ = save_prefs_in(&guard, scope, &prefs);
+        tracing::warn!(scope = %scope.key(), "Claude refused the long-lived token; using the normal sign-in");
     }
-    apply(&prefs);
+    apply_in(scope, &prefs);
 }
 
-/// [`mark_failing`] for callers without the database (headless runs).
-pub(crate) fn report_failure() {
-    pty_token::set(None);
+/// Records that Claude refused this computer's token, so later launches use the normal sign-in.
+#[cfg(test)]
+pub(crate) async fn mark_failing(db: &Mutex<Database>) {
+    mark_failing_in(db, &Scope::Host).await;
+}
+
+/// [`mark_failing_in`] for callers without the database (headless runs), for the scope the run used.
+pub(crate) fn report_failure(scope: Scope) {
     if let Some(db) = DB.get() {
         let db = Arc::clone(db);
-        tokio::spawn(async move { mark_failing(&db).await });
+        tokio::spawn(async move { report_failure_in(&db, scope).await });
+    } else if scope == Scope::Host {
+        pty_token::set(None);
     }
+}
+
+async fn report_failure_in(db: &Mutex<Database>, scope: Scope) {
+    if scope == Scope::Host {
+        pty_token::set(None);
+    }
+    mark_failing_in(db, &scope).await;
 }
 
 /// Watches Claude sessions started with the token: one refused at start marks it failing.
@@ -356,7 +395,12 @@ pub(crate) async fn watch(db: Arc<Mutex<Database>>) {
                 continue;
             };
             if noyce_pty::auth_failed(&record).await {
-                mark_failing(&db).await;
+                mark_failing_for_launch(
+                    &db,
+                    pty_token::launched_distro(&id).as_deref(),
+                    std::path::Path::new(&record.repo_path),
+                )
+                .await;
             }
         }
     }

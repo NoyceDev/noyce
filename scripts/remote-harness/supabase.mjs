@@ -33,8 +33,9 @@ export const configText = () => `{
 }
 `;
 
+const win = process.platform === 'win32';
 const cli = (workdir, args, options = {}) =>
-  run('npx', ['--yes', `supabase@${SUPABASE_VERSION}`, ...args, '--workdir', workdir], { maxBuffer: 64 << 20, timeout: 600_000, ...options });
+  run(win ? 'npx.cmd' : 'npx', ['--yes', `supabase@${SUPABASE_VERSION}`, ...args, '--workdir', workdir], { maxBuffer: 64 << 20, timeout: 600_000, shell: win, ...options });
 
 /** Removes containers and volumes a crashed earlier run left behind (only this harness's project). */
 export async function removeLeftovers() {

@@ -86,3 +86,40 @@ test('every command has a plan, and none is dropped without a notice', () => {
   assert.equal(planCommand({ ...terminal, run: 'limits' }, 'protocol').action, 'show-limits');
   for (const plan of [inTerminal, protocol]) assert.ok(!plan.notice.includes('—'));
 });
+
+const { shellQuery, shellCommand, planShell, shellModeSupported } = await import(new URL('../app-ui/shell/slash-menu.ts', import.meta.url));
+
+test('shell mode activates on leading ! and routes by host', () => {
+  assert.equal(shellQuery('!'), '');
+  assert.equal(shellQuery('!git status'), 'git status');
+  assert.equal(shellQuery('  ! ls'), 'ls');
+  assert.equal(shellQuery('run !ls'), null);
+  assert.equal(shellCommand('!'), null);
+  assert.equal(shellCommand('!   '), null);
+  assert.equal(shellCommand('!git status'), 'git status');
+
+  // The UI never sends raw "!": it sends the command with an explicit shell flag.
+  for (const host of ['protocol', 'terminal', null]) {
+    assert.deepEqual(planShell('!git status', host, true), { action: 'send-shell', command: 'git status' });
+    const refused = planShell('!git status', host, false);
+    assert.equal(refused.action, 'explain');
+    assert.doesNotMatch(refused.notice, /Runs in the agent's terminal|runs in the agent's terminal/);
+    assert.ok(!refused.notice.includes('\u2014'));
+    assert.deepEqual(planShell('hello', host, true), { action: 'send' });
+    assert.deepEqual(planShell('!', host, true), { action: 'send' });
+  }
+});
+
+test('Codex skills ($name) appear in the Skills group and are not matched as slash commands', () => {
+  const codexSkill = { kind: 'skill', name: 'lint', insert: '$lint ', description: 'Lint repo', source: 'project' };
+  const groups = filterSlash('li', actions, [codexSkill]);
+  assert.deepEqual(groups.skills.map((s) => s.insert), ['$lint ']);
+  assert.equal(commandFor('$lint ', [codexSkill]), null);
+});
+
+test('shell mode needs the shell_mode capability on a remote host, and is on for the local one', () => {
+  assert.equal(shellModeSupported(undefined), true);
+  assert.equal(shellModeSupported({ capabilities: null }), false);
+  assert.equal(shellModeSupported({ capabilities: { features: { files: true } } }), false);
+  assert.equal(shellModeSupported({ capabilities: { features: { shell_mode: true } } }), true);
+});

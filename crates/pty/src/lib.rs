@@ -1941,6 +1941,7 @@ async fn host_health_handler(
         "ok": true,
         "session_id": state.session_id,
         "child_pid": state.child_pid,
+        "protocol": state.protocol,
         "setup": setup,
         "limit_message": limit_message,
         "auth_failed": auth_failed,
@@ -2397,10 +2398,16 @@ fn composer_has_unsubmitted_prompt_from_rows(
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase();
-    let marker_pos = ['>', '❯', '›']
-        .iter()
-        .filter_map(|mark| bottom.rfind(*mark))
-        .max();
+    const MARKS: [char; 3] = ['>', '❯', '›'];
+    // A prompt with a marker character of its own (a tagged note's `<tag>`) has markers inside
+    // it, so the last marker on screen can sit after the start of the prompt's own text: then
+    // any marker before the text counts.
+    let marker_pos = if normalized_prompt.contains(MARKS) {
+        let at = bottom.rfind(&needle);
+        at.and_then(|at| MARKS.iter().filter_map(|m| bottom[..at].rfind(*m)).min())
+    } else {
+        MARKS.iter().filter_map(|mark| bottom.rfind(*mark)).max()
+    };
     let Some(pos) = marker_pos else {
         return false;
     };
@@ -3439,6 +3446,19 @@ pub async fn auth_failed(record: &SessionRecord) -> bool {
                 .and_then(serde_json::Value::as_bool)
         })
         .unwrap_or(false)
+}
+
+/// Whether the host runs its agent through a structured protocol (`codex app-server`, `agy acp`).
+pub async fn is_protocol(record: &SessionRecord) -> Option<bool> {
+    let client = host_client().ok()?;
+    let response = client
+        .get(format!("http://127.0.0.1:{}/health", record.port))
+        .bearer_auth(&record.token)
+        .send()
+        .await
+        .ok()?;
+    let health = response.json::<serde_json::Value>().await.ok()?;
+    health.get("protocol").and_then(serde_json::Value::as_bool)
 }
 
 /// Reads the current native agent terminal screen without retaining its contents.
@@ -5370,6 +5390,32 @@ mod tests {
             "claude",
             &sb.screen_rows(),
             sb.len()
+        ));
+    }
+
+    #[test]
+    fn enter_follow_up_matches_a_prompt_that_starts_with_the_multi_line_tools_note() {
+        let note = crate::agent_tools::first_prompt_note("antigravity", true).expect("note");
+        let prompt = format!("{note}\n\nfix the build");
+        assert!(prompt.lines().count() > 3);
+        // The composer shows the pasted note from its first line, wrapped across rows.
+        let mut rows = vec!["Antigravity".to_owned(), String::new()];
+        let first: Vec<&str> = note.lines().take(2).collect();
+        rows.push(format!("> {}", first[0]));
+        rows.push(format!("  {}", first[1]));
+        assert!(composer_has_unsubmitted_prompt_from_rows(
+            "antigravity",
+            &rows,
+            0,
+            &prompt
+        ));
+        // The note alone does not match an empty composer.
+        let empty = vec!["Antigravity".to_owned(), "> ".to_owned()];
+        assert!(!composer_has_unsubmitted_prompt_from_rows(
+            "antigravity",
+            &empty,
+            0,
+            &prompt
         ));
     }
 

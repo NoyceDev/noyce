@@ -416,8 +416,8 @@ export class LocalSource implements Source {
     await this.sendWithReceipt(chatId, text);
   }
 
-  async sendWithReceipt(chatId: string, text: string, id?: string): Promise<Reply> {
-    return send(`/api/v1/sessions/${enc(chatId)}/prompt`, 'POST', { text, queue_if_busy: true, ...(id ? { id } : {}) });
+  async sendWithReceipt(chatId: string, text: string, id?: string, shell?: boolean): Promise<Reply> {
+    return send(`/api/v1/sessions/${enc(chatId)}/prompt`, 'POST', { text, queue_if_busy: true, ...(id ? { id } : {}), ...(shell ? { shell: true } : {}) });
   }
 
   async interrupt(chatId: string): Promise<void> {

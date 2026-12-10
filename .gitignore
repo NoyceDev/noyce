@@ -57,6 +57,7 @@ apps/desktop/staging/
 web/public/downloads/*.exe
 web/public/downloads/*.zip
 supabase/.temp/
+mobile/.build-www/
 
 # Playwright
 web/test-results/
@@ -96,3 +97,7 @@ web/test-results/
 .impeccable/
 remote-e2e-output/
 remote-e2e-report.json
+
+# Bundled mobile console assets (populated from crates/daemon/src/app-ui.js and web/app-ui/app.css)
+mobile/www/app-ui.js
+mobile/www/app.css

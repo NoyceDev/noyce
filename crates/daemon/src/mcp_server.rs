@@ -34,15 +34,15 @@ pub fn tool_definitions() -> Value {
                 "required": ["action"],
                 "properties": {
                     "session_id": { "type": "string", "description": "Optional. ID of the Noyce chat whose browser pane to use; defaults to the chat that started this agent." },
-                    "action": { "type": "string", "enum": ["open", "list", "text", "snapshot", "screenshot", "console", "click", "type", "press", "scroll", "select", "wait"], "description": "open a URL in a new tab; list tabs; text reads a tab; snapshot lists interactive elements with refs; screenshot; console reads recent errors; click, type, press, scroll and select act on the page; wait waits for an element or text." },
+                    "action": { "type": "string", "enum": crate::browser_commands::ACTIONS, "description": "open a URL in a new tab; list tabs; text reads a tab; snapshot lists interactive elements with refs; screenshot; console reads recent errors; click, type, press, scroll and select act on the page; wait waits for an element or text." },
                     "url": { "type": "string", "description": "HTTP or HTTPS address for open." },
                     "tab_id": { "type": "string", "description": "Tab ID from open or list; every action but open and list needs it." },
                     "ref": { "type": "string", "description": "Element ref from the latest snapshot, such as e12. Refs change when the page changes; take a new snapshot if one is not found." },
                     "selector": { "type": "string", "description": "CSS selector for the element, instead of ref." },
                     "text": { "type": "string", "description": "For type: the text to enter (it replaces the field's value). For wait: text to wait for on the page." },
                     "submit": { "type": "boolean", "description": "For type: press Enter after typing." },
-                    "key": { "type": "string", "enum": ["Enter", "Tab", "Shift+Tab", "Escape", "Backspace", "Delete", "Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"], "description": "For press." },
-                    "direction": { "type": "string", "enum": ["up", "down", "top", "bottom"], "description": "For scroll without an element." },
+                    "key": { "type": "string", "enum": crate::browser_commands::KEYS, "description": "For press." },
+                    "direction": { "type": "string", "enum": crate::browser_commands::DIRECTIONS, "description": "For scroll without an element." },
                     "value": { "type": "string", "description": "For select: the option's value or visible label." },
                     "full_page": { "type": "boolean", "description": "For screenshot: capture the whole page, not only what is visible." },
                     "timeout_ms": { "type": "integer", "description": "For wait: up to 15000, default 5000." }
@@ -632,6 +632,7 @@ mod tests {
             noyce_core::agent_habits::Habits {
                 check_limits: true,
                 attach_proof: false,
+                ..noyce_core::agent_habits::Habits::default()
             },
         );
         db.conn_execute_pref(
@@ -672,6 +673,7 @@ mod tests {
             noyce_core::agent_habits::Habits {
                 check_limits: true,
                 attach_proof: false,
+                ..noyce_core::agent_habits::Habits::default()
             },
         );
         shared

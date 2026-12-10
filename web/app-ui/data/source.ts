@@ -387,6 +387,7 @@ export interface Connection {
   readonly state: 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
   readonly desktopName: string;
   readonly desktopId?: string;
+  readonly connectStep?: 1 | 2 | 3;
   readonly hosts?: PairedHost[];
   readonly capabilities?: HostCapabilities | null;
   /** Why the link is not ready, in plain words (empty when it is, or when nothing is known). */
@@ -475,7 +476,8 @@ export interface Source {
   send(chatId: string, text: string): Promise<void>;
   /** Returns the actual delivery receipt so queued work is not shown as already sent. */
   /** `id` makes a retry idempotent: the computer answers a repeated id instead of delivering twice. */
-  sendWithReceipt?(chatId: string, text: string, id?: string): Promise<Reply>;
+  /** `shell` marks `text` as a `!` shell command: the computer asks the agent to run it under its own sandbox and approvals. */
+  sendWithReceipt?(chatId: string, text: string, id?: string, shell?: boolean): Promise<Reply>;
   interrupt(chatId: string): Promise<void>;
   /** Moves the conversation to another model, carrying it over. */
   switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<SwitchResult>;

@@ -16,10 +16,20 @@ export interface OfflineScope {
   desktopId: string;
 }
 
+export type OfflineTopic = 'sessions' | 'limits' | 'settings';
+
 export interface OfflineChatRecord {
   chat: Chat;
   messages: Message[];
   hasMoreOnDesktop: boolean;
+  savedAt: string;
+  cursor?: string;
+  lastTurn?: number;
+}
+
+export interface OfflineTopicRecord<T = unknown> {
+  data: T;
+  cursor?: string;
   savedAt: string;
 }
 
@@ -113,14 +123,30 @@ function parseMs(iso: string | undefined, fallback: number): number {
   return Number.isFinite(t) ? t : fallback;
 }
 
+interface StoredTopicEnvelope {
+  scope: string;
+  owner: string;
+  desktopId: string;
+  topic: OfflineTopic;
+  savedAtMs: number;
+  byteSize: number;
+  iv: Uint8Array;
+  ciphertext: ArrayBuffer;
+}
+
+function topicRecordKey(scope: OfflineScope, topic: OfflineTopic): string {
+  return `${scope.owner}:${scope.desktopId}:${topic}`;
+}
+
 function openOfflineDb(factory: IDBFactory): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = factory.open(OFFLINE_DB_NAME, 1);
+    const req = factory.open(OFFLINE_DB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('keys')) db.createObjectStore('keys');
       if (!db.objectStoreNames.contains('chats')) db.createObjectStore('chats');
       if (!db.objectStoreNames.contains('attachments')) db.createObjectStore('attachments');
+      if (!db.objectStoreNames.contains('topics')) db.createObjectStore('topics');
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -208,7 +234,7 @@ export class OfflineChatStore {
     }
   }
 
-  async saveChat(scope: OfflineScope, chat: Chat, messages: Message[], hasMoreOnDesktop: boolean): Promise<void> {
+  async saveChat(scope: OfflineScope, chat: Chat, messages: Message[], hasMoreOnDesktop: boolean, cursor?: string, lastTurn?: number): Promise<void> {
     if (!this.isEnabled() || !scope.owner || !scope.desktopId || !chat.id) return;
     const idb = this.getIdb();
     const cryptoObj = this.getCrypto();
@@ -224,6 +250,8 @@ export class OfflineChatStore {
         messages,
         hasMoreOnDesktop,
         savedAt,
+        ...(cursor ? { cursor } : {}),
+        ...(lastTurn !== undefined ? { lastTurn } : {}),
       };
       const sealed = await this.seal(cryptoObj, key, payload);
       const record: StoredEnvelope = {
@@ -540,14 +568,74 @@ export class OfflineChatStore {
     }
   }
 
+  async saveTopic<T>(scope: OfflineScope, topic: OfflineTopic, data: T, cursor?: string): Promise<void> {
+    if (!this.isEnabled() || !scope.owner || !scope.desktopId) return;
+    const idb = this.getIdb();
+    const cryptoObj = this.getCrypto();
+    if (!idb || !cryptoObj?.subtle) return;
+    const db = await openOfflineDb(idb);
+    try {
+      if (!db.objectStoreNames.contains('topics')) return;
+      const key = await this.getOrCreateKey(db, cryptoObj);
+      const nowMs = this.now();
+      const payload: OfflineTopicRecord<T> = {
+        data,
+        savedAt: new Date(nowMs).toISOString(),
+        ...(cursor ? { cursor } : {}),
+      };
+      const sealed = await this.seal(cryptoObj, key, payload);
+      const record: StoredTopicEnvelope = {
+        scope: scopeId(scope),
+        owner: scope.owner,
+        desktopId: scope.desktopId,
+        topic,
+        savedAtMs: nowMs,
+        byteSize: sealed.byteSize,
+        iv: sealed.iv,
+        ciphertext: sealed.ciphertext,
+      };
+      const tx = db.transaction('topics', 'readwrite');
+      tx.objectStore('topics').put(record, topicRecordKey(scope, topic));
+      await idbTxDone(tx);
+    } finally {
+      db.close();
+    }
+  }
+
+  async getTopic<T>(scope: OfflineScope, topic: OfflineTopic): Promise<OfflineTopicRecord<T> | null> {
+    if (!this.isEnabled() || !scope.owner || !scope.desktopId) return null;
+    const idb = this.getIdb();
+    const cryptoObj = this.getCrypto();
+    if (!idb || !cryptoObj?.subtle) return null;
+    const db = await openOfflineDb(idb);
+    try {
+      if (!db.objectStoreNames.contains('topics')) return null;
+      const key = await this.getExistingKey(db);
+      if (!key) return null;
+      const tx = db.transaction('topics', 'readonly');
+      const row = await idbReq<StoredTopicEnvelope | undefined>(tx.objectStore('topics').get(topicRecordKey(scope, topic)));
+      if (!row) return null;
+      if (this.now() - row.savedAtMs > OFFLINE_TTL_MS) {
+        const delTx = db.transaction('topics', 'readwrite');
+        delTx.objectStore('topics').delete(topicRecordKey(scope, topic));
+        await idbTxDone(delTx);
+        return null;
+      }
+      return await this.open<OfflineTopicRecord<T>>(cryptoObj, key, row.iv, row.ciphertext);
+    } finally {
+      db.close();
+    }
+  }
+
   async clearScope(owner: string, desktopId?: string): Promise<void> {
     const idb = this.getIdb();
     if (!idb || !owner) return;
     const db = await openOfflineDb(idb);
     try {
-      const targets: { store: 'chats' | 'attachments'; keys: IDBValidKey[] }[] = [];
-      const readTx = db.transaction(['chats', 'attachments'], 'readonly');
-      for (const storeName of ['chats', 'attachments'] as const) {
+      const storeNames = (['chats', 'attachments', 'topics'] as const).filter((n) => db.objectStoreNames.contains(n));
+      const targets: { store: 'chats' | 'attachments' | 'topics'; keys: IDBValidKey[] }[] = [];
+      const readTx = db.transaction(storeNames, 'readonly');
+      for (const storeName of storeNames) {
         const store = readTx.objectStore(storeName);
         const [keys, rows] = await Promise.all([
           idbReq<IDBValidKey[]>(store.getAllKeys()),
@@ -560,7 +648,7 @@ export class OfflineChatStore {
         }
         targets.push({ store: storeName, keys: matched });
       }
-      const writeTx = db.transaction(['chats', 'attachments'], 'readwrite');
+      const writeTx = db.transaction(storeNames, 'readwrite');
       for (const t of targets) {
         const store = writeTx.objectStore(t.store);
         for (const k of t.keys) store.delete(k);
@@ -577,10 +665,9 @@ export class OfflineChatStore {
     if (!idb) return;
     const db = await openOfflineDb(idb);
     try {
-      const tx = db.transaction(['keys', 'chats', 'attachments'], 'readwrite');
-      tx.objectStore('keys').clear();
-      tx.objectStore('chats').clear();
-      tx.objectStore('attachments').clear();
+      const storeNames = (['keys', 'chats', 'attachments', 'topics'] as const).filter((n) => db.objectStoreNames.contains(n));
+      const tx = db.transaction(storeNames, 'readwrite');
+      for (const name of storeNames) tx.objectStore(name).clear();
       await idbTxDone(tx);
       notifyChanged();
     } finally {

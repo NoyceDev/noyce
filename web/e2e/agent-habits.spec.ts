@@ -68,3 +68,42 @@ test('agent habits fit phone and show a failed save without losing saved values'
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('agent-habits-phone.png') });
 });
+
+test('opt-in habit enforcement toggles persist and habit violation notes show and dismiss in chat', async ({ page, openApp }) => {
+  await openApp('#settings');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Agent habits', exact: true }).click();
+  const flagCmd = dialog.getByRole('switch', { name: 'Flag forbidden commands', exact: true });
+  await expect(flagCmd).toHaveAttribute('aria-checked', 'false');
+  await flagCmd.click();
+  await expect(flagCmd).toHaveAttribute('aria-checked', 'true');
+  const cmdInput = dialog.getByLabel('Forbidden commands', { exact: true });
+  await cmdInput.fill('rm -rf');
+  await cmdInput.blur();
+  await dialog.getByRole('button', { name: 'Close settings' }).click();
+
+  let dismissed = false;
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'habit_notices') {
+      return route.fulfill({
+        json: {
+          type: 'habit_notices',
+          session_id: body.session_id,
+          notices: dismissed ? [] : [{ id: '1:forbidden_command:rm -rf', turn_index: 1, kind: 'forbidden_command:rm -rf', message: 'Habit note: turn ran forbidden command matching `rm -rf`.' }],
+        },
+      });
+    }
+    if (body.type === 'habit_notice_dismiss') {
+      dismissed = true;
+      return route.fulfill({ json: { type: 'habit_notice_dismissed', session_id: body.session_id, notices: [] } });
+    }
+    return route.continue();
+  });
+
+  await page.locator('.chat-row').first().click();
+  const note = page.getByText('Habit note: turn ran forbidden command matching `rm -rf`.');
+  await expect(note).toBeVisible();
+  await note.locator('..').getByRole('button', { name: 'Dismiss' }).click();
+  await expect(note).toBeHidden();
+});

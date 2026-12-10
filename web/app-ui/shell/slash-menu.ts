@@ -74,3 +74,38 @@ export function planCommand(command: AgentCommand | null, host: CommandHost): Co
   }
   return { action: 'send-and-open-terminal', notice: `This command runs in the agent's terminal. Its output shows there, not in the chat.` };
 }
+
+/** The text after "!" while the box starts with "!", else null. */
+export function shellQuery(text: string): string | null {
+  const m = /^\s*!([\s\S]*)$/.exec(text);
+  return m ? m[1].trimStart() : null;
+}
+
+/** The shell command in "!<command>", or null when empty or not in shell mode. */
+export function shellCommand(text: string): string | null {
+  const q = shellQuery(text);
+  if (q === null) return null;
+  const cmd = q.trim();
+  return cmd ? cmd : null;
+}
+
+/** True when the computer can run shell mode: the local daemon always can; a remote one must report `shell_mode`. */
+export function shellModeSupported(connection?: { capabilities?: { features?: Record<string, boolean> } | null } | null): boolean {
+  if (!connection) return true;
+  return connection.capabilities?.features?.shell_mode === true;
+}
+
+/**
+ * Routes "!<command>". The text is never sent raw: an agent's own terminal would run it with no
+ * sandbox and no approval. It goes as the bare command with a shell flag, and the daemon turns it
+ * into a prompt the agent runs through its own shell tool. A computer too old to know the flag
+ * gets nothing, with a way out.
+ */
+export function planShell(text: string, _host: CommandHost, supported: boolean): CommandPlan | { action: 'send-shell'; command: string } {
+  const command = shellCommand(text);
+  if (!command) return { action: 'send' };
+  if (!supported) {
+    return { action: 'explain', notice: `This computer's Noyce is too old for ! shell commands, so nothing was sent. Update Noyce on it, or ask the agent to run the command in words.` };
+  }
+  return { action: 'send-shell', command };
+}
