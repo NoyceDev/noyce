@@ -114,6 +114,7 @@ export default function Page() {
           <li><strong>GitLab, Bitbucket and Jira:</strong> the token you enter is kept on your computer and sent only to that service. With Jira automation on, Noyce comments on the linked issue when a pull request opens or merges, and can move the issue to another status.</li>
           <li><strong>Linear:</strong> read-only, with the key in your <code>LINEAR_API_KEY</code> environment variable.</li>
           <li><strong>Slack:</strong> the bot token or webhook is kept in your operating system&apos;s secret store. Messages name the project, agent and event, and link the pull request when there is one. They never include chat text or session titles.</li>
+          <li><strong>Spotify:</strong> desktop-only, using your own Spotify Developer Client ID with PKCE. OAuth tokens are stored locally in a private credential file on your computer and never synced to your Noyce account or Remote phones. When connected, Noyce requests playback state, Connect devices, playlists, saved status, and search results from Spotify.</li>
         </ul>
         <p>No integration sends your chats. What each service does with the data is governed by its own terms.</p>
       </section>

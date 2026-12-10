@@ -635,6 +635,41 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
               detail: 'Layout',
               action: () => setPanelOpen((open) => !open),
             }] : []),
+            ...(source.kind !== 'account' ? [
+              {
+                id: 'spotify-play-pause',
+                title: 'Spotify: Play / Pause',
+                detail: 'Spotify',
+                action: () => {
+                  void source.command({ type: 'spotify', action: 'status' }, 'spotify').then((r) => {
+                    const playing = Boolean((r.playback as { is_playing?: boolean } | null)?.is_playing);
+                    return source.command({ type: 'spotify', action: playing ? 'pause' : 'play' }, 'spotify');
+                  }).catch((e) => setToast(e instanceof Error ? e.message : 'Spotify did not respond.'));
+                },
+              },
+              {
+                id: 'spotify-next',
+                title: 'Spotify: Next track',
+                detail: 'Spotify',
+                action: () => {
+                  void source.command({ type: 'spotify', action: 'next' }, 'spotify')
+                    .catch((e) => setToast(e instanceof Error ? e.message : 'Spotify did not respond.'));
+                },
+              },
+              {
+                id: 'spotify-previous',
+                title: 'Spotify: Previous track',
+                detail: 'Spotify',
+                action: () => {
+                  void source.command({ type: 'spotify', action: 'previous' }, 'spotify')
+                    .catch((e) => setToast(e instanceof Error ? e.message : 'Spotify did not respond.'));
+                },
+              },
+              ...(route.view !== 'chat' ? [
+                { id: 'spotify-switch-device', title: 'Spotify: Switch device', detail: 'Spotify', action: () => openSettings('Spotify') },
+                { id: 'spotify-open-player', title: 'Spotify: Open player', detail: 'Spotify', action: () => openSettings('Spotify') },
+              ] : []),
+            ] : []),
           ]}
           onOpen={(id, eventId) => { setFocusEventId(eventId ?? null); go('chat', id); }}
           onOpenProject={(p) => { setStartIn(p); go('home'); }}
@@ -690,7 +725,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
             checklist={setupBackend && !setup.open ? <SetupChecklist backend={setupBackend} mode={setup.mode} state={setup.state} chats={chats} onUpdate={setup.update} onOpen={(step) => startSetup(step)} /> : undefined} />
         )}
-        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
+        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
           initialLaunch={initialLaunch && (initialLaunch.chatId === current.id || initialLaunch.chatId === current.hostedId) ? initialLaunch : null}
           openDiffRequest={diffRequest && (diffRequest.chatId === current.id || diffRequest.chatId === current.hostedId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
         {route.view === 'chat' && !current && (

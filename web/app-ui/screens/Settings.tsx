@@ -42,13 +42,14 @@ import { saveToDevice } from '../ui/save';
 
 import { explainServiceError } from '../ui/service-error';
 import { isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
+import { SpotifySettings } from './SpotifySettings';
 /** Where account requests go when the app cannot do them (matches the privacy notice). */
 const PRIVACY_EMAIL = 'privacy@noyce.dev';
 /** Every settings page, in the groups the nav shows. A page belongs to exactly one group. */
 const GROUPS = [
   { name: 'General', sections: ['General', 'Appearance', 'Notifications'] },
   { name: 'Agents', sections: ['Agents', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins'] },
-  { name: 'Integrations', sections: ['GitLab', 'Bitbucket', 'Jira', 'Slack', 'Discord'] },
+  { name: 'Integrations', sections: ['GitLab', 'Bitbucket', 'Jira', 'Slack', 'Discord', 'Spotify'] },
   { name: 'Phone and account', sections: ['Devices and phone', 'Account', 'Security'] },
   { name: 'Advanced', sections: ['Advanced', 'Diagnostics'] },
   { name: 'Help', sections: ['Report a problem', 'About'] },
@@ -73,6 +74,7 @@ const SECTION_TERMS: Record<Section, string> = {
   Jira: 'issues site api token transitions atlassian',
   Slack: 'bot channels messages workspace events',
   Discord: 'bot gateway server guild threads slash commands approval buttons token computer',
+  Spotify: 'spotify music playback connect client id pkce oauth devices playlists queue',
   'Devices and phone': 'remote phone pair paired devices use this desktop from your phone',
   Account: 'sign in sign out github email publish usage back up history keep awake export delete data',
   Security: 'app lock passcode lock this device',
@@ -340,6 +342,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
               {section === 'Appearance' && <Appearance source={source} />}
               {section === 'GitLab' && api && <GitLabSettings api={api} />}
               {section === 'Jira' && api && <JiraSettings api={api} onOpenIssues={onOpenJira} />}
+              {section === 'Spotify' && api && <SpotifySettings api={api} />}
               {section === 'Advanced' && api && <Advanced api={api} />}
               {section === 'Diagnostics' && api && <Diagnostics api={api} />}
               {section === 'Report a problem' && api && <ReportProblem api={api} />}

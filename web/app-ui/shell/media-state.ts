@@ -14,6 +14,7 @@ export interface MediaNow {
   can_play_pause: boolean;
   can_previous: boolean;
   can_next: boolean;
+  volume?: number | null;
 }
 
 export interface MediaStatus {
