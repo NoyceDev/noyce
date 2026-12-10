@@ -3072,7 +3072,7 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .auto-form { display: grid; gap: var(--s5); max-width: 720px; margin-top: var(--s5); padding: var(--s5); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); }
 .auto-form h3 { margin: 0; font-size: var(--t-body); }
 .auto-form-section { display: grid; gap: var(--s3); margin: 0; padding: 0; border: 0; min-width: 0; }
-.auto-form-section > legend { padding: 0; margin-bottom: var(--s2); font-size: var(--t-small); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.auto-form-section > legend { padding: 0; margin-bottom: var(--s2); font-size: var(--t-small); font-weight: 600; color: var(--muted); }
 .auto-row { display: grid; grid-template-columns: minmax(0, 1fr) 180px; gap: var(--s3); align-items: start; }
 .auto-field { display: grid; gap: 6px; min-width: 0; }
 .auto-label { font-weight: 500; color: var(--text); }

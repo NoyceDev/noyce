@@ -3,7 +3,7 @@ import { expect, test } from './fixtures';
 // Phase 6 UI pass: per screen and width, nothing overflows sideways and the shared patterns hold.
 // Screenshots go to test-results/ui-pass so a person can look at them.
 const WIDTHS = [375, 768, 1280] as const;
-const SCREENS = [['home', '#/'], ['insights', '#/insights'], ['settings', '#/settings']] as const;
+const SCREENS = [['home', '#/'], ['insights', '#/insights'], ['settings', '#/settings'], ['automations', '#/automations']] as const;
 
 for (const width of WIDTHS) {
   for (const [name, hash] of SCREENS) {
@@ -49,3 +49,78 @@ test('the light theme is neutral rather than beige', async ({ page, openApp }) =
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(canvas.slice(i, i + 2), 16));
   expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThanOrEqual(12);
 });
+
+const noSideScroll = (page: import('@playwright/test').Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+for (const width of WIDTHS) {
+  test(`every integration page fits a ${width} px window`, async ({ page, openApp }) => {
+    await page.setViewportSize({ width, height: width < 500 ? 812 : 900 });
+    await page.route('**/api/v1/jira/config', (route) => route.fulfill({ json: { site_url: '', email: '', has_token: false, project_transitions: {} } }));
+    await page.route('**/api/v1/settings/gitlab', (route) => route.request().method() === 'GET' ? route.fulfill({ json: { configured: false, host: 'gitlab.com' } }) : route.fallback());
+    await openApp('#settings');
+    for (const name of ['GitHub', 'GitLab', 'Jira', 'Linear', 'Slack', 'Discord']) {
+      const nav = page.getByRole('dialog').getByRole('button', { name, exact: true }).first();
+      await nav.click();
+      await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+      await page.waitForTimeout(250);
+      expect(await noSideScroll(page), name).toBeLessThanOrEqual(0);
+      await page.screenshot({ path: `test-results/ui-pass/integration-${name.toLowerCase()}-${width}.png` });
+      // Back to the list on a phone; on wider windows the nav stays beside the page.
+      const back = page.getByRole('button', { name: 'Back to settings' });
+      if (await back.isVisible()) await back.click();
+    }
+  });
+
+  test(`the Jira issue list with its preview fits a ${width} px window`, async ({ page, openApp }) => {
+    await page.setViewportSize({ width, height: width < 500 ? 812 : 900 });
+    await page.route('**/api/v1/jira/issues*', (route) => route.fulfill({ json: { jql: 'x', issues: [
+      { key: 'ENG-42', summary: 'Fix login timeout when the session expires during a long running background sync of many projects', description: 'Retry after 30s when the session expires.', status: 'In Progress', project_key: 'ENG', url: 'https://acme.atlassian.net/browse/ENG-42', issue_type: 'Bug', assignee: 'Ada Lovelace' },
+      { key: 'ENG-43', summary: 'Add a settings page', description: '', status: 'Done', project_key: 'ENG', url: 'https://acme.atlassian.net/browse/ENG-43' },
+    ] } }));
+    await openApp();
+    const open = page.getByRole('button', { name: 'Jira issues' });
+    test.skip(!(await open.isVisible().catch(() => false)), 'The Jira button is not in the header at this width');
+    await open.click();
+    const dialog = page.getByRole('dialog', { name: 'Jira issues' });
+    await expect(dialog.getByRole('complementary', { name: 'Issue preview' })).toBeVisible();
+    await page.waitForTimeout(250);
+    expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
+    expect(await dialog.locator('.jira-issue-list').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    await page.screenshot({ path: `test-results/ui-pass/jira-${width}.png` });
+  });
+
+  test(`the pull request tab fits a ${width} px window`, async ({ page, openApp }) => {
+    await page.setViewportSize({ width, height: width < 500 ? 812 : 900 });
+    const yes = { available: true, reason: null };
+    const pr = {
+      forge: 'github', number: 42, title: 'Add widgets', body: '## Summary\n\nAdds the widget list.\n\n- one\n- two', url: 'https://github.com/acme/widget/pull/42', state: 'OPEN', is_draft: false,
+      author: 'octo', head_branch: 'feat/x', base_branch: 'main', mergeable: 'MERGEABLE', review_decision: null,
+      checks: [{ name: 'build', state: 'passed', conclusion: 'SUCCESS', duration_secs: 60, details_url: null, run_id: '7' }, { name: 'test', state: 'failed', conclusion: 'FAILURE', duration_secs: 90, details_url: null, run_id: '8' }],
+      reviews: [], comments: [], threads: [], notes: [], viewer: 'octo',
+      capabilities: { approve: yes, request_changes: yes, comment: yes, ready: yes, draft: yes, merge: yes, close: yes, reopen: yes, failing_logs: yes },
+    };
+    await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const s of body.sessions || []) s.managed = true;
+      return route.fulfill({ response, json: body });
+    });
+    await page.route('**/api/v1/command', async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.type === 'git_pr_status') return route.fulfill({ json: { type: 'git_pr_status', pr: { forge: 'github', branch: 'feat/x', remote: 'git@github.com:acme/widget.git', dirty: false, approvals: null, gh_error: null, checks: [], reviews: [], existing_pr: { number: 42, url: pr.url, state: 'OPEN', title: pr.title, base_branch: 'main' } } } });
+      if (body.type === 'pr_review_view') return route.fulfill({ json: { type: 'pr_review_view', pr } });
+      return route.fallback();
+    });
+    await openApp();
+    if (width < 600) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.locator('.chat-row').first().click();
+    const git = page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn');
+    test.skip(!(await git.isVisible().catch(() => false)), 'No Git button at this width');
+    await git.click();
+    await page.locator('[data-pane="git"]').getByRole('region', { name: 'Remote and pull request' }).getByRole('button', { name: /Pull request/ }).click();
+    await expect(page.locator('[data-pane="pr:42"]').getByText('Adds the widget list.')).toBeVisible();
+    await page.waitForTimeout(250);
+    expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
+    await page.screenshot({ path: `test-results/ui-pass/pr-${width}.png` });
+  });
+}

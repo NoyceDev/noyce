@@ -1077,13 +1077,13 @@ function Account({ api }: { api: DesktopApi }) {
           </Row>
         </Group>
         <Group title="What this desktop shares">
-          <Row title="Publish usage to your account" desc="Lets your phone show limits, spend and activity. Chat text is never sent. Off by default.">
+          <Row title="Publish usage to your account" desc="Lets your phone show limits, spend and activity. Chat text is never sent.">
             <Switch label="Publish usage to your account" on={Boolean(features.value?.account_sync_enabled)} onChange={(on) => setFeature('account_sync_enabled', on)} />
           </Row>
-          <Row title="Back up usage history" desc="Restore your history on a new computer. Off by default.">
+          <Row title="Back up usage history" desc="Restore your history on a new computer.">
             <Switch label="Back up usage history" on={Boolean(features.value?.usage_history_sync_enabled)} onChange={(on) => setFeature('usage_history_sync_enabled', on)} />
           </Row>
-          <Row title="Keep this computer awake for your phone" desc="Stops the computer from sleeping while Noyce runs, so your phone can always reach it. Uses more battery on a laptop. Off by default.">
+          <Row title="Keep this computer awake for your phone" desc="Stops the computer from sleeping while Noyce runs, so your phone can always reach it. Uses more battery on a laptop.">
             <Switch label="Keep this computer awake for your phone" on={Boolean(features.value?.keep_awake_for_remote)} onChange={(on) => setFeature('keep_awake_for_remote', on)} />
           </Row>
         </Group>
