@@ -8,7 +8,9 @@ export type LiveTask = {
 };
 
 const STARTING_MS = 90_000;
-const INACTIVE_TASK_STATES = new Set(['completed', 'done', 'finished', 'stopped', 'failed', 'cancelled', 'canceled']);
+// An unknown job may have ended long ago (Antigravity never records the end, and any job
+// silent for a day turns unknown), so it is never counted as running; Running lists it.
+const INACTIVE_TASK_STATES = new Set(['completed', 'done', 'finished', 'stopped', 'failed', 'cancelled', 'canceled', 'unknown']);
 
 /** Returns subagents that are currently working, waiting on input, or just started. */
 export function activeSubagentsForChat(subagents: Chat[], now: number = Date.now()): Chat[] {
@@ -25,7 +27,7 @@ export function activeSubagentsForChat(subagents: Chat[], now: number = Date.now
     });
 }
 
-/** Filters background tasks to active ones only, omitting finished or stopped entries. */
+/** Filters background tasks to active ones only, omitting finished, stopped or unknown entries. */
 export function activeTasksForChat(tasks: LiveTask[]): LiveTask[] {
   return tasks.filter((t) => !INACTIVE_TASK_STATES.has(t.state.toLowerCase()));
 }

@@ -28,6 +28,98 @@ pub struct BackgroundTask {
 #[derive(Default)]
 pub struct TaskMonitor {
     jobs: BTreeMap<String, BackgroundTask>,
+    /// Descriptions of background tool calls by tool-use ID, so a launch can name its job.
+    launches: BTreeMap<String, String>,
+    /// Codex `exec_command` and `write_stdin` calls by call ID, until their output arrives.
+    codex_calls: BTreeMap<String, CodexCall>,
+    /// The job each live Codex terminal session belongs to, by session ID.
+    codex_sessions: BTreeMap<u64, String>,
+    /// The command line of Antigravity's latest `run_command` call, to name the job it starts.
+    antigravity_command: Option<String>,
+}
+
+/// Agents whose logs carry explicit background-job records that [`TaskMonitor`] reads.
+/// OpenCode's log has no record of background jobs.
+#[must_use]
+pub fn tracks_jobs(agent: &str) -> bool {
+    matches!(agent, "claude-code" | "codex" | "antigravity")
+}
+
+/// What an agent's log cannot say about its jobs, when it records only part of their lifecycle.
+#[must_use]
+pub fn lifecycle_gap(agent: &str) -> Option<&'static str> {
+    (agent == "antigravity").then_some(
+        "Antigravity records when a command moves to the background but not when it ends. A job shows as running while a process of the chat started when it did is alive (estimated), and as unknown otherwise.",
+    )
+}
+
+/// Seconds a command may run before Antigravity moves it to the background
+/// (`WaitMsBeforeAsync` is at most 10 s), plus slack for clock granularity.
+const BACKGROUND_WAIT_SECS: i64 = 12;
+
+/// Confirms jobs whose end the log never records by their process: a job of unknown state is
+/// running while one of `starts` (Unix start seconds of the agent's live descendant processes,
+/// the agent itself left out) began in the wait before the job moved to the background. The
+/// match is by time, so it is an estimate; a job with no such process stays unknown.
+pub fn confirm_by_process(tasks: &mut [BackgroundTask], starts: &[u64], now: &str) {
+    let Ok(now) = DateTime::parse_from_rfc3339(now) else {
+        return;
+    };
+    for task in tasks.iter_mut().filter(|task| task.state == "unknown") {
+        let Some(launch) = task
+            .started_at
+            .as_deref()
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.timestamp())
+        else {
+            continue;
+        };
+        let started = starts
+            .iter()
+            .filter_map(|start| i64::try_from(*start).ok())
+            .filter(|start| (launch - BACKGROUND_WAIT_SECS..=launch + 1).contains(start))
+            .min();
+        if let Some(started) = started {
+            task.state = "running".into();
+            task.elapsed_seconds = Some((now.timestamp() - started).max(0));
+            task.trust = "estimated";
+        }
+    }
+}
+
+/// What Antigravity's `RUN_COMMAND` step says when a command outlives `WaitMsBeforeAsync`:
+/// `Tool is running as a background task with task id <path>/task-<n>`.
+const ANTIGRAVITY_BACKGROUND: &str = "running as a background task with task id ";
+
+enum CodexCall {
+    /// A new command, named by its command line.
+    Start(String),
+    /// A poll of (or input to) a running terminal session.
+    Poll(u64),
+}
+
+/// The number after `marker` in a Codex tool output line, such as `Process running with
+/// session ID 51234`.
+fn codex_number(output: &str, marker: &str) -> Option<i64> {
+    output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(marker)?.trim().parse().ok())
+}
+
+/// A Codex tool output's text: a string, `{ "content": "..." }`, or a list of text items.
+fn codex_output(output: &Value) -> Option<String> {
+    match output {
+        Value::String(text) => Some(text.clone()),
+        Value::Object(map) => map.get("content").and_then(codex_output),
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        _ => None,
+    }
 }
 
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
@@ -40,26 +132,182 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 impl TaskMonitor {
     /// Accepts only known job lifecycle fields; turn events are deliberately ignored.
     pub fn observe(&mut self, agent: &str, row: &Value) {
-        if agent != "claude-code" {
-            return;
+        match agent {
+            "claude-code" => self.observe_claude(row),
+            "codex" => self.observe_codex(row),
+            "antigravity" => self.observe_antigravity(row),
+            _ => {}
         }
+    }
+
+    /// Codex runs a long command as a terminal session: `exec_command` answers
+    /// `Process running with session ID N` when the command outlives its wait, and a later
+    /// `write_stdin` to session N answers `Process exited with code C` once it ends.
+    fn observe_codex(&mut self, row: &Value) {
+        let Some(payload) = row.get("payload") else {
+            return;
+        };
         let timestamp = row
             .get("timestamp")
             .and_then(Value::as_str)
             .filter(|s| DateTime::parse_from_rfc3339(s).is_ok());
+        let Some(call_id) = payload.get("call_id").and_then(Value::as_str) else {
+            return;
+        };
+        match payload.get("type").and_then(Value::as_str) {
+            Some("function_call") => {
+                let args = payload
+                    .get("arguments")
+                    .and_then(Value::as_str)
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .unwrap_or(Value::Null);
+                let call = match payload.get("name").and_then(Value::as_str) {
+                    Some("exec_command") => CodexCall::Start(
+                        args.get("cmd")
+                            .and_then(Value::as_str)
+                            .and_then(|cmd| cmd.lines().find(|line| !line.trim().is_empty()))
+                            .unwrap_or("Background command")
+                            .to_owned(),
+                    ),
+                    Some("write_stdin") => {
+                        let Some(session) = args.get("session_id").and_then(Value::as_u64) else {
+                            return;
+                        };
+                        CodexCall::Poll(session)
+                    }
+                    _ => return,
+                };
+                if self.codex_calls.len() < 256 {
+                    self.codex_calls.insert(call_id.to_owned(), call);
+                }
+            }
+            Some("function_call_output") => {
+                let Some(call) = self.codex_calls.remove(call_id) else {
+                    return;
+                };
+                let Some(output) = payload.get("output").and_then(codex_output) else {
+                    return;
+                };
+                let running = codex_number(&output, "Process running with session ID")
+                    .and_then(|n| u64::try_from(n).ok());
+                let exited = codex_number(&output, "Process exited with code");
+                match call {
+                    CodexCall::Start(label) => {
+                        if let Some(session) = running
+                            && (self.codex_sessions.len() < 256
+                                || self.codex_sessions.contains_key(&session))
+                        {
+                            self.codex_sessions.insert(session, call_id.to_owned());
+                            self.record(call_id, &label, "running", timestamp);
+                        }
+                    }
+                    CodexCall::Poll(session) => {
+                        let job = self
+                            .codex_sessions
+                            .get(&session)
+                            .cloned()
+                            .unwrap_or_else(|| format!("exec-{session}"));
+                        // A poll keeps the name the launch gave the job.
+                        let label = self
+                            .jobs
+                            .get(&job)
+                            .map_or_else(|| "Background command".to_owned(), |t| t.label.clone());
+                        if let Some(code) = exited {
+                            self.codex_sessions.remove(&session);
+                            let state = if code == 0 { "completed" } else { "failed" };
+                            self.record(&job, &label, state, timestamp);
+                        } else if running == Some(session) {
+                            self.record(&job, &label, "running", timestamp);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Antigravity names a command in a `PLANNER_RESPONSE` `run_command` call; its
+    /// `RUN_COMMAND` step says when the command moved to the background. Nothing in the
+    /// transcript marks the end, so the job stays `unknown` rather than claiming `running`.
+    fn observe_antigravity(&mut self, row: &Value) {
+        let timestamp = row
+            .get("created_at")
+            .and_then(Value::as_str)
+            .filter(|s| DateTime::parse_from_rfc3339(s).is_ok());
+        match row.get("type").and_then(Value::as_str) {
+            Some("PLANNER_RESPONSE") => {
+                let command = row
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|call| call.get("name").and_then(Value::as_str) == Some("run_command"))
+                    .filter_map(|call| call.pointer("/args/CommandLine").and_then(Value::as_str))
+                    .filter_map(|cmd| cmd.lines().find(|line| !line.trim().is_empty()))
+                    .next_back();
+                if let Some(command) = command {
+                    self.antigravity_command = Some(command.to_owned());
+                }
+            }
+            Some("RUN_COMMAND") => {
+                let Some(content) = row.get("content").and_then(Value::as_str) else {
+                    return;
+                };
+                let Some((_, rest)) = content.split_once(ANTIGRAVITY_BACKGROUND) else {
+                    return;
+                };
+                let path = rest.split_whitespace().next().unwrap_or("");
+                let id = path
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches(['.', ',', ')']);
+                if !id.starts_with("task-") {
+                    return;
+                }
+                let label = self
+                    .antigravity_command
+                    .take()
+                    .unwrap_or_else(|| "Background command".to_owned());
+                self.record(id, &label, "running", timestamp);
+                if let Some(task) = self.jobs.get_mut(id)
+                    && task.state == "running"
+                {
+                    task.state = "unknown".into();
+                    task.elapsed_seconds = None;
+                    task.trust = "unknown";
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn observe_claude(&mut self, row: &Value) {
+        let timestamp = row
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .filter(|s| DateTime::parse_from_rfc3339(s).is_ok());
+        if row.get("type").and_then(Value::as_str) == Some("assistant") {
+            self.note_launches(row);
+        }
+        // A background Bash call reports only `backgroundTaskId`; background agents also say
+        // `isAsync: true`. Either is an explicit launch; `isAsync: false` never is.
         if let Some(result) = row.get("toolUseResult")
-            && result.get("isAsync").and_then(Value::as_bool) == Some(true)
+            && result.get("isAsync").and_then(Value::as_bool) != Some(false)
             && let Some(id) = result.get("backgroundTaskId").and_then(Value::as_str)
         {
-            self.record(
-                id,
-                result
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Background task"),
-                "running",
-                timestamp,
-            );
+            let called = row
+                .pointer("/message/content/0/tool_use_id")
+                .and_then(Value::as_str)
+                .and_then(|call| self.launches.get(call))
+                .cloned();
+            let label = result
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or(called)
+                .unwrap_or_else(|| "Background task".to_owned());
+            self.record(id, &label, "running", timestamp);
         }
         // Only harness-delivered notifications count, never assistant text or arbitrary tool output.
         if row.get("type").and_then(Value::as_str) != Some("user")
@@ -87,6 +335,33 @@ impl TaskMonitor {
                 state,
                 timestamp,
             );
+        }
+    }
+
+    /// Remembers the description of each tool call the assistant asked to run in the background.
+    fn note_launches(&mut self, row: &Value) {
+        let Some(blocks) = row.pointer("/message/content").and_then(Value::as_array) else {
+            return;
+        };
+        for block in blocks {
+            let input = block.get("input");
+            if block.get("type").and_then(Value::as_str) != Some("tool_use")
+                || input
+                    .and_then(|i| i.get("run_in_background"))
+                    .and_then(Value::as_bool)
+                    != Some(true)
+            {
+                continue;
+            }
+            if let (Some(id), Some(description)) = (
+                block.get("id").and_then(Value::as_str),
+                input
+                    .and_then(|i| i.get("description"))
+                    .and_then(Value::as_str),
+            ) && (self.launches.len() < 256 || self.launches.contains_key(id))
+            {
+                self.launches.insert(id.to_owned(), description.to_owned());
+            }
         }
     }
 
@@ -118,7 +393,10 @@ impl TaskMonitor {
         if matches!(task.state.as_str(), "completed" | "failed" | "stopped") {
             return;
         }
-        task.label = crate::redact::redact_summary("", label);
+        // A launch names the job; a later notice only names one that was never seen starting.
+        if state == "running" || task.label.is_empty() {
+            task.label = crate::redact::redact_summary("", label);
+        }
         task.state = state.to_owned();
         if state == "running" && task.started_at.is_none() {
             task.started_at = timestamp.map(str::to_owned);
@@ -225,6 +503,209 @@ mod tests {
                 .unwrap()
                 .contains("private output")
         );
+    }
+
+    /// Issue: no background-task pill in Claude chats. Claude Code records a background Bash
+    /// call with `backgroundTaskId` and no `isAsync`, and its completion as an attachment.
+    #[test]
+    fn background_bash_calls_are_tracked_with_their_description() {
+        let mut jobs = TaskMonitor::default();
+        jobs.observe("claude-code", &json!({"type":"assistant","timestamp":"2026-12-10T17:05:20Z","message":{"content":[
+            {"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cargo test","description":"Run the full Rust test suite","run_in_background":true}},
+            {"type":"tool_use","id":"toolu_2","name":"Bash","input":{"command":"ls","description":"List files"}}]}}));
+        jobs.observe("claude-code", &json!({"type":"user","timestamp":"2026-12-10T17:05:25Z",
+            "message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Command running in background"}]},
+            "toolUseResult":{"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"bz3haqs4g","backgroundOutputPath":"C:\\tasks\\bz3haqs4g.output"}}));
+        let task = &jobs.tasks()[0];
+        assert_eq!(
+            (task.id.as_str(), task.state.as_str()),
+            ("bz3haqs4g", "running")
+        );
+        assert_eq!(task.label, "Run the full Rust test suite");
+        jobs.observe("claude-code", &json!({"type":"attachment","timestamp":"2026-12-10T17:15:25Z","attachment":{"type":"queued_command",
+            "prompt":"<task-notification>\n<task-id>bz3haqs4g</task-id>\n<status>completed</status>\n<summary>Background command done</summary>\n</task-notification>"}}));
+        assert_eq!(jobs.tasks()[0].state, "completed");
+        assert_eq!(jobs.tasks()[0].label, "Run the full Rust test suite");
+        assert_eq!(jobs.tasks()[0].elapsed_seconds, Some(600));
+        jobs.observe(
+            "claude-code",
+            &json!({"type":"user","toolUseResult":{"isAsync":false,"backgroundTaskId":"sync1"}}),
+        );
+        assert_eq!(jobs.tasks().len(), 1);
+    }
+
+    /// Codex records a long command as a terminal session: started by `exec_command`, polled
+    /// and finished through `write_stdin` to the same session.
+    #[test]
+    fn codex_terminal_sessions_are_tracked_until_they_exit() {
+        let mut jobs = TaskMonitor::default();
+        let call = |ts: &str, id: &str, name: &str, args: Value| json!({"timestamp":ts,"type":"response_item","payload":{"type":"function_call","name":name,"arguments":args.to_string(),"call_id":id}});
+        let output = |ts: &str, id: &str, text: &str| json!({"timestamp":ts,"type":"response_item","payload":{"type":"function_call_output","call_id":id,"output":text}});
+        jobs.observe(
+            "codex",
+            &call(
+                "2026-12-10T17:00:00Z",
+                "call_a",
+                "exec_command",
+                json!({"cmd":"npm run dev","yield_time_ms":1000}),
+            ),
+        );
+        jobs.observe("codex", &output("2026-12-10T17:00:01Z", "call_a", "Chunk ID: 1\nWall time: 1.0 seconds\nProcess running with session ID 51234\nOutput:\nready"));
+        // A quick command that ends within its wait is no background job.
+        jobs.observe(
+            "codex",
+            &call(
+                "2026-12-10T17:00:02Z",
+                "call_b",
+                "exec_command",
+                json!({"cmd":"ls"}),
+            ),
+        );
+        jobs.observe(
+            "codex",
+            &output(
+                "2026-12-10T17:00:03Z",
+                "call_b",
+                "Wall time: 0.1 seconds\nProcess exited with code 0\nOutput:\n",
+            ),
+        );
+        let tasks = jobs.tasks();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(
+            (
+                tasks[0].id.as_str(),
+                tasks[0].label.as_str(),
+                tasks[0].state.as_str()
+            ),
+            ("call_a", "npm run dev", "running")
+        );
+        jobs.observe(
+            "codex",
+            &call(
+                "2026-12-10T17:05:00Z",
+                "call_c",
+                "write_stdin",
+                json!({"session_id":51234,"chars":""}),
+            ),
+        );
+        jobs.observe(
+            "codex",
+            &output(
+                "2026-12-10T17:05:05Z",
+                "call_c",
+                "Wall time: 5.0 seconds\nProcess running with session ID 51234\nOutput:\n",
+            ),
+        );
+        assert_eq!(jobs.tasks()[0].state, "running");
+        assert_eq!(jobs.tasks()[0].label, "npm run dev");
+        jobs.observe(
+            "codex",
+            &call(
+                "2026-12-10T17:10:00Z",
+                "call_d",
+                "write_stdin",
+                json!({"session_id":51234,"chars":"\u{3}"}),
+            ),
+        );
+        jobs.observe("codex", &json!({"timestamp":"2026-12-10T17:10:01Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_d","output":{"content":"Wall time: 0.5 seconds\nProcess exited with code 130\nOutput:\n"}}}));
+        let task = &jobs.tasks()[0];
+        assert_eq!(
+            (task.state.as_str(), task.label.as_str()),
+            ("failed", "npm run dev")
+        );
+        assert_eq!(task.elapsed_seconds, Some(600));
+        // Other agents' rows are never read as Codex jobs.
+        let mut other = TaskMonitor::default();
+        other.observe(
+            "antigravity",
+            &call(
+                "2026-12-10T17:00:00Z",
+                "x",
+                "exec_command",
+                json!({"cmd":"a"}),
+            ),
+        );
+        other.observe(
+            "antigravity",
+            &output(
+                "2026-12-10T17:00:01Z",
+                "x",
+                "Process running with session ID 1",
+            ),
+        );
+        assert!(other.tasks().is_empty());
+        assert!(tracks_jobs("codex") && tracks_jobs("antigravity") && !tracks_jobs("opencode"));
+    }
+
+    /// Antigravity says when a command moves to the background, never when it ends.
+    #[test]
+    fn antigravity_background_commands_are_recorded_with_an_unknown_end() {
+        let mut jobs = TaskMonitor::default();
+        jobs.observe("antigravity", &json!({"step_index":111,"type":"PLANNER_RESPONSE","created_at":"2026-12-10T17:00:00Z",
+            "tool_calls":[{"name":"run_command","args":{"CommandLine":"npm run build","WaitMsBeforeAsync":5000}}]}));
+        jobs.observe("antigravity", &json!({"step_index":112,"type":"RUN_COMMAND","status":"RUNNING","created_at":"2026-12-10T17:00:05Z",
+            "content":"Tool is running as a background task with task id /h/.gemini/antigravity/brain/c/.system_generated/tasks/task-112"}));
+        // A command that finished within its wait starts no job.
+        jobs.observe("antigravity", &json!({"step_index":114,"type":"RUN_COMMAND","status":"DONE","created_at":"2026-12-10T17:01:00Z",
+            "content":"Exit code: 0\nOutput:\nok"}));
+        let tasks = jobs.tasks();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(
+            (
+                tasks[0].id.as_str(),
+                tasks[0].label.as_str(),
+                tasks[0].state.as_str()
+            ),
+            ("task-112", "npm run build", "unknown")
+        );
+        assert_eq!(tasks[0].started_at.as_deref(), Some("2026-12-10T17:00:05Z"));
+        assert_eq!(
+            (tasks[0].elapsed_seconds, tasks[0].trust),
+            (None, "unknown")
+        );
+        assert!(lifecycle_gap("antigravity").is_some() && lifecycle_gap("codex").is_none());
+    }
+
+    /// Antigravity never records a job's end, so its process says whether it still runs.
+    #[test]
+    fn a_job_with_no_recorded_end_runs_while_its_process_lives() {
+        let mut jobs = TaskMonitor::default();
+        jobs.observe(
+            "antigravity",
+            &json!({"type":"RUN_COMMAND","created_at":"2026-12-10T17:00:10Z",
+            "content":"Tool is running as a background task with task id c/task-1"}),
+        );
+        let launch = DateTime::parse_from_rfc3339("2026-12-10T17:00:10Z")
+            .unwrap()
+            .timestamp();
+        let start = |offset: i64| u64::try_from(launch + offset).unwrap();
+        let now = "2026-12-10T17:01:00Z";
+        // The command started 5 s before it moved to the background: running, estimated.
+        let mut tasks = jobs.at(now);
+        confirm_by_process(&mut tasks, &[start(-3600), start(-5)], now);
+        assert_eq!(
+            (
+                tasks[0].state.as_str(),
+                tasks[0].elapsed_seconds,
+                tasks[0].trust
+            ),
+            ("running", Some(55), "estimated")
+        );
+        // Its process is gone, or only processes from other times are alive: unknown.
+        for starts in [vec![], vec![start(-3600), start(30)]] {
+            let mut tasks = jobs.at(now);
+            confirm_by_process(&mut tasks, &starts, now);
+            assert_eq!(
+                (tasks[0].state.as_str(), tasks[0].trust),
+                ("unknown", "unknown")
+            );
+        }
+        // A job whose end is recorded is never changed by processes.
+        let mut done = TaskMonitor::default();
+        done.observe("claude-code", &json!({"type":"user","timestamp":"2026-12-10T17:00:10Z","message":{"content":"<task-notification><task-id>j</task-id><status>completed</status></task-notification>"}}));
+        let mut tasks = done.at(now);
+        confirm_by_process(&mut tasks, &[start(0)], now);
+        assert_eq!(tasks[0].state, "completed");
     }
 
     #[test]

@@ -38,6 +38,7 @@ test('activeTasksForChat filters out finished/unknown-noise tasks', () => {
     { id: 't2', label: 'cargo build', state: 'completed', elapsed_seconds: 40 },
     { id: 't3', label: 'dev server', state: 'working', elapsed_seconds: null },
     { id: 't4', label: 'old', state: 'stopped', elapsed_seconds: 5 },
+    { id: 't5', label: 'npm run build', state: 'unknown', elapsed_seconds: null },
   ]);
   assert.deepEqual(tasks.map((t) => t.id), ['t1', 't3']);
 });
