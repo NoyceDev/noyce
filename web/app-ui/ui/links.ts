@@ -57,7 +57,10 @@ export function installLinkClicks(): () => void {
     if (!link || link.anchor.hasAttribute('data-external')) return;
     event.preventDefault();
     event.stopPropagation();
-    openLink(link.url, { external: event.ctrlKey || event.metaKey });
+    // A link in a dialog (Settings, a sheet) goes to the system browser: a chat's Browser pane
+    // would open it out of sight, behind the dialog.
+    const inDialog = Boolean(link.anchor.closest('[aria-modal="true"], [role="dialog"]'));
+    openLink(link.url, { external: event.ctrlKey || event.metaKey || inDialog });
   };
   document.addEventListener('click', onClick, true);
   return () => document.removeEventListener('click', onClick, true);

@@ -6,6 +6,7 @@ import type {
   ProofSummary,
   Source,
 } from '../data/source';
+import { copyText as copyPlainText } from './Copy';
 import { Icon } from './Icon';
 import { ImageViewer } from './ImageViewer';
 import { SectionHelp } from './SectionHelp';
@@ -241,11 +242,10 @@ export function ProofSection({
   };
 
   const copyText = async (id: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyPlainText(text)) {
       setCopiedId(id);
       window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
-    } catch {
+    } else {
       setError('Could not copy to clipboard because clipboard access was denied. Select the text and copy it manually.');
     }
   };
