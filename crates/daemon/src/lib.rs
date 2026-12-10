@@ -868,7 +868,13 @@ pub(crate) async fn deliver_conversation_prompt_locked(
             } else {
                 text.to_owned()
             };
-            Ok((record, prompt, needs_context, side_seed.is_some(), tools_enabled))
+            Ok((
+                record,
+                prompt,
+                needs_context,
+                side_seed.is_some(),
+                tools_enabled,
+            ))
         })
         .await
         .map_err(|_| HandoffError::Launch("Handoff storage worker stopped".into()))??;

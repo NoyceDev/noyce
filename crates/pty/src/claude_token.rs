@@ -336,7 +336,10 @@ mod tests {
         );
         assert_eq!(launched_distro("wsl-a").as_deref(), Some("Ubuntu"));
         skip_next_launch("wsl-a");
-        assert_eq!(for_launch("wsl-a", "claude-code", &[], Some("Ubuntu")), None);
+        assert_eq!(
+            for_launch("wsl-a", "claude-code", &[], Some("Ubuntu")),
+            None
+        );
         assert!(!launched_with("wsl-a"));
         assert!(for_launch("wsl-a", "claude-code", &[], Some("Ubuntu")).is_some());
         forget("wsl-a");
