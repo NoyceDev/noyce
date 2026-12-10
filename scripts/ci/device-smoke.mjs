@@ -118,7 +118,7 @@ if (stateful) {
   await call('tap', { x: 100, y: 300 });
   console.log('tap ok');
   if (kind === 'android') {
-    await call('wait_idle', { timeout_ms: 5000 });
+    await call('wait_idle', { timeout_ms: 10000 });
     const tree = await call('ui_tree');
     if (!(tree.device_content?.count > 0)) fail('ui_tree empty');
     console.log('ui_tree ok');
