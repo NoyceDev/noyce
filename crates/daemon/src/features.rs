@@ -127,6 +127,7 @@ mod tests {
             agent_tools_enabled: false,
             agent_web_enabled: false,
             agent_browser_control_enabled: false,
+            agent_device_control_enabled: false,
         };
         let stored = handle_remote(&db, &json!({ "type": "features.set", "features": off })).await;
         assert_eq!(stored["features"]["scheduled_messages_enabled"], false);
@@ -153,6 +154,7 @@ mod tests {
             agent_tools_enabled: true,
             agent_web_enabled: true,
             agent_browser_control_enabled: true,
+            agent_device_control_enabled: true,
         };
         let remote_set =
             handle_remote(&db, &json!({ "type": "features.set", "features": updated })).await;

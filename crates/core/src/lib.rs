@@ -9,6 +9,7 @@ pub mod chat_meta;
 mod claude_folder;
 pub use claude_folder::{claude_folder_key, claude_start_folder};
 pub mod chat_title;
+pub mod device;
 pub mod effort;
 pub mod env;
 pub mod file_preview;
@@ -546,6 +547,9 @@ pub struct FeatureToggles {
     /// Let agents click, type and scroll in the browser pane of their own chat (on by default;
     /// ADR 0067). Reading and opening pages stay available when this is off.
     pub agent_browser_control_enabled: bool,
+    /// Let agents tap, type, install and launch on the device in their own chat (on by default;
+    /// ADR 0068). Listing, screenshots, UI tree and logs stay available when this is off.
+    pub agent_device_control_enabled: bool,
 }
 
 impl Default for FeatureToggles {
@@ -558,6 +562,7 @@ impl Default for FeatureToggles {
             agent_tools_enabled: true,
             agent_web_enabled: true,
             agent_browser_control_enabled: true,
+            agent_device_control_enabled: true,
         }
     }
 }
