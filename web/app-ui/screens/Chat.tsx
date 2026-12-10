@@ -1423,6 +1423,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       if (stored.agentTerminal === true) setTerminalKind('agent');
       if (stored.workers === true) setWorkersPaneOpen(true);
       if (stored.spotify === true) setSpotifyPaneOpen(true);
+      if (stored.device === true) setDevicePaneOpen(true);
       if (Array.isArray(stored.graphs)) setGraphViews(stored.graphs.filter((id: unknown): id is string => typeof id === 'string' && /^[^\x00-\x1f]{1,512}$/.test(id)).slice(0, 4));
       if (Array.isArray(stored.prs)) setPrViews(stored.prs.filter((n: unknown): n is number | 'new' => n === 'new' || (Number.isInteger(n) && (n as number) > 0)).slice(0, 8));
       if (Array.isArray(stored.chats)) setChatViews(stored.chats.filter((id: unknown): id is string => typeof id === 'string' && id !== chat.id && /^[^\x00-\x1f]{1,512}$/.test(id)).slice(0, 8));
@@ -1451,9 +1452,9 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   }, [source, resourceKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (restoringResources) return;
-    try { localStorage.setItem(resourceKey, JSON.stringify({ version: 1, browsers: browserViews, files: previews.filter((item) => item.inRepo).map((item) => item.path), agentTerminal: terminal === 'agent', terminals: terminalViews.map((view) => ({ id: view.id, chatId: view.chat.id, workspace: view.workspace })), chats: chatViews, prs: prViews, graphs: graphViews, workers: workersPaneOpen, spotify: spotifyPaneOpen })); }
+    try { localStorage.setItem(resourceKey, JSON.stringify({ version: 1, browsers: browserViews, files: previews.filter((item) => item.inRepo).map((item) => item.path), agentTerminal: terminal === 'agent', terminals: terminalViews.map((view) => ({ id: view.id, chatId: view.chat.id, workspace: view.workspace })), chats: chatViews, prs: prViews, graphs: graphViews, workers: workersPaneOpen, spotify: spotifyPaneOpen, device: devicePaneOpen })); }
     catch { /* Resource views remain usable without persistent storage. */ }
-  }, [previews, terminalViews, terminal, browserViews, chatViews, prViews, graphViews, workersPaneOpen, spotifyPaneOpen, restoringResources, resourceKey]);
+  }, [previews, terminalViews, terminal, browserViews, chatViews, prViews, graphViews, workersPaneOpen, spotifyPaneOpen, devicePaneOpen, restoringResources, resourceKey]);
   const [gitPaneOpen, setGitPaneOpen] = useState(false);
   // The Git pane needs branch and origin info even when the Overview is not mounted (phone), so it is
   // read here whenever the pane is open instead of only inside Overview.
@@ -1718,6 +1719,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           { id: 'spotify-open-pane', title: 'Spotify: Open player', detail: 'Spotify', action: openSpotifyPane },
           { id: 'spotify-switch-device', title: 'Spotify: Switch device', detail: 'Spotify', action: openSpotifyPane },
         ] : []),
+        { id: 'device-open-pane', title: 'Device: Open pane', detail: 'Android and iOS device control', action: openDevicePane },
         { id: 'layout-reset', title: layoutText.reset, detail: 'Layout', action: () => { layout.setMaximized(false); layout.reset(); } },
         ...(layout.canUndo ? [{ id: 'layout-undo', title: layoutText.undo, detail: 'Layout', action: () => layout.undo() }] : []),
         { id: 'layout-maximize', title: layout.maximized ? layoutText.restore : layoutText.maximize, detail: 'Layout', action: () => layout.setMaximized(!layout.maximized) },

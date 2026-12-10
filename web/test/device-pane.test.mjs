@@ -26,3 +26,12 @@ test('summarizeReadiness reports pending count and first fix', () => {
   assert.equal(res.pendingCount, 1);
   assert.equal(res.firstFix, 'Tap Allow on the phone.');
 });
+
+test('Device pane is persisted and restored with the workspace resources', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../app-ui/screens/Chat.tsx', import.meta.url), 'utf8');
+  assert.match(src, /if \(stored\.device === true\) setDevicePaneOpen\(true\)/);
+  assert.match(src, /spotify: spotifyPaneOpen, device: devicePaneOpen \}/);
+  assert.match(src, /spotifyPaneOpen, devicePaneOpen, restoringResources, resourceKey\]/);
+  assert.match(src, /id: 'device-open-pane', title: 'Device: Open pane'/);
+});
