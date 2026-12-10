@@ -1184,6 +1184,7 @@ span.diff-ln { cursor: default; }
 .meter { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .meter > span { display: block; height: 100%; background: var(--ok); border-radius: inherit; }
 .meter > span.warn { background: var(--warn); }
+.meter > span.high { background: var(--accent); }
 .meter > span.danger { background: var(--danger); }
 @media (max-width: 1100px) {
   .insights-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1195,6 +1196,7 @@ span.diff-ln { cursor: default; }
 }
 .limit-line .left.ok { color: var(--ok); }
 .limit-line .left.warn { color: var(--warn); }
+.limit-line .left.high { color: var(--accent); }
 .limit-line .left.danger { color: var(--danger); }
 @media (max-width: 1100px) {
   .limits-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
@@ -2954,6 +2956,7 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .status-meter { position: relative; width: 56px; height: 4px; border-radius: 2px; background: var(--line-strong); overflow: hidden; }
 .status-meter > span { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--text-2); }
 .status-agent.warn .status-meter > span { background: var(--warn); }
+.status-agent.high .status-meter > span { background: var(--accent); }
 .status-agent.danger .status-meter > span { background: var(--danger, var(--accent)); }
 .status-agent.stale .status-pct, .status-agent.stale .status-meter { opacity: .55; }
 .status-agent.danger .status-pct { color: var(--danger, var(--accent)); }
