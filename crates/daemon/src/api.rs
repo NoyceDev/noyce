@@ -259,6 +259,30 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/sessions/{id}/jira/transition",
             post(crate::jira::post_session_transition_handler),
         )
+        .route(
+            "/spotify/callback",
+            get(crate::spotify::oauth_callback_handler),
+        )
+        .route(
+            "/api/v1/spotify/config",
+            get(crate::spotify::get_config_handler).put(crate::spotify::put_config_handler),
+        )
+        .route(
+            "/api/v1/spotify/oauth/start",
+            post(crate::spotify::oauth_start_handler),
+        )
+        .route(
+            "/api/v1/spotify/auth",
+            axum::routing::delete(crate::spotify::disconnect_handler),
+        )
+        .route(
+            "/api/v1/spotify/test",
+            post(crate::spotify::test_connection_handler),
+        )
+        .route(
+            "/api/v1/spotify/art",
+            get(crate::spotify::art_proxy_handler),
+        )
         .route("/api/v1/sessions/{id}/stop", post(stop_session_handler))
         .route(
             "/api/v1/sessions/{id}/hibernate",
@@ -694,7 +718,7 @@ async fn health_handler(
     }))
 }
 
-fn cors_headers() -> HeaderMap {
+pub(crate) fn cors_headers() -> HeaderMap {
     HeaderMap::new()
 }
 
