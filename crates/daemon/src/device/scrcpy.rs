@@ -663,6 +663,7 @@ pub(crate) async fn local_control(serial: &str, request: &Value) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use tokio::net::TcpListener;
 
     /// The stream registry is process-global; stream tests must not overlap.

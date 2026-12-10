@@ -583,6 +583,10 @@ jobs:
           node-version: '22'
       - name: Install idb
         run: |
+          # idb-companion builds from source and needs a full Xcode 26, not the default.
+          XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          test -n "$XCODE"
+          sudo xcode-select -s "$XCODE"
           brew tap facebook/fb
           brew trust facebook/fb
           brew install idb-companion pipx
