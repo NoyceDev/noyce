@@ -360,7 +360,8 @@ pub(crate) async fn mark_failing_in(db: &Mutex<Database>, scope: &Scope) {
     apply_in(scope, &prefs);
 }
 
-/// Records that Claude refused the token, so later launches use the normal sign-in.
+/// Records that Claude refused this computer's token, so later launches use the normal sign-in.
+#[cfg(test)]
 pub(crate) async fn mark_failing(db: &Mutex<Database>) {
     mark_failing_in(db, &Scope::Host).await;
 }
