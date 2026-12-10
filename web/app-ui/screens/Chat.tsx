@@ -32,6 +32,7 @@ import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTab
 import { GRID_LIMIT, isToolPane, renamePane, type ToolName, type WorkspacePane } from '../ui/workspace-layout';
 import { registerLinkHost } from '../ui/links';
 import { BrowserPane, desktopBrowser, useBrowserStatus, type BrowserReply, type BrowserRequest } from '../ui/BrowserPane';
+import { DevicePane } from '../ui/DevicePane';
 import { ANNOTATE_TOGGLE, notesLabel } from '../ui/annotate';
 import { allowedBrowserUrl, hideBrowserView, showBrowserView, type BrowserView } from '../ui/browser-tabs.mjs';
 import { PreviewPorts } from '../ui/PreviewPorts';
@@ -1247,6 +1248,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const [graphViews, setGraphViews] = useState<string[]>([]);
   // The Workers pane: this chat's workers and its folder's plans (WorkersPane.tsx).
   const [workersPaneOpen, setWorkersPaneOpen] = useState(false);
+  const [devicePaneOpen, setDevicePaneOpen] = useState(false);
   // Plugin panels open as panes beside the chat, by "<plugin>:<panel>" (Settings > Plugins).
   const [pluginViews, setPluginViews] = useState<string[]>([]);
   const pluginPanels = usePluginContributions(source).panels.filter((p) => p.url);
@@ -1309,6 +1311,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       .catch((e: Error) => setToast(`Could not open the diff: ${reason(e, 'no answer')}. Open Changes in Overview to try again.`));
   };
   const openWorkersPane = () => withRoom('workers', 'Workers', () => { setWorkersPaneOpen(true); activatePane('workers'); });
+  const openDevicePane = () => withRoom('device', 'Device', () => { setDevicePaneOpen(true); activatePane('device'); });
   /** A worker's chat opens beside this one when Noyce lists it; otherwise the app switches to it. */
   const openWorkerChat = (id: string) => (findChat(id) ? openChatPane(id) : onOpenChat(id));
   /** The create form became a pull request: its tab now shows that pull request. */
@@ -1474,6 +1477,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   if (panelOpen) panes.push('overview');
   if (gitPaneOpen) panes.push('git');
   if (workersPaneOpen) { paneTitles.set('workers', 'Workers'); panes.push('workers'); }
+  if (devicePaneOpen) { paneTitles.set('device', 'Device'); panes.push('device'); }
   for (const item of previews) panes.push(`file:${item.path}`);
   const workspaceShells = terminalViews.filter((view) => view.workspace);
   for (const view of terminalViews) {
@@ -1617,6 +1621,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     else if (pane === 'overview') onClosePanel?.();
     else if (pane === 'git') setGitPaneOpen(false);
     else if (pane === 'workers') setWorkersPaneOpen(false);
+    else if (pane === 'device') setDevicePaneOpen(false);
   };
   /** Closes the chosen pane, then opens the pane that was waiting for room in its place. */
   const replacePane = (pane: WorkspacePane) => {
@@ -1993,6 +1998,11 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         <PrTab key={n} source={source} chat={chat} number={n} paneId={`pr:${n}`} position={splitPanes.positions[`pr:${n}`]}
           layoutControl={<PaneDragHandle pane={`pr:${n}`} />} onClose={() => closePane(`pr:${n}`)} onCreated={prCreated} onSendToAgent={sendPrPrompt} onToast={setToast} />
       ))}
+      {devicePaneOpen && (
+        <div className="workspace-tool-panel instance-pane" data-pane="device" style={splitPanes.positions.device}>
+          <DevicePane source={source} chat={chat} onClose={() => closePane('device')} layoutControl={<PaneDragHandle pane="device" />} onToast={setToast} />
+        </div>
+      )}
       {/* A closed browser pane stays mounted but hidden, and its page views hide with it. */}
       {browserViews.map((view) => <div key={view.id} className="workspace-tool-panel instance-pane" data-pane={`browser:${view.id}`} hidden={view.hidden}
         style={view.hidden ? { display: 'none' } : splitPanes.positions[`browser:${view.id}`]}>
@@ -2017,7 +2027,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       {panelOpen && (
         <>
           <OverviewDivider layout={layout} />
-          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onUpdatePreview={updatePreview} onBrowser={openBrowser} onTerminal={openTerminal} agentTerminalOpen={terminal === 'agent'} workspaceTerminalOpen={workspaceShells.length > 0} terminalDisabled={conv.isOffline} onToast={setToast} onOpenPr={openPrPane} onOpenWorkers={openWorkersPane} onOpenGraph={() => openGraphPane(chat.id)} browserHidden={browserViews.length > 0 && browserViews.every((view) => view.hidden)} />
+          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onUpdatePreview={updatePreview} onBrowser={openBrowser} onTerminal={openTerminal} agentTerminalOpen={terminal === 'agent'} workspaceTerminalOpen={workspaceShells.length > 0} terminalDisabled={conv.isOffline} onToast={setToast} onOpenPr={openPrPane} onOpenWorkers={openWorkersPane} onOpenGraph={() => openGraphPane(chat.id)} browserHidden={browserViews.length > 0 && browserViews.every((view) => view.hidden)} onOpenDevice={openDevicePane} deviceOpen={devicePaneOpen} />
         </>
       )}
       <SplitDividers highlightEdge={splitPanes.highlightEdge} layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} onClosePane={closePane} />
@@ -2054,7 +2064,7 @@ function changesFromReply(r: Record<string, unknown>): Change[] {
   return parsed.length === 0 && typeof r.status === 'string' ? changesFromStatus(r.status) : parsed;
 }
 
-function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onUpdatePreview, onBrowser, onTerminal, agentTerminalOpen, workspaceTerminalOpen, terminalDisabled, onToast, onOpenPr, onOpenWorkers, onOpenGraph, browserHidden }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onUpdatePreview?: (p: Preview) => void; onBrowser: (url?: string) => void; onTerminal: (kind: 'agent' | 'workspace') => void; agentTerminalOpen: boolean; workspaceTerminalOpen: boolean; terminalDisabled?: boolean; onToast: (m: string) => void; onOpenPr: (target: number | 'new') => void; onOpenWorkers: () => void; onOpenGraph: () => void; browserHidden: boolean }) {
+function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onUpdatePreview, onBrowser, onTerminal, agentTerminalOpen, workspaceTerminalOpen, terminalDisabled, onToast, onOpenPr, onOpenWorkers, onOpenGraph, browserHidden, onOpenDevice, deviceOpen }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onUpdatePreview?: (p: Preview) => void; onBrowser: (url?: string) => void; onTerminal: (kind: 'agent' | 'workspace') => void; agentTerminalOpen: boolean; workspaceTerminalOpen: boolean; terminalDisabled?: boolean; onToast: (m: string) => void; onOpenPr: (target: number | 'new') => void; onOpenWorkers: () => void; onOpenGraph: () => void; browserHidden: boolean; onOpenDevice: () => void; deviceOpen: boolean }) {
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [changesError, setChangesError] = useState('');
   // The agent runs on an SSH target: its dev server preview is on that machine, so it is not offered.
@@ -2157,7 +2167,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       {!noFolder && <WorkersRow source={source} chat={chat} onOpen={onOpenWorkers} />}
       <AgentGraphRow onOpen={onOpenGraph} />
       <BrowserRow chatId={chat.id} previewUrl={previewUrl && !remote ? previewUrl : null} hidden={browserHidden} onBrowser={onBrowser} />
-      <DeviceSection source={source} />
+      <DeviceSection source={source} onOpenDevice={onOpenDevice} deviceOpen={deviceOpen} />
 
       <div className="ov-sep" />
       <QueueSection source={source} chat={chat} />

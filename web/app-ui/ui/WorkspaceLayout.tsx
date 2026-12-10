@@ -299,7 +299,7 @@ export const paneTitles = new Map<string, string>();
 export const chatPaneTitles = paneTitles;
 
 export const paneLabels: Record<WorkspacePane, string> = new Proxy({
-  chat: 'Chat', overview: 'Overview', file: 'File', diff: 'Diff', terminal: 'Terminal', git: 'Git',
+  chat: 'Chat', overview: 'Overview', file: 'File', diff: 'Diff', terminal: 'Terminal', git: 'Git', device: 'Device',
 } as Record<WorkspacePane, string>, { get: (labels, key: string) => labels[key as WorkspacePane] ?? paneTitles.get(key) ?? (key.startsWith('file:') ? key.slice(5).split(/[\\/]/).pop()
   : key.startsWith('chat:') ? 'Chat'
   : (key.startsWith('browser:') ? 'Browser ' : 'Terminal ') + key.slice(key.indexOf(':') + 1, key.indexOf(':') + 9)) });

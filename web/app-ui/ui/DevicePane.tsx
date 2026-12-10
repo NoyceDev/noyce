@@ -1,0 +1,656 @@
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type WheelEvent } from 'react';
+import type { Chat, Source } from '../data/source';
+import { Icon } from './Icon';
+import { Select, SelectOption } from './Select';
+import { mapSurfacePointer, selectStreamMode, summarizeReadiness } from './device-pane.mjs';
+
+interface AndroidDevice {
+  serial: string;
+  state: string;
+  kind: string;
+  model?: string | null;
+}
+
+interface IosSimulator {
+  udid: string;
+  name: string;
+  state: string;
+  runtime: string;
+}
+
+interface ReadinessItem {
+  id: string;
+  label: string;
+  state: 'ok' | 'missing' | 'failed';
+  fix?: string;
+}
+
+interface UiNode {
+  id?: string;
+  class?: string;
+  text?: string;
+  content_desc?: string;
+  bounds?: [number, number, number, number];
+  clickable?: boolean;
+}
+
+interface AgentActivity {
+  action: string;
+  x?: number;
+  y?: number;
+}
+
+type DeviceKind = 'android' | 'ios';
+
+export function DevicePane({
+  source,
+  chat,
+  onClose,
+  layoutControl,
+  onToast,
+}: {
+  source: Source;
+  chat: Chat;
+  onClose: () => void;
+  layoutControl: ReactNode;
+  onToast?: (message: string) => void;
+}) {
+  const uid = useId();
+  const [kind, setKind] = useState<DeviceKind>('android');
+  const [androidDevices, setAndroidDevices] = useState<AndroidDevice[]>([]);
+  const [iosSims, setIosSims] = useState<IosSimulator[]>([]);
+  const [iosSupported, setIosSupported] = useState(true);
+  const [iosMessage, setIosMessage] = useState('');
+  const [deviceId, setDeviceId] = useState('');
+  const [targetApp, setTargetApp] = useState('');
+  const [live, setLive] = useState(true);
+  const [streamFailed, setStreamFailed] = useState(false);
+  const [fps, setFps] = useState(0);
+  const [frameSrc, setFrameSrc] = useState('');
+  const [dims, setDims] = useState({ width: 1080, height: 1920, rotation: 0 });
+  const [blackFrame, setBlackFrame] = useState(false);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const [readiness, setReadiness] = useState<ReadinessItem[]>([]);
+  const [showSetup, setShowSetup] = useState(false);
+  const [setupMode, setSetupMode] = useState<'usb' | 'wifi'>('usb');
+  const [pairHost, setPairHost] = useState('');
+  const [pairCode, setPairCode] = useState('');
+  const [connectHost, setConnectHost] = useState('');
+
+  const [drawer, setDrawer] = useState<'none' | 'logs' | 'tree'>('none');
+  const [logs, setLogs] = useState<string[]>([]);
+  const [crashLine, setCrashLine] = useState<string | null>(null);
+  const [uiNodes, setUiNodes] = useState<UiNode[]>([]);
+  const [agentActivity, setAgentActivity] = useState<AgentActivity | null>(null);
+  const [ripple, setRipple] = useState<{ x: number; y: number } | null>(null);
+
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const isRemote = typeof window !== 'undefined' && window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost';
+  const hasWebCodecs = typeof window !== 'undefined' && 'VideoDecoder' in window;
+  const mode = selectStreamMode({ kind, isRemote, hasWebCodecs, streamFailed });
+
+  const refreshDevices = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [andRes, iosRes] = await Promise.all([
+        source.command({ type: 'android_devices' }, 'android_devices', 10000).catch((e: unknown): Record<string, unknown> => ({ unavailable: String(e), devices: [] })),
+        source.command({ type: 'ios_simulators' }, 'ios_simulators', 10000).catch((): Record<string, unknown> => ({ supported: false, simulators: [] })),
+      ]);
+      const devs = Array.isArray(andRes.devices) ? (andRes.devices as AndroidDevice[]) : [];
+      setAndroidDevices(devs);
+      if (typeof andRes.unavailable === 'string' && andRes.unavailable) {
+        setError(andRes.unavailable);
+      }
+      const sims = Array.isArray(iosRes.simulators) ? (iosRes.simulators as IosSimulator[]) : [];
+      setIosSims(sims);
+      setIosSupported(iosRes.supported !== false);
+      if (typeof iosRes.unavailable === 'string') setIosMessage(iosRes.unavailable);
+
+      if (!deviceId) {
+        if (typeof andRes.default_serial === 'string' && andRes.default_serial) {
+          setKind('android');
+          setDeviceId(andRes.default_serial);
+        } else if (devs[0]?.serial) {
+          setKind('android');
+          setDeviceId(devs[0].serial);
+        } else if (typeof iosRes.default_udid === 'string' && iosRes.default_udid) {
+          setKind('ios');
+          setDeviceId(iosRes.default_udid);
+        }
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [source, deviceId]);
+
+  const refreshReadiness = useCallback(async () => {
+    try {
+      const res = await source.command({
+        type: 'device_readiness',
+        kind,
+        device_id: deviceId || undefined,
+        target_app: targetApp.trim() || undefined,
+      }, 'device_readiness', 12000);
+      const items = Array.isArray(res.items) ? (res.items as ReadinessItem[]) : [];
+      setReadiness(items);
+    } catch {
+      // Ignore transient readiness errors.
+    }
+  }, [source, kind, deviceId, targetApp]);
+
+  const bindToChat = useCallback(async (nextKind: DeviceKind, nextId: string, nextApp: string) => {
+    if (!nextId) return;
+    try {
+      await source.command({
+        type: 'device_bind',
+        session_id: chat.id,
+        kind: nextKind,
+        device_id: nextId,
+        target_app: nextApp.trim() || undefined,
+        repo_root: chat.project || undefined,
+      }, 'device_binding', 5000);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Failed to bind device');
+    }
+  }, [source, chat.id, chat.project]);
+
+  useEffect(() => {
+    void refreshDevices();
+  }, [refreshDevices]);
+
+  useEffect(() => {
+    if (deviceId) {
+      void bindToChat(kind, deviceId, targetApp);
+      void refreshReadiness();
+    }
+  }, [kind, deviceId, targetApp, bindToChat, refreshReadiness]);
+
+  // Poll agent activity for the "Agent is using this device" bar and tap ripple.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      source.command({ type: 'device_binding', session_id: chat.id }, 'device_binding', 3000)
+        .then((res) => {
+          const act = res.activity as AgentActivity | null | undefined;
+          setAgentActivity(act ?? null);
+          if (act && typeof act.x === 'number' && typeof act.y === 'number') {
+            setRipple({ x: act.x, y: act.y });
+          }
+        })
+        .catch(() => {});
+    }, 800);
+    return () => window.clearInterval(timer);
+  }, [source, chat.id]);
+
+  // Screenshot fallback loop (used when mode === 'frames').
+  useEffect(() => {
+    if (!live || !deviceId || mode !== 'frames') return;
+    let cancelled = false;
+    let frames = 0;
+    let lastSec = performance.now();
+
+    const tick = async () => {
+      if (cancelled) return;
+      const start = performance.now();
+      try {
+        const res = kind === 'android'
+          ? await source.command({ type: 'android_action', serial: deviceId, action: 'screenshot' }, 'android_action_ack', 12000)
+          : await source.command({ type: 'ios_action', udid: deviceId, action: 'screenshot' }, 'ios_action_ack', 12000);
+        if (!cancelled && typeof res.png_base64 === 'string' && res.png_base64) {
+          setFrameSrc(`data:image/png;base64,${res.png_base64}`);
+          if (typeof res.width === 'number' && typeof res.height === 'number') {
+            setDims({ width: res.width, height: res.height, rotation: Number(res.rotation || 0) });
+          }
+          setBlackFrame(false);
+          setError('');
+          frames += 1;
+          const now = performance.now();
+          if (now - lastSec >= 1000) {
+            setFps(Math.round((frames * 1000) / (now - lastSec)));
+            frames = 0;
+            lastSec = now;
+          }
+        }
+      } catch (e: unknown) {
+        if (!cancelled) {
+          setError(e instanceof Error ? e.message : 'Screen capture failed');
+        }
+      }
+      if (!cancelled) {
+        const elapsed = performance.now() - start;
+        const delay = Math.max(180, Math.min(1000, elapsed * 1.2));
+        window.setTimeout(tick, delay);
+      }
+    };
+
+    void tick();
+    return () => { cancelled = true; };
+  }, [live, deviceId, kind, mode, source]);
+
+  // scrcpy H.264 WebCodecs stream (when mode === 'video').
+  useEffect(() => {
+    if (!live || !deviceId || mode !== 'video' || kind !== 'android') return;
+    const token = typeof window !== 'undefined' ? (window.localStorage.getItem('noyce-token') || '') : '';
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/api/v1/device/stream?serial=${encodeURIComponent(deviceId)}&token=${encodeURIComponent(token)}`;
+    let ws: WebSocket | null = null;
+    let decoder: VideoDecoder | null = null;
+    let closed = false;
+    let frames = 0;
+    let lastSec = performance.now();
+
+    try {
+      decoder = new VideoDecoder({
+        output: (frame) => {
+          const canvas = canvasRef.current;
+          if (canvas) {
+            if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+              canvas.width = frame.displayWidth;
+              canvas.height = frame.displayHeight;
+              setDims((d) => ({ ...d, width: frame.displayWidth, height: frame.displayHeight }));
+            }
+            const ctx = canvas.getContext('2d');
+            ctx?.drawImage(frame, 0, 0);
+          }
+          frame.close();
+          frames += 1;
+          const now = performance.now();
+          if (now - lastSec >= 1000) {
+            setFps(Math.round((frames * 1000) / (now - lastSec)));
+            frames = 0;
+            lastSec = now;
+          }
+        },
+        error: () => {
+          if (!closed) setStreamFailed(true);
+        },
+      });
+      decoder.configure({ codec: 'avc1.42E01E', optimizeForLatency: true });
+
+      ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          try {
+            const msg = JSON.parse(ev.data) as { type?: string };
+            if (msg.type === 'fallback') setStreamFailed(true);
+          } catch { /* ignore */ }
+          return;
+        }
+        if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength <= 17 || !decoder) return;
+        const view = new DataView(ev.data);
+        const flags = view.getUint8(0);
+        const isKeyframe = (flags & 2) !== 0;
+        const pts = Number(view.getBigUint64(9, true));
+        const payload = new Uint8Array(ev.data, 17);
+        if (decoder.state === 'configured') {
+          decoder.decode(new EncodedVideoChunk({
+            type: isKeyframe ? 'key' : 'delta',
+            timestamp: pts,
+            data: payload,
+          }));
+        }
+      };
+      ws.onerror = () => { if (!closed) setStreamFailed(true); };
+    } catch {
+      setStreamFailed(true);
+    }
+
+    return () => {
+      closed = true;
+      ws?.close();
+      if (decoder && decoder.state !== 'closed') decoder.close();
+    };
+  }, [live, deviceId, mode, kind]);
+
+  const sendAction = async (payload: Record<string, unknown>) => {
+    if (!deviceId) return;
+    setError('');
+    try {
+      if (kind === 'android') {
+        await source.command({ type: 'android_action', serial: deviceId, package: targetApp.trim() || undefined, ...payload }, 'android_action_ack', 12000);
+      } else {
+        await source.command({ type: 'ios_action', udid: deviceId, bundle_id: targetApp.trim() || undefined, ...payload }, 'ios_action_ack', 12000);
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Device action failed');
+    }
+  };
+
+  const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (!surfaceRef.current || !deviceId) return;
+    const pt = mapSurfacePointer(e.clientX, e.clientY, surfaceRef.current.getBoundingClientRect(), dims.width, dims.height);
+    if (pt) dragStartRef.current = pt;
+  };
+
+  const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
+    if (!surfaceRef.current || !deviceId || !dragStartRef.current) return;
+    const start = dragStartRef.current;
+    dragStartRef.current = null;
+    const end = mapSurfacePointer(e.clientX, e.clientY, surfaceRef.current.getBoundingClientRect(), dims.width, dims.height);
+    if (!end) return;
+    const dist = Math.hypot(end.x - start.x, end.y - start.y);
+    if (dist < 14) {
+      setRipple(end);
+      void sendAction({ action: 'tap', x: end.x, y: end.y, width: dims.width, height: dims.height, rotation: dims.rotation });
+    } else {
+      void sendAction({ action: 'swipe', x1: start.x, y1: start.y, x2: end.x, y2: end.y, duration_ms: 280 });
+    }
+  };
+
+  const handleWheel = (e: WheelEvent<HTMLDivElement>) => {
+    if (!deviceId) return;
+    const cx = Math.round(dims.width / 2);
+    const cy = Math.round(dims.height / 2);
+    const dy = e.deltaY > 0 ? -320 : 320;
+    void sendAction({ action: 'swipe', x1: cx, y1: cy, x2: cx, y2: Math.max(40, Math.min(dims.height - 40, cy + dy)), duration_ms: 200 });
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!deviceId) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void sendAction({ action: 'key', key: 'enter' });
+    } else if (e.key === 'Backspace') {
+      e.preventDefault();
+      void sendAction({ action: 'key', key: 'delete' });
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      void sendAction({ action: 'key', key: 'tab' });
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      void sendAction({ action: 'key', key: 'back' });
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      void sendAction({ action: 'text', text: e.key });
+    }
+  };
+
+  const saveScreenshotToProof = async () => {
+    if (!deviceId) return;
+    try {
+      const res = kind === 'android'
+        ? await source.command({ type: 'android_action', serial: deviceId, action: 'screenshot' }, 'android_action_ack', 12000)
+        : await source.command({ type: 'ios_action', udid: deviceId, action: 'screenshot' }, 'ios_action_ack', 12000);
+      if (typeof res.png_base64 === 'string' && res.png_base64) {
+        setFrameSrc(`data:image/png;base64,${res.png_base64}`);
+        onToast?.('Captured device screenshot.');
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Screenshot failed');
+    }
+  };
+
+  const openLogs = async () => {
+    if (drawer === 'logs') { setDrawer('none'); return; }
+    setDrawer('logs');
+    if (!deviceId) return;
+    try {
+      const res = kind === 'android'
+        ? await source.command({ type: 'android_action', serial: deviceId, package: targetApp.trim() || undefined, action: 'logs' }, 'android_action_ack', 12000)
+        : await source.command({ type: 'ios_action', udid: deviceId, bundle_id: targetApp.trim() || undefined, action: 'logs' }, 'ios_action_ack', 12000);
+      setLogs(Array.isArray(res.lines) ? (res.lines as string[]) : []);
+      setCrashLine(typeof res.crash_line === 'string' ? res.crash_line : null);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Could not read logs');
+    }
+  };
+
+  const openTree = async () => {
+    if (drawer === 'tree') { setDrawer('none'); return; }
+    setDrawer('tree');
+    if (!deviceId) return;
+    try {
+      const res = kind === 'android'
+        ? await source.command({ type: 'android_action', serial: deviceId, action: 'ui_tree' }, 'android_action_ack', 12000)
+        : await source.command({ type: 'ios_action', udid: deviceId, action: 'ui_tree' }, 'ios_action_ack', 12000);
+      setUiNodes(Array.isArray(res.nodes) ? (res.nodes as UiNode[]) : []);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Could not read UI tree');
+    }
+  };
+
+  const handlePairWifi = async () => {
+    setError('');
+    try {
+      await source.command({ type: 'android_action', action: 'pair', host: pairHost.trim(), code: pairCode.trim() }, 'android_action_ack', 15000);
+      if (connectHost.trim()) {
+        await source.command({ type: 'android_action', action: 'connect', host: connectHost.trim() }, 'android_action_ack', 15000);
+      }
+      onToast?.('Wi-Fi device paired.');
+      await refreshDevices();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Wi-Fi pairing failed');
+    }
+  };
+
+  const readinessSummary = summarizeReadiness(readiness);
+  const landscape = dims.rotation === 90 || dims.rotation === 270 || dims.width > dims.height;
+
+  return (
+    <section className="device-pane" aria-label="Device">
+      <div className="device-toolbar">
+        <div className="device-toolbar-group">
+          <div className="dev-tabs" role="tablist" aria-label="Device platform">
+            <button type="button" role="tab" className="dev-tab" aria-selected={kind === 'android'} onClick={() => { setKind('android'); setDeviceId(androidDevices[0]?.serial || ''); }}>Android</button>
+            <button type="button" role="tab" className="dev-tab" aria-selected={kind === 'ios'} onClick={() => { setKind('ios'); setDeviceId(iosSims[0]?.udid || ''); }}>iOS</button>
+          </div>
+          {kind === 'android' ? (
+            <Select id={`${uid}-dev`} aria-label="Android device" value={deviceId} onValueChange={(v) => { setDeviceId(v); setStreamFailed(false); }}>
+              {androidDevices.length === 0 && <SelectOption value="">No Android devices</SelectOption>}
+              {androidDevices.map((d) => (
+                <SelectOption key={d.serial} value={d.serial}>{d.model ? `${d.model} · ` : ''}{d.serial} ({d.state})</SelectOption>
+              ))}
+            </Select>
+          ) : (
+            <Select id={`${uid}-sim`} aria-label="iOS Simulator" value={deviceId} onValueChange={setDeviceId}>
+              {iosSims.length === 0 && <SelectOption value="">No simulators</SelectOption>}
+              {iosSims.map((s) => (
+                <SelectOption key={s.udid} value={s.udid}>{s.name} ({s.state})</SelectOption>
+              ))}
+            </Select>
+          )}
+          <input
+            type="text"
+            className="device-app-input"
+            aria-label={kind === 'android' ? 'Target package name' : 'Target bundle ID'}
+            placeholder={kind === 'android' ? 'com.example.app' : 'com.example.ios'}
+            value={targetApp}
+            onChange={(e) => setTargetApp(e.target.value)}
+            spellCheck={false}
+          />
+        </div>
+        <div className="device-toolbar-group">
+          <button type="button" className="btn sm outline" onClick={() => setLive((v) => !v)} aria-pressed={live}>
+            {live ? 'Live' : 'Paused'}
+          </button>
+          <span className="device-mode-badge">{mode === 'video' ? 'VIDEO' : 'FRAMES'}</span>
+          <span className="device-fps" aria-label="Frame rate">{live ? `${fps} fps` : 'paused'}</span>
+          <button type="button" className="icon-btn" title="Refresh devices" aria-label="Refresh devices" disabled={loading} onClick={() => { void refreshDevices(); }}>
+            <Icon name="refresh" size={14} />
+          </button>
+          <button type="button" className="btn sm outline" onClick={() => setShowSetup((v) => !v)} aria-expanded={showSetup}>
+            Setup{readinessSummary.pendingCount > 0 ? ` (${readinessSummary.pendingCount})` : ''}
+          </button>
+          {layoutControl}
+          <button type="button" className="icon-btn" title="Close Device pane" aria-label="Close Device pane" onClick={onClose}>
+            <Icon name="close" size={14} />
+          </button>
+        </div>
+      </div>
+
+      {agentActivity && (
+        <div className="device-agent-bar" role="status">
+          <span className="device-agent-dot" aria-hidden="true" />
+          <span className="grow">Agent is using this device: {agentActivity.action}</span>
+          <button
+            type="button"
+            className="btn sm outline"
+            onClick={() => { void source.command({ type: 'device_stop_agent', session_id: chat.id }, 'device_stop_agent_ack', 5000); }}
+          >
+            Stop agent
+          </button>
+        </div>
+      )}
+
+      {error && (
+        <div className="device-banner-error" role="alert">
+          <span>{error}</span>
+          <button type="button" className="btn sm outline" onClick={() => setShowSetup(true)}>Fix in Setup</button>
+        </div>
+      )}
+
+      <div className="device-body">
+        <div className="device-stage">
+          {!deviceId ? (
+            <div className="device-empty">
+              <p className="device-empty-title">{kind === 'ios' && !iosSupported ? 'iOS Simulator requires macOS' : 'No device connected'}</p>
+              <p className="device-empty-sub">{kind === 'ios' && !iosSupported ? iosMessage : 'Plug in an Android phone over USB, pair over Wi-Fi, or boot an emulator / simulator.'}</p>
+              <button type="button" className="btn sm outline" onClick={() => setShowSetup(true)}>Open setup guide</button>
+            </div>
+          ) : (
+            <div className={`device-mockup ${landscape ? 'landscape' : 'portrait'}`}>
+              <div className="device-bezel">
+                <div className="device-punch-hole" aria-hidden="true" />
+                <div className="device-side-btn device-btn-vol-up" aria-hidden="true" />
+                <div className="device-side-btn device-btn-vol-down" aria-hidden="true" />
+                <div className="device-side-btn device-btn-power" aria-hidden="true" />
+                <div
+                  ref={surfaceRef}
+                  className="device-screen"
+                  tabIndex={0}
+                  role="application"
+                  aria-label="Live device screen"
+                  onPointerDown={handlePointerDown}
+                  onPointerUp={handlePointerUp}
+                  onWheel={handleWheel}
+                  onKeyDown={handleKeyDown}
+                >
+                  {mode === 'video' ? (
+                    <canvas ref={canvasRef} className="device-canvas" />
+                  ) : frameSrc ? (
+                    <img src={frameSrc} alt="Live device screen" className="device-img" draggable={false} />
+                  ) : (
+                    <div className="device-screen-placeholder">
+                      {live ? 'Waiting for first frame...' : 'Stream paused'}
+                    </div>
+                  )}
+                  {blackFrame && (
+                    <div className="device-secure-note">This screen blocks capture; Android shows it black.</div>
+                  )}
+                  {ripple && (
+                    <span
+                      className="device-tap-ripple"
+                      style={{
+                        left: `${(ripple.x / Math.max(1, dims.width)) * 100}%`,
+                        top: `${(ripple.y / Math.max(1, dims.height)) * 100}%`,
+                      }}
+                      onAnimationEnd={() => setRipple(null)}
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="device-nav-bar">
+            {kind === 'android' && (
+              <>
+                <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'back' }); }}>Back</button>
+                <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'home' }); }}>Home</button>
+                <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'recents' }); }}>Recents</button>
+                <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => setDims((d) => ({ ...d, rotation: (d.rotation + 90) % 360 }))}>Rotate</button>
+              </>
+            )}
+            <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void saveScreenshotToProof(); }}>Screenshot</button>
+            <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void openLogs(); }} aria-pressed={drawer === 'logs'}>Logs</button>
+            <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void openTree(); }} aria-pressed={drawer === 'tree'}>UI tree</button>
+          </div>
+        </div>
+
+        {(showSetup || !readinessSummary.allReady) && readiness.length > 0 && showSetup && (
+          <aside className="device-drawer" aria-label="Device setup and readiness">
+            <div className="device-drawer-head">
+              <strong>Device setup</strong>
+              <button type="button" className="icon-btn" aria-label="Close setup" onClick={() => setShowSetup(false)}>
+                <Icon name="close" size={14} />
+              </button>
+            </div>
+            <ul className="device-checklist">
+              {readiness.map((item) => (
+                <li key={item.id} className={`device-check-${item.state}`}>
+                  <span className="device-check-badge">{item.state.toUpperCase()}</span>
+                  <div>
+                    <div className="device-check-label">{item.label}</div>
+                    {item.fix && <div className="device-check-fix">{item.fix}</div>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {kind === 'android' ? (
+              <div className="device-wizard">
+                <div className="dev-tabs" role="tablist" aria-label="Connection method">
+                  <button type="button" role="tab" className="dev-tab" aria-selected={setupMode === 'usb'} onClick={() => setSetupMode('usb')}>USB</button>
+                  <button type="button" role="tab" className="dev-tab" aria-selected={setupMode === 'wifi'} onClick={() => setSetupMode('wifi')}>Wi-Fi</button>
+                </div>
+                {setupMode === 'usb' ? (
+                  <ol className="device-steps">
+                    <li>Install <a href="https://developer.android.com/tools/releases/platform-tools" target="_blank" rel="noreferrer">Android SDK Platform-Tools</a> so <code>adb</code> is on PATH.</li>
+                    <li>On your phone: Settings &gt; About phone &gt; tap <strong>Build number</strong> 7 times.</li>
+                    <li>Settings &gt; Developer options &gt; turn on <strong>USB debugging</strong>, plug in USB, and tap <strong>Allow</strong>.</li>
+                  </ol>
+                ) : (
+                  <div className="device-wifi-form">
+                    <p className="device-check-fix">Developer options &gt; Wireless debugging &gt; Pair device with pairing code:</p>
+                    <input type="text" placeholder="IP:pairing-port (e.g. 192.168.1.42:37123)" value={pairHost} onChange={(e) => setPairHost(e.target.value)} />
+                    <input type="text" placeholder="6-digit pairing code" value={pairCode} onChange={(e) => setPairCode(e.target.value)} />
+                    <input type="text" placeholder="Connect IP:port (from Wireless debugging)" value={connectHost} onChange={(e) => setConnectHost(e.target.value)} />
+                    <button type="button" className="btn sm" disabled={!pairHost.trim() || !pairCode.trim()} onClick={() => { void handlePairWifi(); }}>Pair and connect</button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="device-wizard">
+                <ol className="device-steps">
+                  <li>Install Xcode and run <code>xcode-select --install</code>.</li>
+                  <li>Boot a simulator (or pick one above and run <code>boot</code>).</li>
+                  <li>For touch and UI tree: <code>brew install facebook/fb/idb-companion &amp;&amp; pip install fb-idb</code>.</li>
+                </ol>
+              </div>
+            )}
+          </aside>
+        )}
+
+        {drawer === 'logs' && (
+          <aside className="device-drawer" aria-label="Device logs">
+            <div className="device-drawer-head">
+              <strong>Logs</strong>
+              <button type="button" className="icon-btn" aria-label="Close logs" onClick={() => setDrawer('none')}>
+                <Icon name="close" size={14} />
+              </button>
+            </div>
+            {crashLine && <div className="device-crash-banner">Crash detected: {crashLine}</div>}
+            <pre className="device-pre">{logs.length > 0 ? logs.join('\n') : 'No log lines.'}</pre>
+          </aside>
+        )}
+
+        {drawer === 'tree' && (
+          <aside className="device-drawer" aria-label="Device UI tree">
+            <div className="device-drawer-head">
+              <strong>UI tree ({uiNodes.length})</strong>
+              <button type="button" className="icon-btn" aria-label="Close UI tree" onClick={() => setDrawer('none')}>
+                <Icon name="close" size={14} />
+              </button>
+            </div>
+            <pre className="device-pre">{uiNodes.length > 0 ? JSON.stringify(uiNodes, null, 2) : 'Empty UI tree.'}</pre>
+          </aside>
+        )}
+      </div>
+    </section>
+  );
+}
