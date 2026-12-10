@@ -33,7 +33,7 @@ Windows x64 is the only platform whose desktop app installs updates itself. The 
 ### Known gaps
 - No Authenticode signature, so SmartScreen may warn.
 - Windows ARM64 is CLI only; the desktop installer targets x64.
-- Media controls in the status bar use the system media sessions through one PowerShell helper that stays open while the player is shown. System media sessions do not offer volume, so OS fallback has no volume slider; connecting Spotify in Settings > Integrations > Spotify enables Spotify Connect playback, volume, devices, queue, and library browsing.
+- Media controls in the status bar use the system media sessions through one PowerShell helper that stays open while the player is shown. System media sessions do not offer volume, so OS fallback has no volume slider; connecting Spotify in Settings > Integrations > Spotify enables Spotify Connect playback, volume, devices, queue, and library browsing. With nothing playing, Play starts the Spotify app on this computer and plays there; its window comes to the front.
 
 ## WSL on Windows
 
@@ -66,7 +66,7 @@ A saved default that is no longer installed falls back to the platform default. 
 
 ### Known gaps
 - No code signing or notarization; Gatekeeper blocks the download until the user approves it.
-- Media controls in the status bar support Spotify and Apple Music through AppleScript (including `sound volume`); macOS asks once for permission to control each app. Other players and cover art are not shown in OS fallback. Connecting Spotify in Settings > Integrations > Spotify enables Spotify Connect art, devices, queue, and library browsing. Not yet tested on a Mac.
+- Media controls in the status bar support Spotify and Apple Music through AppleScript (including `sound volume`); macOS asks once for permission to control each app. Other players and cover art are not shown in OS fallback. Connecting Spotify in Settings > Integrations > Spotify enables Spotify Connect art, devices, queue, and library browsing. With nothing playing, Play starts the Spotify app in the background and plays there. Not yet tested on a Mac.
 
 ## Linux (x64 and arm64)
 

@@ -443,7 +443,8 @@ async function start(): Promise<void> {
   ipcMain.handle('desktop:open-spotify', async (event, uri: unknown = 'spotify:') => {
     assertMainSender(event);
     if (!isAllowedSpotifyUri(uri)) throw new Error('Invalid Spotify URI.');
-    try { await shell.openExternal(uri); return true; }
+    // macOS can start Spotify behind Noyce, so playback starts without leaving the app.
+    try { await shell.openExternal(uri, { activate: false }); return true; }
     catch { return false; }
   });
   ipcMain.handle('desktop:set-appearance', (event, theme: unknown, ...extra: unknown[]) => {

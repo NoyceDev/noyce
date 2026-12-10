@@ -31,5 +31,5 @@ test('Command Palette lists Spotify actions on desktop', async ({ page, openApp 
   await search.fill('Spotify');
   await expect(page.getByText('Spotify: Play / Pause')).toBeVisible();
   await expect(page.getByText('Spotify: Next track')).toBeVisible();
-  await expect(page.getByText('Spotify: Open player')).toBeVisible();
+  await expect(page.getByText('Spotify: Settings')).toBeVisible();
 });

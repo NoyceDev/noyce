@@ -80,7 +80,7 @@ test('opt-in habit enforcement toggles persist and habit violation notes show an
   const cmdInput = dialog.getByLabel('Forbidden commands', { exact: true });
   await cmdInput.fill('rm -rf');
   await cmdInput.blur();
-  await dialog.getByRole('button', { name: 'Close settings' }).click();
+  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
 
   let dismissed = false;
   await page.route('**/api/v1/command', (route) => {

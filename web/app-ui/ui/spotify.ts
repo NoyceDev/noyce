@@ -1,4 +1,7 @@
 import type { MediaStatus } from '../shell/media-state';
+import type { Source } from '../data/source';
+
+const LAUNCH_WAIT_MS = 20000;
 
 export interface SpotifyConfigPublic {
   client_id: string;
@@ -118,4 +121,22 @@ export function desktopSpotifyBridge(): {
       browser?: { openExternal?: (url: string) => Promise<void> };
     };
   }).noyceDesktop;
+}
+
+/**
+ * Plays on this computer's Spotify app, starting the app first when it is not running.
+ * Answers what went wrong in plain words, or null when playback started.
+ */
+export async function playOnThisComputer(source: Pick<Source, 'command'>, extra: Record<string, unknown> = {}): Promise<string | null> {
+  const ask = (more: Record<string, unknown>, timeoutMs = 15000) => source.command({ type: 'spotify', action: 'play_here', ...extra, ...more }, 'spotify', timeoutMs);
+  try {
+    if (!(await ask({})).needs_launch) return null;
+    const open = desktopSpotifyBridge()?.openSpotify;
+    if (!open) return 'Open the Spotify app on this computer, then press Play.';
+    await open('spotify:');
+    if (!(await ask({ wait_ms: LAUNCH_WAIT_MS }, LAUNCH_WAIT_MS + 10000)).needs_launch) return null;
+    return 'Spotify did not start on this computer. Check that the Spotify app is installed, then try again.';
+  } catch (e) {
+    return e instanceof Error ? e.message : 'Spotify did not respond.';
+  }
 }
