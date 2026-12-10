@@ -116,7 +116,7 @@ export const cdpDriver = {
       probe: (urls) => evaluate(`(async () => { const out = {}; for (const u of ${JSON.stringify(urls)}) { try { if (u.startsWith('ws')) { out[u] = await new Promise((res) => { const w = new WebSocket(u); const t = setTimeout(() => res('timeout'), 8000); w.onopen = () => { clearTimeout(t); w.close(); res('open'); }; w.onerror = () => { clearTimeout(t); res('error'); }; }); } else { const r = await fetch(u, { signal: AbortSignal.timeout(8000) }); out[u] = r.status; } } catch (e) { out[u] = String(e); } } return JSON.stringify(out); })()`),
       hasText: (t) => evaluate(textExpr(t)),
       waitForText: (t, timeout = 60_000) => waitUntil(textExpr(t), timeout),
-      clickText: (t) => evaluate(`(() => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT); let best = null; while (w.nextNode()) { const e = w.currentNode; if (e.children.length === 0 && (e.textContent || '').includes(${JSON.stringify(t)})) { best = e; break; } } if (!best) return false; best.click(); return true; })()`),
+      clickText: (t) => evaluate(`(() => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT); let best = null; while (w.nextNode()) { const e = w.currentNode; if (e.children.length === 0 && (e.textContent || '').includes(${JSON.stringify(t)})) { best = e; break; } } if (!best) return false; (best.closest('button, a, [role=button], [role=link], li') || best).click(); return true; })()`),
     };
     return { contexts: () => [{ pages: () => [page] }], close: async () => { ws?.close(); } };
   },
@@ -230,8 +230,14 @@ async function measure() {
     // Chat open: the seeded chat is the first conversation in the list.
     const t1 = Date.now();
     await page.waitForText(state.seedReply, 15_000).catch(async () => {
+      await page.clickText('Not now');
       await page.clickText(state.seedChatTitle);
-      await page.waitForText(state.seedReply, 60_000);
+      await page.waitForText(state.seedReply, 20_000).catch(async () => {
+        await page.clickText('Chats');
+        await sleep(1000);
+        await page.clickText(state.seedChatTitle);
+        await page.waitForText(state.seedReply, 40_000);
+      });
     });
     timings.chatOpenMs = Date.now() - t1;
     shot('chat-open');
