@@ -244,6 +244,17 @@ pub fn shell_prompt(command: &str) -> String {
     )
 }
 
+/// The prompt delivered for a request flagged as shell mode: the command (a leading `!` is
+/// tolerated) asked of the agent's own shell tool under its normal sandbox and approvals. Never
+/// begins with `!`, so no agent terminal app reads it as its own unsandboxed bang mode. `None`
+/// for an empty command.
+#[must_use]
+pub fn shell_request_prompt(text: &str) -> Option<String> {
+    let text = text.trim();
+    let command = text.strip_prefix('!').unwrap_or(text).trim();
+    (!command.is_empty()).then(|| shell_prompt(command))
+}
+
 /// How `/name` runs for `agent` in a chat hosted as `host`. `reported` is true when the agent
 /// itself listed the command (a skill, custom command, plugin or MCP prompt counts too): those
 /// are prompts unless they are a known panel.
@@ -451,5 +462,20 @@ mod tests {
         assert!(prompt.contains("working directory"));
         assert!(prompt.contains("sandbox"));
         assert!(refusal("codex", Host::Protocol, "!git status").is_none());
+    }
+
+    #[test]
+    fn shell_request_prompt_never_starts_with_bang() {
+        for text in ["git status", "!git status", "  !  git status ", "!!ls", "!important"] {
+            let prompt = shell_request_prompt(text).expect("prompt");
+            assert!(!prompt.trim_start().starts_with('!'), "{prompt}");
+            assert!(prompt.contains("sandbox"));
+            assert!(prompt.contains("approvals"));
+            assert!(parse(&prompt).is_none());
+        }
+        assert!(shell_request_prompt("git status").unwrap().contains("git status"));
+        assert!(shell_request_prompt("!important").unwrap().contains("important"));
+        assert_eq!(shell_request_prompt("   "), None);
+        assert_eq!(shell_request_prompt("!"), None);
     }
 }

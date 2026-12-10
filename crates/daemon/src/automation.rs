@@ -961,7 +961,7 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
         };
         let notice_key = format!("outcome:{}", first.id);
         let text = first.text.clone();
-        let result = crate::deliver_conversation_prompt_locked(db, &conversation, &text).await;
+        let result = crate::deliver_conversation_prompt_locked(db, &conversation, &text, false).await;
         if matches!(
             result,
             Err(crate::HandoffError::Busy | crate::HandoffError::NotReady)

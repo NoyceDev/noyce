@@ -10,7 +10,7 @@ import { useDataChanged } from '../data/changes';
 import { leftTone, when, reason, shortModelName } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { LoadingState, SkRows } from '../ui/Skeleton';
-import { commandFor, commandsRecovery, filterSlash, planCommand, planShell, shellQuery, slashOptions, slashQuery, type AgentCommand, type CommandHost, type QuickAction } from './slash-menu';
+import { commandFor, commandsRecovery, filterSlash, planCommand, planShell, shellCommand, shellModeSupported, shellQuery, slashOptions, slashQuery, type AgentCommand, type CommandHost, type QuickAction } from './slash-menu';
 import { mergeProviderCommands, shouldSendSlashOnEnter } from '../ui/slash-commands';
 import { leftWithWindow } from '../ui/status-usage';
 import { usePluginContributions } from '../data/plugins';
@@ -116,7 +116,7 @@ export interface Target {
   ssh?: { id: string; folder: string; agents: string[] };
 }
 
-export interface SendOptions { files: File[]; dueAt?: number; effort?: string; profileId?: string; signal?: AbortSignal }
+export interface SendOptions { files: File[]; shell?: boolean; dueAt?: number; effort?: string; profileId?: string; signal?: AbortSignal }
 
 // Unsent text per chat. It outlives the box, so a list refresh that rebuilds the chat never loses a draft.
 const drafts = new Map<string, string>();
@@ -672,14 +672,21 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     setFileError('');
     setCommandNotice(null);
     const listedCommand = commandFor(value, agentCommands.key === commandsKey ? agentCommands.items : null);
-    const plan = dueAt
-      ? { action: 'send' as const }
-      : listedCommand
-        ? planCommand(listedCommand, agentCommands.host ?? null)
-        : planShell(value, agentCommands.host ?? null);
+    const shellTyped = !listedCommand && shellCommand(value) !== null;
+    // A ! command runs now, in an open chat, with nothing attached: scheduled, new-chat and attached sends would reach the agent as raw "!" text.
+    const shellMisplaced = shellTyped && (Boolean(dueAt) || files.length > 0 || !sessionId);
+    const plan = shellMisplaced
+      ? { action: 'explain' as const, notice: `A ! shell command runs now, in an open chat, with nothing attached. It was not sent.` }
+      : shellTyped
+        ? planShell(value, agentCommands.host ?? null, shellModeSupported(source.connection))
+        : dueAt
+          ? { action: 'send' as const }
+          : listedCommand
+            ? planCommand(listedCommand, agentCommands.host ?? null)
+            : { action: 'send' as const };
     if (plan.action === 'explain' || plan.action === 'show-limits') {
       // Kept in the box: nothing was sent, and the notice says why and what to do.
-      setCommandNotice({ text: plan.notice, terminal: false, limits: plan.action === 'show-limits', reopen: plan.action === 'explain' && sessionId ? value : undefined });
+      setCommandNotice({ text: plan.notice, terminal: false, limits: plan.action === 'show-limits', reopen: plan.action === 'explain' && sessionId && !shellTyped ? value : undefined });
       return;
     }
     if (plan.action === 'send-and-open-terminal') {
@@ -690,7 +697,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     abortRef.current = controller;
     const sentText = text;
     const sentFiles = files;
-    const result = onSend(value, { files, dueAt, effort: effortOnLaunch ? effort : undefined, profileId: selectedProfile?.id, signal: controller.signal });
+    const result = onSend(plan.action === 'send-shell' ? plan.command : value, { files, shell: plan.action === 'send-shell' ? true : undefined, dueAt, effort: effortOnLaunch ? effort : undefined, profileId: selectedProfile?.id, signal: controller.signal });
     // The bubble shows at once, so the box empties at once too; waiting for the host's answer
     // (a relay round trip on the phone) left the sent text sitting there.
     put('');

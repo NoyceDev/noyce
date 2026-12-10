@@ -1009,13 +1009,13 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt')}
           stopping={busy.busy('interrupt')}
           onPreviewFile={(file) => { void previewLocalFile(file).then(openPreview).catch((e: Error) => setError(e.message)); }}
-          onSend={(text, { files, dueAt, signal }) => act(async () => {
-            const message = await withAttachments(source, chat.id, text, files, signal);
+          onSend={(text, { files, dueAt, signal, shell }) => act(async () => {
+            const message = shell ? text : await withAttachments(source, chat.id, text, files, signal);
             if (dueAt) {
               await source.command({ type: 'schedule', session_id: chat.id, id: `s-${Date.now().toString(36)}`, text: message, due_at: dueAt }, 'schedule_ack');
               setToast(`Scheduled for ${new Date(dueAt * 1000).toLocaleString()}.`);
             } else {
-              const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: message, tool: null, at: new Date().toISOString() };
+              const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: shell ? `!${message}` : message, tool: null, at: new Date().toISOString() };
               // Sent before the chat loaded: only matching words can tell its saved copy apart.
               if (loaded !== null) pendingMarks.current.set(local.id, { last: loaded.length ? loaded[loaded.length - 1].id : null, ahead: pendingNow.current.length });
               setPending((list) => [...list, local]);
@@ -1024,7 +1024,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               atBottom.current = true;
               try {
                 if (sendId.current?.text !== message) sendId.current = { text: message, id: `ui-${crypto.randomUUID()}` };
-                const receipt = source.sendWithReceipt ? await source.sendWithReceipt(chat.id, message, sendId.current.id) : (await source.send(chat.id, message), null);
+                if (shell && !source.sendWithReceipt) throw new Error('This source cannot run shell commands.');
+                const receipt = source.sendWithReceipt ? await source.sendWithReceipt(chat.id, message, sendId.current.id, shell) : (await source.send(chat.id, message), null);
                 sendId.current = null;
                 if (receipt?.status === 'queued') {
                   setPending((list) => list.filter((p) => p.id !== local.id));

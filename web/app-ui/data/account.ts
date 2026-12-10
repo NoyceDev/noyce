@@ -325,8 +325,8 @@ export class AccountSource implements Source {
     await this.sendWithReceipt(chatId, text);
   }
 
-  async sendWithReceipt(chatId: string, text: string, id?: string): Promise<Reply> {
-    return this.link.request({ type: 'prompt', session_id: chatId, text, id: id || crypto.randomUUID(), queue_if_busy: true }, 'prompt_ack');
+  async sendWithReceipt(chatId: string, text: string, id?: string, shell?: boolean): Promise<Reply> {
+    return this.link.request({ type: 'prompt', session_id: chatId, text, id: id || crypto.randomUUID(), queue_if_busy: true, ...(shell ? { shell: true } : {}) }, 'prompt_ack');
   }
 
   async interrupt(chatId: string): Promise<void> {

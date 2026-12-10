@@ -923,6 +923,10 @@ pub struct PromptSessionRequest {
     /// When true, queue the prompt for the next confirmed safe turn boundary if the session is busy or not ready.
     #[serde(default)]
     pub queue_if_busy: Option<bool>,
+    /// True when `text` is a `!` shell command typed in the chat box. The daemon asks the agent
+    /// to run it under the agent's own sandbox and approvals; it is never sent as raw `!` text.
+    #[serde(default)]
+    pub shell: Option<bool>,
 }
 
 /// Request payload to update a pending queued prompt.
@@ -1074,6 +1078,19 @@ pub(super) async fn prompt_session_handler(
         id: msg_id.to_owned(),
         done: false,
     });
+    let shell = payload.shell == Some(true);
+    // Queued or retried, a shell request is held as the rewritten prompt, never as raw text.
+    let rewritten = match crate::shell_aware_text(text, shell) {
+        Ok(rewritten) => rewritten,
+        Err(error) => {
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "message": error.to_string() })),
+            )
+                .into_response());
+        }
+    };
+    let text = rewritten.as_str();
     let mut delivered = crate::deliver_conversation_prompt(&state.db, &id, text).await;
     // A freshly woken or freshly launched CLI needs a moment before it accepts input (its
     // banner is drawn before the input box); wait for its prompt instead of queueing the first

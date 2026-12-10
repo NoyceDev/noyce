@@ -1865,6 +1865,13 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 Ok(woke) => woke,
                 Err((_, message)) => return json!({"type":"error","message":message}),
             };
+            let shell = request.get("shell").and_then(Value::as_bool) == Some(true);
+            // Queued or retried, a shell request is held as the rewritten prompt, never as raw text.
+            let rewritten = match crate::shell_aware_text(text, shell) {
+                Ok(rewritten) => rewritten,
+                Err(error) => return json!({"type":"error","message":error.to_string()}),
+            };
+            let text = rewritten.as_str();
             let mut delivered = crate::deliver_conversation_prompt(db, session_id, text).await;
             if woke.is_some() {
                 for _ in 0..20 {
@@ -2028,6 +2035,8 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 "approvals": true,
                 "terminal": true,
                 "terminal_push": true,
+                // A prompt request can carry `shell: true` (see shell_aware_text).
+                "shell_mode": true,
                 "worktrees": true,
                 "desktop_qa": true,
                 "ios_simulators": cfg!(target_os = "macos"),
@@ -3452,6 +3461,7 @@ mod tests {
         assert_eq!(reply["features"]["files"], true);
         assert_eq!(reply["features"]["approvals"], true);
         assert_eq!(reply["features"]["terminal_push"], true);
+        assert_eq!(reply["features"]["shell_mode"], true);
     }
 
     #[test]

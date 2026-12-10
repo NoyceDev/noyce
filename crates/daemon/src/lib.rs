@@ -764,8 +764,31 @@ pub(crate) async fn deliver_conversation_prompt(
     id: &str,
     text: &str,
 ) -> Result<(), HandoffError> {
+    deliver_conversation_prompt_as(db, id, text, false).await
+}
+
+/// `shell` marks `text` as a `!` shell command from the chat box (or a phone): see
+/// [`shell_aware_text`].
+pub(crate) async fn deliver_conversation_prompt_as(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+    text: &str,
+    shell: bool,
+) -> Result<(), HandoffError> {
     let _control = CONVERSATION_CONTROL.lock().await;
-    deliver_conversation_prompt_locked(db, id, text).await
+    deliver_conversation_prompt_locked(db, id, text, shell).await
+}
+
+/// The text to deliver for a prompt request. A shell request never reaches an agent as `!cmd`,
+/// whose terminal app would run it with no sandbox and no approval: for every host it becomes a
+/// prompt asking the agent to run the command with its own shell tool under its normal sandbox and
+/// approvals. A request without the flag is the user's own text and passes through unchanged.
+pub(crate) fn shell_aware_text(text: &str, shell: bool) -> Result<String, HandoffError> {
+    if !shell {
+        return Ok(text.to_owned());
+    }
+    noyce_core::slash_commands::shell_request_prompt(text)
+        .ok_or_else(|| HandoffError::Command("Type a command after the ! to run it.".into()))
 }
 
 /// Checks live turn state when the host supports it, retaining transcript-only safety gates.
@@ -821,7 +844,10 @@ pub(crate) async fn deliver_conversation_prompt_locked(
     db: &Arc<Mutex<Database>>,
     id: &str,
     text: &str,
+    shell: bool,
 ) -> Result<(), HandoffError> {
+    let text = shell_aware_text(text, shell)?;
+    let text = text.as_str();
     let _ = ensure_conversation_running(db, id).await?;
     if !conversation_accepts_prompt(db, id).await? {
         return Err(HandoffError::Busy);
@@ -968,7 +994,7 @@ pub(crate) async fn reopen_in_terminal(
                 "The chat moved to the agent's terminal, but {agent} is asking {question} there first, so {command} was not run. Open the agent terminal, answer it, then type {command} again."
             )));
         }
-        delivered = deliver_conversation_prompt_locked(db, id, text).await;
+        delivered = deliver_conversation_prompt_locked(db, id, text, false).await;
         if !matches!(delivered, Err(HandoffError::NotReady | HandoffError::Busy)) {
             break;
         }
@@ -1603,6 +1629,24 @@ impl DaemonOrchestrator {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shell_requests_are_rewritten_for_every_host_and_plain_text_is_untouched() {
+        use super::shell_aware_text;
+        // The rewrite is host independent (terminal, protocol, Claude, Codex, Antigravity,
+        // OpenCode): it runs before any host sees the text.
+        for command in ["git status", "!git status", "  !ls -la ", "!!x"] {
+            let delivered = shell_aware_text(command, true).expect("rewritten");
+            assert!(!delivered.trim_start().starts_with('!'), "{delivered}");
+            assert!(delivered.contains("sandbox") && delivered.contains("approvals"));
+        }
+        // No flag: bots, automations and phone plain text pass through as typed.
+        for text in ["!important", "!git status", "hello"] {
+            assert_eq!(shell_aware_text(text, false).unwrap(), text);
+        }
+        assert!(shell_aware_text("  ", true).is_err());
+        assert!(shell_aware_text("!", true).is_err());
+    }
+
     #[test]
     fn a_provider_name_switches_to_that_provider_on_its_default_model() {
         use super::agent_for_model;

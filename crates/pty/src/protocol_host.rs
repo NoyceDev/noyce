@@ -810,10 +810,6 @@ where
                 term.emit("[RUN] compacting the conversation\r\n\r\n> ");
                 continue;
             }
-            let prompt = match noyce_core::slash_commands::shell_command(&prompt) {
-                Some(cmd) => noyce_core::slash_commands::shell_prompt(cmd),
-                None => prompt,
-            };
             let id = match ctx.kind {
                 Kind::Codex => {
                     let prompt = match tools_note.take() {
@@ -1578,7 +1574,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bang_shell_mode_runs_via_sandboxed_turn_never_shell_command() {
+    async fn plain_bang_text_reaches_the_agent_unchanged_and_never_as_shell_command() {
         let (host_out, agent_in) = duplex(64 * 1024);
         let (mut agent_out, host_in) = duplex(64 * 1024);
         let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
@@ -1614,8 +1610,8 @@ mod tests {
         let text = request["params"]["input"][0]["text"]
             .as_str()
             .expect("text");
-        assert!(text.contains("git status"));
-        assert!(text.contains("sandbox"));
+        // The daemon rewrites flagged shell requests before delivery; unflagged text is the user's.
+        assert_eq!(text, "!git status");
     }
 
     #[tokio::test]
