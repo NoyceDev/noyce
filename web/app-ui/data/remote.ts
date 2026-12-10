@@ -545,12 +545,13 @@ export class RemoteLink {
     let helloTimer: ReturnType<typeof setInterval> | undefined;
     const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
     let opened = false;
-    ws.onopen = () => { opened = true; remoteTiming.markSocketOpen(); if (ws === this.socket && this.state === 'connecting') this.set('connecting', 3); hello(); helloTimer = setInterval(hello, 2000); };
+    ws.onopen = () => { opened = true; console.info('[remote] relay socket open'); remoteTiming.markSocketOpen(); if (ws === this.socket && this.state === 'connecting') this.set('connecting', 3); hello(); helloTimer = setInterval(hello, 2000); };
     ws.onmessage = (event) => {
       this.incoming = this.incoming.then(async () => {
         if (ws !== this.socket || epoch !== this.epoch) return;
         const frame = JSON.parse(new TextDecoder().decode(event.data as ArrayBuffer));
         if (frame.type === 'challenge') {
+          console.info('[remote] challenge received');
           clearInterval(helloTimer);
           if (!/^[a-f0-9]{32}$/.test(frame.nonce)) throw new Error('Invalid challenge');
           this.channel = (await this.deps.createChannel(keys, link.key, `${link.room}:${frame.nonce}`, 'phone')) as Sealed;
@@ -585,9 +586,10 @@ export class RemoteLink {
           writeLastLink(null);
           ws.close();
         } else this.deliver(reply);
-      }).catch(() => ws.close());
+      }).catch((error) => { console.warn('[remote] frame failed:', error instanceof Error ? `${error.name}: ${error.message}` : String(error)); ws.close(); });
     };
     ws.onclose = (event) => {
+      console.info(`[remote] relay socket closed code=${event.code} reason=${event.reason} opened=${opened} unanswered=${unanswered}`);
       clearInterval(helloTimer);
       clearTimeout(handshake);
       if (ws !== this.socket || epoch !== this.epoch) return;
