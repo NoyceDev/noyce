@@ -328,12 +328,7 @@ async fn check_and_stage_update(
     // No installer for this platform in the manifest: the newer version is still real, so
     // point at the downloads page rather than reporting this copy as current.
     let Some((target, asset)) = platform_target(std::env::consts::OS, std::env::consts::ARCH)
-        .and_then(|target| {
-            manifest
-                .platforms
-                .get(target)
-                .map(|asset| (target, asset))
-        })
+        .and_then(|target| manifest.platforms.get(target).map(|asset| (target, asset)))
     else {
         return available_status(
             current_version,
@@ -783,8 +778,7 @@ mod tests {
             file_name: Some("Noyce-Setup.exe".into()),
         };
         assert!(
-            verify_asset_signature_with_key("2.1.2", "win32-x64", &asset, Some(public_key))
-                .is_ok()
+            verify_asset_signature_with_key("2.1.2", "win32-x64", &asset, Some(public_key)).is_ok()
         );
         asset.asset_signature = Some("0".repeat(128));
         assert_eq!(
