@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.2.0 - 2026-12-10
+
+The phone app opens in half a second and keeps up while agents work, Spotify plays from inside Noyce, agents can see and drive an Android phone or iOS Simulator, and the whole interface has been reworked.
+
+### New
+- Spotify in Noyce on desktop: connect your own Spotify app once, then play, pause, skip, seek, shuffle, repeat and switch devices from a popover or a docked pane, or from the Command Palette.
+- Agents can control devices. Turn on "Let agents control devices" and an agent can take screenshots, read the screen and tap or type on an Android phone (USB or Wi-Fi) or an iOS Simulator. The Device pane shows the live screen and a setup checklist. From the phone app, agents can only take screenshots, list devices and read their status.
+- Android home-screen widgets show a real preview in the widget picker.
+- Settings is a full page, and its search finds settings inside pages.
+- One layout for every integration page (GitHub, GitLab, Jira, Linear, Slack, Discord). Jira shows a list with a preview, priority and last update.
+- The PR pane shows the description as formatted text and a checks summary; Merge is the main button only when checks pass.
+- A reworked light theme, a tablet layout from 768 to 1100 px, and a back button in phone chats.
+
+### Faster
+- The phone app opens from its local copy in about half a second, then catches up with only what changed.
+- Sending from the phone answers in about the same time on any screen size, and a slow request no longer holds up the others.
+- Terminal echo on the phone is about 100 ms.
+
+### Fixes
+- Typing a message that starts with ! to Claude Code, Codex or another terminal agent runs it through Noyce's shell mode, never the agent's own bang mode.
+- Phone pairing works on older Android System WebView versions that lack WebCrypto X25519.
+- Dropdowns no longer close themselves inside scrolling menus.
+- The desktop window recovers by itself if its page stops responding or crashes.
+
 ## 2.1.1 - 2026-12-08
 
 Chats are no longer stopped while they are working, panes stay where you put them, and agents can use the browser from any chat.
