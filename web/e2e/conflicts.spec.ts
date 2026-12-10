@@ -34,7 +34,7 @@ for (const [name, size] of [['desktop', { width: 1280, height: 800 }], ['phone',
     });
     await openApp();
     const openFirstChat = async () => {
-      if (name === 'phone') await page.getByRole('button', { name: 'Show sidebar' }).click();
+      if (name === 'phone') await page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
       const row = page.locator('.chat-row').first();
       await expect(row).toBeVisible();
       return row;

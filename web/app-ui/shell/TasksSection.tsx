@@ -1,3 +1,5 @@
+import { EmptyState } from '../ui/Primitives';
+import { tasksEmptyReason } from './tasks-empty';
 import { Select, SelectOption } from '../ui/Select';
 import { useCallback, useEffect, useId, useState } from 'react';
 import type { Chat, Source } from '../data/source';
@@ -177,7 +179,7 @@ export function TasksSection({ source, chat, onToast }: {
           <div className="ov-field-pair ov-field-pair-wide">
             <div className="ov-field">
               <label className="ov-field-label" htmlFor={`${uid}-q`}>Find a task</label>
-              <input id={`${uid}-q`} type="search" placeholder="Title or number"
+              <input id={`${uid}-q`} type="search" placeholder="Search" aria-label="Find a task"
                 value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} />
             </div>
             <div className="ov-field">
@@ -204,7 +206,7 @@ export function TasksSection({ source, chat, onToast }: {
             <LoadError what="tasks" reason={error} onRetry={loadTasks} compact />
           )}
           {!loading && !unavailable && !error && tasks && tasks.length === 0 && (
-            <p className="ov-empty">No matching tasks.</p>
+            <EmptyState {...tasksEmptyReason(provider, query, stateFilter)} />
           )}
           {tasks && tasks.map((t) => (
             <button key={`${t.provider}:${t.id}`} type="button" className="ov-file"

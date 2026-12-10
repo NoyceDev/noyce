@@ -100,7 +100,7 @@ test('JiraPicker and SessionToolbar wire compact badge, JQL inside form, and set
   const picker = readUi('app-ui/shell/JiraPicker.tsx');
   const toolbar = readUi('app-ui/shell/SessionToolbar.tsx');
   const settings = readUi('app-ui/screens/Settings.tsx');
-  assert.match(picker, /className="jira-status-badge"/);
+  assert.match(picker, /<StatusBadge tone=\{jiraStatusTone/);
   assert.doesNotMatch(picker, /<span className="pill">\{issue\.status\}<\/span>/);
   assert.match(toolbar, /className="jira-status-badge"/);
   assert.doesNotMatch(toolbar, /<span className="pill">\{jiraLink\.status\}<\/span>/);

@@ -93,7 +93,7 @@ async function mockWorkers(page: Page, seen: Seen, singles = workersFixture()) {
 
 async function openWorkers(page: Page, openApp: () => Promise<void>, phone: boolean) {
   await openApp();
-  if (phone) await page.getByRole('button', { name: 'Show sidebar' }).click();
+  if (phone) await page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
   const row = page.locator('.chat-row').first();
   await expect(row).toBeVisible();
   await row.click();

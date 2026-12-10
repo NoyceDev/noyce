@@ -135,7 +135,7 @@ test('Jira issue picker filters issues, starts a chat, and shows linked issue in
   const issueRow = page.getByRole('button', { name: /ENG-42/ });
   await expect(issueRow).toContainText('Fix login timeout');
 
-  await expect(page.getByText('Branch: eng-42')).toBeVisible();
+  await expect(page.getByText('Creates branch eng-42 when started in a worktree.')).toBeVisible();
   await page.getByRole('button', { name: 'Start in worktree' }).click();
   await expect.poll(() => launchBody.worktree_branch).toBe('eng-42');
   expect(launchBody.worktree).toBe(true);

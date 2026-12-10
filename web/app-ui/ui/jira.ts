@@ -19,6 +19,8 @@ export interface JiraIssue {
   url: string;
   issue_type?: string;
   assignee?: string;
+  priority?: string;
+  updated?: string;
 }
 
 export interface JiraTransition {
@@ -109,4 +111,20 @@ export function jiraErrorCode(err: unknown): string {
 /** Errors that the Jira settings screen can fix. */
 export function jiraErrorNeedsSettings(code: string): boolean {
   return code === 'jira_not_configured' || code === 'jira_bad_token' || code === 'jira_site_unreachable';
+}
+
+/** A status colour from its words, since Jira workflows are free text. Always shown with the label. */
+export function jiraStatusTone(status: string): 'ok' | 'info' | 'danger' | 'warn' | 'muted' {
+  const s = status.toLowerCase();
+  if (/(done|closed|resolved|complete|released|shipped)/.test(s)) return 'ok';
+  if (/(block|reject|won't|wont|cancel)/.test(s)) return 'danger';
+  if (/(review|qa|test|verify|validation)/.test(s)) return 'warn';
+  if (/(progress|doing|develop|started)/.test(s)) return 'info';
+  return 'muted';
+}
+
+/** Jira sends `2026-12-09T14:30:24.000+0000`; show it as a local, readable date. */
+export function jiraUpdated(value: string): string {
+  const time = Date.parse(value.replace(/([+-]\d\d)(\d\d)$/, '$1:$2'));
+  return Number.isNaN(time) ? value : new Date(time).toLocaleDateString(undefined, { dateStyle: 'medium' });
 }

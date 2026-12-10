@@ -32,6 +32,7 @@ import {
   type ReviewThread,
 } from './pr-review';
 import { SkRows } from './Skeleton';
+import { renderPrMarkdown } from './pr-markdown';
 
 type Tab = 'conversation' | 'files' | 'checks';
 type LogState = { loading: boolean; text?: string; error?: string };
@@ -373,19 +374,9 @@ function PrDetail({
             {open && (view.is_draft
               ? <ActionButton can={caps.ready} busy={working} onClick={() => void act('ready')}>{busy === 'ready' ? 'Marking ready...' : 'Mark ready for review'}</ActionButton>
               : <ActionButton can={caps.draft} busy={working} onClick={() => void act('draft')}>{busy === 'draft' ? 'Converting...' : 'Convert to draft'}</ActionButton>)}
-            {open && <ActionButton can={caps.merge} busy={working} className="btn sm primary" onClick={() => setConfirm('merge')}>{busy === 'merge' ? 'Merging...' : 'Merge'}</ActionButton>}
+            {open && <ActionButton can={caps.merge} busy={working} className={`btn sm${checks.tone === 'ok' || checks.tone === 'muted' ? ' primary' : ' outline'}`} onClick={() => setConfirm('merge')}>{busy === 'merge' ? 'Merging...' : 'Merge'}</ActionButton>}
             {open && <ActionButton can={caps.close} busy={working} className="btn sm danger" onClick={() => setConfirm('close')}>{busy === 'close' ? 'Closing...' : view.forge === 'bitbucket' ? 'Decline' : 'Close'}</ActionButton>}
             {view.state === 'CLOSED' && <ActionButton can={caps.reopen} busy={working} onClick={() => void act('reopen')}>{busy === 'reopen' ? 'Reopening...' : 'Reopen'}</ActionButton>}
-          </div>
-        )}
-        {open && (
-          <div className="pr-tab-watch" role="group" aria-label="Watch checks">
-            <label className="check-item small"><input className="control-check" type="checkbox" checked={watch.watch} onChange={(e) => setWatch({ ...watch, watch: e.target.checked })} /> Re-check every 45 seconds while this tab is open</label>
-            {onSendToAgent && (
-              <label className="check-item small" title="Failures already showing when you turn this on are not sent">
-                <input className="control-check" type="checkbox" checked={watch.autoFix} disabled={!watch.watch} onChange={(e) => toggleAutoFix(e.target.checked)} /> Send new check failures to the agent
-              </label>
-            )}
           </div>
         )}
         {offReasons.length > 0 && (
@@ -428,7 +419,7 @@ function PrDetail({
         <div className="pr-tab-body" role="tabpanel" id={`${paneId}-panel-conversation`} aria-labelledby={`${paneId}-tab-conversation`}>
           <article className="pr-tab-card">
             <div className="pr-tab-card-head"><b>@{view.author || 'unknown'}</b> <span className="faint">opened this {w.noun}</span></div>
-            {view.body.trim() ? <p className="pr-tab-text">{view.body}</p> : <p className="faint small">No description.</p>}
+            {view.body.trim() ? <div className="pr-tab-text md" dangerouslySetInnerHTML={{ __html: renderPrMarkdown(view.body) }} /> : <p className="faint small">No description.</p>}
           </article>
 
           <div className="pr-tab-section-head">
@@ -577,6 +568,16 @@ function PrDetail({
               </button>
             )}
           </div>
+          {open && (
+          <div className="pr-tab-watch" role="group" aria-label="Watch checks">
+            <label className="check-item small"><input className="control-check" type="checkbox" checked={watch.watch} onChange={(e) => setWatch({ ...watch, watch: e.target.checked })} /> Re-check every 45 seconds while this tab is open</label>
+            {onSendToAgent && (
+              <label className="check-item small" title="Failures already showing when you turn this on are not sent">
+                <input className="control-check" type="checkbox" checked={watch.autoFix} disabled={!watch.watch} onChange={(e) => toggleAutoFix(e.target.checked)} /> Send new check failures to the agent
+              </label>
+            )}
+          </div>
+          )}
           {!caps.failing_logs.available && failing.length > 0 && <p className="small faint" role="note">{caps.failing_logs.reason}</p>}
           {view.checks.length === 0 && <p className="small faint">No checks have reported on this {w.noun}.</p>}
           <ul className="pr-list">

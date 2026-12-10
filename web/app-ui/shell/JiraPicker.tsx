@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Project, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
+import { EmptyState, StatusBadge } from '../ui/Primitives';
 import { Select, SelectOption } from '../ui/Select';
 import { explainServiceError } from '../ui/service-error';
 import {
@@ -9,6 +10,8 @@ import {
   initialPromptForIssue,
   jiraErrorCode,
   jiraErrorNeedsSettings,
+  jiraStatusTone,
+  jiraUpdated,
   type JiraIssue,
   type JiraSessionLink,
 } from '../ui/jira';
@@ -242,7 +245,7 @@ export function JiraPicker({
             >
               JQL
             </button>
-            <button type="submit" className="btn primary" disabled={loading}>
+            <button type="submit" className="btn" disabled={loading}>
               {loading ? 'Searching...' : 'Search'}
             </button>
           </div>
@@ -280,10 +283,14 @@ export function JiraPicker({
         <p className="sr-only" role="status" aria-live="polite">
           {loading ? 'Loading Jira issues.' : issues === null ? '' : `${issues.length} ${issues.length === 1 ? 'issue' : 'issues'} found.`}
         </p>
+        <div className="jira-split">
         <div className="jira-issue-list" aria-label="Jira issues" aria-busy={loading}>
           {issues === null && <p className="set-desc">Loading issues...</p>}
           {issues !== null && issues.length === 0 && !error && (
-            <p className="empty">No Jira issues matched this filter. Try a different search, or turn off Assigned to me.</p>
+            <EmptyState
+              title="No Jira issues found"
+              reason={customJql ? 'Your JQL matched nothing. Edit it or clear it.' : mineOnly ? 'Nothing unresolved is assigned to you. Turn off Assigned to me to see the rest.' : 'Nothing matched this search. Try a different key or word.'}
+            />
           )}
           {(issues || []).map((issue) => {
             const active = selected?.key === issue.key;
@@ -297,16 +304,32 @@ export function JiraPicker({
               >
                 <div className="jira-issue-top">
                   <span className="jira-key">{issue.key}</span>
-                  <span className="jira-status-badge">{issue.status}</span>
-                  {issue.issue_type && <span className="faint">{issue.issue_type}</span>}
+                  <StatusBadge tone={jiraStatusTone(issue.status)}>{issue.status}</StatusBadge>
+                  {issue.assignee && <span className="faint jira-assignee">{issue.assignee}</span>}
                 </div>
-                <div className="jira-issue-summary">{issue.summary}</div>
-                {issue.description && (
-                  <div className="set-desc ellipsis">{issue.description}</div>
-                )}
+                <div className="jira-issue-summary" title={issue.summary}>{issue.summary}</div>
+                {(issue.priority || issue.updated) && <div className="faint jira-issue-sub">{[issue.priority, issue.updated ? `Updated ${jiraUpdated(issue.updated)}` : ''].filter(Boolean).join(' - ')}</div>}
               </button>
             );
           })}
+        </div>
+        <aside className="jira-preview" aria-label="Issue preview">
+          {selected ? (
+            <>
+              <div className="jira-preview-meta">
+                <span className="jira-key">{selected.key}</span>
+                <StatusBadge tone={jiraStatusTone(selected.status)}>{selected.status}</StatusBadge>
+                {selected.issue_type && <span className="faint">{selected.issue_type}</span>}
+              </div>
+              <h2 className="jira-preview-title">{selected.summary}</h2>
+              <p className="faint">{[selected.assignee ? `Assigned to ${selected.assignee}` : 'Unassigned', selected.priority ? `Priority ${selected.priority}` : '', selected.updated ? `Updated ${jiraUpdated(selected.updated)}` : ''].filter(Boolean).join(' - ')}</p>
+              {selected.description.trim()
+                ? <div className="jira-preview-body">{selected.description}</div>
+                : <p className="set-desc">This issue has no description.</p>}
+              {selected.url && <a className="set-desc" href={selected.url} target="_blank" rel="noopener noreferrer">Open in Jira</a>}
+            </>
+          ) : <p className="set-desc">Select an issue to preview it here.</p>}
+        </aside>
         </div>
 
         {selected && (
@@ -329,7 +352,7 @@ export function JiraPicker({
                 <Select id="jira-agent-select" aria-label="Agent" value={agent} onValueChange={(next) => { setAgent(next); setActionError(null); }}>
                   {ISSUE_AGENTS.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}
                 </Select>
-                <span className="faint jira-branch-hint">Branch: {branchNameForIssue(selected.key)}</span>
+                <span className="faint jira-branch-hint">Creates branch {branchNameForIssue(selected.key)} when started in a worktree.</span>
               </div>
             )}
             <div className="jira-actions">

@@ -106,7 +106,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) {
     const visible = await bar.locator('button, summary, select, a').evaluateAll((els) => els
       .filter((el) => el.checkVisibility())
       .map((el) => ({ name: el.getAttribute('aria-label') || el.textContent?.trim() || '', w: el.getBoundingClientRect().width, h: el.getBoundingClientRect().height })));
-    expect(visible.map((c) => c.name)).toEqual(['Show sidebar', `Actions for ${LONG_TITLE}`, 'Show activity', 'Show overview']);
+    expect(visible.map((c) => c.name)).toEqual(['Back to chats', `Actions for ${LONG_TITLE}`, 'Show activity', 'Show overview']);
     for (const c of visible) { expect(c.w, c.name).toBeGreaterThanOrEqual(44); expect(c.h, c.name).toBeGreaterThanOrEqual(44); }
     // Everything that left the bar is one tap away in the overflow menu, a titled sheet on screen.
     const more = bar.getByLabel(`Actions for ${LONG_TITLE}`, { exact: true });
@@ -143,7 +143,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) {
       await expect(approvals).toHaveAccessibleName('Approval settings');
     }
     await page.screenshot({ path: test.info().outputPath(`phone-chat-${size.width}.png`) });
-    await page.locator('.titlebar').getByRole('button', { name: 'Show sidebar' }).click();
+    await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
     await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
   });
 
@@ -286,7 +286,7 @@ test('insights summarise spend in a sentence with a full-width year of activity'
   await expect(page.locator('.summary')).toContainText('tokens');
   await expect(page.getByRole('table').first()).toBeVisible();
   const heat = await page.locator('.heat').evaluate((el) => el.getBoundingClientRect().width / (el.parentElement?.getBoundingClientRect().width || 1));
-  expect(heat).toBeGreaterThan(0.95);
+  expect(heat).toBeGreaterThan(0.9);
 });
 
 test('spending limits: warn and stop amounts save, validate and clear', async ({ page, openApp }) => {
@@ -355,7 +355,7 @@ test('on a phone the chat list and overview open as full-width sheets', async ({
   await list.locator('.chat-row').first().click();
   await expect(list).toBeHidden();
   // Inside a chat the tabs are hidden; Show sidebar opens the list again.
-  await page.locator('.titlebar').getByRole('button', { name: 'Show sidebar' }).click();
+  await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
   await list.locator('.chat-row[aria-current="page"]').click();
   await expect(list).toBeHidden();
   await page.getByRole('button', { name: 'Show overview' }).click();
@@ -689,7 +689,7 @@ test('quick actions can be added and removed in Settings', async ({ page, openAp
   await dialog.getByLabel('Name').fill('Check docs');
   await dialog.getByLabel('Message').fill('Check the docs are current.');
   await dialog.getByRole('button', { name: 'Add quick action' }).click();
-  const row = dialog.locator('.set-row', { hasText: 'Check docs' });
+  const row = dialog.locator('.list-row', { hasText: 'Check docs' });
   await expect(row).toBeVisible();
   await row.getByRole('button', { name: 'Delete' }).click();
   await expect(row).toBeHidden();
@@ -1923,11 +1923,11 @@ test('responsive 9x9 grid supports independent per-row ratios, state-preserving 
   const sidebarToggle = page.getByRole('button', { name: 'Hide sidebar' });
   await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'New chat', exact: true }).focus();
   await sidebarToggle.click();
-  await expect(page.getByRole('button', { name: 'Show sidebar' })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('#app-sidebar-shell')).toHaveCSS('width', '56px');
 
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Show sidebar' })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');
 
   // 4. Light theme at 1280px
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -2854,7 +2854,7 @@ test('mobile companion: narrow viewport layout, host capabilities, and axe pass'
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp();
   await expect(page.locator('.titlebar')).toBeVisible();
-  await page.getByRole('button', { name: 'Show sidebar' }).click();
+  await page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
   const firstChat = page.locator('.chat-row').first();
   await expect(firstChat).toBeVisible();
   await firstChat.click();

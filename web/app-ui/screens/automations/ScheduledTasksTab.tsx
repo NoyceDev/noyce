@@ -1,4 +1,5 @@
 // Automations > Scheduled tasks: tasks the owner writes once and an agent runs on a schedule.
+import { EmptyState } from '../../ui/Primitives';
 import { type FormEvent, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import type { Source } from '../../data/source';
 import { useDataChanged } from '../../data/changes';
@@ -241,10 +242,11 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
       />
 
       {jobs !== null && live.length === 0 && !formOpen && (
-        <div className="auto-empty">
-          <p>Write a prompt once and an agent runs it on a schedule, for example every morning: run the tests and summarise failures.</p>
-          <button type="button" className="btn primary" onClick={() => open()}>New scheduled task</button>
-        </div>
+        <EmptyState
+          title="No scheduled tasks yet"
+          reason="Write a prompt once and an agent runs it on a schedule, for example every morning: run the tests and summarise failures."
+          action={<button type="button" className="btn primary" onClick={() => open()}>New scheduled task</button>}
+        />
       )}
 
       {live.length > 0 && (

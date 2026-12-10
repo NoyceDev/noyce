@@ -27,7 +27,7 @@ for (const width of [1280, 390]) {
     await expect(settings).toBeHidden();
     await expect(page.locator('.xterm').first()).toBeVisible();
     await page.locator('.xterm-helper-textarea').first().press('Enter');
-    if (width === 390) await page.getByRole('button', { name: 'Back to chat' }).click();
+    if (width === 390) await page.getByRole('button', { name: 'Back to chat', exact: true }).click();
     await expect(page.getByText(/exit code 7/i)).toBeVisible({ timeout: 15000 });
   });
 }

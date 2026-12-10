@@ -102,8 +102,8 @@ export function ReportProblem({ api }: { api: DesktopApi }) {
     <form onSubmit={submit} noValidate aria-label="Report a problem">
       <Group title="What happened">
         <div className="report-form">
-          <div>
-            <span className="set-desc">Type</span>
+          <div className="report-field">
+            <span id={`${id}-type`}>Type</span>
             <Segmented label="Type of report" value={draft.kind} options={REPORT_KINDS} onChange={(kind) => update({ kind })} />
           </div>
           <div className="report-field">

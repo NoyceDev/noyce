@@ -63,7 +63,8 @@ for (const width of [1440, 390]) {
     if (width === 1440) {
       await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Settings', exact: true }).click();
       await expect(page.locator('.modal.settings')).toBeVisible();
-      await page.mouse.click(2, 2);
+      // Settings is a full page now, so there is no outside to click; Close and Escape dismiss it.
+      await page.getByRole('button', { name: 'Close settings' }).click();
       await expect(page.locator('.modal.settings')).toHaveCount(0);
       await page.keyboard.press('Control+k');
       await expect(page.locator('.search-backdrop')).toBeVisible();
