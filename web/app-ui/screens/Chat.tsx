@@ -42,7 +42,6 @@ import { PluginPane, PluginPrompts } from '../ui/PluginPane';
 import { usePluginContributions } from '../data/plugins';
 import { reviewTargets } from '../ui/diff-review';
 import { ConflictsSection } from '../shell/ConflictsSection';
-import { ProofSection } from '../ui/ProofSection';
 import { SpendLimitNotice } from '../ui/SpendLimitNotice';
 import { HabitNotice } from '../ui/HabitNotice';
 import { GitPane } from '../ui/GitPane';
@@ -1032,7 +1031,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt').finally(reloadSetup)}
           stopping={busy.busy('interrupt')}
           onPreviewFile={(file) => { void previewLocalFile(file).then(openPreview).catch((e: Error) => setError(e.message)); }}
-          onSend={(text, { files, dueAt, signal, shell }) => {
+          onSend={(text, { files, dueAt, signal, shell, sendNow }) => {
             if (!shell && /^\/btw(?:\s|$)/i.test(text)) {
               const question = text.slice(4).trim();
               if (!question || files.length || dueAt || !onAskSideChat) {
@@ -1057,12 +1056,22 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
                 try {
                   if (sendId.current?.text !== message) sendId.current = { text: message, id: `ui-${crypto.randomUUID()}` };
                   if (shell && !source.sendWithReceipt) throw new Error('This source cannot run shell commands.');
-                  const receipt = source.sendWithReceipt ? await source.sendWithReceipt(chat.id, message, sendId.current.id, shell) : (await source.send(chat.id, message), null);
+                  const messageId = sendId.current.id;
+                  const receipt = source.sendWithReceipt ? await source.sendWithReceipt(chat.id, message, messageId, shell) : (await source.send(chat.id, message), null);
                   sendId.current = null;
                   if (receipt?.status === 'queued') {
                     setPending((list) => list.filter((p) => p.id !== local.id));
                     setSentAt(null);
-                    setToast('Queued for the next turn.');
+                    if (sendNow) {
+                      try {
+                        const action = await source.command({ type: 'send_now', session_id: chat.id, id: receipt.id ?? messageId }, 'send_now_ack');
+                        setToast(action.send_now_mode === 'steer' ? 'Sent to the running agent.' : 'Sending at the next available turn boundary.');
+                      } catch (cause) {
+                        setToast(`Message queued. Send now could not be confirmed: ${cause instanceof Error ? cause.message : 'the agent did not respond'}`);
+                      }
+                    } else {
+                      setToast('Queued for the next turn.');
+                    }
                     window.dispatchEvent(new Event('noyce:queue-changed'));
                   }
                 } catch (e) {
@@ -2197,8 +2206,6 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <SourcesSection source={source} chat={chat} messages={messages} onOpen={onPreview} onUpdatePreview={onUpdatePreview} />
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
       <McpSection source={source} chat={chat} />
-      {source.proofList && <div className="ov-sep" />}
-      <ProofSection source={source} sessionId={chat.id} compact />
       <TasksSection source={source} chat={chat} onToast={onToast} />
       <PrLoopSection source={source} chat={chat} onOpenPr={onOpenPr} />
       {/* Workers need a project folder to branch from, so a chat without one has no Workers row. */}

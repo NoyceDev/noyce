@@ -6,7 +6,7 @@
 //! skills, MCP calls, files changed, duration and cost into each session node. Subagent sessions
 //! hang under the session that started them (collapsing past five while keeping failed or waiting
 //! ones visible). Workers, orchestration plans, scheduled task runs, bot requests, Jira links,
-//! attached proof and pull requests come from the daemon's saved state; requests waiting for the
+//! pull requests come from the daemon's saved state; requests waiting for the
 //! person come from the live approval queue. Everything else is stored, so the graph is the same
 //! after a restart and after a handoff. Every text leaves through [`noyce_core::redact`].
 //!
@@ -1136,7 +1136,7 @@ pub(crate) fn build_chat(
             pr_results.push((url.to_owned(), label, pr_num, chat_id.clone(), 2));
         }
     }
-    add_results(db, graph, &root, &chain_ids, &pr_results)?;
+    add_results(graph, &root, &pr_results);
 
     let approvals_waiting = !approvals.is_empty();
     if let Some(node) = graph.node_mut(&chat_id) {
@@ -1438,14 +1438,12 @@ fn session_stats(
     })
 }
 
-/// Adds confirmed result nodes (pull requests and attached proof) to `graph`.
+/// Adds confirmed pull requests as result nodes.
 fn add_results(
-    db: &Database,
     graph: &mut Graph,
     root: &str,
-    chain_ids: &[String],
     pr_results: &[(String, String, Option<u64>, String, u8)],
-) -> Result<(), noyce_store::Error> {
+) {
     let mut seen_urls: HashSet<String> = HashSet::new();
     for (index, (url, label, number, parent, rank)) in pr_results.iter().enumerate() {
         if !seen_urls.insert(url.clone()) {
@@ -1466,40 +1464,6 @@ fn add_results(
             graph.edge(parent, &id, EdgeKind::Flow);
         }
     }
-    for proof in db.list_proof(root)? {
-        let parent = if chain_ids.contains(&proof.session_id) {
-            format!("session:{}", proof.session_id)
-        } else {
-            format!("chat:{root}")
-        };
-        let rank = if parent.starts_with("session:") { 3 } else { 2 };
-        let id = format!("result:proof:{}", proof.id);
-        let title = format!("Proof: {}", cap(&redact_chat_content(&proof.title), 70));
-        let review = match proof.review_state {
-            noyce_store::ProofReviewState::Unreviewed => "unreviewed",
-            noyce_store::ProofReviewState::LooksGood => "looks good",
-            noyce_store::ProofReviewState::NeedsWork => "needs work",
-        };
-        let status = match proof.review_state {
-            noyce_store::ProofReviewState::NeedsWork => Status::NeedsYou,
-            _ => Status::Done,
-        };
-        let mut node = Node::new(id.clone(), NodeKind::Result, rank, title, status);
-        node.parent = Some(parent.clone());
-        node.chat_id = Some(root.to_owned());
-        node.subtitle = format!("{} · {review}", proof.kind.as_str());
-        node.started_at = Some(proof.created_at.clone());
-        node.updated_at = Some(proof.updated_at.clone());
-        node.links.push(Link {
-            kind: "open_chat",
-            label: "Open chat".to_owned(),
-            target: root.to_owned(),
-        });
-        if graph.add(node) {
-            graph.edge(&parent, &id, EdgeKind::Flow);
-        }
-    }
-    Ok(())
 }
 
 fn add_permission(graph: &mut Graph, approval: &Approval, parent: &str, chat: &str, rank: u8) {

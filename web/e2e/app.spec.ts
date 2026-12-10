@@ -428,6 +428,40 @@ test('a queued message lists in send order and Send now asks the computer to sen
   await expect.poll(() => sentNow).toMatchObject({ type: 'send_now', id: 'q-2' });
 });
 
+test('the composer Send now button and Alt+Enter prioritize the current draft', async ({ page, openApp }) => {
+  const drafts: string[] = [];
+  const immediate: string[] = [];
+  await page.route('**/api/v1/sessions?page=1*', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const session of body.sessions ?? []) Object.assign(session, { managed: true, live: { state: 'working' } });
+    await route.fulfill({ response, json: body });
+  });
+  await page.route('**/api/v1/sessions/*/prompt', (route) => {
+    const request = route.request().postDataJSON();
+    drafts.push(request.text);
+    return route.fulfill({ json: { status: 'queued', id: request.text } });
+  });
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'setup') return route.fulfill({ json: { type: 'setup', busy: true, blocker: null } });
+    if (body.type !== 'send_now') return route.fallback();
+    immediate.push(body.id);
+    return route.fulfill({ json: { type: 'send_now_ack', send_now_mode: 'steer' } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const composer = page.locator('[data-pane="chat"] .chat-composer');
+  const draft = composer.locator('textarea');
+  await draft.fill('first');
+  await composer.getByRole('button', { name: 'Send now', exact: true }).click();
+  await expect.poll(() => immediate).toEqual(['first']);
+  await draft.fill('second');
+  await draft.press('Alt+Enter');
+  await expect.poll(() => immediate).toEqual(['first', 'second']);
+  expect(drafts).toEqual(['first', 'second']);
+});
+
 test('a chat says why its agent ended and offers Resume; an automatic restart is reported once', async ({ page, openApp }) => {
   let exit: Record<string, unknown> | null = { reason: 'interrupted', at: '2026-12-02T10:00:00Z' };
   let resumed: Record<string, unknown> | null = null;
