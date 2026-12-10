@@ -72,10 +72,10 @@ pub(crate) fn judge(success: bool, output: &str) -> Probe {
 
 /// Probes `provider`'s sign-in status in `repo` without sending a model request.
 ///
-/// Antigravity returns [`Probe::Unknown`]: `agy usage --json` in a throwaway HOME/GEMINI_HOME
-/// still reads the active session/server, and the local language server hub only exists while
-/// an Antigravity process is running, so neither reliably distinguishes signed-out without a
-/// model request.
+/// Antigravity returns [`Probe::Unknown`] without running anything: it has no status command that
+/// answers signed in or out without a model request. A throwaway HOME/GEMINI_HOME still reads
+/// the active session/server, and the local language server hub only exists while an
+/// Antigravity process is running.
 pub(crate) async fn probe_unattended(provider: &str, repo: &Path) -> Probe {
     let Some((program, args)) = status_args(provider) else {
         return Probe::Unknown;

@@ -737,6 +737,15 @@ pub(crate) async fn ensure_conversation_running(
     Ok(record)
 }
 
+/// Forgets the chats whose host is gone, so the set holds only live ones. Run when a note is
+/// recorded, which happens once per chat.
+fn prune_tools_note_sent(
+    set: &mut std::collections::HashSet<(String, u32)>,
+    live: &[(String, u32)],
+) {
+    set.retain(|entry| live.contains(entry));
+}
+
 static TERMINAL_TOOLS_NOTE_SENT: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashSet<(String, u32)>>,
 > = std::sync::OnceLock::new();
@@ -928,12 +937,18 @@ pub(crate) async fn deliver_conversation_prompt_locked(
             noyce_pty::Error::NotReady => HandoffError::NotReady,
             other => HandoffError::Launch(other.to_string()),
         })?;
-    if added_tools_note
-        && let Ok(mut set) = TERMINAL_TOOLS_NOTE_SENT
+    if added_tools_note {
+        let live: Vec<(String, u32)> = noyce_pty::list_active_sessions()
+            .into_iter()
+            .map(|session| (session.session_id, session.host_pid))
+            .collect();
+        if let Ok(mut set) = TERMINAL_TOOLS_NOTE_SENT
             .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
             .lock()
-    {
-        set.insert(host_key);
+        {
+            prune_tools_note_sent(&mut set, &live);
+            set.insert(host_key);
+        }
     }
     spawn_enter_follow_up(record.clone(), prompt.clone());
     if needs_context {
@@ -1629,6 +1644,19 @@ impl DaemonOrchestrator {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_tools_note_set_drops_chats_whose_host_ended() {
+        let mut set: std::collections::HashSet<(String, u32)> = [
+            ("a".to_owned(), 1),
+            ("b".to_owned(), 2),
+            ("c".to_owned(), 3),
+        ]
+        .into();
+        super::prune_tools_note_sent(&mut set, &[("b".to_owned(), 2), ("c".to_owned(), 9)]);
+        assert_eq!(set.len(), 1);
+        assert!(set.contains(&("b".to_owned(), 2)));
+    }
+
     #[test]
     fn shell_requests_are_rewritten_for_every_host_and_plain_text_is_untouched() {
         use super::shell_aware_text;

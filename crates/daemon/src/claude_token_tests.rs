@@ -529,7 +529,10 @@ async fn a_headless_failure_marks_the_scope_it_ran_in() {
     .expect("host save");
     let ubuntu = Scope::wsl("Ubuntu-22.04").expect("valid distro");
     report_failure_in(&db, ubuntu).await;
-    assert!(pty_token::active(), "a distro failure leaves the host token");
+    assert!(
+        pty_token::active(),
+        "a distro failure leaves the host token"
+    );
     let view = get_view(&db, &host_store).await.expect("host view");
     assert!(view["failing"].is_null());
     report_failure_in(&db, Scope::Host).await;

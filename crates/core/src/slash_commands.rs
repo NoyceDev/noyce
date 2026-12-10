@@ -466,15 +466,29 @@ mod tests {
 
     #[test]
     fn shell_request_prompt_never_starts_with_bang() {
-        for text in ["git status", "!git status", "  !  git status ", "!!ls", "!important"] {
+        for text in [
+            "git status",
+            "!git status",
+            "  !  git status ",
+            "!!ls",
+            "!important",
+        ] {
             let prompt = shell_request_prompt(text).expect("prompt");
             assert!(!prompt.trim_start().starts_with('!'), "{prompt}");
             assert!(prompt.contains("sandbox"));
             assert!(prompt.contains("approvals"));
             assert!(parse(&prompt).is_none());
         }
-        assert!(shell_request_prompt("git status").unwrap().contains("git status"));
-        assert!(shell_request_prompt("!important").unwrap().contains("important"));
+        assert!(
+            shell_request_prompt("git status")
+                .unwrap()
+                .contains("git status")
+        );
+        assert!(
+            shell_request_prompt("!important")
+                .unwrap()
+                .contains("important")
+        );
         assert_eq!(shell_request_prompt("   "), None);
         assert_eq!(shell_request_prompt("!"), None);
     }
