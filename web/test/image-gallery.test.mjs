@@ -6,6 +6,7 @@ register('./ts-resolve-hook.mjs', import.meta.url);
 const {
   buildChatGallery,
   buildListGallery,
+  cacheBounded,
   collectChatImageSlots,
 } = await import(new URL('../app-ui/data/image-gallery.ts', import.meta.url));
 
@@ -31,7 +32,7 @@ test('collectChatImageSlots collects user pasted images and multiple tool groups
   ]);
 });
 
-test('buildChatGallery supports whole-reply and whole-chat scopes and skips unloaded images', () => {
+test('buildChatGallery builds whole-chat gallery and skips unloaded images', () => {
   const slots = collectChatImageSlots([
     { id: 'u1', role: 'user', text: 'Hi\n\n[Image]' },
     { id: 't1', role: 'tool', tool: 'image', text: '[Image]' },
@@ -46,13 +47,7 @@ test('buildChatGallery supports whole-reply and whole-chat scopes and skips unlo
     ['u2:0', { name: 'u2.png', dataUrl: 'data:image/png;base64,u2' }],
   ]);
 
-  const replyGallery = buildChatGallery(slots, loaded, 't1:0', 'reply');
-  assert.deepEqual(replyGallery, {
-    items: [{ name: 't1.png', dataUrl: 'data:image/png;base64,t1', focusKey: 't1:0' }],
-    index: 0,
-  });
-
-  const chatGallery = buildChatGallery(slots, loaded, 't1:0', 'chat');
+  const chatGallery = buildChatGallery(slots, loaded, 't1:0');
   assert.deepEqual(chatGallery, {
     items: [
       { name: 'u1.png', dataUrl: 'data:image/png;base64,u1', focusKey: 'u1:0' },
@@ -63,7 +58,7 @@ test('buildChatGallery supports whole-reply and whole-chat scopes and skips unlo
   });
 });
 
-test('buildListGallery builds gallery for Sources and Artifacts image items', () => {
+test('buildListGallery builds gallery for Sources and Artifacts image items and returns undefined if clicked item failed', () => {
   const gallery = buildListGallery(
     [
       { name: 'one.png', dataUrl: 'data:image/png;base64,1', focusKey: 'artifact:one.png' },
@@ -80,4 +75,16 @@ test('buildListGallery builds gallery for Sources and Artifacts image items', ()
     index: 1,
   });
   assert.equal(buildListGallery([], 'artifact:one.png'), undefined);
+  assert.equal(
+    buildListGallery([{ name: 'missing.png', dataUrl: undefined, focusKey: 'artifact:missing.png' }], 'artifact:missing.png'),
+    undefined,
+  );
+});
+
+test('cacheBounded evicts oldest entries beyond max capacity', () => {
+  const map = new Map();
+  cacheBounded(map, 'a', '1', 2);
+  cacheBounded(map, 'b', '2', 2);
+  cacheBounded(map, 'c', '3', 2);
+  assert.deepEqual([...map.entries()], [['b', '2'], ['c', '3']]);
 });

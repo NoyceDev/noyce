@@ -53,19 +53,25 @@ export function collectChatImageSlots(
   return slots;
 }
 
-/** Builds a gallery for `clickedKey` across either the current reply or the whole chat. */
+/** Stores `key` in `map`, evicting the oldest entries when capacity exceeds `max`. */
+export function cacheBounded<V>(map: Map<string, V>, key: string, value: V, max = 32): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+/** Builds a whole-chat gallery for `clickedKey` from currently loaded images. */
 export function buildChatGallery(
   slots: ChatImageSlot[],
   loaded: ReadonlyMap<string, { name: string; dataUrl: string }>,
   clickedKey: string,
-  scope: 'reply' | 'chat' = 'chat',
 ): { items: GalleryItem[]; index: number } | undefined {
-  const clicked = slots.find((s) => s.focusKey === clickedKey);
-  const scoped = scope === 'reply' && clicked
-    ? slots.filter((s) => !s.isUser && s.replyIndex === clicked.replyIndex)
-    : slots;
   const items: GalleryItem[] = [];
-  for (const slot of scoped) {
+  for (const slot of slots) {
     const entry = loaded.get(slot.focusKey);
     if (entry?.dataUrl) {
       items.push({ name: entry.name, dataUrl: entry.dataUrl, focusKey: slot.focusKey });

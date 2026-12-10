@@ -1121,6 +1121,37 @@ test('images can be browsed across a whole reply, whole chat, Sources and Artifa
   await expect(page.locator('[data-thumb-key="artifact:out/two.png"]')).toBeFocused();
 });
 
+test('Sources gallery opens clicked image on failure retry without blocking', async ({ page, openApp }) => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
+    json: [
+      { event_id: 'u-1', role: 'user', content: 'see\n\nAttached files:\n- docs/a.png\n- docs/b.png', tool_name: null, created_at: new Date().toISOString() },
+    ],
+  }));
+  let failSource = false;
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'repo_file') {
+      if (failSource && body.path === 'docs/a.png') {
+        failSource = false;
+        return route.fulfill({ status: 500, json: { message: 'Disk busy' } });
+      }
+      const name = String(body.path || '').split('/').pop() || 'img.png';
+      return route.fulfill({ json: { type: 'repo_file', path: body.path, name, kind: 'image', language: '', data_url: png, truncated: false } });
+    }
+    return route.continue();
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('button', { name: /Sources/ }).click();
+  failSource = true;
+  await page.locator('[data-thumb-key="source:docs/a.png"]').click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Could not open docs/a.png' })).toBeVisible();
+  await page.getByRole('button', { name: 'Retry opening source' }).click();
+  await expect(page.locator('.img-position')).toHaveText('1 of 2');
+});
+
 test('pasted screenshots get their own names in the message box', async ({ page, openApp }) => {
   await openApp();
   const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');

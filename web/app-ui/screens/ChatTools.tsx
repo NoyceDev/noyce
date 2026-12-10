@@ -1,4 +1,4 @@
-import { buildListGallery } from '../data/image-gallery';
+import { buildListGallery, cacheBounded } from '../data/image-gallery';
 import { agentTerminalAvailable, terminalNote } from './terminal-note';
 import { attachmentPreviewKind, collectSessionSources, splitAttachmentsText } from '../shell/sources';
 import { OpenExternalFile } from '../ui/OpenExternalFile';
@@ -528,7 +528,13 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
   const [diagnostics, setDiagnostics] = useState<MonacoDiagnostic[]>([]);
   const gallery = preview.gallery && preview.gallery.items.length > 1 ? preview.gallery : null;
   const [shownIndex, setShownIndex] = useState(preview.gallery?.index ?? 0);
-  useEffect(() => { setShownIndex(preview.gallery?.index ?? 0); }, [preview]);
+  const prevPath = useRef(preview.path);
+  useEffect(() => {
+    if (prevPath.current !== preview.path) {
+      prevPath.current = preview.path;
+      setShownIndex(preview.gallery?.index ?? 0);
+    }
+  }, [preview]);
   const shown = gallery ? gallery.items[Math.min(shownIndex, gallery.items.length - 1)] : null;
   const step = (by: number) => gallery && setShownIndex((i) => (i + by + gallery.items.length) % gallery.items.length);
   const closeAndRefocus = () => {
@@ -715,33 +721,67 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
   );
 }
 
-export function SourcesSection({ source, chat, messages, onOpen }: { source: Source; chat: Chat; messages: { role: string; text: string }[] | null; onOpen: (p: Preview) => void }) {
+const MAX_SOURCE_IMAGE_BYTES = 2 * 1024 * 1024;
+const MAX_SOURCE_IMAGE_CACHE = 24;
+const SOURCE_NEIGHBOUR_RADIUS = 2;
+const SOURCE_CONCURRENCY = 2;
+
+export function SourcesSection({ source, chat, messages, onOpen, onUpdatePreview }: { source: Source; chat: Chat; messages: { role: string; text: string }[] | null; onOpen: (p: Preview) => void; onUpdatePreview?: (p: Preview) => void }) {
   const items = useMemo(() => collectSessionSources(messages || []), [messages]);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   const [lastPath, setLastPath] = useState('');
   const loadedImages = useRef(new Map<string, string>());
-  useEffect(() => { loadedImages.current.clear(); }, [chat.id]);
+  const lazyToken = useRef(0);
+  useEffect(() => {
+    loadedImages.current.clear();
+    lazyToken.current += 1;
+    return () => { lazyToken.current += 1; };
+  }, [chat.id]);
   const show = (path: string) => {
     setError('');
     setLastPath(path);
+    const token = ++lazyToken.current;
     const chatId = chat.hostedId || chat.id;
-    const clicked = items.find((it) => it.path === path);
     const imageItems = items.filter((it) => it.kind === 'image');
-    const others = clicked?.kind === 'image' && imageItems.length > 1
-      ? Promise.allSettled(imageItems.filter((it) => it.path !== path && !loadedImages.current.has(it.path)).map((it) =>
-          openWorkspaceFile(source, chatId, it.path).then((p) => { if (p.dataUrl) loadedImages.current.set(it.path, p.dataUrl); })
-        ))
-      : Promise.resolve();
-    Promise.all([openWorkspaceFile(source, chatId, path), others])
-      .then(([opened]) => {
+    const buildSourcesGallery = () => buildListGallery(
+      imageItems.map((it) => ({ name: it.name, dataUrl: loadedImages.current.get(it.path), focusKey: `source:${it.path}` })),
+      `source:${path}`,
+    );
+    openWorkspaceFile(source, chatId, path)
+      .then((opened) => {
         if ((opened.kind === 'image' || opened.kind === 'svg') && opened.dataUrl) {
-          loadedImages.current.set(path, opened.dataUrl);
-          const gallery = buildListGallery(
-            imageItems.map((it) => ({ name: it.name, dataUrl: loadedImages.current.get(it.path), focusKey: `source:${it.path}` })),
-            `source:${path}`,
-          );
-          onOpen({ ...opened, gallery });
+          if (opened.dataUrl.length <= MAX_SOURCE_IMAGE_BYTES) {
+            cacheBounded(loadedImages.current, path, opened.dataUrl, MAX_SOURCE_IMAGE_CACHE);
+          }
+          onOpen({ ...opened, gallery: buildSourcesGallery() });
+          const clickedIdx = imageItems.findIndex((it) => it.path === path);
+          if (clickedIdx >= 0 && imageItems.length > 1) {
+            const queue = imageItems
+              .map((it, idx) => ({ it, dist: Math.abs(idx - clickedIdx) }))
+              .filter(({ it, dist }) => dist > 0 && dist <= SOURCE_NEIGHBOUR_RADIUS && !loadedImages.current.has(it.path))
+              .sort((a, b) => a.dist - b.dist)
+              .map(({ it }) => it);
+            let cursor = 0;
+            const runWorker = async () => {
+              while (cursor < queue.length && token === lazyToken.current) {
+                const next = queue[cursor++];
+                if (!next) break;
+                try {
+                  const p = await openWorkspaceFile(source, chatId, next.path);
+                  if (token !== lazyToken.current) return;
+                  if (p.dataUrl && p.dataUrl.length <= MAX_SOURCE_IMAGE_BYTES) {
+                    cacheBounded(loadedImages.current, next.path, p.dataUrl, MAX_SOURCE_IMAGE_CACHE);
+                    onUpdatePreview?.({ ...opened, gallery: buildSourcesGallery() });
+                  }
+                } catch {
+                  // Ignore failed neighbour preload; clicked image is already open.
+                }
+              }
+            };
+            const workers = Math.min(SOURCE_CONCURRENCY, queue.length);
+            for (let i = 0; i < workers; i++) void runWorker();
+          }
         } else {
           onOpen(opened);
         }
