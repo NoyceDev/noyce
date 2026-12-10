@@ -183,6 +183,8 @@ test('diff navigation: change counter, n/p and F7, j/k, folds that load the whol
   await page.keyboard.press('k');
   await expect(pane.locator('.diff-head b').first()).toHaveText('review.ts');
 
+  // Colour transitions (disabled to enabled) must finish before axe samples contrast.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   const axe = await new AxeBuilder({ page }).include('[data-pane="diff"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 
@@ -313,6 +315,8 @@ test('diff comments: resolve and reopen, choose the chat, outdated after the age
   expect(prompts[1].text).toContain('`src/a.ts` (new:4) [sent before, still open]: Use a clearer constant');
   expect(prompts[1].text).toMatch(/`src\/a\.ts` \(new:3\) \[outdated[^\]]*\]: Export z as well\n {2}> export \{ x, y \};/);
 
+  // Colour transitions (disabled to enabled) must finish before axe samples contrast.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   const axe = await new AxeBuilder({ page }).include('[data-pane="diff"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 });
