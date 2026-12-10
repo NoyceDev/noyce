@@ -49,8 +49,8 @@ function Limits({ limits, error, onRetry, children }: { limits: ProviderLimits[]
           {p.windows.length === 0 && <p className="faint small">{p.note === 'No reading yet' ? 'No reading yet. Run the agent once, or turn on its limits source in Settings > Agents.' : p.note || 'No limits reported yet.'}</p>}
           {p.windows.map((w, i) => (
             <div key={i} className="limit-row">
-              <div className="limit-line"><span className="grow">{w.label}</span><span className={`left ${leftTone(w.leftPct)}`}>{w.leftPct == null ? 'Not reported' : `${Math.round(w.leftPct)}% left`}</span></div>
-              {w.leftPct != null && <div className="meter" role="img" aria-label={`${Math.round(w.leftPct)}% left`}><span className={leftTone(w.leftPct)} style={{ width: `${Math.max(0, Math.min(100, w.leftPct))}%` }} /></div>}
+              <div className="limit-line"><span className="grow">{w.label}</span><span className={`left ${leftTone(w.leftPct)}`}>{w.leftPct == null ? 'Not reported' : `${usedPct(w.leftPct)}% used`}</span></div>
+              {w.leftPct != null && <div className="meter" role="img" aria-label={`${usedPct(w.leftPct)}% used`}><span className={leftTone(w.leftPct)} style={{ width: `${usedPct(w.leftPct)}%` }} /></div>}
               {w.leftPct == null && w.resetsAt && new Date(w.resetsAt).getTime() < Date.now()
                 ? <div className="faint small">Reset passed, waiting for a new reading</div>
                 : (w.runsOutAt || w.resetsAt || (w.leftPct != null && trustChip(w))) && <div className="faint small">{[w.leftPct != null && trustChip(w), w.resetsAt && `Resets ${when(w.resetsAt)}`, w.runsOutAt && `Runs out ~${when(w.runsOutAt)} (estimate)`].filter(Boolean).join(' · ')}</div>}
@@ -63,6 +63,9 @@ function Limits({ limits, error, onRetry, children }: { limits: ProviderLimits[]
     </aside>
   );
 }
+
+/** Share of a limit used, 0-100: the meter fills as the limit is used, like the status bar. */
+const usedPct = (leftPct: number) => Math.round(Math.max(0, Math.min(100, 100 - leftPct)));
 
 export function Insights({ source, limits, limitsError, onRetryLimits }: { source: Source; limits: ProviderLimits[] | null; limitsError?: string; onRetryLimits?: () => void }) {
   const [range, setRange] = useState<Range>(() => {

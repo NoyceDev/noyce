@@ -40,6 +40,14 @@ test('every limit number is "left" and names its window', () => {
   assert.equal(leftWithWindow('Weekly', 24.6), 'Weekly 25% left');
   assert.equal(leftWithWindow('Session', 86), 'Session 86% left');
   assert.equal(leftWithWindow('', 40), '40% left');
-  const bar = readFileSync(new URL('../app-ui/shell/StatusBar.tsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(bar, /% used|limit used/);
+});
+
+// Issue: the status bar printed "73%" left beside a bar filled to 73%, and a filling bar reads as
+// "used", so people read the number as used too. A meter now says what is used, number and bar alike.
+test('limit meters show what is used, number and bar alike', () => {
+  for (const file of ['../app-ui/shell/StatusBar.tsx', '../app-ui/screens/Insights.tsx']) {
+    const src = readFileSync(new URL(file, import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /% left|limit left/, file);
+    assert.match(src, /% used/, file);
+  }
 });
