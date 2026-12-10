@@ -35,11 +35,11 @@ test('every account with limits gets a footer chip, with dashes for missing numb
   const chip = (name: RegExp) => bar.getByRole('button', { name });
   await expect(bar.locator('.status-agent')).toHaveCount(4);
 
-  await expect(chip(/^Claude Code \(a@example\.com\): 8% of the weekly limit used\..*may be out of date/)).toBeVisible();
+  await expect(chip(/^Claude Code \(a@example\.com\): 92% of the weekly limit left\..*may be out of date/)).toBeVisible();
   await expect(chip(/^Claude Code \(a@example\.com\)/)).toHaveClass(/\bstale\b/);
-  await expect(chip(/^Claude Code \(b@example\.com\): 74% of the weekly limit used/)).toBeVisible();
+  await expect(chip(/^Claude Code \(b@example\.com\): 26% of the weekly limit left/)).toBeVisible();
   await expect(chip(/^Claude Code \(b@example\.com\)/)).not.toHaveClass(/\bstale\b/);
-  await expect(chip(/^Codex: 33% of the weekly limit used/)).toContainText('33%');
+  await expect(chip(/^Codex: 67% of the weekly limit left/)).toContainText('67%');
   await expect(chip(/^Antigravity: no current reading for the weekly limit/)).toContainText('–');
   await expect(chip(/^Antigravity/)).toHaveClass(/\bstale\b/);
 });
