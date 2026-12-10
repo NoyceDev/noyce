@@ -323,6 +323,33 @@ pub fn is_valid_spotify_uri(uri: &str) -> bool {
     ) && is_valid_spotify_id(id)
 }
 
+/// Picks the Spotify Connect device that is this computer's Spotify app: a
+/// controllable `Computer` device named like `hostname`, else the only controllable
+/// `Computer` device. Returns `None` when Spotify is not running here or it is ambiguous.
+#[must_use]
+pub fn pick_local_device<'a>(
+    devices: &'a [SpotifyDevice],
+    hostname: &str,
+) -> Option<&'a SpotifyDevice> {
+    let computers: Vec<&SpotifyDevice> = devices
+        .iter()
+        .filter(|d| d.id.is_some() && !d.is_restricted)
+        .filter(|d| d.device_type.eq_ignore_ascii_case("computer"))
+        .collect();
+    computers
+        .iter()
+        .find(|d| d.name.trim().eq_ignore_ascii_case(hostname.trim()))
+        .or_else(|| (computers.len() == 1).then(|| &computers[0]))
+        .copied()
+}
+
+/// True when Spotify's `401` body says the token lacks a scope, not that it expired.
+#[must_use]
+pub fn is_missing_permission(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("permissions missing") || lower.contains("insufficient client scope")
+}
+
 /// Classifies an HTTP status and optional response body from Spotify Web API.
 #[must_use]
 pub fn classify_api_error(status: u16, body: &str) -> SpotifyErrorKind {
@@ -503,5 +530,50 @@ mod tests {
         );
         assert_eq!(classify_api_error(429, ""), SpotifyErrorKind::RateLimited);
         assert_eq!(classify_api_error(502, ""), SpotifyErrorKind::Network);
+    }
+
+    fn device(id: &str, name: &str, kind: &str) -> SpotifyDevice {
+        SpotifyDevice {
+            id: Some(id.to_owned()),
+            name: name.to_owned(),
+            device_type: kind.to_owned(),
+            is_active: false,
+            is_restricted: false,
+            volume_percent: None,
+            supports_volume: true,
+        }
+    }
+
+    #[test]
+    fn pick_local_device_prefers_hostname_then_single_computer() {
+        let phone = device("p", "Pixel", "Smartphone");
+        let desk = device("d", "DESKTOP-1", "Computer");
+        let laptop = device("l", "laptop", "Computer");
+        let both = [phone.clone(), desk.clone(), laptop.clone()];
+        assert_eq!(
+            pick_local_device(&both, "desktop-1").map(|d| d.name.as_str()),
+            Some("DESKTOP-1")
+        );
+        assert_eq!(pick_local_device(&both, "other"), None);
+        let one = [phone.clone(), laptop];
+        assert_eq!(
+            pick_local_device(&one, "other").map(|d| d.name.as_str()),
+            Some("laptop")
+        );
+        assert_eq!(pick_local_device(&[phone], "Pixel"), None);
+        let mut restricted = desk;
+        restricted.is_restricted = true;
+        assert_eq!(pick_local_device(&[restricted], "DESKTOP-1"), None);
+    }
+
+    #[test]
+    fn missing_permission_bodies_are_recognised() {
+        assert!(is_missing_permission(
+            r#"{"error":{"status":401,"message":"Permissions missing"}}"#
+        ));
+        assert!(is_missing_permission("Insufficient client scope"));
+        assert!(!is_missing_permission(
+            r#"{"error":{"status":401,"message":"The access token expired"}}"#
+        ));
     }
 }

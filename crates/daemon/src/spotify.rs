@@ -14,8 +14,8 @@ use noyce_core::spotify::{
     SPOTIFY_API_BASE, SPOTIFY_TOKEN_URL, SpotifyAlbum, SpotifyConfigPublic, SpotifyDevice,
     SpotifyErrorKind, SpotifyPlaybackState, SpotifyPlaylist, SpotifyRepeatState,
     SpotifySearchResults, SpotifyTrack, build_authorize_url, classify_api_error, constant_time_eq,
-    is_allowed_image_url, is_valid_client_id, is_valid_spotify_id, is_valid_spotify_uri,
-    pkce_challenge, validate_callback_query,
+    is_allowed_image_url, is_missing_permission, is_valid_client_id, is_valid_spotify_id,
+    is_valid_spotify_uri, pick_local_device, pkce_challenge, validate_callback_query,
 };
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
@@ -1004,8 +1004,21 @@ async fn api_request(
         if status == reqwest::StatusCode::NO_CONTENT {
             return Ok(None);
         }
-        if status == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
-            continue;
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            let text = response.text().await.unwrap_or_default();
+            if is_missing_permission(&text) {
+                return Err(SpotifyError::new(
+                    SpotifyErrorKind::Unauthorized,
+                    "Spotify did not give Noyce permission for this. Disconnect and connect again in Settings > Integrations > Spotify, and approve every permission.",
+                ));
+            }
+            if attempt == 0 {
+                continue;
+            }
+            return Err(SpotifyError::new(
+                SpotifyErrorKind::Unauthorized,
+                "Spotify session expired. Reconnect in Settings > Integrations > Spotify.",
+            ));
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             record_rate_limit(response.headers().get(reqwest::header::RETRY_AFTER));
@@ -1698,6 +1711,7 @@ async fn handle_command_with_endpoints(
                 })
             })
         }
+        "play_here" => play_here(cfg, store, creds_path, endpoints, &request).await,
         _ => Err(SpotifyError::new(
             SpotifyErrorKind::Network,
             "Unsupported Spotify action.",
@@ -1708,6 +1722,86 @@ async fn handle_command_with_endpoints(
         Ok(val) => val,
         Err(err) => error_response(err),
     }
+}
+
+/// Starts playback on this computer's Spotify app. Waits up to `wait_ms` (at most 20 s)
+/// for the app to appear as a Connect device after the console launched it, and answers
+/// `needs_launch` when it never does.
+async fn play_here(
+    cfg: &SpotifyConfig,
+    store: &Store,
+    creds_path: &StdPath,
+    endpoints: &SpotifyEndpoints,
+    request: &Value,
+) -> Result<Value, SpotifyError> {
+    let wait = Duration::from_millis(request["wait_ms"].as_u64().unwrap_or(0).min(20_000));
+    let deadline = Instant::now() + wait;
+    let host = noyce_platform::hostname();
+    let device = loop {
+        let devices: Vec<SpotifyDevice> = api_request(
+            reqwest::Method::GET,
+            "/me/player/devices",
+            None,
+            &cfg.client_id,
+            store,
+            creds_path,
+            endpoints,
+        )
+        .await?
+        .as_ref()
+        .and_then(|v| v["devices"].as_array())
+        .map(|arr| arr.iter().filter_map(parse_device).collect())
+        .unwrap_or_default();
+        if let Some(device) = pick_local_device(&devices, &host) {
+            break device.clone();
+        }
+        if Instant::now() >= deadline {
+            return Ok(
+                json!({ "type": "spotify", "connected": true, "ok": false, "needs_launch": true }),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+    };
+    let Some(id) = device.id.clone() else {
+        return Ok(
+            json!({ "type": "spotify", "connected": true, "ok": false, "needs_launch": true }),
+        );
+    };
+    clear_playback_cache();
+    let mut body = serde_json::Map::new();
+    if let Some(ctx) = request["context_uri"]
+        .as_str()
+        .filter(|u| is_valid_spotify_uri(u))
+    {
+        body.insert("context_uri".to_owned(), json!(ctx));
+    }
+    if let Some(uri) = request["uri"].as_str().filter(|u| is_valid_spotify_uri(u)) {
+        body.insert("uris".to_owned(), json!([uri]));
+    }
+    if body.is_empty() {
+        api_request(
+            reqwest::Method::PUT,
+            "/me/player",
+            Some(json!({ "device_ids": [id], "play": true })),
+            &cfg.client_id,
+            store,
+            creds_path,
+            endpoints,
+        )
+        .await?;
+    } else {
+        api_request(
+            reqwest::Method::PUT,
+            &format!("/me/player/play?device_id={}", encode_query_component(&id)),
+            Some(Value::Object(body)),
+            &cfg.client_id,
+            store,
+            creds_path,
+            endpoints,
+        )
+        .await?;
+    }
+    Ok(json!({ "type": "spotify", "connected": true, "ok": true, "device": device }))
 }
 
 #[cfg(test)]
@@ -1905,6 +1999,147 @@ mod tests {
         for res in [r1, r2, r3, r4, r5] {
             assert_eq!(res.expect("token"), "fresh-access-token");
         }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn play_here_transfers_to_this_computer_and_permission_401_is_not_expiry() {
+        let _lock = TEST_LOCK.lock().await;
+        reset_statics();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let creds = dir.path().join("spotify-credentials.json");
+        let store = test_store();
+        write_tokens_with_store(
+            store.as_ref(),
+            &creds,
+            &SpotifyTokens {
+                access_token: "valid-token".to_owned(),
+                refresh_token: "refresh-1".to_owned(),
+                expires_at_unix_secs: now_unix_secs() + 3600,
+                scopes: vec![],
+            },
+        )
+        .expect("write");
+        let transfers = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&transfers);
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let refresh_hits = Arc::clone(&refreshes);
+        let (base, server) = spawn_mock_server(move |line, body| {
+            if line.starts_with("GET /v1/me/player/devices") {
+                let devices = r#"{"devices":[{"id":"phone","name":"Pixel","type":"Smartphone","is_active":true},{"id":"desk","name":"Desk","type":"Computer","is_active":false}]}"#;
+                return (200, vec![("Content-Type", "application/json".to_owned())], devices.to_owned());
+            }
+            if line.starts_with("PUT /v1/me/player ") {
+                if let Ok(mut t) = seen.lock() {
+                    t.push(body);
+                }
+                return (204, vec![], String::new());
+            }
+            if line.starts_with("PUT /v1/me/player/pause") {
+                return (401, vec![], r#"{"error":{"status":401,"message":"Permissions missing"}}"#.to_owned());
+            }
+            if line.starts_with("POST /api/token") {
+                refresh_hits.fetch_add(1, Ordering::SeqCst);
+            }
+            (404, vec![], String::new())
+        })
+        .await;
+        let endpoints = SpotifyEndpoints {
+            token_url: format!("{base}/api/token"),
+            api_base: format!("{base}/v1"),
+        };
+        let cfg = SpotifyConfig {
+            client_id: TEST_CLIENT_ID.to_owned(),
+            preferred_device_id: None,
+        };
+
+        let r = handle_command_with_endpoints(
+            &cfg,
+            &store,
+            &creds,
+            &endpoints,
+            json!({ "type": "spotify", "action": "play_here" }),
+        )
+        .await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["device"]["id"], "desk");
+        let sent = transfers.lock().expect("lock").clone();
+        assert_eq!(sent.len(), 1);
+        assert!(
+            sent[0].contains("\"desk\"") && sent[0].contains("\"play\":true"),
+            "{sent:?}"
+        );
+
+        let r = handle_command_with_endpoints(
+            &cfg,
+            &store,
+            &creds,
+            &endpoints,
+            json!({ "type": "spotify", "action": "pause" }),
+        )
+        .await;
+        assert_eq!(r["type"], "error");
+        assert!(
+            r["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("permission"),
+            "{r}"
+        );
+        assert_eq!(
+            refreshes.load(Ordering::SeqCst),
+            0,
+            "a missing scope must not force a token refresh"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn play_here_without_a_local_device_asks_for_launch() {
+        let _lock = TEST_LOCK.lock().await;
+        reset_statics();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let creds = dir.path().join("spotify-credentials.json");
+        let store = test_store();
+        write_tokens_with_store(
+            store.as_ref(),
+            &creds,
+            &SpotifyTokens {
+                access_token: "valid-token".to_owned(),
+                refresh_token: "refresh-1".to_owned(),
+                expires_at_unix_secs: now_unix_secs() + 3600,
+                scopes: vec![],
+            },
+        )
+        .expect("write");
+        let (base, server) = spawn_mock_server(|line, _| {
+            if line.starts_with("GET /v1/me/player/devices") {
+                return (
+                    200,
+                    vec![("Content-Type", "application/json".to_owned())],
+                    r#"{"devices":[]}"#.to_owned(),
+                );
+            }
+            (404, vec![], String::new())
+        })
+        .await;
+        let endpoints = SpotifyEndpoints {
+            token_url: format!("{base}/api/token"),
+            api_base: format!("{base}/v1"),
+        };
+        let cfg = SpotifyConfig {
+            client_id: TEST_CLIENT_ID.to_owned(),
+            preferred_device_id: None,
+        };
+        let r = handle_command_with_endpoints(
+            &cfg,
+            &store,
+            &creds,
+            &endpoints,
+            json!({ "type": "spotify", "action": "play_here", "wait_ms": 0 }),
+        )
+        .await;
+        assert_eq!(r["needs_launch"], true, "{r}");
         server.abort();
     }
 
