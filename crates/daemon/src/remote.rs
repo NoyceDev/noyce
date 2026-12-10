@@ -2111,7 +2111,7 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
         Some(
             "android_devices" | "android_action" | "ios_simulators" | "ios_action" | "device_bind"
             | "device_binding" | "device_readiness" | "device_stop_agent",
-        ) => crate::device::remote_command(&request).await,
+        ) => crate::device::remote_command_for_conversation(db, request.clone()).await,
         Some(
             "desktop_qa_windows" | "desktop_qa_authorize" | "desktop_qa_action" | "desktop_qa_stop",
         ) => crate::desktop_control::remote_command(&request).await,

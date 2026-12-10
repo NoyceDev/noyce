@@ -108,6 +108,8 @@ pub enum ReadinessState {
     Missing,
     /// Present but in a failing state (unauthorized, locked, offline, etc.).
     Failed,
+    /// Not available, but a working fallback covers it; nothing for the user to fix.
+    Fallback,
 }
 
 /// One item in the device setup readiness checklist.
@@ -974,11 +976,16 @@ pub fn android_readiness(input: &AndroidReadinessInput) -> Vec<ReadinessItem> {
                 ReadinessState::Missing
             } else if input.stream_ok {
                 ReadinessState::Ok
+            } else if input.capture_ok {
+                ReadinessState::Fallback
             } else {
                 ReadinessState::Failed
             },
-            (input.device_authorized && !input.stream_ok)
-                .then_some("H.264 stream unavailable; using screenshot fallback."),
+            (input.device_authorized && !input.stream_ok).then_some(if input.capture_ok {
+                "Video is not running, so the pane shows screenshots instead."
+            } else {
+                "Video is not running and screenshots are failing too."
+            }),
         ),
         item(
             "target_installed",
@@ -1302,6 +1309,29 @@ emulator-5554\toffline
         let auth = checks.iter().find(|c| c.id == "device_authorized").unwrap();
         assert_eq!(auth.state, ReadinessState::Failed);
         assert!(auth.fix.as_deref().unwrap().contains("Allow"));
+    }
+
+    /// Issue: Setup showed "Live video stream FAILED" in red and counted it as a problem while
+    /// screenshots were working fine, so a healthy phone always looked broken.
+    #[test]
+    fn video_off_with_working_screenshots_is_a_fallback_not_a_failure() {
+        let stream = |capture_ok| {
+            android_readiness(&AndroidReadinessInput {
+                adb_found: true,
+                adb_version_ok: true,
+                device_present: true,
+                device_authorized: true,
+                capture_ok,
+                stream_ok: false,
+                ..Default::default()
+            })
+            .into_iter()
+            .find(|c| c.id == "stream_ok")
+            .unwrap()
+        };
+        assert_eq!(stream(true).state, ReadinessState::Fallback);
+        assert!(stream(true).fix.unwrap().contains("screenshots instead"));
+        assert_eq!(stream(false).state, ReadinessState::Failed);
     }
 
     #[test]

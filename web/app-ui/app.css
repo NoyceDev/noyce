@@ -1658,6 +1658,8 @@ button.tool-line:hover { color: var(--text-2); }
   .pane-drag-handle:hover { color: var(--text); background: var(--selected); }
   .chat-workspace .overview-head { padding-inline-start: 0; gap: 4px; }
   .chat-workspace :is(.diff-head, .overview-head, .pane-actions, .st-left) > .pane-drag-handle { position: static; flex: 0 0 24px; }
+  /* The handle floats over the pane's top-left corner; keep the platform switch out from under it. */
+  .chat-workspace .device-toolbar { padding-inline-start: 36px; }
   .chat-workspace:is([data-drop-pane='chat']) [data-pane='chat']::before,
   .chat-workspace:is([data-drop-pane='overview']) [data-pane='overview']::before,
   .chat-workspace:is([data-drop-pane='file']) [data-pane='file']::before,
@@ -3866,7 +3868,7 @@ html[data-resizing='true'] body { user-select: none; }
 .question-other { width: 100%; }
 .question-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 /* A slash command that answers outside the chat: what happened and where to look. */
-.composer-command-notice { border: 1px solid var(--border); border-radius: var(--r2, 8px); padding: var(--s2) var(--s3); margin-bottom: var(--s2); font-size: 13px; }
+.composer-command-notice { border: 1px solid var(--line); border-radius: var(--r2, 8px); padding: var(--s2) var(--s3); margin-bottom: var(--s2); font-size: 13px; }
 .composer-command-notice p { margin: 0 0 var(--s2); }
 .composer-command-notice .row { display: flex; gap: var(--s2); flex-wrap: wrap; }
 .composer-command-notice .btn { min-height: 32px; }
@@ -3874,7 +3876,7 @@ html[data-resizing='true'] body { user-select: none; }
 .command-limits li { display: flex; gap: var(--s2); }
 .slash-tag { flex: none; margin-left: var(--s2); }
 /* Running snapshots use the console's flat reporting rows on desktop and phone. */
-.running-monitor { width: 100%; max-width: 800px; margin: 0 auto; padding: 12px 16px; border-block: 1px solid var(--border); text-align: left; overflow-wrap: anywhere; min-height: 0; }
+.running-monitor { width: 100%; max-width: 800px; margin: 0 auto; padding: 12px 16px; border-block: 1px solid var(--line); text-align: left; overflow-wrap: anywhere; min-height: 0; }
 details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 .running-monitor summary { cursor: pointer; min-height: 32px; display: list-item; }
 .running-monitor h2 { font-size: 16px; margin: 0 0 8px; }
@@ -3882,8 +3884,8 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 .running-monitor p { margin: 8px 0; }
 .running-monitor ul { list-style: none; margin: 0; padding: 0; }
 .running-monitor li, .running-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-.running-monitor li { padding: 8px 0; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
-.running-chat + .running-chat { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
+.running-monitor li { padding: 8px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.running-chat + .running-chat { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; }
 @media (max-width: 899px), (pointer: coarse) { .running-monitor summary { min-height: 44px; align-content: center; } }
 
 .home > .running-monitor, .home > .composer-wrap { flex-shrink: 0; }
@@ -3931,27 +3933,34 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 .saved-note:empty { margin: 0; }
 
 /* Framed Device pane */
-.device-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--surface); }
-.device-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); padding: var(--s2) var(--s3); border-bottom: 1px solid var(--border); background: var(--surface-2); }
-.device-toolbar-group { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; min-width: 0; }
-.device-app-input { height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 12px; min-width: 140px; }
-.device-mode-badge { font-size: 11px; font-weight: 600; letter-spacing: 0.05em; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); color: var(--text-2); }
-.device-fps { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 44px; }
-.device-agent-bar { display: flex; align-items: center; gap: var(--s2); padding: 6px var(--s3); border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: 12.5px; color: var(--text); }
+.device-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--panel); container-type: inline-size; }
+.device-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); background: var(--panel); }
+.device-toolbar-group { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.device-toolbar-target { flex: 1 1 320px; }
+.device-toolbar-target .select { flex: 1 1 160px; min-width: 0; }
+.device-platform.dev-tabs { flex: none; grid-template-columns: repeat(2, auto); }
+.device-platform .dev-tab { padding: 0 10px; }
+.device-app-field { display: flex; align-items: center; gap: 6px; flex: 1 1 150px; min-width: 0; color: var(--muted); font-size: var(--t-small); }
+.device-app-field .device-app-input { flex: 1; }
+.device-app-input { box-sizing: border-box; height: 28px; min-width: 0; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--canvas); color: var(--text); font: inherit; font-size: var(--t-small); }
+.device-app-input::placeholder { color: var(--muted); opacity: 1; }
+.device-app-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.device-check-body .device-app-input { width: 100%; margin-top: 6px; }
+.device-agent-bar { display: flex; align-items: center; gap: var(--s2); padding: 6px var(--s3); border-bottom: 1px solid var(--line); background: var(--raised); font-size: 12.5px; color: var(--text); }
 .device-agent-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--accent); flex: none; }
-.device-banner-error { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: 6px var(--s3); border-bottom: 1px solid var(--border); color: var(--danger); font-size: 12.5px; }
+.device-banner-error { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: 6px var(--s3); border-bottom: 1px solid var(--line); color: var(--danger); font-size: 12.5px; }
 .device-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 .device-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: var(--s3); gap: var(--s2); overflow: auto; }
 .device-empty { margin: auto; text-align: center; max-width: 320px; display: flex; flex-direction: column; align-items: center; gap: var(--s2); }
 .device-empty-title { font-weight: 600; color: var(--text); margin: 0; }
 .device-empty-sub { font-size: 13px; color: var(--muted); margin: 0; line-height: 1.45; }
 .device-mockup { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; width: 100%; }
-.device-bezel { position: relative; background: var(--surface-2); border: 2px solid var(--border); border-radius: 28px; padding: 14px 10px; max-height: 100%; max-width: 100%; display: flex; align-items: center; justify-content: center; }
+.device-bezel { position: relative; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 28px; padding: 14px 10px; max-height: 100%; max-width: 100%; display: flex; align-items: center; justify-content: center; }
 .device-mockup.portrait .device-bezel { aspect-ratio: 9 / 19.5; height: min(100%, 620px); }
 .device-mockup.landscape .device-bezel { aspect-ratio: 19.5 / 9; width: min(100%, 620px); padding: 10px 14px; }
-.device-punch-hole { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); width: 8px; height: 8px; border-radius: 999px; background: var(--border); }
+.device-punch-hole { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); width: 8px; height: 8px; border-radius: 999px; background: var(--line-strong); }
 .device-mockup.landscape .device-punch-hole { top: 50%; left: 6px; transform: translateY(-50%); }
-.device-side-btn { position: absolute; right: -4px; width: 3px; border-radius: 2px; background: var(--border); }
+.device-side-btn { position: absolute; right: -4px; width: 3px; border-radius: 2px; background: var(--line-strong); }
 .device-btn-vol-up { top: 22%; height: 28px; }
 .device-btn-vol-down { top: 31%; height: 28px; }
 .device-btn-power { top: 44%; height: 40px; }
@@ -3963,19 +3972,27 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 .device-tap-ripple { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 999px; border: 2px solid var(--accent); pointer-events: none; animation: device-ripple 0.45s ease-out forwards; }
 @keyframes device-ripple { from { transform: scale(0.4); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .device-tap-ripple { animation: none; } }
-.device-nav-bar { display: flex; flex-wrap: wrap; gap: var(--s1); justify-content: center; }
-.device-drawer { width: min(320px, 45%); border-left: 1px solid var(--border); background: var(--surface-2); display: flex; flex-direction: column; min-height: 0; overflow: auto; padding: var(--s3); gap: var(--s2); }
+.device-nav-bar { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); justify-content: center; }
+.device-nav-group { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); }
+.device-nav-group .btn[aria-pressed='true'] { background: var(--selected); color: var(--text); }
+.device-drawer { width: min(320px, 45%); border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; overflow: auto; padding: var(--s3); gap: var(--s2); }
 .device-drawer-head { display: flex; align-items: center; justify-content: space-between; }
 .device-checklist { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
 .device-checklist li { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; }
-.device-check-badge { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); flex: none; }
+.device-check-badge { min-width: 52px; box-sizing: border-box; text-align: center; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line-strong); flex: none; }
+.device-check-body { min-width: 0; flex: 1; }
+.device-check-fallback .device-check-badge { color: var(--muted); }
+.device-passed, .device-connect { border-top: 1px solid var(--line); padding-top: var(--s2); }
+.device-passed > summary, .device-connect > summary { cursor: pointer; font-size: var(--t-small); color: var(--muted); padding: 4px 0; }
+.device-passed > summary:hover, .device-connect > summary:hover { color: var(--text); }
+.device-passed[open] > summary, .device-connect[open] > summary { margin-bottom: var(--s2); }
 .device-check-ok .device-check-badge { color: var(--ok); }
 .device-check-missing .device-check-badge { color: var(--warn); }
 .device-check-failed .device-check-badge { color: var(--danger); }
 .device-check-fix { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .device-steps { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--text-2); display: flex; flex-direction: column; gap: 6px; }
 .device-wifi-form { display: flex; flex-direction: column; gap: 6px; }
-.device-wifi-form input { height: 30px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 12px; }
+.device-wifi-form input { height: 30px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--canvas); color: var(--text); font-size: 12px; }
 .device-crash-banner { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); color: var(--danger); font-size: 12px; font-weight: 600; }
 .device-pre { margin: 0; font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: var(--text-2); }
 

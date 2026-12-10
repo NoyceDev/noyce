@@ -129,6 +129,26 @@ pub(crate) async fn take_session_stopped(session_id: &str) -> bool {
     STOPPED_SESSIONS.lock().await.remove(session_id)
 }
 
+/// Like [`remote_command`], but first maps a native, original or continued chat ID to the host
+/// session, as [`handle_agent_command`] does. Otherwise the pane binds under one ID and the agent
+/// looks under another, and the agent is told no device is bound while the pane shows one.
+pub(crate) async fn remote_command_for_conversation(
+    db: &std::sync::Arc<Mutex<noyce_store::Database>>,
+    mut request: Value,
+) -> Value {
+    if let Some(id) = request.get("session_id").and_then(Value::as_str) {
+        let target = db.lock().await.conversation_target(id);
+        match target {
+            Ok(Some((host, _, _))) => request["session_id"] = json!(host),
+            Ok(None) => {}
+            Err(_) => {
+                return json!({"type":"error","message":"Could not resolve this chat's device. Retry."});
+            }
+        }
+    }
+    remote_command(&request).await
+}
+
 /// Handles `device_*`, `android_*`, and `ios_*` remote commands.
 ///
 /// Remote viewers get the screenshot loop only (D5): the live H.264 stream and its control
@@ -576,6 +596,34 @@ mod tests {
                 "{action}"
             );
         }
+    }
+
+    /// Issue: the Device pane showed a live phone while the agent was told no device was bound,
+    /// because the pane bound under the chat's continued ID and the agent read the host ID.
+    #[tokio::test]
+    async fn the_pane_binds_under_the_same_session_the_agent_reads() {
+        let database = noyce_store::Database::open_in_memory().expect("database");
+        database
+            .save_conversation_launch("device-host", "claude-code", "/work", None)
+            .expect("launch");
+        database
+            .bind_conversation_host("device-host", "claude-code:device-native")
+            .expect("binding");
+        let db = std::sync::Arc::new(Mutex::new(database));
+        let reply = remote_command_for_conversation(
+            &db,
+            json!({"type":"device_bind","session_id":"claude-code:device-native","kind":"android","device_id":"emulator-5554"}),
+        )
+        .await;
+        assert_eq!(reply["type"], "device_binding");
+        assert_eq!(reply["session_id"], "device-host");
+        assert!(get_binding("device-host").await.is_some());
+        let read = remote_command_for_conversation(
+            &db,
+            json!({"type":"device_binding","session_id":"claude-code:device-native"}),
+        )
+        .await;
+        assert_eq!(read["binding"]["device_id"], "emulator-5554");
     }
 
     #[tokio::test]
