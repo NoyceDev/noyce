@@ -81,7 +81,7 @@ struct ChangeLog {
     evicted_before_rev: u64,
     full_list_rev: u64,
     deleted: VecDeque<(u64, String)>,
-    message_chats: VecDeque<(u64, String)>,
+    message_chats: VecDeque<(u64, String, Option<u64>)>,
 }
 
 static BOOT_ID: LazyLock<u64> = LazyLock::new(|| {
@@ -129,7 +129,7 @@ pub(crate) fn sessions_delta_since(since: &str) -> Option<(Vec<String>, Vec<Stri
         return None;
     }
     let mut changed = Vec::new();
-    for (rev, id) in &log.message_chats {
+    for (rev, id, _) in &log.message_chats {
         if *rev > since_rev && !changed.contains(id) {
             changed.push(id.clone());
         }
@@ -143,13 +143,33 @@ pub(crate) fn sessions_delta_since(since: &str) -> Option<(Vec<String>, Vec<Stri
     Some((changed, deleted))
 }
 
-fn push_capped(
-    queue: &mut VecDeque<(u64, String)>,
+/// Returns `true` when no older turn (`< after_turn`) was edited for `chat_id` since `since_rev`
+/// and the log has not evicted entries since `since_rev`.
+pub(crate) fn chat_allows_delta(chat_id: &str, since_rev: u64, after_turn: u64) -> bool {
+    let Ok(log) = CHANGE_LOG.lock() else {
+        return false;
+    };
+    if since_rev < log.evicted_before_rev {
+        return false;
+    }
+    for (rev, id, min_turn) in &log.message_chats {
+        if *rev <= since_rev {
+            continue;
+        }
+        if id == "*" || (id == chat_id && min_turn.is_some_and(|t| t < after_turn)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn push_capped<T>(
+    queue: &mut VecDeque<(u64, T)>,
     evicted_before: &mut u64,
     rev: u64,
-    id: String,
+    item: T,
 ) {
-    queue.push_back((rev, id));
+    queue.push_back((rev, item));
     while queue.len() > CHANGE_LOG_CAP {
         if let Some((old_rev, _)) = queue.pop_front() {
             *evicted_before = (*evicted_before).max(old_rev);
@@ -157,24 +177,54 @@ fn push_capped(
     }
 }
 
+fn push_capped_msg(
+    queue: &mut VecDeque<(u64, String, Option<u64>)>,
+    evicted_before: &mut u64,
+    rev: u64,
+    id: String,
+    min_turn: Option<u64>,
+) {
+    queue.push_back((rev, id, min_turn));
+    while queue.len() > CHANGE_LOG_CAP {
+        if let Some((old_rev, _, _)) = queue.pop_front() {
+            *evicted_before = (*evicted_before).max(old_rev);
+        }
+    }
+}
+
 /// Announces that agents wrote new messages to `chats` (ingested from their logs).
 pub(crate) fn notify_messages(chats: Vec<String>) {
+    notify_messages_turns(chats.into_iter().map(|id| (id, None)).collect());
+}
+
+/// Announces new messages with optional earliest edited `turn_index` per chat.
+pub(crate) fn notify_messages_turns(chats: Vec<(String, Option<u64>)>) {
     if chats.is_empty() {
         return;
     }
-    let revision = REVISION.fetch_add(1, Ordering::AcqRel) + 1;
-    if let Ok(mut log) = CHANGE_LOG.lock() {
+    let revision = {
+        let mut log = CHANGE_LOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let revision = REVISION.fetch_add(1, Ordering::AcqRel) + 1;
         let mut evicted = log.evicted_before_rev;
-        for id in &chats {
-            push_capped(&mut log.message_chats, &mut evicted, revision, id.clone());
+        for (id, min_turn) in &chats {
+            push_capped_msg(
+                &mut log.message_chats,
+                &mut evicted,
+                revision,
+                id.clone(),
+                *min_turn,
+            );
         }
         log.evicted_before_rev = evicted;
-    }
+        revision
+    };
     let _ = BUS.send(Change {
         revision,
         topics: vec!["messages"],
         deleted: Vec::new(),
-        chats,
+        chats: chats.into_iter().map(|(id, _)| id).collect(),
     });
 }
 
@@ -183,8 +233,11 @@ pub(crate) fn notify(topics: &[&'static str], deleted: Vec<String>) {
     if topics.is_empty() {
         return;
     }
-    let revision = REVISION.fetch_add(1, Ordering::AcqRel) + 1;
-    if let Ok(mut log) = CHANGE_LOG.lock() {
+    let revision = {
+        let mut log = CHANGE_LOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let revision = REVISION.fetch_add(1, Ordering::AcqRel) + 1;
         let mut evicted = log.evicted_before_rev;
         for id in &deleted {
             push_capped(&mut log.deleted, &mut evicted, revision, id.clone());
@@ -196,10 +249,11 @@ pub(crate) fn notify(topics: &[&'static str], deleted: Vec<String>) {
                 "chats" | "projects" | "worktrees" | "workers" | "tasks" | "ssh" | "*"
             )
         });
-        if list_topic && deleted.is_empty() {
+        if list_topic {
             log.full_list_rev = log.full_list_rev.max(revision);
         }
-    }
+        revision
+    };
     let _ = BUS.send(Change {
         revision,
         topics: topics.to_vec(),
@@ -627,6 +681,13 @@ mod tests {
         assert!(seen[1].revision > seen[0].revision);
         assert_eq!(seen[0].notice()["type"], "changed");
         assert_eq!(seen[0].notice()["deleted"][0], "changes-test-a");
+    }
+
+    #[test]
+    fn notify_list_topic_with_deleted_forces_full_list() {
+        let cursor = current_cursor();
+        notify(DELETED_CHAT, vec!["changes-test-deleted".to_owned()]);
+        assert!(sessions_delta_since(&cursor).is_none());
     }
 }
 

@@ -14,7 +14,7 @@ use noyce_ingest::watcher::LiveFeed;
 use noyce_ingest::{DiscoveredFile, PassReport, list_unwatched_logs, log_file_for};
 use noyce_platform::AgentRoot;
 use noyce_store::Database;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -37,7 +37,7 @@ pub(crate) fn holds_sweeps() -> bool {
 
 /// Announces new messages in `sessions` under every id their chats go by (a chat Noyce hosts
 /// is shown under its host id, an agent's own chat under the agent's id).
-fn announce(db: &Database, sessions: BTreeSet<String>) {
+fn announce(db: &Database, sessions: BTreeSet<String>, min_turns: BTreeMap<String, u64>) {
     if sessions.is_empty() {
         return;
     }
@@ -45,14 +45,22 @@ fn announce(db: &Database, sessions: BTreeSet<String>) {
         crate::changes::notify_messages(vec!["*".to_owned()]);
         return;
     }
-    let mut ids = BTreeSet::new();
+    let mut turns: BTreeMap<String, Option<u64>> = BTreeMap::new();
     for session in sessions {
+        let min_turn = min_turns.get(&session).copied();
+        let merge_turn = |entry: &mut Option<u64>| match (*entry, min_turn) {
+            (Some(a), Some(b)) => *entry = Some(a.min(b)),
+            (None, Some(b)) => *entry = Some(b),
+            _ => {}
+        };
         if let Ok(members) = db.conversation_member_ids(&session) {
-            ids.extend(members);
+            for member in members {
+                merge_turn(turns.entry(member).or_insert(min_turn));
+            }
         }
-        ids.insert(session);
+        merge_turn(turns.entry(session).or_insert(min_turn));
     }
-    crate::changes::notify_messages(ids.into_iter().collect());
+    crate::changes::notify_messages_turns(turns.into_iter().collect());
 }
 
 /// State shared by the reconcile pass and the live follower.
@@ -143,7 +151,7 @@ impl Live {
         }
         drop(tail);
         *self.roots.lock().unwrap_or_else(PoisonError::into_inner) = report.roots;
-        announce(db, report.sessions);
+        announce(db, report.sessions, report.min_turns);
     }
 }
 
@@ -251,7 +259,7 @@ fn step(live: &Live, db: &mut Database) {
                     tail.retry(path);
                 }
             }
-            announce(db, report.sessions);
+            announce(db, report.sessions, report.min_turns);
         }
         Err(error) => {
             tracing::warn!("live chat ingest failed: {error}");
