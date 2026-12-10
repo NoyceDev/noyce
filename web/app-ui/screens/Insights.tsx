@@ -3,7 +3,7 @@
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { heatSlice, type Span } from '../ui/heat';
 import type { Insights as Data, ProviderLimits, Range, Source } from '../data/source';
-import { compact, leftTone, money, when } from '../ui/format';
+import { compact, money, usedTone, when } from '../ui/format';
 import { Segmented } from './Settings';
 import { LoadingState, SkInsights, SkLimits } from '../ui/Skeleton';
 import { SpendingRules } from './automations/SpendingRules';
@@ -49,11 +49,11 @@ function Limits({ limits, error, onRetry, children }: { limits: ProviderLimits[]
           {p.windows.length === 0 && <p className="faint small">{p.note === 'No reading yet' ? 'No reading yet. Run the agent once, or turn on its limits source in Settings > Agents.' : p.note || 'No limits reported yet.'}</p>}
           {p.windows.map((w, i) => (
             <div key={i} className="limit-row">
-              <div className="limit-line"><span className="grow">{w.label}</span><span className={`left ${leftTone(w.leftPct)}`}>{w.leftPct == null ? 'Not reported' : `${usedPct(w.leftPct)}% used`}</span></div>
-              {w.leftPct != null && <div className="meter" role="img" aria-label={`${usedPct(w.leftPct)}% used`}><span className={leftTone(w.leftPct)} style={{ width: `${usedPct(w.leftPct)}%` }} /></div>}
+              <div className="limit-line"><span className="grow">{w.label}</span><span className={`left ${usedTone(w.leftPct == null ? null : usedPct(w.leftPct))}`}>{w.leftPct == null ? 'Not reported' : `${usedPct(w.leftPct)}% used`}</span></div>
+              {w.leftPct != null && <div className="meter" role="img" aria-label={`${usedPct(w.leftPct)}% used`}><span className={usedTone(usedPct(w.leftPct))} style={{ width: `${usedPct(w.leftPct)}%` }} /></div>}
               {w.leftPct == null && w.resetsAt && new Date(w.resetsAt).getTime() < Date.now()
                 ? <div className="faint small">Reset passed, waiting for a new reading</div>
-                : (w.runsOutAt || w.resetsAt || (w.leftPct != null && trustChip(w))) && <div className="faint small">{[w.leftPct != null && trustChip(w), w.resetsAt && `Resets ${when(w.resetsAt)}`, w.runsOutAt && `Runs out ~${when(w.runsOutAt)} (estimate)`].filter(Boolean).join(' · ')}</div>}
+                : (w.runsOutAt || w.resetsAt || (w.leftPct != null && trustChip(w))) && <div className="faint small">{[w.leftPct != null && trustChip(w), w.resetsAt && `Resets ${when(w.resetsAt)}`, w.runsOutAt && `Runs out ~${when(w.runsOutAt)} (estimate)`].filter(Boolean).join(' Â· ')}</div>}
             </div>
           ))}
         </section>
@@ -127,7 +127,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
                     {shown.map((d) => <span key={d.date} className={`cell l${d.level}`} title={`${d.date}: ${compact(d.tokens)} tokens`} />)}
                   </div>
                 </div>
-                <div className="heat-foot"><span>{data.activeDays} active days · {data.streak} day streak</span><span className="legend" aria-hidden="true">Less <i className="cell l0" /><i className="cell l1" /><i className="cell l2" /><i className="cell l3" /><i className="cell l4" /> More</span></div>
+                <div className="heat-foot"><span>{data.activeDays} active days Â· {data.streak} day streak</span><span className="legend" aria-hidden="true">Less <i className="cell l0" /><i className="cell l1" /><i className="cell l2" /><i className="cell l3" /><i className="cell l4" /> More</span></div>
               </section>
             )}
 

@@ -69,6 +69,15 @@ export function when(iso: string | null, now = new Date()): string {
   return days > 0 ? `in ${d}d ${h}h` : t.toLocaleDateString();
 }
 
+/** A limit meter's tone by the share used: yellow past half, orange past 85%, red once used up. */
+export function usedTone(used: number | null): '' | 'warn' | 'high' | 'danger' {
+  if (used == null) return '';
+  if (used >= 100) return 'danger';
+  if (used > 85) return 'high';
+  if (used > 50) return 'warn';
+  return '';
+}
+
 export function leftTone(pct: number | null): 'ok' | 'warn' | 'danger' | '' {
   if (pct == null) return '';
   if (pct < 10) return 'danger';

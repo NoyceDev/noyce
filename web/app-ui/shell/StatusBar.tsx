@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ProviderLimits, Source } from '../data/source';
 import { AgentMark } from '../ui/AgentMark';
 import { Icon } from '../ui/Icon';
-import { ago } from '../ui/format';
+import { ago, usedTone } from '../ui/format';
 import { condenseUsage, leftWithWindow, windowTipLabel } from '../ui/status-usage';
 import { MediaPlayer } from './MediaPlayer';
 import { usePref } from '../ui/prefs';
@@ -13,12 +13,6 @@ import { loadTargets, targetLabel, type SshCheck } from './RemoteSession';
 
 /** `reachable` is set for SSH hosts: true or false from the last Test, null when never tested. */
 interface Host { key: string; label: string; detail: string; reachable?: boolean | null; checkedAt?: string }
-
-function usedTone(used: number): '' | 'warn' | 'danger' {
-  if (used >= 90) return 'danger';
-  if (used >= 70) return 'warn';
-  return '';
-}
 
 /** One letter for the limit window the bar shows: S for the short session window, W for weekly. */
 export function windowLetter(label: string): { letter: string; name: string } {

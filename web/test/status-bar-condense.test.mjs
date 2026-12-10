@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { usedTone } from '../app-ui/ui/format.ts';
 import { condenseUsage, FOOTER_MAX_CHIPS, leftWithWindow, windowTipLabel } from '../app-ui/ui/status-usage.ts';
 
 const row = (provider, left) => ({ provider, headline: { leftPct: left }, windows: [] });
@@ -50,4 +51,8 @@ test('limit meters show what is used, number and bar alike', () => {
     assert.doesNotMatch(src, /% left|limit left/, file);
     assert.match(src, /% used/, file);
   }
+});
+
+test('limit meters turn yellow past half, orange past 85% and red when used up', () => {
+  assert.deepEqual([null, 0, 50, 51, 85, 86, 99, 100].map(usedTone), ['', '', '', 'warn', 'warn', 'high', 'high', 'danger']);
 });
