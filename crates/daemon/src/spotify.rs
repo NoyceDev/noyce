@@ -267,13 +267,12 @@ fn remove_tokens_with_store(
     store: &dyn SecretStore,
     fallback_path: &StdPath,
 ) -> Result<(), String> {
-    let store_ok = store.delete().is_ok();
+    let store_cleared = store.delete().is_ok() || matches!(store.load(), Ok(None));
     let file_res = remove_tokens_at(fallback_path);
-    if store_ok || file_res.is_ok() {
-        file_res
-    } else {
-        Err("Could not remove Spotify tokens.".to_owned())
+    if !store_cleared {
+        return Err("Could not remove the Spotify tokens from the secret store.".to_owned());
     }
+    file_res
 }
 
 async fn read_tokens_async(store: &Store, fallback_path: &StdPath) -> Option<SpotifyTokens> {
@@ -2402,6 +2401,7 @@ mod tests {
     struct TestSecretStore {
         value: std::sync::Mutex<Option<String>>,
         broken: bool,
+        delete_fails: bool,
     }
 
     impl crate::claude_token::SecretStore for TestSecretStore {
@@ -2421,12 +2421,30 @@ mod tests {
         }
 
         fn delete(&self) -> Result<(), ()> {
-            if self.broken {
+            if self.broken || self.delete_fails {
                 return Err(());
             }
             *self.value.lock().unwrap() = None;
             Ok(())
         }
+    }
+
+    #[test]
+    fn disconnect_fails_when_the_store_still_holds_tokens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fallback = dir.path().join("spotify-credentials.json");
+        let store = TestSecretStore {
+            value: std::sync::Mutex::new(Some("{}".to_owned())),
+            delete_fails: true,
+            ..Default::default()
+        };
+        assert!(remove_tokens_with_store(&store, &fallback).is_err());
+        assert!(store.value.lock().unwrap().is_some());
+        let empty = TestSecretStore {
+            delete_fails: true,
+            ..Default::default()
+        };
+        assert!(remove_tokens_with_store(&empty, &fallback).is_ok());
     }
 
     #[test]
