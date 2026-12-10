@@ -1431,6 +1431,7 @@ impl DaemonOrchestrator {
                 if let Err(error) = pro::run_guardrails(&ingest_db) {
                     tracing::warn!("guardrail evaluation failed: {error}");
                 }
+                agent_habits::check_active_sessions(&ingest_db);
                 if let Err(error) = pro::run_context_relay(&ingest_db) {
                     tracing::warn!("context relay evaluation failed: {error}");
                 }
@@ -1534,6 +1535,7 @@ impl DaemonOrchestrator {
             if let Err(error) = pro::run_guardrails(&db) {
                 tracing::warn!("guardrail evaluation failed: {error}");
             }
+            agent_habits::check_active_sessions(&db);
             if let Err(error) = pro::run_context_relay(&db) {
                 tracing::warn!("context relay evaluation failed: {error}");
             }
