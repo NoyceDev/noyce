@@ -1511,6 +1511,14 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             }
         }
         Some("sessions") => {
+            let since = request.get("since").and_then(Value::as_str);
+            let cursor = crate::changes::current_cursor();
+            if let Some((changed_ids, deleted_ids)) =
+                since.and_then(crate::changes::sessions_delta_since)
+                && changed_ids.is_empty()
+            {
+                return json!({"type":"sessions","sessions":[],"deleted":deleted_ids,"cursor":cursor,"delta":true});
+            }
             let result = db.lock().await.list_active_sessions(usize::MAX);
             match result {
                 Ok(sessions) => {
@@ -1547,9 +1555,27 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                         }
                     }
                     nest_subagents(&mut visible);
-                    let mut page = conversation_page(visible, &request);
-                    page["type"] = json!("sessions");
-                    page
+                    if let Some((changed_ids, deleted_ids)) =
+                        since.and_then(crate::changes::sessions_delta_since)
+                    {
+                        visible.retain(|row| {
+                            row["id"]
+                                .as_str()
+                                .is_some_and(|id| changed_ids.iter().any(|c| c == id))
+                        });
+                        let mut page = conversation_page(visible, &request);
+                        page["type"] = json!("sessions");
+                        page["deleted"] = json!(deleted_ids);
+                        page["cursor"] = json!(cursor);
+                        page["delta"] = json!(true);
+                        page
+                    } else {
+                        let mut page = conversation_page(visible, &request);
+                        page["type"] = json!("sessions");
+                        page["cursor"] = json!(cursor);
+                        page["delta"] = json!(false);
+                        page
+                    }
                 }
                 Err(_) => json!({"type":"error","message":"Could not load sessions"}),
             }
@@ -1726,6 +1752,15 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             if before.is_some_and(|value| value.len() > 256) {
                 return json!({"type":"error","message":"Invalid cursor"});
             }
+            let since = request.get("since").and_then(Value::as_str);
+            let after_turn = request.get("after_turn").and_then(Value::as_u64);
+            let cursor = crate::changes::current_cursor();
+            if before.is_none()
+                && let Some(since_rev) = since.and_then(crate::changes::parse_cursor)
+                && since_rev >= crate::changes::current_revision()
+            {
+                return json!({"type":"chat","session_id":session_id,"before":before,"events":[],"deleted":[],"cursor":cursor,"delta":true});
+            }
             let limit = request
                 .get("limit")
                 .and_then(Value::as_u64)
@@ -1744,10 +1779,17 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 before,
             ) {
                 Ok(events) => {
-                    let events = noyce_adapters::codex::clean_stored_conversation(
+                    let mut events = noyce_adapters::codex::clean_stored_conversation(
                         noyce_adapters::antigravity::clean_stored_conversation(events),
                     );
-                    json!({"type":"chat","session_id":session_id,"before":before,"events":events})
+                    if before.is_none()
+                        && since.and_then(crate::changes::parse_cursor).is_some()
+                        && let Some(turn) = after_turn
+                    {
+                        events.retain(|e| u64::try_from(e.turn_index).unwrap_or(0) >= turn);
+                        return json!({"type":"chat","session_id":session_id,"before":before,"events":events,"deleted":[],"cursor":cursor,"delta":true});
+                    }
+                    json!({"type":"chat","session_id":session_id,"before":before,"events":events,"cursor":cursor,"delta":false})
                 }
                 Err(_) => json!({"type":"error","message":"Could not load chat"}),
             }
@@ -5256,6 +5298,121 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, "req-2");
         assert_eq!(pending[0].text, "follow up");
+    }
+
+    #[tokio::test]
+    async fn delta_sync_sessions_and_chat_accept_since_cursor_and_return_deletions() {
+        let mut db_raw = Database::open_in_memory().expect("db");
+        let now = chrono::Utc::now();
+        let project = Project::from_origin(None, "/tmp/proj", None);
+        let s1 = Session {
+            id: "s-delta-1".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: Some("First".into()),
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let s2 = Session {
+            id: "s-delta-2".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: Some("Second".into()),
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now + chrono::Duration::seconds(1),
+        };
+        let events = vec![
+            noyce_core::ChatEvent {
+                event_id: "e1".into(),
+                session_id: "s-delta-1".into(),
+                turn_index: 1,
+                role: noyce_core::ChatRole::User,
+                content: "hello".into(),
+                tool_name: None,
+                created_at: now,
+                status: None,
+            },
+            noyce_core::ChatEvent {
+                event_id: "e2".into(),
+                session_id: "s-delta-1".into(),
+                turn_index: 2,
+                role: noyce_core::ChatRole::Assistant,
+                content: "world".into(),
+                tool_name: None,
+                created_at: now + chrono::Duration::seconds(1),
+                status: None,
+            },
+        ];
+        let cp = noyce_store::SourceCheckpoint {
+            file_path: "/tmp/proj/s1.jsonl".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fixture".into(),
+            last_ingested_at: now,
+        };
+        db_raw
+            .commit_batch_with_chat(&[project], &[s1, s2], &[], &[], &[], &cp, &events)
+            .expect("seed");
+        let db = Arc::new(Mutex::new(db_raw));
+
+        let full = dispatch(&db, json!({"type":"sessions","page":1,"limit":50})).await;
+        assert_eq!(full["delta"], false);
+        let cursor1 = full["cursor"].as_str().expect("cursor").to_owned();
+        assert_eq!(full["sessions"].as_array().unwrap().len(), 2);
+
+        // No changes since cursor1 -> empty delta
+        let empty = dispatch(&db, json!({"type":"sessions","since":cursor1})).await;
+        assert_eq!(empty["delta"], true);
+        assert_eq!(empty["sessions"], json!([]));
+        assert_eq!(empty["deleted"], json!([]));
+
+        // Stale/other-boot cursor -> full list fallback
+        let stale = dispatch(&db, json!({"type":"sessions","since":"9999999999999:1"})).await;
+        assert_eq!(stale["delta"], false);
+        assert_eq!(stale["sessions"].as_array().unwrap().len(), 2);
+
+        // Announce a message update on s-delta-1 and deletion of s-delta-2
+        crate::changes::notify_messages(vec!["s-delta-1".into()]);
+        crate::changes::notify(&["chats"], vec!["s-delta-2".into()]);
+        let delta = dispatch(&db, json!({"type":"sessions","since":cursor1})).await;
+        assert_eq!(delta["delta"], true);
+        assert_eq!(delta["deleted"], json!(["s-delta-2"]));
+        let changed_ids: Vec<_> = delta["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        assert_eq!(changed_ids, vec!["s-delta-1"]);
+
+        // Chat delta: unchanged cursor returns empty, older cursor with after_turn filters
+        let chat_full = dispatch(&db, json!({"type":"chat","session_id":"s-delta-1","limit":50})).await;
+        let chat_cursor = chat_full["cursor"].as_str().expect("chat cursor").to_owned();
+        assert_eq!(chat_full["events"].as_array().unwrap().len(), 2);
+        let chat_empty = dispatch(&db, json!({"type":"chat","session_id":"s-delta-1","since":chat_cursor,"after_turn":2})).await;
+        assert_eq!(chat_empty["delta"], true);
+        assert_eq!(chat_empty["events"], json!([]));
+
+        crate::changes::notify_messages(vec!["s-delta-1".into()]);
+        let chat_delta = dispatch(&db, json!({"type":"chat","session_id":"s-delta-1","since":chat_cursor,"after_turn":2})).await;
+        assert_eq!(chat_delta["delta"], true);
+        let event_ids: Vec<_> = chat_delta["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["event_id"].as_str())
+            .collect();
+        assert_eq!(event_ids, vec!["e2"]);
     }
 }
 

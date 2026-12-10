@@ -4,9 +4,10 @@
 //! Views reload what they show when a notice names their data, so nothing waits for a timer
 //! or an app restart. A notice says what kind of data changed, never the data itself.
 
-use std::sync::LazyLock;
+use std::collections::VecDeque;
+use std::sync::{LazyLock, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{
     body::{Body, Bytes},
@@ -62,6 +63,7 @@ impl Change {
         let mut notice = json!({
             "type": "changed",
             "revision": self.revision,
+            "cursor": cursor_for(self.revision),
             "topics": self.topics,
             "deleted": self.deleted,
         });
@@ -72,12 +74,97 @@ impl Change {
     }
 }
 
+const CHANGE_LOG_CAP: usize = 500;
+
+#[derive(Default)]
+struct ChangeLog {
+    evicted_before_rev: u64,
+    full_list_rev: u64,
+    deleted: VecDeque<(u64, String)>,
+    message_chats: VecDeque<(u64, String)>,
+}
+
+static BOOT_ID: LazyLock<u64> = LazyLock::new(|| {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(1)
+});
+static REVISION: AtomicU64 = AtomicU64::new(0);
+static BUS: LazyLock<broadcast::Sender<Change>> = LazyLock::new(|| broadcast::channel(256).0);
+static CHANGE_LOG: LazyLock<Mutex<ChangeLog>> = LazyLock::new(|| Mutex::new(ChangeLog::default()));
+
+/// Current monotonic revision number for this daemon process.
+pub(crate) fn current_revision() -> u64 {
+    REVISION.load(Ordering::Acquire)
+}
+
+/// Formats a process-scoped cursor string for `revision`.
+pub(crate) fn cursor_for(revision: u64) -> String {
+    format!("{}:{revision}", *BOOT_ID)
+}
+
+/// Current process-scoped cursor string.
+pub(crate) fn current_cursor() -> String {
+    cursor_for(current_revision())
+}
+
+/// Parses a cursor string; returns `None` if malformed or from an earlier daemon run.
+pub(crate) fn parse_cursor(raw: &str) -> Option<u64> {
+    let (boot, rev) = raw.split_once(':')?;
+    if boot.parse::<u64>().ok()? != *BOOT_ID {
+        return None;
+    }
+    rev.parse::<u64>().ok()
+}
+
+/// Returns `(changed_chat_ids, deleted_ids)` since `since` when a delta is safe, or `None` for a full read.
+pub(crate) fn sessions_delta_since(since: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let since_rev = parse_cursor(since)?;
+    let log = CHANGE_LOG.lock().ok()?;
+    if since_rev < log.evicted_before_rev || log.full_list_rev > since_rev {
+        return None;
+    }
+    let mut changed = Vec::new();
+    for (rev, id) in &log.message_chats {
+        if *rev > since_rev && !changed.contains(id) {
+            changed.push(id.clone());
+        }
+    }
+    let mut deleted = Vec::new();
+    for (rev, id) in &log.deleted {
+        if *rev > since_rev && !deleted.contains(id) {
+            deleted.push(id.clone());
+        }
+    }
+    Some((changed, deleted))
+}
+
+fn push_capped(queue: &mut VecDeque<(u64, String)>, evicted_before: &mut u64, rev: u64, id: String) {
+    queue.push_back((rev, id));
+    while queue.len() > CHANGE_LOG_CAP {
+        if let Some((old_rev, _)) = queue.pop_front() {
+            *evicted_before = (*evicted_before).max(old_rev);
+        }
+    }
+}
+
 /// Announces that agents wrote new messages to `chats` (ingested from their logs).
 pub(crate) fn notify_messages(chats: Vec<String>) {
     if chats.is_empty() {
         return;
     }
     let revision = REVISION.fetch_add(1, Ordering::AcqRel) + 1;
+    if let Ok(mut log) = CHANGE_LOG.lock() {
+        let mut evicted = log.evicted_before_rev;
+        for id in &chats {
+            push_capped(&mut log.message_chats, &mut evicted, revision, id.clone());
+        }
+        log.evicted_before_rev = evicted;
+    }
     let _ = BUS.send(Change {
         revision,
         topics: vec!["messages"],
@@ -86,15 +173,28 @@ pub(crate) fn notify_messages(chats: Vec<String>) {
     });
 }
 
-static REVISION: AtomicU64 = AtomicU64::new(0);
-static BUS: LazyLock<broadcast::Sender<Change>> = LazyLock::new(|| broadcast::channel(256).0);
-
 /// Announces a change to every open view. Nothing is sent when `topics` is empty.
 pub(crate) fn notify(topics: &[&'static str], deleted: Vec<String>) {
     if topics.is_empty() {
         return;
     }
     let revision = REVISION.fetch_add(1, Ordering::AcqRel) + 1;
+    if let Ok(mut log) = CHANGE_LOG.lock() {
+        let mut evicted = log.evicted_before_rev;
+        for id in &deleted {
+            push_capped(&mut log.deleted, &mut evicted, revision, id.clone());
+        }
+        log.evicted_before_rev = evicted;
+        let list_topic = topics.iter().any(|t| {
+            matches!(
+                *t,
+                "chats" | "projects" | "worktrees" | "workers" | "tasks" | "ssh" | "*"
+            )
+        });
+        if list_topic && deleted.is_empty() {
+            log.full_list_rev = log.full_list_rev.max(revision);
+        }
+    }
     let _ = BUS.send(Change {
         revision,
         topics: topics.to_vec(),
@@ -147,9 +247,15 @@ impl NoticeBatcher {
     pub(crate) fn take(&mut self) -> Option<Value> {
         self.due.take()?;
         let this = std::mem::take(self);
+        let rev = if this.reload_all {
+            this.revision.max(REVISION.load(Ordering::Acquire))
+        } else {
+            this.revision
+        };
         let mut notice = json!({
             "type": "changed",
-            "revision": if this.reload_all { this.revision.max(REVISION.load(Ordering::Acquire)) } else { this.revision },
+            "revision": rev,
+            "cursor": cursor_for(rev),
             "topics": if this.reload_all { vec!["*"] } else { this.topics.into_iter().collect() },
             "deleted": this.deleted,
         });
@@ -162,9 +268,11 @@ impl NoticeBatcher {
 
 /// The notice sent when a view missed changes (it fell behind): reload everything.
 pub(crate) fn reload_all_notice() -> Value {
+    let rev = REVISION.load(Ordering::Acquire);
     json!({
         "type": "changed",
-        "revision": REVISION.load(Ordering::Acquire),
+        "revision": rev,
+        "cursor": cursor_for(rev),
         "topics": ["*"],
         "deleted": [],
     })
