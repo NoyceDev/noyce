@@ -7,6 +7,15 @@ const BUNDLE_STORE = 'bundle';
 const BUNDLE_KEY = 'staged';
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
+export const PHONE_AUTO_UPDATE_KEY = 'noyce_phone_auto_update';
+
+export function isPhoneAutoUpdateEnabled(storage = globalThis.localStorage) {
+  try {
+    return storage?.getItem?.(PHONE_AUTO_UPDATE_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
 
 export function parseStableSemver(raw) {
   if (typeof raw !== 'string') return null;
@@ -122,13 +131,14 @@ export function createIdbBundleStage(idb = globalThis.indexedDB) {
 export async function refreshConsoleBundle({
   currentVersion,
   publicKeyHex,
+  enabled = isPhoneAutoUpdateEnabled(),
   manifestUrl = 'https://noyce.dev/downloads/latest.json',
   allowedOrigins = ['https://noyce.dev'],
   fetchFn = globalThis.fetch,
   cryptoObj = globalThis.crypto,
   stage = createIdbBundleStage(),
 }) {
-  if (!publicKeyHex || !fetchFn || typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  if (!enabled || !publicKeyHex || !fetchFn || typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   try {
     const manifestRes = await fetchFn(manifestUrl, { cache: 'no-store' });
     if (!manifestRes.ok) return false;

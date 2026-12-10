@@ -200,6 +200,12 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             Use::from(setup.update_check),
         ),
         entry(
+            "Phone console refresh",
+            &[&website],
+            "Android app only: checks the same noyce.dev update manifest for a signed console bundle.",
+            Use::from(setup.remote && setup.update_check),
+        ),
+        entry(
             "Account",
             &[&supabase],
             "Sign-in and this desktop's entry in your device list (generic name, last seen). Phones save their push addresses here.",
@@ -411,6 +417,18 @@ mod tests {
             assert_eq!(state(&on, name), Use::On, "{name}");
         }
         assert_eq!(state(&on, "Usage history backup"), Use::Off);
+    }
+
+    #[test]
+    fn phone_console_refresh_is_listed_with_same_manifest_note() {
+        let list = destinations(&endpoints(), &Setup::default());
+        let entry = list
+            .iter()
+            .find(|d| d.name == "Phone console refresh")
+            .expect("Phone console refresh is listed");
+        assert_eq!(entry.hosts, vec!["noyce.dev"]);
+        assert!(entry.purpose.contains("noyce.dev"));
+        assert_eq!(entry.state, Use::Off);
     }
 
     #[test]

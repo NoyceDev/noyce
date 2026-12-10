@@ -166,3 +166,18 @@ test('boot re-verifies staged bundle signature and version before running', asyn
   assert.equal(await verifyStagedBundle({ ...saved, version: '2.1.3' }, '2.1.1', publicKeyHex, webcrypto), false);
   assert.equal(await verifyStagedBundle(saved, '2.1.2', publicKeyHex, webcrypto), false);
 });
+
+test('refreshConsoleBundle skips fetch when phone auto-update is opted out', async () => {
+  let fetched = 0;
+  const stage = makeMemoryStage();
+  const ok = await refreshConsoleBundle({
+    currentVersion: '2.1.1',
+    publicKeyHex: '00'.repeat(32),
+    enabled: false,
+    fetchFn: async () => { fetched += 1; return new Response('{}', { status: 200 }); },
+    cryptoObj: webcrypto,
+    stage,
+  });
+  assert.equal(ok, false);
+  assert.equal(fetched, 0);
+});

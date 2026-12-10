@@ -1281,9 +1281,21 @@ function Diagnostics({ api }: { api: DesktopApi }) {
 
 function RemoteAbout() {
   const [summary, setSummary] = useState(() => remoteTiming.summary());
+  const [autoUpdate, setAutoUpdate] = useState(() => {
+    try { return localStorage.getItem('noyce_phone_auto_update') !== '0'; } catch { return true; }
+  });
+  const toggleAutoUpdate = (on: boolean) => {
+    setAutoUpdate(on);
+    try { localStorage.setItem('noyce_phone_auto_update', on ? '1' : '0'); } catch { /* ignore */ }
+  };
   const fmt = (ms: number | null) => (ms === null ? 'Waiting...' : `${ms} ms`);
   return (
     <>
+      <Group title="App updates">
+        <Row title="Update console automatically" desc="Checks the same noyce.dev manifest in the background and applies signed console updates on next open.">
+          <Switch label="Update console automatically" on={autoUpdate} onChange={toggleAutoUpdate} />
+        </Row>
+      </Group>
       <Group title="Remote timing">
         <Row title="First paint" desc={fmt(summary.firstPaintMs)} />
         <Row title="Socket open" desc={fmt(summary.socketOpenMs)} />
