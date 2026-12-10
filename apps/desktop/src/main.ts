@@ -9,7 +9,7 @@ import { closeSync, existsSync, readFileSync, mkdirSync, openSync, renameSync, s
 import { spawn, type ChildProcess } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
-import { activationArguments, workspaceLaunchHash, desktopNotification, daemonEnvironment, isAllowedResource, isDaemonNavigation, trayBadgeName, trayTooltip, windowChrome } from './security';
+import { activationArguments, workspaceLaunchHash, desktopNotification, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayBadgeName, trayTooltip, windowChrome } from './security';
 import { handleLinks } from './links';
 import { dataHome, readDaemon, daemonRequest } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
@@ -439,6 +439,12 @@ async function start(): Promise<void> {
     if (!isAllowedBrowserNavigation(url)) throw new Error('Could not open the system browser because the address is unsupported. Enter an HTTP or HTTPS address without credentials.');
     try { await shell.openExternal(url); }
     catch { throw new Error('Could not open the system browser because the device did not accept the link. Check your default browser or copy the address.'); }
+  });
+  ipcMain.handle('desktop:open-spotify', async (event, uri: unknown = 'spotify:') => {
+    assertMainSender(event);
+    if (!isAllowedSpotifyUri(uri)) throw new Error('Invalid Spotify URI.');
+    try { await shell.openExternal(uri); return true; }
+    catch { return false; }
   });
   ipcMain.handle('desktop:set-appearance', (event, theme: unknown, ...extra: unknown[]) => {
     if (extra.length || !['light','dark'].includes(String(theme)) || typeof theme !== 'string' || event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) throw new Error('Invalid IPC sender or appearance');
