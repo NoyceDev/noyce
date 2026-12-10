@@ -33,7 +33,7 @@ Windows x64 is the only platform whose desktop app installs updates itself. The 
 ### Known gaps
 - No Authenticode signature, so SmartScreen may warn.
 - Windows ARM64 is CLI only; the desktop installer targets x64.
-- Media controls in the status bar use the system media sessions through one PowerShell helper that stays open while the player is shown. Media sessions do not offer volume, so the player has none.
+- Media controls in the status bar use the system media sessions through one PowerShell helper that stays open while the player is shown. System media sessions do not offer volume, so OS fallback has no volume slider; connecting Spotify in Settings > Integrations > Spotify enables Spotify Connect playback, volume, devices, queue, and library browsing.
 
 ## WSL on Windows
 
@@ -66,7 +66,7 @@ A saved default that is no longer installed falls back to the platform default. 
 
 ### Known gaps
 - No code signing or notarization; Gatekeeper blocks the download until the user approves it.
-- Media controls in the status bar support Spotify and Apple Music through AppleScript; macOS asks once for permission to control each app. Other players and cover art are not shown. Not yet tested on a Mac.
+- Media controls in the status bar support Spotify and Apple Music through AppleScript (including `sound volume`); macOS asks once for permission to control each app. Other players and cover art are not shown in OS fallback. Connecting Spotify in Settings > Integrations > Spotify enables Spotify Connect art, devices, queue, and library browsing. Not yet tested on a Mac.
 
 ## Linux (x64 and arm64)
 
@@ -96,3 +96,9 @@ Inspection reads at most the trailing 2 MiB of each of two ingested source files
 Fresh explicit job completion/failure uses the existing desktop and opt-in phone notification queue, with task output and descriptions excluded. Completion follows the Turn finished toggle; failure follows Needs attention. Existing account, device and push opt-ins still apply. Notifications are deduplicated by conversation, job and terminal observation; stale startup records do not notify.
 
 Hosted turn controls use authenticated loopback requests on every desktop platform. Claude Code backgrounding is available only while its terminal advertises Ctrl+B; native queue presence is read-only. Codex app-server uses turn/steer with the active turn identity. Antigravity ACP initialize currently advertises no steering or background capability, so Send now uses interrupt-and-send; PTY backgrounding requires an explicit native Ctrl+B screen hint. Unknown terminal state remains unknown rather than reporting idle.
+
+## Device pane (Android and iOS Simulator)
+
+- **Android (Windows, macOS, Linux):** Uses `adb` on PATH for device discovery (USB, emulator, `host:port` Wi-Fi, and mDNS wireless debugging serials), screenshot fallback, `uiautomator` compact UI tree, input, APK install/launch, and logcat crash detection. Local desktop/console sessions stream H.264 video via the bundled `scrcpy-server` v3.1 (WebCodecs) and fall back automatically to screenshot polling if the encoder is unavailable, the stream stalls (> 3s), or the viewer is on Remote.
+- **iOS Simulator (macOS only):** Uses `xcrun simctl` for simulator discovery, boot/shutdown, screenshots, `.app` install, launch/terminate, and logs. Touch input and UI tree inspection require `idb` (`brew install facebook/fb/idb-companion && pip install fb-idb`); without `idb`, iOS is view, launch, and logs only. On Windows and Linux, Noyce reports iOS Simulator as unsupported and points to a paired Mac host over Remote.
+- **Known limits:** `FLAG_SECURE` screens capture black on Android; Flutter (without semantics), games, WebGL, and custom canvas views expose minimal UI trees so agents fall back to screenshots; Wi-Fi adb reconnects automatically up to 3 attempts; real iPhones are out of scope for v1.

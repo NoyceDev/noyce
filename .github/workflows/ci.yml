@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       package:
@@ -29,6 +31,7 @@ jobs:
       e2e: ${{ steps.filter.outputs.e2e }}
       desktop: ${{ steps.filter.outputs.desktop }}
       npm: ${{ steps.filter.outputs.npm }}
+      device: ${{ steps.filter.outputs.device }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
@@ -54,6 +57,15 @@ jobs:
               - '.github/workflows/ci.yml'
             desktop:
               - 'apps/desktop/**'
+              - '.github/workflows/ci.yml'
+            device:
+              - 'crates/daemon/src/device/**'
+              - 'crates/daemon/src/remote.rs'
+              - 'crates/core/src/device*'
+              - 'web/app-ui/**/Device*'
+              - 'web/e2e/device-pane.spec.ts'
+              - 'fixtures/device/**'
+              - 'scripts/ci/device-*'
               - '.github/workflows/ci.yml'
             npm:
               - 'npm/**'
@@ -505,3 +517,161 @@ jobs:
           tar -xzf dist-smoke/*.tar.gz -C dist-smoke
           chmod +x dist-smoke/noyce
           node scripts/smoke/run-packaged-smoke.mjs --binary dist-smoke/noyce
+
+  device-android:
+    name: device e2e (android emulator)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.device == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build the sample Android app
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - run: gradle -p fixtures/device/sample-android assembleDebug --no-daemon
+      - name: Build Noyce daemon and run the Device pane e2e
+        run: |
+          cargo build -p noyce
+          cd web && npm ci && npx playwright install --with-deps chromium
+          NOYCE_BINARY="$PWD/../target/debug/noyce" npx playwright test e2e/device-pane.spec.ts
+      - name: Run Android emulator e2e through the real daemon
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          script: bash scripts/ci/device-android-e2e.sh
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: device-android-artifacts
+          path: device-artifacts
+          if-no-files-found: warn
+
+  device-ios:
+    name: device e2e (ios simulator)
+    runs-on: macos-15
+    needs: changes
+    if: needs.changes.outputs.device == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Install idb
+        run: |
+          # idb-companion builds from source and needs a full Xcode 26, not the default.
+          XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          test -n "$XCODE"
+          sudo xcode-select -s "$XCODE"
+          brew tap facebook/fb
+          brew trust facebook/fb
+          brew install idb-companion pipx
+          pipx install fb-idb
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Build Noyce daemon
+        run: cargo build -p noyce
+      - name: Build the sample iOS app for the arm64 simulator
+        run: |
+          SDK_PATH=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          mkdir -p build-ios/NoyceSample.app
+          swiftc -parse-as-library -sdk "$SDK_PATH" -target arm64-apple-ios17.0-simulator fixtures/device/sample-ios/AppDelegate.swift -o build-ios/NoyceSample.app/NoyceSample
+          cp fixtures/device/sample-ios/Info.plist build-ios/NoyceSample.app/Info.plist
+      - name: Boot a simulator, take a real simctl screenshot, drive the real daemon
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import sys,json; devs=[d for r in json.load(sys.stdin)['devices'].values() for d in r if d.get('isAvailable') and 'iPhone' in d['name']]; print(devs[0]['udid'])")
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" build-ios/NoyceSample.app
+          xcrun simctl launch "$UDID" dev.noyce.sample.ios
+          mkdir -p device-artifacts
+          xcrun simctl io "$UDID" screenshot device-artifacts/ios-simctl.png
+          test -s device-artifacts/ios-simctl.png
+          node scripts/ci/device-smoke.mjs --binary "$PWD/target/debug/noyce" --platform ios --device "$UDID" --app dev.noyce.sample.ios --repo "$PWD" --out device-artifacts --tap false
+      - name: Run device unit tests
+        run: |
+          cargo test -p noyce-core device::
+          cargo test -p noyce-daemon device::
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: device-ios-artifacts
+          path: device-artifacts
+          if-no-files-found: warn
+
+  device-windows:
+    name: device e2e (windows fake adb)
+    runs-on: windows-latest
+    needs: changes
+    if: needs.changes.outputs.device == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Run device unit tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test -p noyce-core device::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p noyce-daemon device::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the real binary and a fake adb.exe, drive the daemon
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build -p noyce
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force fake-bin, device-artifacts | Out-Null
+          rustc fixtures/device/fake-adb/fake_adb.rs -o fake-bin/adb.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH = (Resolve-Path fake-bin).Path + ";" + $env:PATH
+          node scripts/ci/device-smoke.mjs --binary (Resolve-Path target\debug\noyce.exe).Path --platform android --device emulator-5554 --app dev.noyce.sample --repo $PWD.Path --out device-artifacts --tap false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Windows Device pane e2e
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cd web
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx playwright install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:NOYCE_BINARY = (Resolve-Path "..\target\debug\noyce.exe").Path
+          npx playwright test e2e/device-pane.spec.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: device-windows-artifacts
+          path: device-artifacts
+          if-no-files-found: warn

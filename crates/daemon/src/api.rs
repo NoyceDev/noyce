@@ -32,6 +32,7 @@ mod approvals;
 mod automation;
 mod bots;
 mod conversation;
+mod device;
 mod doctor;
 mod files;
 pub(crate) mod generic_cli;
@@ -55,6 +56,7 @@ pub use approvals::*;
 pub(crate) use automation::*;
 use bots::*;
 pub use conversation::*;
+use device::*;
 use doctor::*;
 pub use files::*;
 pub use handoff::*;
@@ -258,6 +260,30 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/sessions/{id}/jira/transition",
             post(crate::jira::post_session_transition_handler),
+        )
+        .route(
+            "/spotify/callback",
+            get(crate::spotify::oauth_callback_handler),
+        )
+        .route(
+            "/api/v1/spotify/config",
+            get(crate::spotify::get_config_handler).put(crate::spotify::put_config_handler),
+        )
+        .route(
+            "/api/v1/spotify/oauth/start",
+            post(crate::spotify::oauth_start_handler),
+        )
+        .route(
+            "/api/v1/spotify/auth",
+            axum::routing::delete(crate::spotify::disconnect_handler),
+        )
+        .route(
+            "/api/v1/spotify/test",
+            post(crate::spotify::test_connection_handler),
+        )
+        .route(
+            "/api/v1/spotify/art",
+            get(crate::spotify::art_proxy_handler),
         )
         .route("/api/v1/sessions/{id}/stop", post(stop_session_handler))
         .route(
@@ -612,6 +638,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/remote/status", get(remote_status_handler))
         .route("/api/v1/remote/revoke", post(remote_revoke_handler))
+        .route("/api/v1/device/stream", get(device_stream_handler))
         // Every successful change is announced to every open view (see `changes`).
         .layer(axum::middleware::from_fn(crate::changes::track))
         .with_state(state)
@@ -694,7 +721,7 @@ async fn health_handler(
     }))
 }
 
-fn cors_headers() -> HeaderMap {
+pub(crate) fn cors_headers() -> HeaderMap {
     HeaderMap::new()
 }
 

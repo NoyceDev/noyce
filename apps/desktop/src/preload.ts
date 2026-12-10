@@ -45,6 +45,7 @@ export interface DesktopApi {
   setLoginItem(enabled: boolean): Promise<boolean>;
   cliStatus(): Promise<CliStatus>;
   installCli(): Promise<CliStatus>;
+  openSpotify(uri?: string): Promise<boolean>;
   browser: DesktopBrowserApi;
 }
 
@@ -62,6 +63,7 @@ const desktop: DesktopApi = Object.freeze({
   setLoginItem: (enabled: boolean): Promise<boolean> => ipcRenderer.invoke('desktop:set-login-item', enabled),
   cliStatus: (): Promise<CliStatus> => ipcRenderer.invoke('desktop:cli-status'),
   installCli: (): Promise<CliStatus> => ipcRenderer.invoke('desktop:install-cli'),
+  openSpotify: (uri?: string): Promise<boolean> => ipcRenderer.invoke('desktop:open-spotify', uri ?? 'spotify:'),
   browser: Object.freeze({
     open: (opts: { paneId?: string; workspaceKey: string; url: string; bounds: BrowserBounds }) => ipcRenderer.invoke('desktop:browser-open', opts),
     navigate: (url: string, paneId?: string) => ipcRenderer.invoke('desktop:browser-navigate', url, paneId),

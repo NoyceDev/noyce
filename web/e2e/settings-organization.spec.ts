@@ -5,7 +5,7 @@ import { test, expect } from './fixtures';
 const GROUPS: [string, string[]][] = [
   ['General', ['General', 'Appearance', 'Notifications']],
   ['Agents', ['Agents', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins']],
-  ['Integrations', ['GitLab', 'Bitbucket', 'Jira', 'Slack', 'Discord']],
+  ['Integrations', ['GitLab', 'Bitbucket', 'Jira', 'Slack', 'Discord', 'Spotify']],
   ['Phone and account', ['Devices and phone', 'Account']],
   ['Advanced', ['Advanced', 'Diagnostics']],
   ['Help', ['Report a problem', 'About']],
@@ -45,12 +45,12 @@ test('settings search filters pages by name and by a setting on them', async ({ 
 
   // A group name finds its pages; Enter opens the first.
   await search.fill('integrations');
-  await expect(nav.getByRole('button')).toHaveCount(5);
+  await expect(nav.getByRole('button')).toHaveCount(6);
   await search.press('Enter');
   await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('GitLab');
 
   // Rows added by later features are found by what they set.
-  for (const [query, page] of [['exact limits', 'Agents'], ['browser pane', 'Agents'], ['handoff summary', 'General'], ['discord', 'Discord']]) {
+  for (const [query, page] of [['exact limits', 'Agents'], ['browser pane', 'Agents'], ['handoff summary', 'General'], ['discord', 'Discord'], ['spotify', 'Spotify'], ['client id', 'Spotify'], ['control devices', 'Agents'], ['android simulator', 'Agents']]) {
     await search.fill(query);
     await expect(nav.getByRole('button', { name: page, exact: true })).toBeVisible();
   }
