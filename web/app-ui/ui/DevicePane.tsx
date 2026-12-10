@@ -21,7 +21,7 @@ interface IosSimulator {
 interface ReadinessItem {
   id: string;
   label: string;
-  state: 'ok' | 'missing' | 'failed';
+  state: 'ok' | 'missing' | 'failed' | 'fallback';
   fix?: string;
 }
 
@@ -431,12 +431,18 @@ export function DevicePane({
 
   const readinessSummary = summarizeReadiness(readiness);
   const landscape = dims.rotation === 90 || dims.rotation === 270 || dims.width > dims.height;
+  const problems = readiness.filter((item) => item.state === 'missing' || item.state === 'failed');
+  const notes = readiness.filter((item) => item.state === 'fallback');
+  const passed = readiness.filter((item) => item.state === 'ok');
+  // Once a device is connected and authorized, how to connect one is no longer the question.
+  const connected = Boolean(deviceId) && readiness.some((item) => item.id === 'device_authorized' && item.state === 'ok');
+  const stateWord = (state: ReadinessItem['state']) => ({ ok: 'OK', missing: 'Missing', failed: 'Failed', fallback: 'Fallback' })[state];
 
   return (
-    <section className="device-pane" aria-label="Device">
+    <section className="device-pane" aria-label="Device" data-mode={mode}>
       <div className="device-toolbar">
-        <div className="device-toolbar-group">
-          <div className="dev-tabs" role="tablist" aria-label="Device platform">
+        <div className="device-toolbar-group device-toolbar-target">
+          <div className="dev-tabs device-platform" role="tablist" aria-label="Device platform">
             <button type="button" role="tab" className="dev-tab" aria-selected={kind === 'android'} onClick={() => { setKind('android'); setDeviceId(androidDevices[0]?.serial || ''); }}>Android</button>
             <button type="button" role="tab" className="dev-tab" aria-selected={kind === 'ios'} onClick={() => { setKind('ios'); setDeviceId(iosSims[0]?.udid || ''); }}>iOS</button>
           </div>
@@ -455,22 +461,24 @@ export function DevicePane({
               ))}
             </Select>
           )}
-          <input
-            type="text"
-            className="device-app-input"
-            aria-label={kind === 'android' ? 'Target package name' : 'Target bundle ID'}
-            placeholder={kind === 'android' ? 'com.example.app' : 'com.example.ios'}
-            value={targetApp}
-            onChange={(e) => setTargetApp(e.target.value)}
-            spellCheck={false}
-          />
+          <label className="device-app-field">
+            <span>App</span>
+            <input
+              type="text"
+              className="device-app-input"
+              aria-label={kind === 'android' ? 'App package name' : 'App bundle ID'}
+              placeholder={kind === 'android' ? 'Package name' : 'Bundle ID'}
+              value={targetApp}
+              onChange={(e) => setTargetApp(e.target.value)}
+              spellCheck={false}
+            />
+          </label>
         </div>
         <div className="device-toolbar-group">
-          <button type="button" className="btn sm outline" onClick={() => setLive((v) => !v)} aria-pressed={live}>
-            {live ? 'Live' : 'Paused'}
+          <button type="button" className="btn sm outline" onClick={() => setLive((v) => !v)}
+            title={live ? `${mode === 'video' ? 'Video' : 'Screenshots'}, ${fps} frames per second` : 'The screen is not updating'}>
+            {live ? 'Pause' : 'Resume'}
           </button>
-          <span className="device-mode-badge">{mode === 'video' ? 'VIDEO' : 'FRAMES'}</span>
-          <span className="device-fps" aria-label="Frame rate">{live ? `${fps} fps` : 'paused'}</span>
           <button type="button" className="icon-btn" title="Refresh devices" aria-label="Refresh devices" disabled={loading} onClick={() => { void refreshDevices(); }}>
             <Icon name="refresh" size={14} />
           </button>
@@ -562,20 +570,22 @@ export function DevicePane({
 
           <div className="device-nav-bar">
             {kind === 'android' && !isRemote && (
-              <>
-                <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'back' }); }}>Back</button>
-                <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'home' }); }}>Home</button>
-                <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'recents' }); }}>Recents</button>
-                <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => setDims((d) => ({ ...d, rotation: (d.rotation + 90) % 360 }))}>Rotate</button>
-              </>
+              <div className="device-nav-group" role="group" aria-label="Phone buttons">
+                <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'back' }); }}>Back</button>
+                <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'home' }); }}>Home</button>
+                <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'recents' }); }}>Recents</button>
+                <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => setDims((d) => ({ ...d, rotation: (d.rotation + 90) % 360 }))}>Rotate</button>
+              </div>
             )}
-            <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void saveScreenshotToProof(); }}>Screenshot</button>
-            {!isRemote && (
-              <>
-                <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void openLogs(); }} aria-pressed={drawer === 'logs'}>Logs</button>
-                <button type="button" className="btn sm outline" disabled={!deviceId} onClick={() => { void openTree(); }} aria-pressed={drawer === 'tree'}>UI tree</button>
-              </>
-            )}
+            <div className="device-nav-group" role="group" aria-label="Inspect">
+              <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => { void saveScreenshotToProof(); }}>Screenshot</button>
+              {!isRemote && (
+                <>
+                  <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => { void openLogs(); }} aria-pressed={drawer === 'logs'}>Logs</button>
+                  <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => { void openTree(); }} aria-pressed={drawer === 'tree'}>UI tree</button>
+                </>
+              )}
+            </div>
           </div>
         </div>
 
@@ -587,17 +597,46 @@ export function DevicePane({
                 <Icon name="close" size={14} />
               </button>
             </div>
-            <ul className="device-checklist">
-              {readiness.map((item) => (
-                <li key={item.id} className={`device-check-${item.state}`}>
-                  <span className="device-check-badge">{item.state.toUpperCase()}</span>
-                  <div>
-                    <div className="device-check-label">{item.label}</div>
-                    {item.fix && <div className="device-check-fix">{item.fix}</div>}
-                  </div>
-                </li>
-              ))}
-            </ul>
+            {problems.length === 0 && <p className="device-check-fix">Ready. Nothing needs your attention.</p>}
+            {[...problems, ...notes].length > 0 && (
+              <ul className="device-checklist">
+                {[...problems, ...notes].map((item) => (
+                  <li key={item.id} className={`device-check-${item.state}`}>
+                    <span className="device-check-badge">{stateWord(item.state)}</span>
+                    <div className="device-check-body">
+                      <div className="device-check-label">{item.label}</div>
+                      {item.fix && <div className="device-check-fix">{item.fix}</div>}
+                      {item.id === 'target_installed' && (
+                        <input
+                          type="text"
+                          className="device-app-input"
+                          aria-label={kind === 'android' ? 'Package name to test' : 'Bundle ID to test'}
+                          placeholder={kind === 'android' ? 'com.yourcompany.app' : 'com.yourcompany.ios'}
+                          value={targetApp}
+                          onChange={(e) => setTargetApp(e.target.value)}
+                          spellCheck={false}
+                        />
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {passed.length > 0 && (
+              <details className="device-passed">
+                <summary>{passed.length} {passed.length === 1 ? 'check' : 'checks'} passed</summary>
+                <ul className="device-checklist">
+                  {passed.map((item) => (
+                    <li key={item.id} className="device-check-ok">
+                      <span className="device-check-badge">OK</span>
+                      <div className="device-check-body"><div className="device-check-label">{item.label}</div></div>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+            <details className="device-connect" open={!connected}>
+              <summary>{connected ? 'Connect another device' : 'Connect a device'}</summary>
             {kind === 'android' ? (
               <div className="device-wizard">
                 <div className="dev-tabs" role="tablist" aria-label="Connection method">
@@ -629,6 +668,7 @@ export function DevicePane({
                 </ol>
               </div>
             )}
+            </details>
           </aside>
         )}
 
