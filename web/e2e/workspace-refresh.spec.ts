@@ -420,7 +420,7 @@ test('branch label opens a searchable picker and same-branch PR creation stays d
   await page.setViewportSize({ width: 390, height: 800 });
   await page.reload();
   // The reload lands in the chat, where the phone hides the tabs; Show sidebar opens the list.
-  await page.locator('.titlebar').getByRole('button', { name: 'Show sidebar' }).click();
+  await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
   await expect(picker).toBeVisible();
@@ -471,7 +471,7 @@ test('dirty branch picker confirms recovery actions and creates a branch on a 39
   await page.setViewportSize({ width: 390, height: 800 });
   await page.reload();
   // The reload lands in the chat, where the phone hides the tabs; Show sidebar opens the list.
-  await page.locator('.titlebar').getByRole('button', { name: 'Show sidebar' }).click();
+  await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   await trigger.click();
   await expect(picker.getByRole('region', { name: 'Branches' })).toBeVisible();
@@ -636,7 +636,7 @@ test('selecting the current chat closes the phone sidebar', async ({ page, openA
   await page.locator('.chat-row').first().click();
   await expect(page.locator('#app-sidebar-shell')).toHaveAttribute('data-collapsed', 'true');
   const route = page.url();
-  await page.locator('.titlebar').getByRole('button', { name: 'Show sidebar' }).click();
+  await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
   await page.locator('.chat-row[aria-current="page"]').click();
   await expect(page.locator('#app-sidebar-shell')).toHaveAttribute('data-collapsed', 'true');
   expect(page.url()).toBe(route);
@@ -791,7 +791,7 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['na
       await route.fulfill({ response, json: body });
     });
     await openApp();
-    const showSidebar = page.getByRole('button', { name: 'Show sidebar' });
+    const showSidebar = page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ });
     if (await showSidebar.isVisible()) await showSidebar.click();
     await page.locator('.chat-row').filter({ hasNotText: /Paused ten minutes|yeH|Terminal run|Investigate the/ }).first().click();
     await page.getByRole('button', { name: 'Add pane', exact: true }).click();

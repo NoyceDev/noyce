@@ -297,6 +297,15 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     query.addEventListener('change', onChange);
     return () => query.removeEventListener('change', onChange);
   }, []);
+  // On a phone inside a chat the sidebar button is the way back to the chat list, so it is a back arrow.
+  const [isPhone, setIsPhone] = useState(phone);
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const query = matchMedia('(max-width: 760px)');
+    const onChange = () => setIsPhone(query.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const sidebarShellRef = useRef<HTMLDivElement>(null);
   const toggleSidebar = () => {
@@ -545,13 +554,14 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     const why = reason(failed[0], 'the computer did not answer');
     setToast(`${done.length ? `${done.length} deleted, but ` : ''}${failed.length} ${failed.length === 1 ? 'chat was' : 'chats were'} not deleted: ${why}. ${failed.length === 1 ? 'It is' : 'They are'} still listed; try again.`);
   };
+  const backToChats = isPhone && Boolean(current) && route.view === 'chat' && !sidebarOpen;
   return (
     <div className="app">
       {/* On a phone with a chat open the bar keeps the sidebar, the title, the overview and one
           overflow menu; search and the computer move into that menu (see .titlebar[data-chat]). */}
       <header className="titlebar" data-chat={Boolean(current && route.view === 'chat')}>
         <Mark />
-        <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-expanded={sidebarOpen} aria-controls="app-sidebar-shell" aria-pressed={sidebarOpen} onClick={toggleSidebar}><Icon name="sidebar" size={18} /></button>
+        <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={backToChats ? 'Back to chats' : sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-expanded={sidebarOpen} aria-controls="app-sidebar-shell" aria-pressed={backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={backToChats ? 'back' : 'sidebar'} size={18} /></button>
         <button type="button" className="icon-btn history-button" aria-label="Back" onClick={() => (embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>

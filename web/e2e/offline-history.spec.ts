@@ -64,7 +64,7 @@ test('phone (390px): reads saved chats offline with disabled composer, missing a
   expect(overflow).toBe(false);
 
   // Open Settings -> Security to verify toggle (on by default), storage used, and Clear saved chats.
-  await page.locator('.titlebar').getByRole('button', { name: 'Show sidebar' }).click();
+  await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
   await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Settings' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'Security' }).click();
