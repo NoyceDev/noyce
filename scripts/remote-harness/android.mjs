@@ -193,6 +193,23 @@ function dumpLogcat() {
   }
 }
 
+// A chat is titled by its first prompt, so the seeded chat is found by the seed prompt
+// (Home shows it as `Continue "<prompt>"`, the Chats list as a row).
+export async function openSeededChat(page, state, { sleepFn = sleep } = {}) {
+  const title = state.seedPrompt;
+  if (typeof title !== 'string' || !title) throw new Error('state.json has no seedPrompt to find the seeded chat by');
+  await page.waitForText(state.seedReply, 15_000).catch(async () => {
+    await page.clickText('Not now');
+    await page.clickText(title);
+    await page.waitForText(state.seedReply, 20_000).catch(async () => {
+      await page.clickText('Chats');
+      await sleepFn(1000);
+      await page.clickText(title);
+      await page.waitForText(state.seedReply, 40_000);
+    });
+  });
+}
+
 const current = { page: null };
 async function measure() {
   try {
@@ -229,16 +246,7 @@ async function measure() {
 
     // Chat open: the seeded chat is the first conversation in the list.
     const t1 = Date.now();
-    await page.waitForText(state.seedReply, 15_000).catch(async () => {
-      await page.clickText('Not now');
-      await page.clickText(state.seedChatTitle);
-      await page.waitForText(state.seedReply, 20_000).catch(async () => {
-        await page.clickText('Chats');
-        await sleep(1000);
-        await page.clickText(state.seedChatTitle);
-        await page.waitForText(state.seedReply, 40_000);
-      });
-    });
+    await openSeededChat(page, state);
     timings.chatOpenMs = Date.now() - t1;
     shot('chat-open');
     await browser.close();
