@@ -102,6 +102,7 @@ export const cdpDriver = {
       },
       reload: () => send('Page.reload'),
       waitForSelector: (sel, { timeout = 30_000 } = {}) => waitUntil(`!!document.querySelector(${JSON.stringify(sel)})`, timeout),
+      snapshot: () => evaluate("JSON.stringify({ href: location.href, keys: Object.keys(localStorage), pill: (document.querySelector('[data-testid=\"active-host-pill\"]') || {}).outerHTML || null, text: (document.body ? document.body.innerText : '').slice(0, 1500) })"),
       hasText: (t) => evaluate(textExpr(t)),
       waitForText: (t, timeout = 60_000) => waitUntil(textExpr(t), timeout),
       clickText: (t) => evaluate(`(() => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT); let best = null; while (w.nextNode()) { const e = w.currentNode; if (e.children.length === 0 && (e.textContent || '').includes(${JSON.stringify(t)})) { best = e; break; } } if (!best) return false; best.click(); return true; })()`),
@@ -179,6 +180,7 @@ function dumpLogcat() {
   }
 }
 
+const current = { page: null };
 async function measure() {
   try {
     const state = JSON.parse(readFileSync(path.join(outDir, 'state.json'), 'utf8'));
@@ -193,6 +195,7 @@ async function measure() {
     adb('shell', 'am', 'start', '-n', `${appId}/.MainActivity`);
     console.error('[android-harness] launched, attaching');
     let { browser, page } = await attachWithRetry(chromium);
+    current.page = page;
     console.error('[android-harness] attached, seeding session');
     await page.setStorage(key, JSON.stringify(state.session));
     await page.reload();
@@ -206,6 +209,7 @@ async function measure() {
     const t0 = Date.now();
     adb('shell', 'am', 'start', '-n', `${appId}/.MainActivity`);
     ({ browser, page } = await attachWithRetry(chromium));
+    current.page = page;
     await page.waitForSelector(ready, { timeout: 120_000 });
     timings.coldOpenToReadyMs = Date.now() - t0;
     shot('cold-open');
@@ -222,6 +226,8 @@ async function measure() {
     writeFileSync(path.join(outDir, 'android-timings.json'), `${JSON.stringify(timings, null, 2)}\n`);
     console.log(JSON.stringify(timings));
   } catch (err) {
+    try { shot('failure'); } catch { /* emulator gone */ }
+    try { console.error('[android-harness] page snapshot:', await current.page?.snapshot()); } catch (e) { console.error('[android-harness] snapshot failed:', e instanceof Error ? e.message : e); }
     dumpLogcat();
     throw err;
   }

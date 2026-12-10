@@ -127,7 +127,10 @@ jobs:
           docker volume ls -q --filter "label=com.supabase.cli.project=noyce-remote-harness" | xargs -r docker volume rm -f
       - name: Redact tokens from the logs before upload
         if: always()
-        run: node scripts/remote-harness/redact.mjs
+        run: |
+          mkdir -p scripts/remote-harness/out
+          cp "$RUNNER_TEMP/stack.log" scripts/remote-harness/out/android-stack.log 2>/dev/null || true
+          node scripts/remote-harness/redact.mjs
       - uses: actions/upload-artifact@v7
         if: always()
         with:
