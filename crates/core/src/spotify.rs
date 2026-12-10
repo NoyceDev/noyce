@@ -1,0 +1,494 @@
+//! Pure Spotify domain types, PKCE URL helpers, URI/image validation, and error classification.
+//!
+//! No I/O, no async, no network calls.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Full set of 8 OAuth scopes requested during PKCE sign-in.
+pub const SPOTIFY_SCOPES: &[&str] = &[
+    "user-read-playback-state",
+    "user-modify-playback-state",
+    "user-read-currently-playing",
+    "user-read-recently-played",
+    "user-library-read",
+    "user-library-modify",
+    "playlist-read-private",
+    "playlist-read-collaborative",
+];
+
+/// Spotify OAuth authorize endpoint.
+pub const SPOTIFY_AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
+
+/// Spotify OAuth token endpoint.
+pub const SPOTIFY_TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
+
+/// Spotify Web API base URL.
+pub const SPOTIFY_API_BASE: &str = "https://api.spotify.com/v1";
+
+/// Public view of Spotify configuration returned over HTTP (never includes tokens).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SpotifyConfigPublic {
+    /// Bring-your-own Spotify Developer App Client ID.
+    pub client_id: String,
+    /// Optional preferred Spotify Connect device ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_device_id: Option<String>,
+    /// Whether OAuth tokens are currently saved in the private credential file.
+    pub has_tokens: bool,
+    /// Whether Spotify is configured and has valid/refreshable tokens.
+    pub connected: bool,
+    /// Exact loopback redirect URI for the running daemon port.
+    pub redirect_uri: String,
+}
+
+/// Spotify Connect device.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SpotifyDevice {
+    /// Device ID (may be absent for some restricted devices).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Human-readable device name.
+    pub name: String,
+    /// Device type (e.g. `Computer`, `Smartphone`, `Speaker`).
+    #[serde(rename = "type")]
+    pub device_type: String,
+    /// Whether this device is currently active.
+    pub is_active: bool,
+    /// Whether remote control is restricted on this device.
+    #[serde(default)]
+    pub is_restricted: bool,
+    /// Current volume percentage (0..=100), if supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_percent: Option<u8>,
+    /// Whether the device supports remote volume changes.
+    #[serde(default)]
+    pub supports_volume: bool,
+}
+
+/// Normalized Spotify track or episode summary.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SpotifyTrack {
+    /// Spotify item ID.
+    pub id: String,
+    /// Spotify URI (e.g. `spotify:track:...`).
+    pub uri: String,
+    /// Track title.
+    pub name: String,
+    /// Comma-joined artist names.
+    pub artist: String,
+    /// Album name, if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    /// Validated Spotify CDN album art URL, if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub art_url: Option<String>,
+    /// Track duration in milliseconds.
+    pub duration_ms: u64,
+}
+
+/// Normalized Spotify album summary for search results.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SpotifyAlbum {
+    /// Spotify album ID.
+    pub id: String,
+    /// Spotify album URI (`spotify:album:...`).
+    pub uri: String,
+    /// Album title.
+    pub name: String,
+    /// Artist names.
+    pub artist: String,
+    /// Validated Spotify CDN cover art URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub art_url: Option<String>,
+}
+
+/// Normalized Spotify playlist summary.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SpotifyPlaylist {
+    /// Spotify playlist ID.
+    pub id: String,
+    /// Spotify playlist URI (`spotify:playlist:...`).
+    pub uri: String,
+    /// Playlist name.
+    pub name: String,
+    /// Owner display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Total track count, if reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_count: Option<u32>,
+    /// Validated Spotify CDN cover art URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub art_url: Option<String>,
+}
+
+/// Normalized search results across tracks, albums, and playlists.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SpotifySearchResults {
+    /// Matching tracks.
+    pub tracks: Vec<SpotifyTrack>,
+    /// Matching albums.
+    pub albums: Vec<SpotifyAlbum>,
+    /// Matching playlists.
+    pub playlists: Vec<SpotifyPlaylist>,
+}
+
+/// Repeat mode normalized across Spotify Web API and UI.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SpotifyRepeatState {
+    /// Repeat off.
+    Off,
+    /// Repeat current track.
+    Track,
+    /// Repeat current context/list.
+    Context,
+}
+
+/// Normalized playback state from `GET /v1/me/player`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SpotifyPlaybackState {
+    /// Whether playback is currently active (not idle/204).
+    pub is_playing: bool,
+    /// Current playback position in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_ms: Option<u64>,
+    /// Shuffle enabled state.
+    pub shuffle_state: bool,
+    /// Repeat state.
+    pub repeat_state: SpotifyRepeatState,
+    /// Currently playing track, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<SpotifyTrack>,
+    /// Active Connect device, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<SpotifyDevice>,
+}
+
+/// Classified Spotify Web API / transport error kind.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SpotifyErrorKind {
+    /// `401` expired or invalid token.
+    Unauthorized,
+    /// `403` with `PREMIUM_REQUIRED` reason.
+    PremiumRequired,
+    /// `404` with `NO_ACTIVE_DEVICE` reason.
+    NoActiveDevice,
+    /// `429` rate limited.
+    RateLimited,
+    /// Other `403` forbidden (e.g. dev mode / allowlist restriction).
+    Forbidden,
+    /// Network / transport / unexpected upstream failure.
+    Network,
+}
+
+/// Computes the PKCE S256 code challenge for a verifier string.
+#[must_use]
+pub fn pkce_challenge(verifier: &str) -> String {
+    crate::file_preview::encode_base64(&Sha256::digest(verifier.as_bytes()))
+        .replace('+', "-")
+        .replace('/', "_")
+        .trim_end_matches('=')
+        .to_owned()
+}
+
+/// Validates a Spotify Developer App Client ID (alphanumeric, 16..=64 chars).
+#[must_use]
+pub fn is_valid_client_id(client_id: &str) -> bool {
+    (16..=64).contains(&client_id.len()) && client_id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+/// Builds the Spotify OAuth 2.0 PKCE authorize URL.
+#[must_use]
+pub fn build_authorize_url(
+    client_id: &str,
+    redirect_uri: &str,
+    code_challenge: &str,
+    state: &str,
+) -> Option<String> {
+    if !is_valid_client_id(client_id)
+        || redirect_uri.is_empty()
+        || code_challenge.is_empty()
+        || state.is_empty()
+    {
+        return None;
+    }
+    let scopes = SPOTIFY_SCOPES.join(" ");
+    let params = [
+        ("response_type", "code"),
+        ("client_id", client_id),
+        ("scope", scopes.as_str()),
+        ("redirect_uri", redirect_uri),
+        ("state", state),
+        ("code_challenge_method", "S256"),
+        ("code_challenge", code_challenge),
+    ];
+    let query = params
+        .iter()
+        .map(|(k, v)| format!("{}={}", percent_encode(k), percent_encode(v)))
+        .collect::<Vec<_>>()
+        .join("&");
+    Some(format!("{SPOTIFY_AUTHORIZE_URL}?{query}"))
+}
+
+/// Validates callback query parameters (`code`, `state`) from `/spotify/callback`.
+#[must_use]
+pub fn validate_callback_query<'a>(
+    code: Option<&'a str>,
+    state: Option<&'a str>,
+    error: Option<&str>,
+    expected_state: &str,
+) -> Option<&'a str> {
+    if error.is_some_and(|e| !e.is_empty()) {
+        return None;
+    }
+    let code = code.filter(|c| !c.is_empty() && c.len() <= 2048)?;
+    let state = state.filter(|s| !s.is_empty() && s.len() <= 256)?;
+    if state != expected_state {
+        return None;
+    }
+    Some(code)
+}
+
+/// Returns true when `url` is an HTTPS URL on an allowlisted Spotify image CDN host.
+#[must_use]
+pub fn is_allowed_image_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || url.len() > 2048 {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+        return false;
+    }
+    let host = authority.to_ascii_lowercase();
+    matches!(host.as_str(), "i.scdn.co" | "mosaic.scdn.co")
+        || (host.starts_with("image-cdn-")
+            && host.ends_with(".spotifycdn.com")
+            && host.len() > "image-cdn-.spotifycdn.com".len()
+            && host["image-cdn-".len()..host.len() - ".spotifycdn.com".len()]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+/// Validates a Spotify resource ID (1..=64 ASCII alphanumeric characters).
+#[must_use]
+pub fn is_valid_spotify_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Validates a Spotify URI (`spotify:track:...`, `spotify:album:...`, `spotify:playlist:...`,
+/// `spotify:artist:...`, `spotify:episode:...`, `spotify:show:...`).
+#[must_use]
+pub fn is_valid_spotify_uri(uri: &str) -> bool {
+    let Some(rest) = uri.strip_prefix("spotify:") else {
+        return false;
+    };
+    let Some((kind, id)) = rest.split_once(':') else {
+        return false;
+    };
+    matches!(
+        kind,
+        "track" | "album" | "playlist" | "artist" | "episode" | "show"
+    ) && is_valid_spotify_id(id)
+}
+
+/// Classifies an HTTP status and optional response body from Spotify Web API.
+#[must_use]
+pub fn classify_api_error(status: u16, body: &str) -> SpotifyErrorKind {
+    match status {
+        401 => SpotifyErrorKind::Unauthorized,
+        429 => SpotifyErrorKind::RateLimited,
+        403 => {
+            if body.contains("PREMIUM_REQUIRED") {
+                SpotifyErrorKind::PremiumRequired
+            } else {
+                SpotifyErrorKind::Forbidden
+            }
+        }
+        404 => {
+            if body.contains("NO_ACTIVE_DEVICE") {
+                SpotifyErrorKind::NoActiveDevice
+            } else {
+                SpotifyErrorKind::Network
+            }
+        }
+        _ => SpotifyErrorKind::Network,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scopes_include_all_eight_required_scopes() {
+        assert_eq!(SPOTIFY_SCOPES.len(), 8);
+        assert!(SPOTIFY_SCOPES.contains(&"user-read-playback-state"));
+        assert!(SPOTIFY_SCOPES.contains(&"user-modify-playback-state"));
+        assert!(SPOTIFY_SCOPES.contains(&"user-read-currently-playing"));
+        assert!(SPOTIFY_SCOPES.contains(&"user-read-recently-played"));
+        assert!(SPOTIFY_SCOPES.contains(&"user-library-read"));
+        assert!(SPOTIFY_SCOPES.contains(&"user-library-modify"));
+        assert!(SPOTIFY_SCOPES.contains(&"playlist-read-private"));
+        assert!(SPOTIFY_SCOPES.contains(&"playlist-read-collaborative"));
+    }
+
+    #[test]
+    fn pkce_challenge_matches_rfc7636_s256() {
+        // RFC 7636 Appendix B test vector
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(
+            pkce_challenge(verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn client_id_validation() {
+        assert!(is_valid_client_id("0123456789abcdef0123456789abcdef"));
+        assert!(!is_valid_client_id(""));
+        assert!(!is_valid_client_id("short"));
+        assert!(!is_valid_client_id("0123456789abcdef 0123456789abcdef"));
+        assert!(!is_valid_client_id("0123456789abcdef/0123456789abcdef"));
+    }
+
+    #[test]
+    fn authorize_url_contains_required_pkce_params() {
+        let url = build_authorize_url(
+            "0123456789abcdef0123456789abcdef",
+            "http://127.0.0.1:41738/spotify/callback",
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            "state123",
+        )
+        .expect("url");
+        assert!(url.starts_with("https://accounts.spotify.com/authorize?"));
+        assert!(url.contains("response_type=code"));
+        assert!(url.contains("client_id=0123456789abcdef0123456789abcdef"));
+        assert!(url.contains("code_challenge_method=S256"));
+        assert!(url.contains("code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"));
+        assert!(url.contains("state=state123"));
+        assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A41738%2Fspotify%2Fcallback"));
+        assert!(url.contains("user-read-playback-state"));
+        assert!(url.contains("playlist-read-collaborative"));
+    }
+
+    #[test]
+    fn authorize_url_rejects_invalid_client_id() {
+        assert!(
+            build_authorize_url(
+                "bad id",
+                "http://127.0.0.1:41738/spotify/callback",
+                "challenge",
+                "state123"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn callback_query_validation_checks_state_error_and_bounds() {
+        assert_eq!(
+            validate_callback_query(Some("abc"), Some("s1"), None, "s1"),
+            Some("abc")
+        );
+        assert_eq!(
+            validate_callback_query(Some("abc"), Some("wrong"), None, "s1"),
+            None
+        );
+        assert_eq!(
+            validate_callback_query(Some("abc"), Some("s1"), Some("access_denied"), "s1"),
+            None
+        );
+        assert_eq!(validate_callback_query(None, Some("s1"), None, "s1"), None);
+        assert_eq!(
+            validate_callback_query(Some(""), Some("s1"), None, "s1"),
+            None
+        );
+        let too_long = "a".repeat(2049);
+        assert_eq!(
+            validate_callback_query(Some(&too_long), Some("s1"), None, "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn image_url_allowlist_accepts_only_spotify_cdns() {
+        assert!(is_allowed_image_url(
+            "https://i.scdn.co/image/ab67616d0000b273"
+        ));
+        assert!(is_allowed_image_url("https://mosaic.scdn.co/640/abc"));
+        assert!(is_allowed_image_url(
+            "https://image-cdn-ak.spotifycdn.com/image/abc"
+        ));
+        assert!(is_allowed_image_url(
+            "https://image-cdn-fa.spotifycdn.com/image/abc"
+        ));
+        assert!(!is_allowed_image_url("http://i.scdn.co/image/abc"));
+        assert!(!is_allowed_image_url(
+            "https://evil.example.com/i.scdn.co/abc"
+        ));
+        assert!(!is_allowed_image_url("https://i.scdn.co.evil.com/abc"));
+        assert!(!is_allowed_image_url("https://i.scdn.co:8443/abc"));
+        assert!(!is_allowed_image_url("https://user@i.scdn.co/abc"));
+    }
+
+    #[test]
+    fn spotify_uri_and_id_validation() {
+        assert!(is_valid_spotify_uri("spotify:track:4uLU6hMCjMI75M1A2tKUQC"));
+        assert!(is_valid_spotify_uri("spotify:album:1ATLlwUQyS2uQ6p8dE2z4O"));
+        assert!(is_valid_spotify_uri(
+            "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"
+        ));
+        assert!(!is_valid_spotify_uri("spotify:user:123"));
+        assert!(!is_valid_spotify_uri("spotify:track:"));
+        assert!(!is_valid_spotify_uri("spotify:track:bad/id"));
+        assert!(!is_valid_spotify_uri("https://open.spotify.com/track/123"));
+
+        assert!(is_valid_spotify_id("37i9dQZF1DXcBWIGoYBM5M"));
+        assert!(!is_valid_spotify_id(""));
+        assert!(!is_valid_spotify_id("../me"));
+    }
+
+    #[test]
+    fn api_error_classification() {
+        assert_eq!(classify_api_error(401, ""), SpotifyErrorKind::Unauthorized);
+        assert_eq!(
+            classify_api_error(
+                403,
+                r#"{"error":{"status":403,"message":"Player command failed: Premium required","reason":"PREMIUM_REQUIRED"}}"#
+            ),
+            SpotifyErrorKind::PremiumRequired
+        );
+        assert_eq!(
+            classify_api_error(403, r#"{"error":{"status":403,"message":"Forbidden"}}"#),
+            SpotifyErrorKind::Forbidden
+        );
+        assert_eq!(
+            classify_api_error(
+                404,
+                r#"{"error":{"status":404,"message":"Player command failed: No active device found","reason":"NO_ACTIVE_DEVICE"}}"#
+            ),
+            SpotifyErrorKind::NoActiveDevice
+        );
+        assert_eq!(classify_api_error(429, ""), SpotifyErrorKind::RateLimited);
+        assert_eq!(classify_api_error(502, ""), SpotifyErrorKind::Network);
+    }
+}

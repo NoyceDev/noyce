@@ -29,6 +29,7 @@ pub mod routing;
 pub mod rules;
 pub mod running;
 pub mod slash_commands;
+pub mod spotify;
 pub mod subagent;
 pub mod update;
 pub mod worktree_recipe;
