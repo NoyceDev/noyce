@@ -100,7 +100,7 @@ export const cdpDriver = {
         await waitUntil("location.protocol === 'http:' && location.hostname === '127.0.0.1'", 60_000).catch(async (e) => { throw new Error(`${e.message}; at ${await evaluate('location.href').catch(() => '?')}`); });
         return evaluate(`localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)})`);
       },
-      reload: () => send('Page.reload'),
+      reload: () => send('Page.reload').catch(() => undefined), // the socket may drop mid-reload; the next call reconnects
       waitForSelector: (sel, { timeout = 30_000 } = {}) => waitUntil(`!!document.querySelector(${JSON.stringify(sel)})`, timeout),
       snapshot: () => evaluate("JSON.stringify({ href: location.href, keys: Object.keys(localStorage), pill: (document.querySelector('[data-testid=\"active-host-pill\"]') || {}).outerHTML || null, text: (document.body ? document.body.innerText : '').slice(0, 1500) })"),
       hasText: (t) => evaluate(textExpr(t)),
