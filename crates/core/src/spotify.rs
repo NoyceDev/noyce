@@ -246,6 +246,19 @@ pub fn build_authorize_url(
     Some(format!("{SPOTIFY_AUTHORIZE_URL}?{query}"))
 }
 
+/// Compares two byte slices in constant time.
+#[must_use]
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// Validates callback query parameters (`code`, `state`) from `/spotify/callback`.
 #[must_use]
 pub fn validate_callback_query<'a>(
@@ -259,7 +272,7 @@ pub fn validate_callback_query<'a>(
     }
     let code = code.filter(|c| !c.is_empty() && c.len() <= 2048)?;
     let state = state.filter(|s| !s.is_empty() && s.len() <= 256)?;
-    if state != expected_state {
+    if !constant_time_eq(state.as_bytes(), expected_state.as_bytes()) {
         return None;
     }
     Some(code)
