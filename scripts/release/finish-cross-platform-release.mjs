@@ -119,7 +119,22 @@ function runJson(command, args) {
   return JSON.parse(run(command, args));
 }
 
-const version = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8')).version;
+let version = '';
+
+export function assertSignedManifest(manifest, expectedVersion) {
+  const entries = manifest?.platforms ? Object.values(manifest.platforms) : [];
+  if (
+    manifest?.version !== expectedVersion ||
+    !manifest?.version_signature ||
+    !entries.length ||
+    entries.some((asset) => !asset?.signature || !asset?.asset_signature)
+  ) {
+    throw new Error('web/public/downloads/latest.json is not a signed manifest for this version.');
+  }
+}
+
+async function main() {
+version = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
 log('setup', `targeting v${version}`);
 
@@ -136,9 +151,7 @@ for (const name of ['latest.json', 'Noyce-Setup.exe', 'noyce.exe', `Noyce-v${ver
   }
 }
 const manifest = JSON.parse(readFileSync(path.join(downloads, 'latest.json'), 'utf8'));
-if (manifest.version !== version || !manifest.platforms?.['win32-x64']?.signature) {
-  throw new Error('web/public/downloads/latest.json is not a signed manifest for this version.');
-}
+assertSignedManifest(manifest, version);
 if (run('git', ['status', '--porcelain', '--untracked-files=no']).trim()) {
   throw new Error('Working tree has uncommitted tracked changes. Commit or stash before running this.');
 }
@@ -411,3 +424,8 @@ if (!dryRun) {
 
 rmSync(stage, { recursive: true, force: true });
 log('done', `v${version} release finished`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}
