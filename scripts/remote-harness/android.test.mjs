@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-const { findWebViewSocket, attachWithRetry } = await import('./android.mjs');
+const { findWebViewSocket, attachWithRetry, openSeededChat } = await import('./android.mjs');
 const { prepareBuildWww } = await import('../../mobile/scripts/build-apk.mjs');
 
 test('findWebViewSocket matches pid-specific socket at token boundary and rejects foreign sockets', () => {
@@ -94,4 +94,25 @@ test('prepareBuildWww writes patched index.html to build copy without modifying 
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('openSeededChat opens the chat whose title is the seed prompt the stack writes to state.json', async () => {
+  // Same keys stack.mjs writes: the chat is titled by its first prompt.
+  const state = { seedPrompt: 'Harness seed message', seedReply: 'Fake reply to: Harness seed message' };
+  const clicks = [];
+  let open = false;
+  const page = {
+    clickText: async (t) => {
+      clicks.push(t);
+      if (typeof t === 'string' && 'Continue "Harness seed message"'.includes(t)) open = true;
+      return open;
+    },
+    waitForText: async (t) => {
+      if (!(open && t === state.seedReply)) throw new Error(`timed out waiting for ${t}`);
+    },
+  };
+  await openSeededChat(page, state, { sleepFn: async () => undefined });
+  assert.ok(clicks.includes('Harness seed message'), `clicked ${JSON.stringify(clicks)}`);
+
+  await assert.rejects(openSeededChat(page, { seedReply: state.seedReply }), /seedPrompt/);
 });

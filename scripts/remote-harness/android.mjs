@@ -10,7 +10,6 @@
 // session and read when the console is ready; timings are taken from the host clock.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ports, repoRoot, outDir } from './config.mjs';
@@ -38,6 +37,89 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const shot = (name) => {
   mkdirSync(outDir, { recursive: true });
   writeFileSync(path.join(outDir, `android-${name}.png`), execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 64 << 20 }));
+};
+
+// Playwright's connectOverCDP cannot attach to an Android WebView (it sends
+// Browser.setDownloadBehavior, which WebView rejects), so drive the page target directly.
+export const cdpDriver = {
+  async connectOverCDP(base) {
+    let ws = null;
+    let id = 0;
+    const pending = new Map();
+    // The activity can be recreated right after launch, which closes the old page target;
+    // reopen against the current page target whenever the socket is gone.
+    const open = async () => {
+      const targets = await (await fetch(`${base}/json`, { signal: AbortSignal.timeout(10_000) })).json();
+      const target = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+      if (!target) throw new Error('no page target');
+      const sock = new WebSocket(target.webSocketDebuggerUrl);
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('CDP websocket open timed out')), 10_000);
+        sock.onopen = () => { clearTimeout(t); resolve(); };
+        sock.onerror = () => { clearTimeout(t); reject(new Error('CDP websocket failed')); };
+        sock.onclose = () => { clearTimeout(t); reject(new Error('CDP websocket closed before open')); };
+      });
+      sock.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        const waiter = pending.get(msg.id);
+        if (!waiter) return;
+        pending.delete(msg.id);
+        if (msg.error) waiter.reject(new Error(msg.error.message)); else waiter.resolve(msg.result);
+      };
+      sock.onclose = () => { for (const w of pending.values()) w.reject(new Error('CDP websocket closed')); pending.clear(); };
+      ws = sock;
+    };
+    try { await open(); } catch { return { contexts: () => [{ pages: () => [] }], close: async () => undefined }; }
+    const send = async (method, params = {}) => {
+      if (!ws || ws.readyState !== 1) await open();
+      return new Promise((resolve, reject) => {
+        const mine = ++id;
+        const timer = setTimeout(() => { pending.delete(mine); reject(new Error(`CDP ${method} timed out`)); }, 15_000);
+        pending.set(mine, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
+        ws.send(JSON.stringify({ id: mine, method, params }));
+      });
+    };
+    const evaluate = async (expression) => {
+      let r;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+          break;
+        } catch (err) {
+          // The page can be replaced under us (activity recreated, reload); reconnect and retry.
+          if (attempt >= 4 || !/websocket|timed out|no page target|fetch failed/i.test(err.message)) throw err;
+          await sleep(500);
+        }
+      }
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'evaluate failed');
+      return r.result.value;
+    };
+    const waitUntil = async (expression, timeout) => {
+      const end = Date.now() + timeout;
+      for (;;) {
+        let ok = false;
+        try { ok = await evaluate(expression); } catch { /* page reloading */ }
+        if (ok) return;
+        if (Date.now() > end) throw new Error(`timed out waiting for ${expression.slice(0, 120)}`);
+        await sleep(250);
+      }
+    };
+    const textExpr = (t) => `(document.body && document.body.innerText || '').includes(${JSON.stringify(t)})`;
+    const page = {
+      setStorage: async (k, v) => {
+        await waitUntil("location.protocol === 'http:' && location.hostname === '127.0.0.1'", 60_000).catch(async (e) => { throw new Error(`${e.message}; at ${await evaluate('location.href').catch(() => '?')}`); });
+        return evaluate(`localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)})`);
+      },
+      reload: () => send('Page.reload').catch(() => undefined), // the socket may drop mid-reload; the next call reconnects
+      waitForSelector: (sel, { timeout = 30_000 } = {}) => waitUntil(`!!document.querySelector(${JSON.stringify(sel)})`, timeout),
+      snapshot: () => evaluate("JSON.stringify({ href: location.href, keys: Object.keys(localStorage), pill: (document.querySelector('[data-testid=\"active-host-pill\"]') || {}).outerHTML || null, text: (document.body ? document.body.innerText : '').slice(0, 1500) })"),
+      probe: (urls) => evaluate(`(async () => { const out = {}; for (const u of ${JSON.stringify(urls)}) { try { if (u.startsWith('ws')) { out[u] = await new Promise((res) => { const w = new WebSocket(u); const t = setTimeout(() => res('timeout'), 8000); w.onopen = () => { clearTimeout(t); w.close(); res('open'); }; w.onerror = () => { clearTimeout(t); res('error'); }; }); } else { const r = await fetch(u, { signal: AbortSignal.timeout(8000) }); out[u] = r.status; } } catch (e) { out[u] = String(e); } } return JSON.stringify(out); })()`),
+      hasText: (t) => evaluate(textExpr(t)),
+      waitForText: (t, timeout = 60_000) => waitUntil(textExpr(t), timeout),
+      clickText: (t) => evaluate(`(() => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT); let best = null; while (w.nextNode()) { const e = w.currentNode; if (e.children.length === 0 && (e.textContent || '').includes(${JSON.stringify(t)})) { best = e; break; } } if (!best) return false; (best.closest('button, a, [role=button], [role=link], li') || best).click(); return true; })()`),
+    };
+    return { contexts: () => [{ pages: () => [page] }], close: async () => { ws?.close(); } };
+  },
 };
 
 export function findWebViewSocket(unixOutput, pid, packagePids = []) {
@@ -70,6 +152,8 @@ export async function attachWithRetry(chromium, {
     try {
       const pids = adbFn('shell', 'pidof', appId).trim().split(/\s+/).filter(Boolean);
       lastPid = pids[0] || '';
+      // The emulator can kill the app when a system process it depends on restarts; start it again.
+      if (!lastPid && i > 0 && i % 8 === 0) adbFn('shell', 'am', 'start', '-n', `${appId}/.MainActivity`);
       const unix = adbFn('shell', 'cat', '/proc/net/unix');
       lastSocket = findWebViewSocket(unix, lastPid, pids);
       if (lastSocket) {
@@ -97,19 +181,40 @@ export async function attachWithRetry(chromium, {
 
 function dumpLogcat() {
   try {
-    const log = adb('logcat', '-d', '-t', '200');
+    const log = adb('logcat', '-d');
     mkdirSync(outDir, { recursive: true });
-    writeFileSync(path.join(outDir, 'android-logcat.log'), `${log}\n`);
-    console.error('[android-harness] adb logcat tail:\n' + log);
+    writeFileSync(path.join(outDir, 'android-logcat-full.log'), `${log}\n`);
+    const keep = /AndroidRuntime|FATAL|dev\.gnomcode|chromium|Capacitor|Console/;
+    const filtered = log.split('\n').filter((l) => keep.test(l)).join('\n');
+    writeFileSync(path.join(outDir, 'android-logcat.log'), `${filtered}\n`);
+    console.error('[android-harness] filtered logcat:\n' + filtered.split('\n').slice(-150).join('\n'));
   } catch (err) {
     console.error('[android-harness] failed to read adb logcat:', err instanceof Error ? err.message : err);
   }
 }
 
+// A chat is titled by its first prompt, so the seeded chat is found by the seed prompt
+// (Home shows it as `Continue "<prompt>"`, the Chats list as a row).
+export async function openSeededChat(page, state, { sleepFn = sleep } = {}) {
+  const title = state.seedPrompt;
+  if (typeof title !== 'string' || !title) throw new Error('state.json has no seedPrompt to find the seeded chat by');
+  await page.waitForText(state.seedReply, 15_000).catch(async () => {
+    await page.clickText('Not now');
+    await page.clickText(title);
+    await page.waitForText(state.seedReply, 20_000).catch(async () => {
+      await page.clickText('Chats');
+      await sleepFn(1000);
+      await page.clickText(title);
+      await page.waitForText(state.seedReply, 40_000);
+    });
+  });
+}
+
+const current = { page: null };
 async function measure() {
   try {
     const state = JSON.parse(readFileSync(path.join(outDir, 'state.json'), 'utf8'));
-    const { chromium } = createRequire(path.join(repoRoot, 'web', 'package.json'))('@playwright/test');
+    const chromium = cdpDriver;
     for (const port of [ports.api, ports.relay, ports.console]) adb('reverse', `tcp:${port}`, `tcp:${port}`);
     adb('install', '-r', apk);
     const key = `sb-${new URL(state.supabaseUrl).hostname.split('.')[0]}-auth-token`;
@@ -118,10 +223,13 @@ async function measure() {
 
     // First launch: sign in the test user (storage seed) and let the phone pair with the desktop.
     adb('shell', 'am', 'start', '-n', `${appId}/.MainActivity`);
+    console.error('[android-harness] launched, attaching');
     let { browser, page } = await attachWithRetry(chromium);
-    await page.evaluate(([k, v]) => localStorage.setItem(k, v), [key, JSON.stringify(state.session)]);
+    current.page = page;
+    console.error('[android-harness] attached, seeding session');
+    await page.setStorage(key, JSON.stringify(state.session));
     await page.reload();
-    await page.waitForSelector(ready, { state: 'attached', timeout: 120_000 });
+    await page.waitForSelector(ready, { timeout: 120_000 });
     shot('paired');
     await browser.close();
 
@@ -131,22 +239,26 @@ async function measure() {
     const t0 = Date.now();
     adb('shell', 'am', 'start', '-n', `${appId}/.MainActivity`);
     ({ browser, page } = await attachWithRetry(chromium));
-    await page.waitForSelector(ready, { state: 'attached', timeout: 120_000 });
+    current.page = page;
+    await page.waitForSelector(ready, { timeout: 120_000 });
     timings.coldOpenToReadyMs = Date.now() - t0;
     shot('cold-open');
 
     // Chat open: the seeded chat is the first conversation in the list.
     const t1 = Date.now();
-    await page.getByText(state.seedReply, { exact: false }).first().waitFor({ timeout: 60_000 }).catch(async () => {
-      await page.getByText(state.seedChatTitle, { exact: false }).first().click();
-      await page.getByText(state.seedReply, { exact: false }).first().waitFor({ timeout: 60_000 });
-    });
+    await openSeededChat(page, state);
     timings.chatOpenMs = Date.now() - t1;
     shot('chat-open');
     await browser.close();
     writeFileSync(path.join(outDir, 'android-timings.json'), `${JSON.stringify(timings, null, 2)}\n`);
     console.log(JSON.stringify(timings));
   } catch (err) {
+    try { shot('failure'); } catch { /* emulator gone */ }
+    try { console.error('[android-harness] page snapshot:', await current.page?.snapshot()); } catch (e) { console.error('[android-harness] snapshot failed:', e instanceof Error ? e.message : e); }
+    try {
+      const st = JSON.parse(readFileSync(path.join(outDir, 'state.json'), 'utf8'));
+      console.error('[android-harness] probe:', await current.page?.probe([`${st.supabaseUrl}/auth/v1/health`, `${st.relayUrl}/harness-probe-room-0000?role=phone`, st.relayUrl.replace('ws:', 'http:').replace('/relay', '/health')]));
+    } catch (e) { console.error('[android-harness] probe failed:', e instanceof Error ? e.message : e); }
     dumpLogcat();
     throw err;
   }
@@ -155,6 +267,6 @@ async function measure() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const command = process.argv[2];
   if (command === 'build') build();
-  else if (command === 'measure') await measure();
+  else if (command === 'measure') await measure().catch((err) => { console.error('[android-harness] failed:', err instanceof Error ? err.stack : err); process.exit(1); });
   else { console.error('usage: android.mjs build|measure'); process.exit(2); }
 }
