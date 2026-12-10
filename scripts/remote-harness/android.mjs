@@ -80,7 +80,17 @@ export const cdpDriver = {
       });
     };
     const evaluate = async (expression) => {
-      const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+      let r;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+          break;
+        } catch (err) {
+          // The page can be replaced under us (activity recreated, reload); reconnect and retry.
+          if (attempt >= 4 || !/websocket|timed out|no page target|fetch failed/i.test(err.message)) throw err;
+          await sleep(500);
+        }
+      }
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'evaluate failed');
       return r.result.value;
     };
