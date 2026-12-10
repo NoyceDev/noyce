@@ -178,14 +178,15 @@ export class AccountSource implements Source {
     const scope = await this.resolveScope();
     if (this.live) {
       let base = this.liveChats || [];
-      let since = this.sessionsCursor;
-      if (!since && scope) {
+      let since = base.length > 0 ? this.sessionsCursor : '';
+      if (!base.length && scope) {
         const cached = await offlineChatStore.getTopic<Chat[]>(scope, 'sessions').catch(() => null);
         if (cached?.data?.length) {
           base = cached.data;
           if (cached.cursor) since = cached.cursor;
         }
       }
+      if (!base.length) since = '';
       const reply = await this.link.request(
         { type: 'sessions', page: 1, limit: 200, include_subagents: true, ...(since ? { since } : {}) },
         'sessions',
