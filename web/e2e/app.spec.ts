@@ -689,7 +689,7 @@ test('quick actions can be added and removed in Settings', async ({ page, openAp
   await dialog.getByLabel('Name').fill('Check docs');
   await dialog.getByLabel('Message').fill('Check the docs are current.');
   await dialog.getByRole('button', { name: 'Add quick action' }).click();
-  const row = dialog.locator('.set-row', { hasText: 'Check docs' });
+  const row = dialog.locator('.list-row', { hasText: 'Check docs' });
   await expect(row).toBeVisible();
   await row.getByRole('button', { name: 'Delete' }).click();
   await expect(row).toBeHidden();

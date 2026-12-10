@@ -146,7 +146,7 @@ test('two quick deletes of quick actions both stick', async ({ page, openApp }) 
     await expect(page.getByRole('button', { name: 'Add quick action' })).toBeVisible();
     await expect(page.locator('#qa-label')).toHaveValue('');
   }
-  const row = (name: string) => page.locator('.set-row', { hasText: name });
+  const row = (name: string) => page.locator('.list-row', { hasText: name });
   await row('First check').getByRole('button', { name: 'Delete' }).click();
   await row('Second check').getByRole('button', { name: 'Delete' }).click();
   await expect(row('First check')).toHaveCount(0);
