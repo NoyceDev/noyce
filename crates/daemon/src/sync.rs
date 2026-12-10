@@ -148,6 +148,7 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, noyce_store::Error> {
             })
         })
         .collect();
+    let sessions = crate::remote::snapshot_conversation_rows(db, sessions, &live_hosted);
     let (_, ongoing_count) =
         db.list_sessions_paginated_with_hosts(None, Some("ongoing"), &live_hosted, 0, 1)?;
     let (_, active_count) =
@@ -225,8 +226,7 @@ pub fn spawn_cloud_sync(
         ) {
             tracing::warn!("could not record the account sync default");
         }
-        let Ok(client) = reqwest::Client::builder()
-            .https_only(true)
+        let Ok(client) = crate::loopback_http::client_builder()
             .timeout(Duration::from_secs(10))
             .build()
         else {
@@ -649,8 +649,7 @@ pub(crate) async fn restore_usage_history(
     db: &Arc<Mutex<Database>>,
 ) -> Result<RestoreUsageSummary, (axum::http::StatusCode, String)> {
     use axum::http::StatusCode;
-    let client = reqwest::Client::builder()
-        .https_only(true)
+    let client = crate::loopback_http::client_builder()
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -738,8 +737,7 @@ pub(crate) async fn delete_cloud_usage_history(
     db: &Arc<Mutex<Database>>,
 ) -> Result<(), (axum::http::StatusCode, String)> {
     use axum::http::StatusCode;
-    let client = reqwest::Client::builder()
-        .https_only(true)
+    let client = crate::loopback_http::client_builder()
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -1229,6 +1227,7 @@ mod tests {
                 "is_active",
                 "is_ongoing",
                 "last_event_at",
+                "managed",
                 "model",
                 "output_tokens",
                 "presence",

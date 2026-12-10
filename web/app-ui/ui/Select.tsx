@@ -54,18 +54,23 @@ export function Select({ id, className, style, 'aria-label': label, value, disab
     const dismiss = (event: PointerEvent) => {
       if (event.target instanceof Node && !anchor.contains(event.target) && !popup.contains(event.target)) setOpen(false);
     };
+    // A scroll anywhere outside the list closes it, as a native menu would; scrolling the list itself stays open.
+    const scrolled = (event: Event) => {
+      if (event.target instanceof Node && popup.contains(event.target)) return;
+      if (event.target === anchor || event.target instanceof Node && event.target.contains(anchor)) setOpen(false);
+    };
     popup.showPopover();
     position();
     document.addEventListener('pointerdown', dismiss, true);
     window.addEventListener('resize', position);
-    window.addEventListener('scroll', position, true);
+    window.addEventListener('scroll', scrolled, true);
     viewport?.addEventListener('resize', position);
     viewport?.addEventListener('scroll', position);
     return () => {
       popup.hidePopover();
       document.removeEventListener('pointerdown', dismiss, true);
       window.removeEventListener('resize', position);
-      window.removeEventListener('scroll', position, true);
+      window.removeEventListener('scroll', scrolled, true);
       viewport?.removeEventListener('resize', position);
       viewport?.removeEventListener('scroll', position);
     };

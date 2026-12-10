@@ -94,3 +94,5 @@ web/test-results/
 
 # Impeccable design tool working files
 .impeccable/
+remote-e2e-output/
+remote-e2e-report.json

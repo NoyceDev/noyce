@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import test, { mock } from 'node:test';
+
+import { register } from 'node:module';
+
+register('./ts-resolve-hook.mjs', import.meta.url);
+const { RemoteLink, FIRST_RETRY_MS, FIRST_HANDSHAKE_MS } = await import(new URL('../app-ui/data/remote.ts', import.meta.url));
+
+const ROOM = 'room_0123456789abcdef';
+const KEY = 'a'.repeat(64);
+const OFFER = { room: ROOM, key: KEY, relay: 'wss://relay.test', protocol_version: 3, owner_id: 'u1', desktop_id: 'd1', request_id: 'req1' };
+const tick = async (n = 20) => { for (let i = 0; i < n; i++) await Promise.resolve(); };
+
+function storage() {
+  const m = new Map();
+  globalThis.localStorage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
+  return m;
+}
+
+class FakeSocket {
+  static all = [];
+  constructor(url) { this.url = url; this.readyState = 0; this.sent = []; this.bufferedAmount = 0; this.closed = false; FakeSocket.all.push(this); }
+  send(bytes) { this.sent.push(JSON.parse(new TextDecoder().decode(bytes))); }
+  close() { if (this.closed) return; this.closed = true; this.readyState = 3; this.onclose?.({ reason: '' }); }
+  open() { this.readyState = 1; this.onopen?.(); }
+  emit(frame) { this.onmessage?.({ data: new TextEncoder().encode(JSON.stringify(frame)).buffer }); }
+  async answer(reply) {
+    // The fake channel seals nothing: a frame is the chunk itself.
+    this.emit({ type: 'chunk', data: JSON.stringify(reply), final: true });
+    await tick();
+  }
+  async handshake() { this.open(); this.emit({ type: 'challenge', nonce: 'b'.repeat(32) }); await tick(); await this.answer({ type: 'resumed' }); }
+}
+
+function table(counts, name, rows) {
+  const chain = { select: () => chain, eq: () => chain, abortSignal: () => chain, insert: async () => ({ error: null }), then: (ok, bad) => { counts[name] = (counts[name] || 0) + 1; return Promise.resolve({ data: rows(), error: null }).then(ok, bad); } };
+  return chain;
+}
+
+function build({ session = Promise.resolve({ data: { session: { user: { id: 'u1' } } } }), offer = OFFER, saved = true } = {}) {
+  const counts = {};
+  const timeline = [];
+  const deps = {
+    supabase: {
+      auth: { getSession: () => { timeline.push('session-asked'); return session; } },
+      from: (name) => name === 'spawnt_desktops'
+        ? table(counts, name, () => [{ id: 'd1', name: 'Desk', last_seen_at: new Date().toISOString(), remote_enabled: true }])
+        : table(counts, name, () => [{ id: 'req1', state: 'approved', revoked: false, offer }]),
+    },
+    savedDevice: async () => (saved ? { offer: OFFER, proofKey: {} } : undefined),
+    enrollmentDevice: async () => ({ offer: { request_id: 'req1', owner_id: 'u1', desktop_id: 'd1' }, proofKey: {} }),
+    forgetDevice: async () => undefined,
+    rememberDevice: async () => ({}),
+    deviceProof: async () => 'proof',
+    generateKeyPair: async () => ({ publicHex: 'c'.repeat(64) }),
+    createChannel: async () => ({ seal: async (v) => v, open: async (f) => f }),
+    openSocket: (url) => { timeline.push('socket-opened'); return new FakeSocket(url); },
+  };
+  return { link: new RemoteLink(deps), counts, timeline };
+}
+
+const setup = () => { FakeSocket.all = []; storage(); mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] }); };
+const teardown = () => mock.timers.reset();
+
+test('overlapping connect attempts share one directory lookup', async () => {
+  setup();
+  try {
+    const { link, counts } = build();
+    // start, visibility, pageshow and auth events all rebuild the link within the same moment.
+    for (let i = 0; i < 8; i++) link.reconnect();
+    await tick(60);
+    assert.equal(counts.spawnt_desktops, 1);
+    assert.equal(counts.spawnt_device_requests, 1);
+  } finally { teardown(); }
+});
+
+test('a saved link opens the relay socket before the account session answers', async () => {
+  setup();
+  try {
+    localStorage.setItem('noyce-last-link', JSON.stringify({ owner: 'u1', desktop: 'd1' }));
+    let release;
+    const { link, timeline } = build({ session: new Promise((r) => { release = r; }) });
+    link.reconnect();
+    await tick(40);
+    assert.deepEqual(timeline, ['session-asked', 'socket-opened']);
+    assert.equal(FakeSocket.all.length, 1);
+    await FakeSocket.all[0].handshake();
+    assert.equal(link.state, 'ready');
+    release({ data: { session: { user: { id: 'u1' } } } });
+    await tick(60);
+    // The directory agrees with the saved offer: the same socket stays.
+    assert.equal(FakeSocket.all.length, 1);
+    assert.equal(FakeSocket.all[0].closed, false);
+    assert.equal(link.state, 'ready');
+  } finally { teardown(); }
+});
+
+test('a saved offer the directory rejects is dropped and replaced by the fresh one', async () => {
+  setup();
+  try {
+    localStorage.setItem('noyce-last-link', JSON.stringify({ owner: 'u1', desktop: 'd1' }));
+    const fresh = { ...OFFER, room: 'room_fedcba9876543210' };
+    const { link } = build({ offer: fresh });
+    link.reconnect();
+    await tick(80);
+    const [stale, next] = FakeSocket.all;
+    assert.equal(stale.closed, true);
+    assert.ok(next && next.url.includes('room_fedcba9876543210'));
+    assert.notEqual(link.state, 'offline');
+  } finally { teardown(); }
+});
+
+test('the first handshake timeout is not offline and retries after 2 seconds', async () => {
+  setup();
+  try {
+    const { link } = build({ saved: true });
+    link.reconnect();
+    await tick(60);
+    const first = FakeSocket.all[0];
+    first.open();
+    mock.timers.tick(FIRST_HANDSHAKE_MS);
+    await tick();
+    assert.equal(first.closed, true);
+    assert.notEqual(link.state, 'offline');
+    assert.equal(link.reason, '');
+    assert.equal(FakeSocket.all.length, 1);
+    mock.timers.tick(FIRST_RETRY_MS - 1);
+    await tick(60);
+    assert.equal(FakeSocket.all.length, 1);
+    mock.timers.tick(1);
+    await tick(80);
+    assert.equal(FakeSocket.all.length, 2);
+  } finally { teardown(); }
+});
+
+test('a setup failure is retried after 2 seconds, not 15', async () => {
+  setup();
+  try {
+    const bad = new RemoteLink({
+      supabase: { auth: { getSession: async () => { throw new Error('refresh failed'); } }, from: () => { throw new Error('no'); } },
+      savedDevice: async () => undefined,
+    });
+    let asked = 0;
+    const real = bad.deps.supabase.auth.getSession;
+    bad.deps.supabase.auth.getSession = async () => { asked += 1; return real(); };
+    bad.reconnect();
+    await tick(40);
+    assert.equal(asked, 1);
+    mock.timers.tick(FIRST_RETRY_MS);
+    await tick(40);
+    assert.equal(asked, 2);
+  } finally { teardown(); }
+});
+
+test('identical reads in flight share one frame; requests go out when the link drops mid-request', async () => {
+  setup();
+  try {
+    const { link } = build();
+    link.reconnect();
+    await tick(60);
+    const socket = FakeSocket.all[0];
+    await socket.handshake();
+    await tick(10);
+    const before = socket.sent.length;
+    const a = link.request({ type: 'sessions', page: 1 }, 'sessions');
+    const b = link.request({ type: 'sessions', page: 1 }, 'sessions');
+    assert.equal(a, b);
+    await tick(20);
+    assert.equal(socket.sent.length - before, 1);
+    const lost = assert.rejects(a, /Connection lost/);
+    socket.close();
+    await lost;
+    // A later request is asked afresh, not answered by the dead one.
+    assert.notEqual(link.request({ type: 'sessions', page: 1 }, 'sessions').catch(() => undefined), a);
+  } finally { teardown(); }
+});
+
+test('a notice storm asks for each chat tail once while one is in flight, and a bulk burst does not delay the chat', async () => {
+  setup();
+  try {
+    const { link } = build();
+    link.reconnect();
+    await tick(60);
+    const socket = FakeSocket.all[0];
+    await socket.handshake();
+    await tick(10);
+    const before = socket.sent.length;
+    const heard = [];
+    link.onDataChanged((c) => heard.push(c));
+    for (let i = 0; i < 100; i++) {
+      await socket.answer({ type: 'changed', topics: ['messages'], deleted: [], chats: ['c1'] });
+      void link.request({ type: 'chat', session_id: 'c1', before: null, limit: 12 }, 'chat').catch(() => undefined);
+    }
+    for (let i = 0; i < 10; i++) void link.request({ type: 'insights', range: i }, 'insights').catch(() => undefined);
+    const chat = link.request({ type: 'chat', session_id: 'c2', before: null, limit: 12 }, 'chat').catch(() => undefined);
+    await tick(80);
+    assert.equal(heard.length, 100);
+    assert.deepEqual(heard[0].chats, ['c1']);
+    // One chat tail for c1, one for c2, and at most four bulk reads outstanding at once.
+    const frames = socket.sent.length - before;
+    assert.ok(frames >= 2 && frames <= 6, `sent ${frames} frames`);
+    void chat;
+  } finally { teardown(); }
+});

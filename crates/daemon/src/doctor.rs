@@ -247,6 +247,25 @@ fn check_claude_signin(claude_dir: &Path, now: DateTime<Utc>) -> DoctorCheck {
         // 0 means the CLI did not record an expiry, not that it expired in 1970.
         .filter(|ms| *ms > 0);
     let Some(expires_ms) = expires_ms else {
+        // A token with no recorded expiry still works (Agents shows it signed in), so it is not
+        // an error; only a file with no token at all needs attention.
+        let has_token = ["accessToken", "refreshToken"].iter().any(|key| {
+            parsed
+                .get("claudeAiOauth")
+                .and_then(|oauth| oauth.get(*key))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|token| !token.is_empty())
+        });
+        if has_token {
+            return DoctorCheck {
+                id: "claude_signin".into(),
+                label: "Claude sign-in".into(),
+                status: CheckStatus::Ok,
+                summary: "Claude sign-in found (no expiry recorded)".into(),
+                fix: None,
+                details: None,
+            };
+        }
         return DoctorCheck {
             id: "claude_signin".into(),
             label: "Claude sign-in".into(),
@@ -1082,6 +1101,33 @@ mod tests {
     }
 
     #[test]
+    fn claude_signin_without_expiry_is_ok_when_a_token_exists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let claude = dir.path().join("claude");
+        std::fs::create_dir_all(&claude).expect("mkdir");
+        let mut inputs = base_inputs(dir.path(), &claude, None);
+        inputs.now = Utc::now();
+        std::fs::write(
+            claude.join(".credentials.json"),
+            serde_json::json!({"claudeAiOauth": {"accessToken": "t", "expiresAt": 0}}).to_string(),
+        )
+        .expect("write");
+        assert_eq!(
+            check(&evaluate(&inputs), "claude_signin").status,
+            CheckStatus::Ok
+        );
+        std::fs::write(
+            claude.join(".credentials.json"),
+            serde_json::json!({"claudeAiOauth": {}}).to_string(),
+        )
+        .expect("write");
+        assert_eq!(
+            check(&evaluate(&inputs), "claude_signin").status,
+            CheckStatus::Warn
+        );
+    }
+
+    #[test]
     fn claude_signin_reads_only_expiry_and_never_leaks_tokens() {
         let dir = tempfile::tempdir().expect("tempdir");
         let claude = dir.path().join("claude");
@@ -1153,7 +1199,7 @@ mod tests {
         .expect("write");
         let report = evaluate(&inputs);
         let unknown = check(&report, "claude_signin");
-        assert_eq!(unknown.status, CheckStatus::Warn);
+        assert_eq!(unknown.status, CheckStatus::Ok);
         assert!(
             !unknown.summary.contains("expired"),
             "0 is an unknown expiry, not 1970"

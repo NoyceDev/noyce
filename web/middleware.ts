@@ -1,8 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { testConnectSources } from "./csp-test-origins";
 
 // Security and crawling policy for every request. Pages stay static; nothing here reads a body.
 
 const isDev = process.env.NODE_ENV !== "production";
+
+const testConnectSrc = testConnectSources(process.env);
 
 /** What the app and website may load. Inline scripts are needed by Next.js and the theme bootstrap. */
 function contentSecurityPolicy(secure: boolean): string {
@@ -14,7 +17,7 @@ function contentSecurityPolicy(secure: boolean): string {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
-    `connect-src 'self' ${supabase} ${relay}${isDev ? " ws://localhost:* http://localhost:*" : ""}`,
+    `connect-src 'self' ${supabase} ${relay}${isDev ? " ws://localhost:* http://localhost:*" : ""}${testConnectSrc ? ` ${testConnectSrc}` : ""}`,
     "media-src 'self' blob:",
     "worker-src 'self' blob:",
     "manifest-src 'self'",

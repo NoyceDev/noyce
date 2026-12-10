@@ -1,0 +1,139 @@
+name: Remote E2E
+
+# Phone side of Remote against a real daemon, a local relay and a local Supabase, with no real
+# account, device or token. See scripts/remote-harness/run.mjs for what the stack contains.
+on:
+  pull_request:
+    paths:
+      - 'crates/daemon/src/remote*'
+      - 'web/app-ui/data/remote*'
+      - 'mobile/**'
+      - 'workers/remote-relay/**'
+      - 'scripts/remote-harness/**'
+      - 'web/remote-e2e/**'
+      - 'web/playwright.remote.config.ts'
+      - '.github/workflows/remote-e2e.yml'
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: remote-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  browser:
+    name: browser (375x812 and 768x1024)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: cargo build -p noyce
+      - run: npm ci
+        working-directory: web
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - name: Unit tests for the harness helpers
+        run: node --test scripts/remote-harness/*.test.mjs
+      - name: Run the harness
+        run: node scripts/remote-harness/run.mjs
+      - name: Remove any leftover local Supabase containers and volumes
+        if: always()
+        run: |
+          docker ps -aq --filter "label=com.supabase.cli.project=noyce-remote-harness" | xargs -r docker rm -f
+          docker volume ls -q --filter "label=com.supabase.cli.project=noyce-remote-harness" | xargs -r docker volume rm -f
+      - name: Redact tokens from the logs before upload
+        if: always()
+        run: node scripts/remote-harness/redact.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: remote-e2e-browser
+          path: |
+            scripts/remote-harness/out/*.json
+            !scripts/remote-harness/out/state.json
+            scripts/remote-harness/out/*.log
+            scripts/remote-harness/out/screenshots
+            scripts/remote-harness/out/playwright-output
+          if-no-files-found: ignore
+
+  android:
+    name: android emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # One fixed stack; the emulator reaches it through `adb reverse`, so the phone sees
+      # 127.0.0.1 (a secure context, which WebCrypto needs) rather than 10.0.2.2.
+      HARNESS_OUT: ${{ github.workspace }}/scripts/remote-harness/out
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: cargo build -p noyce
+      - run: npm ci
+        working-directory: web
+      - run: npm ci
+        working-directory: mobile
+      - name: Build the APK for the local services
+        run: node scripts/remote-harness/android.mjs build
+      - name: Start the local stack in the background
+        run: |
+          node scripts/remote-harness/run.mjs --keep-up > "$RUNNER_TEMP/stack.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/stack.pid"
+          for i in $(seq 1 240); do [ -f scripts/remote-harness/out/state.json ] && exit 0; sleep 5; done
+          cat "$RUNNER_TEMP/stack.log"; exit 1
+      - name: Cold open and chat open on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: node scripts/remote-harness/android.mjs measure
+      - name: Stop the stack
+        if: always()
+        run: |
+          kill -INT "$(cat "$RUNNER_TEMP/stack.pid")" 2>/dev/null || true
+          sleep 20
+          docker ps -aq --filter "label=com.supabase.cli.project=noyce-remote-harness" | xargs -r docker rm -f
+          docker volume ls -q --filter "label=com.supabase.cli.project=noyce-remote-harness" | xargs -r docker volume rm -f
+      - name: Redact tokens from the logs before upload
+        if: always()
+        run: node scripts/remote-harness/redact.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: remote-e2e-android
+          path: |
+            scripts/remote-harness/out/android-*.json
+            scripts/remote-harness/out/android-*.png
+            scripts/remote-harness/out/*.log
+          if-no-files-found: ignore

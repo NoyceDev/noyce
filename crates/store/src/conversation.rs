@@ -140,7 +140,8 @@ impl Database {
         tx.execute(
             "INSERT OR IGNORE INTO hidden_conversation(id,hidden_at)
              SELECT host_id,?2 FROM conversation_member WHERE conversation_id=?1
-             UNION SELECT native_id,?2 FROM conversation_member WHERE conversation_id=?1 AND native_id IS NOT NULL",
+             UNION SELECT native_id,?2 FROM conversation_member WHERE conversation_id=?1 AND native_id IS NOT NULL
+             UNION SELECT native_id,?2 FROM conversation_native_alias WHERE conversation_id=?1",
             params![root, now],
         )?;
         tx.commit()?;
@@ -228,7 +229,19 @@ impl Database {
     /// # Errors
     /// Returns an error if the local mapping cannot be read.
     pub fn conversation_id(&self, id: &str) -> Result<String, Error> {
-        Ok(self.conn.query_row("SELECT conversation_id FROM conversation_member WHERE host_id=?1 OR native_id=?1 OR conversation_id=?1 LIMIT 1", [id], |row| row.get(0)).optional()?.unwrap_or_else(|| id.to_owned()))
+        let member: Option<String> = self.conn.query_row("SELECT conversation_id FROM conversation_member WHERE host_id=?1 OR native_id=?1 OR conversation_id=?1 LIMIT 1", [id], |row| row.get(0)).optional()?;
+        if let Some(root) = member {
+            return Ok(root);
+        }
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT conversation_id FROM conversation_native_alias WHERE native_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| id.to_owned()))
     }
 
     /// The native session observed for one Noyce host, once the daemon has bound it.
@@ -252,6 +265,31 @@ impl Database {
     /// Returns an error if the binding conflicts with an existing native identity.
     pub fn bind_conversation_host(&self, host: &str, native: &str) -> Result<(), Error> {
         self.conn.execute("INSERT INTO conversation_member(host_id,conversation_id,native_id,position) VALUES (?1,?1,?2,0) ON CONFLICT(host_id) DO UPDATE SET native_id=excluded.native_id WHERE conversation_member.native_id IS NULL OR conversation_member.native_id=excluded.native_id", params![host,native])?;
+        // The host already has another native session (the agent started a new one on a later
+        // turn): keep the first as the conversation's source and let this one resolve to it.
+        let bound: Option<(String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT conversation_id, native_id FROM conversation_member WHERE host_id=?1",
+                [host],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((root, Some(first))) = bound
+            && first != native
+        {
+            let taken: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversation_member WHERE native_id=?1 OR host_id=?1)",
+                [native],
+                |row| row.get(0),
+            )?;
+            if !taken {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO conversation_native_alias(native_id,conversation_id) VALUES (?1,?2)",
+                    params![native, root],
+                )?;
+            }
+        }
         Ok(())
     }
 
@@ -276,6 +314,11 @@ impl Database {
                 // Re-parent an unattached standalone host (e.g. pre-registered by concurrent sync).
                 tx.execute(
                     "UPDATE conversation_member SET conversation_id=?2, position=(SELECT COALESCE(MAX(position),0)+1 FROM conversation_member WHERE conversation_id=?2), needs_context=1 WHERE host_id=?1",
+                    params![target_host, root],
+                )?;
+                // Later native sessions the placeholder had picked up now belong to the root.
+                tx.execute(
+                    "UPDATE conversation_native_alias SET conversation_id=?2 WHERE conversation_id=?1",
                     params![target_host, root],
                 )?;
             }
@@ -309,6 +352,7 @@ impl Database {
         let mut statement = self.conn.prepare(
             "SELECT ?1 UNION SELECT host_id FROM conversation_member WHERE conversation_id=?1
              UNION SELECT native_id FROM conversation_member WHERE conversation_id=?1 AND native_id IS NOT NULL
+             UNION SELECT native_id FROM conversation_native_alias WHERE conversation_id=?1
              ORDER BY 1",
         )?;
         let ids = statement
@@ -417,6 +461,7 @@ impl Database {
             WITH members AS (
                 SELECT native_id, host_id, position FROM conversation_member WHERE conversation_id=?1
                 UNION ALL SELECT ?1, ?1, 0 WHERE NOT EXISTS (SELECT 1 FROM conversation_member WHERE conversation_id=?1)
+                UNION ALL SELECT a.native_id, a.native_id, COALESCE((SELECT MAX(position) FROM conversation_member WHERE conversation_id=?1),0) FROM conversation_native_alias a WHERE a.conversation_id=?1
             ), events AS (
                 SELECT e.*, m.position AS segment FROM chat_event e JOIN members m ON e.session_id=m.native_id OR e.session_id=m.host_id
             )
@@ -443,6 +488,7 @@ impl Database {
             WITH members AS (
                 SELECT native_id,host_id,position FROM conversation_member WHERE conversation_id=?1
                 UNION ALL SELECT ?1,?1,0 WHERE NOT EXISTS (SELECT 1 FROM conversation_member WHERE conversation_id=?1)
+                UNION ALL SELECT a.native_id, a.native_id, COALESCE((SELECT MAX(position) FROM conversation_member WHERE conversation_id=?1),0) FROM conversation_native_alias a WHERE a.conversation_id=?1
             )
             SELECT s.title FROM session s JOIN members m ON s.id=m.native_id OR s.id=m.host_id
             WHERE s.title IS NOT NULL AND trim(s.title)<>''
@@ -472,6 +518,7 @@ impl Database {
             WITH members AS (
                 SELECT native_id, host_id, position FROM conversation_member WHERE conversation_id=?1
                 UNION ALL SELECT ?1, ?1, 0 WHERE NOT EXISTS (SELECT 1 FROM conversation_member WHERE conversation_id=?1)
+                UNION ALL SELECT a.native_id, a.native_id, COALESCE((SELECT MAX(position) FROM conversation_member WHERE conversation_id=?1),0) FROM conversation_native_alias a WHERE a.conversation_id=?1
             ), events AS (
                 SELECT e.*, m.position AS segment FROM chat_event e JOIN members m ON e.session_id=m.native_id OR e.session_id=m.host_id
             )
@@ -500,16 +547,21 @@ impl Database {
         let tx = self.conn.unchecked_transaction()?;
         mark_deleted(
             &tx,
-            "SELECT event_id FROM chat_event WHERE session_id=?1 OR session_id IN (SELECT native_id FROM conversation_member WHERE conversation_id=?1) OR session_id IN (SELECT host_id FROM conversation_member WHERE conversation_id=?1)",
+            "SELECT event_id FROM chat_event WHERE session_id=?1 OR session_id IN (SELECT native_id FROM conversation_member WHERE conversation_id=?1) OR session_id IN (SELECT host_id FROM conversation_member WHERE conversation_id=?1) OR session_id IN (SELECT native_id FROM conversation_native_alias WHERE conversation_id=?1)",
             [&root],
         )?;
-        let deleted = tx.execute("DELETE FROM chat_event WHERE session_id=?1 OR session_id IN (SELECT native_id FROM conversation_member WHERE conversation_id=?1) OR session_id IN (SELECT host_id FROM conversation_member WHERE conversation_id=?1)", [&root])?;
-        tx.execute("DELETE FROM queued_message WHERE session_id=?1 OR session_id IN (SELECT native_id FROM conversation_member WHERE conversation_id=?1) OR session_id IN (SELECT host_id FROM conversation_member WHERE conversation_id=?1)", [&root])?;
+        let deleted = tx.execute("DELETE FROM chat_event WHERE session_id=?1 OR session_id IN (SELECT native_id FROM conversation_member WHERE conversation_id=?1) OR session_id IN (SELECT host_id FROM conversation_member WHERE conversation_id=?1) OR session_id IN (SELECT native_id FROM conversation_native_alias WHERE conversation_id=?1)", [&root])?;
+        tx.execute("DELETE FROM queued_message WHERE session_id=?1 OR session_id IN (SELECT native_id FROM conversation_member WHERE conversation_id=?1) OR session_id IN (SELECT host_id FROM conversation_member WHERE conversation_id=?1) OR session_id IN (SELECT native_id FROM conversation_native_alias WHERE conversation_id=?1)", [&root])?;
         tx.execute(
             "DELETE FROM desktop_preferences WHERE key = 'review_drafts:' || ?1
              OR key = 'handoff_summary:' || ?1
              OR key IN (SELECT 'review_drafts:' || native_id FROM conversation_member WHERE conversation_id=?1)
-             OR key IN (SELECT 'review_drafts:' || host_id FROM conversation_member WHERE conversation_id=?1)",
+             OR key IN (SELECT 'review_drafts:' || host_id FROM conversation_member WHERE conversation_id=?1)
+             OR key IN (SELECT 'review_drafts:' || native_id FROM conversation_native_alias WHERE conversation_id=?1)",
+            [&root],
+        )?;
+        tx.execute(
+            "DELETE FROM conversation_native_alias WHERE conversation_id=?1",
             [&root],
         )?;
         tx.commit()?;
@@ -888,13 +940,96 @@ mod tests {
         );
     }
 
+    fn aliased_conversation() -> Database {
+        let db = Database::open_in_memory().expect("db");
+        insert_message(&db, "codex:first", "e1", 1);
+        insert_message(&db, "codex:second", "e2", 1);
+        db.bind_conversation_host("host-1", "codex:first")
+            .expect("bind");
+        db.bind_conversation_host("host-1", "codex:second")
+            .expect("alias");
+        db
+    }
+
+    #[test]
+    fn chat_reads_include_alias_native_sessions() {
+        let db = aliased_conversation();
+        let ids: Vec<String> = db
+            .conversation_chat("host-1", None, None)
+            .expect("chat")
+            .into_iter()
+            .map(|e| e.event_id)
+            .collect();
+        assert!(
+            ids.contains(&"e1".to_owned()) && ids.contains(&"e2".to_owned()),
+            "{ids:?}"
+        );
+    }
+
+    #[test]
+    fn deleting_a_chat_covers_alias_natives_and_removes_the_alias_rows() {
+        let db = aliased_conversation();
+        db.conn
+            .execute("INSERT INTO queued_message(id,session_id,text,created_at) VALUES ('q','codex:second','later','t')", [])
+            .expect("queued");
+        db.delete_conversation_chat("host-1").expect("delete");
+        let left: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM chat_event", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(left, 0);
+        let queued: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM queued_message", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(queued, 0);
+        let aliases: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM conversation_native_alias", [], |r| {
+                r.get(0)
+            })
+            .expect("count");
+        assert_eq!(aliases, 0);
+    }
+
+    #[test]
+    fn continuing_into_a_placeholder_root_retargets_its_aliases() {
+        let db = Database::open_in_memory().expect("db");
+        db.conn
+            .execute("INSERT INTO conversation_native_alias(native_id,conversation_id) VALUES ('n-late','standalone')", [])
+            .expect("alias");
+        db.conn.execute("INSERT INTO conversation_member(host_id,conversation_id,native_id,position) VALUES ('standalone','standalone',NULL,0)", []).expect("standalone");
+        db.continue_conversation("root-a", "standalone")
+            .expect("continue");
+        assert_eq!(db.conversation_id("n-late").expect("id"), "root-a");
+    }
+
+    #[test]
+    fn alias_table_exists_after_upgrading_from_a_file_without_it() {
+        // Every released schema predates the table and carries all earlier migration markers
+        // (re-running their ALTERs on a current file would fail), so the realistic old file is
+        // the current one minus the table. The creation is unconditional and idempotent.
+        let mut db = Database::open_in_memory().expect("db");
+        db.conn
+            .execute_batch("DROP TABLE conversation_native_alias;")
+            .expect("older state");
+        db.migrate().expect("upgrade");
+        db.migrate().expect("repeat");
+        db.conn
+            .execute(
+                "INSERT INTO conversation_native_alias(native_id,conversation_id) VALUES ('n','c')",
+                [],
+            )
+            .expect("table usable");
+    }
+
     #[test]
     fn upgrade_preserves_v8_chat_and_is_idempotent() {
         let mut db = Database::open_in_memory().expect("db");
         insert_message(&db, "codex:first", "preserved", 1);
         db.conn
             .execute_batch(
-                "DROP TABLE conversation_member; DROP TABLE deleted_chat_event; DELETE FROM schema_migrations WHERE version IN (9, 10);",
+                "DROP TABLE conversation_member; DROP TABLE conversation_native_alias; DROP TABLE deleted_chat_event; DELETE FROM schema_migrations WHERE version IN (9, 10);",
             )
             .expect("v8 state");
         db.migrate().expect("upgrade");

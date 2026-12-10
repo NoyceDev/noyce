@@ -237,6 +237,8 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .host-pill { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; color: var(--fg); font-size: var(--t-small); max-width: 200px; }
 .host-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }
 .host-dot.online { background: var(--ok, #22c55e); }
+.host-dot.pending { background: var(--warn); }
+.titlebar-slot { visibility: hidden; pointer-events: none; }
 .host-btn, .host-select { background: transparent; border: 0; color: inherit; font: inherit; padding: 0; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .control-select {
@@ -537,6 +539,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 
 /* Overview panel */
 .overview { flex-shrink: 0; min-width: 220px; height: 100%; min-height: 0; padding: var(--s3); display: flex; flex-direction: column; gap: 2px; overflow-y: auto; margin-left: var(--s3); }
+/* Every Overview section keeps its natural height; the Overview itself is the one scroll area. Shrinkable
+   children made inner lists scroll on their own and swallowed the wheel. */
+.overview > * { flex-shrink: 0; }
 .ov-label { padding: 6px 10px; color: var(--faint); font-size: var(--t-small); }
 .ov-row { min-height: 36px; width: 100%; display: flex; align-items: center; gap: 10px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; text-align: left; }
 .ov-row:hover { background: var(--hover); }
@@ -900,7 +905,8 @@ a.btn { text-decoration: none; cursor: pointer; }
   .set-body { padding: var(--s4); }
   .page-inner { padding: var(--s5) var(--s4) 40px; }
   .table td, .table th { padding: 8px 6px; overflow-wrap: break-word; }
-  .table td:not(:first-child) { white-space: nowrap; }
+  .table td:not(:first-child) { white-space: normal; }
+  .table th { overflow-wrap: anywhere; }
   .table { table-layout: auto; width: 100%; }
   .chat-scroll { padding: var(--s4) var(--s4) var(--s2); }
   .chat-composer { padding: var(--s2) var(--s3) var(--s3); }
@@ -3828,3 +3834,6 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 .handoff-remember { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); cursor: pointer; min-height: 36px; }
 .handoff-preview-label { font-size: 12.5px; font-weight: 600; color: var(--text-2); }
 .handoff-summary-editor { width: 100%; min-height: 140px; resize: vertical; font-family: inherit; line-height: 1.45; }
+/* Quiet confirmation after an auto-saved setting */
+.saved-note { min-height: 1.2em; margin: var(--s2) 0 0; font-size: var(--t-micro); color: var(--muted); }
+.saved-note:empty { margin: 0; }

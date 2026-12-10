@@ -1,11 +1,11 @@
-// The strip along the bottom of the desktop window: how much of each agent's limit is used, which
+// The strip along the bottom of the desktop window: how much of each agent's limit is left, which
 // computer this is, and the other machines agents can run on.
 import { useEffect, useRef, useState } from 'react';
 import type { ProviderLimits, Source } from '../data/source';
 import { AgentMark } from '../ui/AgentMark';
 import { Icon } from '../ui/Icon';
 import { ago } from '../ui/format';
-import { condenseUsage, windowTipLabel } from '../ui/status-usage';
+import { condenseUsage, leftWithWindow, windowTipLabel } from '../ui/status-usage';
 import { MediaPlayer } from './MediaPlayer';
 import { usePref } from '../ui/prefs';
 import { loadTargets, targetLabel, type SshCheck } from './RemoteSession';
@@ -101,15 +101,15 @@ export function StatusBar({ source, limits, onOpenInsights, onReport }: { source
           const who = `${p.name}${p.account ? ` (${p.account})` : ''}`;
           const state = used == null
             ? `no current reading for the ${win.name.toLowerCase()} limit.${resetText(head.resetsAt)}`
-            : `${used}% of the ${win.name.toLowerCase()} limit used.${resetText(head.resetsAt)}${head.stale ? ' This number may be out of date.' : ''}`;
+            : `${100 - used}% of the ${win.name.toLowerCase()} limit left.${resetText(head.resetsAt)}${head.stale ? ' This number may be out of date.' : ''}`;
           const label = `${who}: ${state} Open Insights for details.`;
           const tipId = `status-tip-${p.provider}-${p.account ?? ''}`.replace(/[^a-zA-Z0-9_-]/g, '-');
           return (
             <span key={`${p.provider}:${p.account ?? ''}`} className="status-agent-wrap">
               <button type="button" className={`status-agent ${used == null ? '' : usedTone(used)}${used == null || head.stale ? ' stale' : ''}`} aria-label={label} aria-describedby={tipId} onClick={onOpenInsights}>
                 <AgentMark agent={p.provider} name={p.name} />
-                <span className="status-meter" aria-hidden="true"><span style={{ width: `${used ?? 0}%` }} /></span>
-                <span className="status-pct" aria-hidden="true">{used == null ? '–' : `${used}%`}</span>
+                <span className="status-meter" aria-hidden="true"><span style={{ width: `${used == null ? 0 : 100 - used}%` }} /></span>
+                <span className="status-pct" aria-hidden="true">{used == null ? '–' : `${100 - used}%`}</span>
                 <span className="status-win" aria-hidden="true">{win.letter}</span>
               </button>
               <span className="status-tip" role="tooltip" id={tipId}>
@@ -120,7 +120,7 @@ export function StatusBar({ source, limits, onOpenInsights, onReport }: { source
                   return (
                     <span key={w.label} className={`status-tip-row ${w === head ? 'shown' : ''}`}>
                       <span className="status-tip-name">{windowTipLabel(wn.name, w.label)}</span>
-                      <span className="status-tip-val">{u == null ? 'No reading' : `${u}% used`}</span>
+                      <span className="status-tip-val">{u == null ? 'No reading' : `${100 - u}% left`}</span>
                       {(w.resetsAt || w.stale) && <span className="status-tip-sub">{resetText(w.resetsAt).trim()}{w.stale ? ' May be out of date.' : ''}</span>}
                     </span>
                   );

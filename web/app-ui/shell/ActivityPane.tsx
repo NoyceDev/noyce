@@ -31,6 +31,15 @@ function writeSeen(at: number) {
   try { window.localStorage.setItem(SEEN_KEY, String(at)); } catch { /* private mode: new-item marks are a nicety */ }
 }
 
+/** A feed that never answers (a link stuck connecting) becomes an error with Retry instead of skeletons forever. */
+const FEED_TIMEOUT_MS = 20000;
+function withTimeout<T>(work: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('your computer did not answer in time')), FEED_TIMEOUT_MS);
+    work.then((v) => { window.clearTimeout(timer); resolve(v); }, (e) => { window.clearTimeout(timer); reject(e); });
+  });
+}
+
 export function ActivityPane({
   source,
   onOpenChat,
@@ -94,11 +103,11 @@ export function ActivityPane({
       try {
         const first = append ? pageRef.current + 1 : 1;
         const last = append ? first : pageRef.current;
-        let res = await source.activityFeed({ ...query, page: first });
+        let res = await withTimeout(source.activityFeed({ ...query, page: first }));
         let all = res.items;
         for (let p = first + 1; p <= last; p += 1) {
           if (!res.has_more) break;
-          res = await source.activityFeed({ ...query, page: p });
+          res = await withTimeout(source.activityFeed({ ...query, page: p }));
           all = all.concat(res.items);
         }
         if (id !== latest.current) return;

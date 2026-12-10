@@ -12,6 +12,7 @@ import { Icon } from '../ui/Icon';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { commandFor, commandsRecovery, filterSlash, planCommand, slashOptions, slashQuery, type AgentCommand, type CommandHost, type QuickAction } from './slash-menu';
 import { mergeProviderCommands, shouldSendSlashOnEnter } from '../ui/slash-commands';
+import { leftWithWindow } from '../ui/status-usage';
 import { usePluginContributions } from '../data/plugins';
 import { useConnectionRevision } from '../ui/live';
 import { loadTargets, REMOTE_AGENTS, startable, targetLabel, type SshTarget } from './RemoteSession';
@@ -37,8 +38,8 @@ function matchModelWindow(p: ProviderLimits, model?: string | null) {
 }
 
 function leftText(p: ProviderLimits, model?: string | null): string | null {
-  const pct = matchModelWindow(p, model)?.leftPct;
-  return pct == null ? p.note : `${Math.round(pct)}% left`;
+  const w = matchModelWindow(p, model);
+  return w?.leftPct == null ? p.note : leftWithWindow(w.label, w.leftPct);
 }
 
 /** What each profile's sign-in check found, in plain words, with what to do about it. */
