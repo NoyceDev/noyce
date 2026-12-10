@@ -23,6 +23,9 @@ pub struct ClaudeAdapter {
     subagent_title: Option<String>,
     last_cwd: Option<String>,
     last_git_branch: Option<String>,
+    /// Prompts typed mid-turn and shown from their `queued_command` rows since the last
+    /// typed prompt; an interrupted turn hands them back as one new user line.
+    queued_since_prompt: Vec<String>,
 }
 
 impl ClaudeAdapter {
@@ -344,7 +347,8 @@ impl SourceAdapter for ClaudeAdapter {
                     ) {
                         noyce_core::chat_meta::UserEntry::User(text) => {
                             sess.state = SessionState::Thinking;
-                            (role, text, None)
+                            let queued = std::mem::take(&mut self.queued_since_prompt);
+                            (role, without_requeued(&text, &queued), None)
                         }
                         noyce_core::chat_meta::UserEntry::System {
                             subtype,
@@ -404,6 +408,7 @@ impl SourceAdapter for ClaudeAdapter {
                     .get("uuid")
                     .and_then(Value::as_str)
                     .map_or_else(|| current_offset.to_string(), str::to_owned);
+                self.queued_since_prompt.push(text.clone());
                 batch.chat_events.push(ChatEvent {
                     event_id: format!("{session_id}:{event_key}"),
                     session_id: session_id.clone(),
@@ -909,6 +914,30 @@ fn queued_prompt_text(prompt: &Value) -> Option<String> {
     Some(text)
 }
 
+/// What is new in a user line after mid-turn prompts already shown from `queued_command`
+/// rows. When the person interrupts a turn (Noyce's Send now does), Claude Code puts the
+/// prompts queued in it back and submits them again as one user line, run together with no
+/// separator ("yea do thisokay so i tried"), so each would otherwise show twice.
+fn without_requeued(text: &str, queued: &[String]) -> String {
+    let mut rest = text.trim_start();
+    let mut matched = false;
+    for prompt in queued {
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix(prompt) {
+            rest = after.trim_start();
+            matched = true;
+        }
+    }
+    if matched {
+        rest.trim_end().to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
 /// The model ID from Claude Code's `/model` output, such as "Set model to `Opus 5.5`"
 /// (`claude-opus-5-5`). Names without a family and version, like "Default", give `None`.
 fn switched_model(output: &str) -> Option<String> {
@@ -1000,6 +1029,43 @@ mod tests {
             later.sessions.is_empty(),
             "a chunk of bookkeeping leaves the session as the prompt left it"
         );
+    }
+
+    /// Issue: after an interrupt, each mid-turn prompt showed twice, and the second copy
+    /// ran the prompts together ("yea do thisokay so i tried...").
+    #[test]
+    fn prompts_requeued_after_an_interrupt_show_once_each() {
+        let batch = ClaudeAdapter::new().parse(
+            &FileCtx::default(),
+            include_bytes!("../../../fixtures/claude-code/v2.1.325/requeued-after-interrupt.jsonl"),
+        );
+        let typed: Vec<_> = batch
+            .chat_events
+            .iter()
+            .filter(|e| e.role == ChatRole::User)
+            .map(|e| e.content.as_str())
+            .collect();
+        assert_eq!(
+            typed,
+            [
+                "Fix the failing build.",
+                "yea do this",
+                "okay so i tried it and it still fails",
+                "Now run the tests."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_requeued_line_keeps_what_was_typed_after_the_queued_prompts() {
+        let queued = ["first".to_owned(), "second".to_owned()];
+        assert_eq!(without_requeued("firstsecond", &queued), "");
+        assert_eq!(without_requeued("first\nsecond\nthird", &queued), "third");
+        assert_eq!(
+            without_requeued("something else", &queued),
+            "something else"
+        );
+        assert_eq!(without_requeued("first", &[]), "first");
     }
 
     #[test]
