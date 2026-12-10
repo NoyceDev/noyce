@@ -11,7 +11,10 @@ pub(super) async fn quota_handler(
     let quota = db
         .get_latest_quota_snapshots()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(quota_views_with_issues(quota)))
+    let mut views = quota_views_from_db(&db, quota, chrono::Utc::now())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    annotate_source_issues(&mut views);
+    Ok(Json(views))
 }
 
 #[derive(Clone, Serialize)]
@@ -44,10 +47,33 @@ pub(crate) fn quota_views_with_issues(
     snapshots: Vec<noyce_core::QuotaSnapshot>,
 ) -> Vec<QuotaPoolView> {
     let mut views = quota_views(snapshots);
-    for view in &mut views {
+    annotate_source_issues(&mut views);
+    views
+}
+
+fn annotate_source_issues(views: &mut [QuotaPoolView]) {
+    for view in views {
         view.source_issue = crate::vendor_limits::issue(&view.snapshot.provider);
     }
-    views
+}
+
+pub(super) fn quota_views_from_db(
+    db: &noyce_store::Database,
+    snapshots: Vec<noyce_core::QuotaSnapshot>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<QuotaPoolView>, noyce_store::Error> {
+    let mut history = Vec::new();
+    for snapshot in &snapshots {
+        if matches!(
+            snapshot.basis,
+            noyce_core::TrustLevel::Exact | noyce_core::TrustLevel::Api
+        ) && !noyce_core::quota::is_stale(snapshot, now)
+            && snapshot.resets_at.is_some_and(|reset| reset > now)
+        {
+            history.extend(db.recent_quota_samples(snapshot)?);
+        }
+    }
+    Ok(quota_views_with_history(snapshots, &history, now))
 }
 
 /// Display name for a pool id. Snake or kebab ids (`gemini_pro`) are title-cased
@@ -79,6 +105,14 @@ pub(crate) fn quota_views(snapshots: Vec<noyce_core::QuotaSnapshot>) -> Vec<Quot
 
 pub(crate) fn quota_views_at(
     snapshots: Vec<noyce_core::QuotaSnapshot>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<QuotaPoolView> {
+    quota_views_with_history(snapshots, &[], now)
+}
+
+fn quota_views_with_history(
+    snapshots: Vec<noyce_core::QuotaSnapshot>,
+    history: &[noyce_core::QuotaSnapshot],
     now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<QuotaPoolView> {
     use noyce_core::quota;
@@ -134,7 +168,7 @@ pub(crate) fn quota_views_at(
             let remaining_pct = quota::remaining_pct(&snapshot, now);
             let reset_passed = quota::reset_passed(&snapshot, now);
             let state = quota::quota_state(&snapshot, now);
-            let pace = quota::quota_pace(&snapshot, now);
+            let pace = quota::quota_pace_with_history(&snapshot, history, now);
             let stale = quota::is_stale(&snapshot, now);
             snapshot.used_pct = quota::effective_used_pct(&snapshot, now);
             snapshot.basis = quota::effective_basis(&snapshot, now);
@@ -272,6 +306,51 @@ pub(super) fn pool(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn quota_view_uses_persisted_samples_from_the_same_account() {
+        let now = chrono::Utc::now();
+        let latest = pool(
+            "claude-code",
+            "claude-code",
+            noyce_core::QuotaWindow::FiveHour,
+            87.0,
+            Some(now + chrono::Duration::minutes(30)),
+            noyce_core::TrustLevel::Exact,
+            now,
+        );
+        let older = noyce_core::QuotaSnapshot {
+            used_pct: 83.0,
+            observed_at: now - chrono::Duration::minutes(8),
+            ..latest.clone()
+        };
+        let other = noyce_core::QuotaSnapshot {
+            origin: "wsl:Ubuntu".into(),
+            used_pct: 1.0,
+            ..older.clone()
+        };
+        let mut db = noyce_store::Database::open_in_memory().expect("db");
+        db.commit_batch(
+            &[],
+            &[],
+            &[],
+            &[],
+            &[older, other, latest.clone()],
+            &noyce_store::SourceCheckpoint {
+                file_path: "quota-fixture".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: "fixture".into(),
+                last_ingested_at: now,
+            },
+        )
+        .expect("readings");
+        let views = quota_views_from_db(&db, vec![latest], now).expect("views");
+        assert_eq!(
+            views[0].pace.as_ref().expect("pace").runs_out_at,
+            Some(now + chrono::Duration::minutes(26))
+        );
+    }
 
     #[test]
     fn an_older_origin_reading_with_a_future_reset_stays_visible_as_stale() {
