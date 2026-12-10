@@ -645,7 +645,7 @@ export function DevicePane({
                 </div>
                 {setupMode === 'usb' ? (
                   <ol className="device-steps">
-                    <li>Install <a href="https://developer.android.com/tools/releases/platform-tools" target="_blank" rel="noreferrer">Android SDK Platform-Tools</a> so <code>adb</code> is on PATH.</li>
+                    <li>Install <a href="https://developer.android.com/tools/releases/platform-tools" target="_blank" rel="noreferrer">Android SDK Platform-Tools</a>. Noyce finds <code>adb</code> on PATH or in the Android SDK folder (<code>ANDROID_HOME</code>).</li>
                     <li>On your phone: Settings &gt; About phone &gt; tap <strong>Build number</strong> 7 times.</li>
                     <li>Settings &gt; Developer options &gt; turn on <strong>USB debugging</strong>, plug in USB, and tap <strong>Allow</strong>.</li>
                   </ol>

@@ -904,7 +904,7 @@ pub fn android_readiness(input: &AndroidReadinessInput) -> Vec<ReadinessItem> {
                 ReadinessState::Missing
             },
             (!input.adb_found)
-                .then_some("Install Android SDK Platform-Tools and ensure adb is on PATH."),
+                .then_some("Install Android SDK Platform-Tools, or set ANDROID_HOME to the SDK folder if it is already installed."),
         ),
         item(
             "adb_version_ok",

@@ -341,6 +341,11 @@ const READ_ONLY_ACTIONS: &[&str] = &[
 ];
 
 /// Handles `noyce_device` MCP tool requests routed through the daemon.
+/// What the agent is told when this chat's Device pane has no device picked.
+const NO_DEVICE: &str = "No device is picked in this chat's Device pane. Ask the user to open the Device pane and choose a device and the app to test.";
+/// What the agent is told when a device is picked but no app is.
+const NO_TARGET_APP: &str = "No app is picked in the Device pane, so launch and install have no target. Screenshots, taps and typing still work. Ask the user to enter the app's package name (Android) or bundle ID (iOS) in the Device pane.";
+
 pub(crate) async fn handle_agent_command(
     db: &std::sync::Arc<Mutex<noyce_store::Database>>,
     request: &Value,
@@ -407,7 +412,7 @@ pub(crate) async fn handle_agent_command(
                 "type": "device_agent_ack",
                 "action": "status",
                 "bound": false,
-                "message": "No device bound to this chat. Open the Device pane to pick a device and target app.",
+                "message": NO_DEVICE,
             });
         };
         let readiness = match b.kind {
@@ -421,10 +426,14 @@ pub(crate) async fn handle_agent_command(
         } else {
             None
         };
+        // A device with no app picked still works for screenshots and taps, but launch and
+        // install need the app, so say so before the agent tries.
+        let message = b.target_app.is_none().then_some(NO_TARGET_APP);
         return json!({
             "type": "device_agent_ack",
             "action": "status",
             "bound": true,
+            "message": message,
             "binding": b,
             "foreground_app": foreground,
             "readiness": readiness,
@@ -434,7 +443,7 @@ pub(crate) async fn handle_agent_command(
     let Some(b) = binding else {
         return json!({
             "type": "error",
-            "message": "No device bound to this chat. Open the Device pane to pick a device and target app.",
+            "message": NO_DEVICE,
         });
     };
 
