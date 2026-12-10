@@ -6,4 +6,6 @@
     android:resizeMode="horizontal|vertical"
     android:updatePeriodMillis="1800000"
     android:widgetCategory="home_screen"
+    android:previewLayout="@layout/widget_preview_activity"
+    android:previewImage="@drawable/widget_preview_activity_image"
     android:description="@string/widget_activity_desc" />
