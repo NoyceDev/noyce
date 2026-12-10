@@ -2656,6 +2656,8 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   padding-top: 8px;
 }
 .proof-image-stage {
+  /* The viewer's picture is positioned absolutely, so the stage must give it a height. */
+  display: flex;
   height: 260px;
   border-radius: var(--r-sm);
   overflow: hidden;
