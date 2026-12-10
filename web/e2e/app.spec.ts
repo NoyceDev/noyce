@@ -2233,8 +2233,10 @@ test('diff review: inline/side-by-side, file nav, line comments, outdated anchor
   // The sheet slides in; measure once it has settled, in whole pixels (layout can be fractional).
   await expect.poll(async () => {
     const sheet = (await editor.boundingBox())!;
-    const bar = (await tabBar.boundingBox())!;
-    return Math.round(sheet.x + sheet.width) <= 390 && Math.round(sheet.y + sheet.height) <= Math.round(bar.y) + 1;
+    // An open chat hides the tab bar (it gets that room), so the sheet may then use the whole height.
+    const bar = await tabBar.boundingBox();
+    const floor = bar ? Math.round(bar.y) : 800;
+    return Math.round(sheet.x + sheet.width) <= 390 && Math.round(sheet.y + sheet.height) <= floor + 1;
   }).toBe(true);
   await editor.getByLabel('Review comment').fill('Use a clearer constant');
   await editor.getByRole('button', { name: 'Save comment' }).click();
