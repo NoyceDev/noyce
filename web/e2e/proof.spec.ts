@@ -94,7 +94,6 @@ test('phone (390px): screenshot proof renders and review buttons are tappable', 
 });
 
 test('long proof titles and notes wrap inside a narrow Overview pane', async ({ page, openApp }) => {
-  await page.route('**/app/app.css', (route) => route.fulfill({ path: 'app-ui/app.css', contentType: 'text/css' }));
   await openApp();
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   const title = 'diagnostic-'.repeat(20);

@@ -834,7 +834,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   onOpenBrowser: (url?: string) => void;
   onOpenTerminal: () => void;
   /** Ask in side chat from the selection toolbar, with the selected text. */
-  onAskSideChat?: (text: string) => void;
+  onAskSideChat?: (text: string, question?: string) => Promise<boolean>;
   /** Opens another chat, e.g. a side chat's main chat. */
   onOpenChat?: (id: string) => void;
 }) {
@@ -1029,42 +1029,52 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           placeholder={isOffline ? offlineCopy.placeholder : 'Reply, @ to mention files, / for commands'}
           running={chat.state === 'running' && !settled && !setup?.blocker && !setup?.limitMessage}
           sendBlocked={Boolean(setup?.blocker) || isOffline}
-          onStop={() => void act(() => source.interrupt(chat.id), 'interrupt')}
+          onStop={() => void act(() => source.interrupt(chat.id), 'interrupt').finally(reloadSetup)}
           stopping={busy.busy('interrupt')}
           onPreviewFile={(file) => { void previewLocalFile(file).then(openPreview).catch((e: Error) => setError(e.message)); }}
-          onSend={(text, { files, dueAt, signal, shell }) => act(async () => {
-            const message = shell ? text : await withAttachments(source, chat.id, text, files, signal);
-            if (dueAt) {
-              await source.command({ type: 'schedule', session_id: chat.id, id: `s-${Date.now().toString(36)}`, text: message, due_at: dueAt }, 'schedule_ack');
-              setToast(`Scheduled for ${new Date(dueAt * 1000).toLocaleString()}.`);
-            } else {
-              const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: shell ? `!${message}` : message, tool: null, at: new Date().toISOString() };
-              // Sent before the chat loaded: only matching words can tell its saved copy apart.
-              if (loaded !== null) pendingMarks.current.set(local.id, { last: loaded.length ? loaded[loaded.length - 1].id : null, ahead: pendingNow.current.length });
-              setPending((list) => [...list, local]);
-              repliesAtSend.current = new Set((loaded || []).filter((m) => m.role !== 'user').map((m) => m.id));
-              setSentAt(Date.now());
-              atBottom.current = true;
-              try {
-                if (sendId.current?.text !== message) sendId.current = { text: message, id: `ui-${crypto.randomUUID()}` };
-                if (shell && !source.sendWithReceipt) throw new Error('This source cannot run shell commands.');
-                const receipt = source.sendWithReceipt ? await source.sendWithReceipt(chat.id, message, sendId.current.id, shell) : (await source.send(chat.id, message), null);
-                sendId.current = null;
-                if (receipt?.status === 'queued') {
+          onSend={(text, { files, dueAt, signal, shell }) => {
+            if (!shell && /^\/btw(?:\s|$)/i.test(text)) {
+              const question = text.slice(4).trim();
+              if (!question || files.length || dueAt || !onAskSideChat) {
+                setError('Type /btw followed by your question in an open chat, with no attachments or schedule.');
+                return Promise.resolve(false);
+              }
+              return onAskSideChat('', question);
+            }
+            return act(async () => {
+              const message = shell ? text : await withAttachments(source, chat.id, text, files, signal);
+              if (dueAt) {
+                await source.command({ type: 'schedule', session_id: chat.id, id: `s-${Date.now().toString(36)}`, text: message, due_at: dueAt }, 'schedule_ack');
+                setToast(`Scheduled for ${new Date(dueAt * 1000).toLocaleString()}.`);
+              } else {
+                const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: shell ? `!${message}` : message, tool: null, at: new Date().toISOString() };
+                // Sent before the chat loaded: only matching words can tell its saved copy apart.
+                if (loaded !== null) pendingMarks.current.set(local.id, { last: loaded.length ? loaded[loaded.length - 1].id : null, ahead: pendingNow.current.length });
+                setPending((list) => [...list, local]);
+                repliesAtSend.current = new Set((loaded || []).filter((m) => m.role !== 'user').map((m) => m.id));
+                setSentAt(Date.now());
+                atBottom.current = true;
+                try {
+                  if (sendId.current?.text !== message) sendId.current = { text: message, id: `ui-${crypto.randomUUID()}` };
+                  if (shell && !source.sendWithReceipt) throw new Error('This source cannot run shell commands.');
+                  const receipt = source.sendWithReceipt ? await source.sendWithReceipt(chat.id, message, sendId.current.id, shell) : (await source.send(chat.id, message), null);
+                  sendId.current = null;
+                  if (receipt?.status === 'queued') {
+                    setPending((list) => list.filter((p) => p.id !== local.id));
+                    setSentAt(null);
+                    setToast('Queued for the next turn.');
+                    window.dispatchEvent(new Event('noyce:queue-changed'));
+                  }
+                } catch (e) {
                   setPending((list) => list.filter((p) => p.id !== local.id));
                   setSentAt(null);
-                  setToast('Queued for the next turn.');
-                  window.dispatchEvent(new Event('noyce:queue-changed'));
+                  reloadSetup();
+                  throw e;
                 }
-              } catch (e) {
-                setPending((list) => list.filter((p) => p.id !== local.id));
-                setSentAt(null);
-                reloadSetup();
-                throw e;
+                load(true);
               }
-              load(true);
-            }
-          })}
+            });
+          }}
         />
         )}
       </div>
@@ -1118,7 +1128,7 @@ function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitche
   onOpenPreview: (p: Preview) => void;
   onOpenBrowser: (url?: string) => void;
   onOpenTerminal: () => void;
-  onAskSideChat?: (text: string) => void;
+  onAskSideChat?: (text: string, question?: string) => Promise<boolean>;
   onOpenChat?: (id: string) => void;
 }) {
   const conv = useConversation({ source, chat, limits, onChanged, onSwitchedSession });
@@ -1262,15 +1272,16 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   // What is open right now, for the add-pane paths below (panes is worked out further down).
   const panesRef = useRef<WorkspacePane[]>([]);
   // A pane waiting for room: the grid holds GRID_LIMIT panes, so one must close first.
-  const [roomFor, setRoomFor] = useState<{ label: string; open: () => void } | null>(null);
+  const [roomFor, setRoomFor] = useState<{ label: string; open: () => void; cancel?: () => void } | null>(null);
   /**
    * Every way of adding a pane goes through here. A pane already open just opens; a new one opens
    * when the grid has room, or asks which pane to replace. Phones show one pane at a time.
    */
-  const withRoom = (pane: WorkspacePane | null, label: string, open: () => void) => {
+  const withRoom = (pane: WorkspacePane | null, label: string, open: () => void, cancel?: () => void) => {
     const phoneWidth = typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
     if ((pane && panesRef.current.includes(pane)) || phoneWidth || panesRef.current.length < GRID_LIMIT) { open(); return; }
-    setRoomFor({ label, open });
+    roomFor?.cancel?.();
+    setRoomFor({ label, open, cancel });
   };
   const openChatPane = (id: string) => {
     if (id === chat.id) return;
@@ -1650,7 +1661,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     waiting?.open();
   };
   const replacePickerOpen = roomFor !== null;
-  const setReplacePickerOpen = (open: boolean) => { if (!open) setRoomFor(null); };
+  const setReplacePickerOpen = (open: boolean) => { if (!open) { roomFor?.cancel?.(); setRoomFor(null); } };
 
   useEffect(() => {
     let alive = true;
@@ -1878,7 +1889,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         />
         <Conversation conv={conv} source={source} chat={chat} limits={limits} onChanged={onChanged} focusEventId={focusEventId}
           onOpenPreview={openPreview} onOpenBrowser={openBrowser} onOpenTerminal={() => openTerminal()}
-          onAskSideChat={(text) => sideChats.ask(chat, text)} onOpenChat={(target) => (findChat(target) ? openChatPane(target) : onOpenChat(target))} />
+          onAskSideChat={(text, question) => sideChats.ask(chat, text, question)} onOpenChat={(target) => (findChat(target) ? openChatPane(target) : onOpenChat(target))} />
       </section>
 
       {workersPaneOpen && (
@@ -1999,7 +2010,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           // Files from another chat open read-only here: saving would write into this chat's folder.
           onOpenPreview={(p) => openPreview({ ...p, inRepo: false })} onOpenBrowser={openBrowser}
           onOpenTerminal={() => attachTerminal(other.hostedId || other.id, other, false)}
-          onAskSideChat={(text) => sideChats.ask(other, text)}
+          onAskSideChat={(text, question) => sideChats.ask(other, text, question)}
           onOpenChat={(target) => (target === chat.id || target === chat.hostedId ? activatePane('chat') : findChat(target) ? openChatPane(target) : onOpenChat(target))} />;
       })}
       {pluginViews.map((key) => {

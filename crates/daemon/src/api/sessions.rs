@@ -893,6 +893,7 @@ fn hosted_session_rows(
                 });
             json!({
                 "session_id": root,
+                "alias_ids": db.conversation_member_ids(&root).unwrap_or_default(),
                 "agent": r.agent,
                 "title": title,
                 "archived": db.chat_presentation(&root).is_ok_and(|(_, archived)| archived),
@@ -1426,6 +1427,10 @@ fn list_session_rows(
                 row["repo_path"] = serde_json::json!(repo);
             }
             row["managed"] = serde_json::json!(managed);
+            if let Ok(mut aliases) = db.conversation_member_ids(&s.id) {
+                aliases.retain(|id| id != &s.id);
+                row["alias_ids"] = serde_json::json!(aliases);
+            }
             row["archived"] = serde_json::json!(
                 db.chat_presentation(&s.id)
                     .is_ok_and(|(_, archived)| archived)
@@ -1690,6 +1695,39 @@ pub(super) async fn live_snapshot_handler(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hosted_switch_row_can_be_opened_by_the_previous_native_id() {
+        let db = Database::open_in_memory().expect("db");
+        db.bind_conversation_host("source-host", "claude-code:old")
+            .expect("source");
+        db.continue_conversation("claude-code:old", "target-host")
+            .expect("switch");
+        let folder = tempfile::tempdir().expect("workspace");
+        let host = noyce_pty::SessionRecord {
+            session_id: "target-host".into(),
+            agent: "codex".into(),
+            repo_path: folder.path().to_string_lossy().into_owned(),
+            model: None,
+            host_pid: 0,
+            child_pid: 0,
+            port: 0,
+            token: "fixture".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            native_id: None,
+            first_input_at: None,
+        };
+        let rows = super::hosted_session_rows(&db, &[host]).expect("rows");
+        let row = &rows["sessions"][0];
+        assert_eq!(row["session_id"], "source-host");
+        assert!(
+            row["alias_ids"]
+                .as_array()
+                .expect("aliases")
+                .iter()
+                .any(|id| id == "claude-code:old")
+        );
+    }
+
     #[test]
     fn slash_commands_reach_delivery_which_routes_them_by_host() {
         assert_eq!(super::validate_prompt_text(" /compact "), Ok("/compact"));

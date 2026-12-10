@@ -16,6 +16,7 @@ export type SideChatState = {
   key: string;
   main: Chat;
   quote: string;
+  question?: string;
   status: 'starting' | 'failed' | 'ready';
   message?: string;
   /** Set once the agent started, so Try again only redoes the link and brief. */
@@ -44,7 +45,7 @@ export function useSideChats(deps: {
   source: Source;
   setChatViews: Dispatch<SetStateAction<string[]>>;
   activatePane: (pane: `chat:${string}`) => void;
-  withRoom: (pane: null, label: string, open: () => void) => void;
+  withRoom: (pane: null, label: string, open: () => void, cancel?: () => void) => void;
   onChanged?: () => void;
 }) {
   const [sides, setSides] = useState<Record<string, SideChatState>>({});
@@ -52,7 +53,7 @@ export function useSideChats(deps: {
   latest.current = deps;
   const patch = (key: string, change: Partial<SideChatState>) => setSides((all) => (all[key] ? { ...all, [key]: { ...all[key], ...change } } : all));
 
-  const start = async (key: string, main: Chat, quote: string, startedId?: string) => {
+  const start = async (key: string, main: Chat, quote: string, startedId?: string, question?: string) => {
     const { source } = latest.current;
     const agent = agentName(main.agent);
     let id = startedId;
@@ -71,7 +72,15 @@ export function useSideChats(deps: {
       const linked = await source.command(sideChatRequests(main.id, id).link!, 'side_chat_linked', 60000);
       const title = text(linked.title) ?? sideChatTitle(main.title || main.project);
       const ready = id;
-      seedComposer(ready, quote);
+      if (question) {
+        try {
+          await source.send(ready, question);
+        } catch {
+          seedComposer(ready, question);
+        }
+      } else {
+        seedComposer(ready, quote);
+      }
       setSides((all) => {
         const { [key]: was, ...rest } = all;
         return { ...rest, [ready]: { ...(was ?? { main, quote }), key: ready, status: 'ready', startedId: ready, message: undefined, chat: provisionalSideChat(ready, main, title) } };
@@ -88,20 +97,21 @@ export function useSideChats(deps: {
     latest.current.onChanged?.();
   };
 
-  const ask = (main: Chat, selected: string) => {
+  const ask = (main: Chat, selected: string, question?: string) => new Promise<boolean>((resolve) => {
     const quote = quoteMarkdown(selected);
     latest.current.withRoom(null, `a side chat about ${main.title || main.project}`, () => {
       const key = `side-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-      setSides((all) => ({ ...all, [key]: { key, main, quote, status: 'starting' } }));
+      setSides((all) => ({ ...all, [key]: { key, main, quote, question, status: 'starting' } }));
       latest.current.setChatViews((ids) => [...ids, key]);
       latest.current.activatePane(`chat:${key}`);
-      void start(key, main, quote);
-    });
-  };
+      void start(key, main, quote, undefined, question);
+      resolve(true);
+    }, () => resolve(false));
+  });
 
   const retry = (key: string) => {
     const side = sides[key];
-    if (side) void start(key, side.main, side.quote, side.startedId);
+    if (side) void start(key, side.main, side.quote, side.startedId, side.question);
   };
 
   return { sides, ask, retry };
@@ -138,6 +148,7 @@ export function SideChatStatus({ side, onRetry, onClose, position, paneId, dragH
             {!demo && <button type="button" className="btn sm" onClick={onRetry}>Try again</button>}
           </div>
         )}
+        {side.question && <p className="side-chat-quote">{side.question}</p>}
         {side.quote && <>
           <p className="faint side-chat-quote-label">Your quote</p>
           <blockquote className="side-chat-quote">{side.quote.replace(/^> ?/gm, '').trim()}</blockquote>
