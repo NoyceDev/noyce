@@ -99,7 +99,10 @@ test('diagnostic and rarely changed rows sit inside a collapsed Advanced area pe
   await nav.getByRole('button', { name: 'Agents', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: 'Exact limits', exact: true })).toBeHidden();
   await expect(dialog.getByText('Arguments preview')).toBeHidden();
+  // Wait for the provider list: the Terminal agents form (and its Advanced area) can render before it does.
+  await expect(dialog.getByRole('button', { name: 'Run setup again' })).toBeVisible();
   const toggles = dialog.locator('details.set-advanced > summary');
+  await expect(toggles).toHaveCount(2);
   await toggles.nth(0).click();
   await expect(dialog.getByRole('heading', { name: 'Exact limits', exact: true })).toBeVisible();
   await toggles.nth(1).click();

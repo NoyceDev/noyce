@@ -29,6 +29,8 @@ test('every provider has the same switch, and a signed-out one says how to recov
   await openApp('#/');
   await page.getByRole('button', { name: /Settings/i }).first().click();
   await page.getByRole('button', { name: 'Agents', exact: true }).click();
+  // The Agents page shows a loading state first, and the Terminal agents form (with its own Advanced area) can render before the provider list does.
+  await expect(page.getByRole('button', { name: 'Run setup again' })).toBeVisible();
   await page.locator('details.set-advanced > summary').first().click();
   const group = section(page);
   await expect(group).toBeVisible();
