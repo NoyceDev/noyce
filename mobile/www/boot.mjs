@@ -1,4 +1,4 @@
-import { createIdbBundleStage, markStagedBootOk, refreshConsoleBundle, selectBootBundle } from './bundle-refresh.mjs';
+import { createIdbBundleStage, monitorStagedBoot, refreshConsoleBundle, selectBootBundle } from './bundle-refresh.mjs';
 
 const currentVersion = document.querySelector('meta[name="noyce-version"]')?.content || '0.0.0';
 const publicKeyHex = document.querySelector('meta[name="noyce-update-key"]')?.content || '';
@@ -17,30 +17,39 @@ function loadBundled() {
 async function boot() {
   const staged = await selectBootBundle({ currentVersion, publicKeyHex, stage });
   if (staged) {
-    let bootFailed = false;
-    const onErr = () => { bootFailed = true; };
-    window.addEventListener('error', onErr);
+    let styleEl = null;
     if (staged.css) {
-      const style = document.createElement('style');
-      style.textContent = staged.css;
-      document.head.appendChild(style);
+      styleEl = document.createElement('style');
+      styleEl.textContent = staged.css;
+      document.head.appendChild(styleEl);
     }
     const script = document.createElement('script');
     const blobUrl = URL.createObjectURL(new Blob([staged.js], { type: 'text/javascript' }));
     script.src = blobUrl;
+    const onErr = () => {
+      window.removeEventListener('error', onErr);
+      monitor.fail();
+    };
+    const monitor = monitorStagedBoot({
+      version: staged.version,
+      isMounted: () => (document.getElementById('noyce-app')?.childElementCount ?? 0) > 0,
+      onRollback: () => {
+        window.removeEventListener('error', onErr);
+        styleEl?.remove();
+        void stage.clear();
+        if ((document.getElementById('noyce-app')?.childElementCount ?? 0) === 0) {
+          loadBundled();
+        }
+      },
+    });
+    window.addEventListener('error', onErr);
     script.onload = () => {
       URL.revokeObjectURL(blobUrl);
-      setTimeout(() => {
-        window.removeEventListener('error', onErr);
-        const mounted = (document.getElementById('noyce-app')?.childElementCount ?? 0) > 0;
-        if (!bootFailed && mounted) markStagedBootOk(staged.version);
-      }, 0);
+      window.removeEventListener('error', onErr);
     };
     script.onerror = () => {
       URL.revokeObjectURL(blobUrl);
-      window.removeEventListener('error', onErr);
-      void stage.clear();
-      loadBundled();
+      onErr();
     };
     document.body.appendChild(script);
   } else {

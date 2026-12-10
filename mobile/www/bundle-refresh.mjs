@@ -10,6 +10,7 @@ const MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
 export const PHONE_AUTO_UPDATE_KEY = 'noyce_phone_auto_update';
 const STAGED_BOOT_PENDING_KEY = 'noyce_staged_boot_pending';
 const STAGED_BOOT_OK_KEY = 'noyce_staged_boot_ok';
+const STAGED_BAD_VERSION_KEY = 'noyce_staged_bad_version';
 
 export function isPhoneAutoUpdateEnabled(storage = globalThis.localStorage) {
   try {
@@ -19,11 +20,77 @@ export function isPhoneAutoUpdateEnabled(storage = globalThis.localStorage) {
   }
 }
 
+export function markStagedBootFailed(version, storage = globalThis.localStorage) {
+  try {
+    const existing = storage?.getItem?.(STAGED_BAD_VERSION_KEY);
+    if (!existing || isNewerSemver(existing, String(version))) {
+      storage?.setItem?.(STAGED_BAD_VERSION_KEY, String(version));
+    }
+    storage?.removeItem?.(STAGED_BOOT_PENDING_KEY);
+    storage?.removeItem?.(STAGED_BOOT_OK_KEY);
+  } catch { /* ignore */ }
+}
+
 export function markStagedBootOk(version, storage = globalThis.localStorage) {
   try {
     storage?.setItem?.(STAGED_BOOT_OK_KEY, String(version));
     storage?.removeItem?.(STAGED_BOOT_PENDING_KEY);
+    const bad = storage?.getItem?.(STAGED_BAD_VERSION_KEY);
+    if (bad && isNewerSemver(bad, String(version))) {
+      storage?.removeItem?.(STAGED_BAD_VERSION_KEY);
+    }
   } catch { /* ignore */ }
+}
+
+export function monitorStagedBoot({
+  version,
+  storage = globalThis.localStorage,
+  globalTarget = globalThis,
+  isMounted = () => false,
+  onRollback = () => {},
+  pollIntervalMs = 250,
+  timeoutMs = 5000,
+}) {
+  let settled = false;
+  let pollTimer = null;
+  let failTimer = null;
+  const cleanup = () => {
+    if (pollTimer !== null) clearInterval(pollTimer);
+    if (failTimer !== null) clearTimeout(failTimer);
+    pollTimer = null;
+    failTimer = null;
+    try {
+      if (globalTarget && globalTarget.markStagedBootOk === finishOk) {
+        delete globalTarget.markStagedBootOk;
+      }
+    } catch { /* ignore */ }
+  };
+  const finishOk = () => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    markStagedBootOk(version, storage);
+  };
+  const fail = () => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    markStagedBootFailed(version, storage);
+    onRollback();
+  };
+  const cancel = () => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+  };
+  if (globalTarget) globalTarget.markStagedBootOk = finishOk;
+  pollTimer = setInterval(() => {
+    try {
+      if (isMounted()) finishOk();
+    } catch { /* ignore */ }
+  }, pollIntervalMs);
+  failTimer = setTimeout(fail, timeoutMs);
+  return { fail, cancel };
 }
 
 export async function selectBootBundle({
@@ -36,12 +103,16 @@ export async function selectBootBundle({
   const staged = await stage.read();
   if (!staged) return null;
   try {
+    const bad = storage?.getItem?.(STAGED_BAD_VERSION_KEY);
+    if (bad && !isNewerSemver(bad, staged.version)) {
+      await stage.clear?.();
+      return null;
+    }
     const pending = storage?.getItem?.(STAGED_BOOT_PENDING_KEY);
     const ok = storage?.getItem?.(STAGED_BOOT_OK_KEY);
     if (pending === staged.version && ok !== staged.version) {
       await stage.clear?.();
-      storage?.removeItem?.(STAGED_BOOT_PENDING_KEY);
-      storage?.removeItem?.(STAGED_BOOT_OK_KEY);
+      markStagedBootFailed(staged.version, storage);
       return null;
     }
   } catch { /* ignore */ }
@@ -239,6 +310,10 @@ export async function refreshConsoleBundle({
     const manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
     const asset = manifest?.platforms?.['android-console'];
     if (!asset || !isNewerSemver(currentVersion, manifest.version)) return false;
+    try {
+      const bad = storage?.getItem?.(STAGED_BAD_VERSION_KEY);
+      if (bad && !isNewerSemver(bad, manifest.version)) return false;
+    } catch { /* ignore */ }
     if (!isAllowedConsoleUrl(asset.url, allowedOrigins)) return false;
 
     const existing = await stage.read();

@@ -6,7 +6,9 @@ const {
   assetSignaturePayload,
   isAllowedConsoleUrl,
   isNewerSemver,
+  markStagedBootFailed,
   markStagedBootOk,
+  monitorStagedBoot,
   refreshConsoleBundle,
   selectBootBundle,
   verifyAssetSignature,
@@ -223,20 +225,26 @@ test('staged bundle rolls back to bundled console if previous boot never set boo
   assert.equal(boot2, null);
   assert.equal(await stage.read(), null);
 
-  // Re-stage and markStagedBootOk -> Boot 2 succeeds
+  // Newer version 2.1.3 stages and markStagedBootOk -> Boot 2 succeeds
+  const bytes213 = new TextEncoder().encode(JSON.stringify({ version: '2.1.3', js: '/* v2.1.3 */', css: 'body{}' }));
+  const signed213 = await signBytes(bytes213);
+  const manifest213 = {
+    version: '2.1.3',
+    platforms: { 'android-console': { url: 'https://noyce.dev/downloads/console-2.1.3.json', sha256: signed213.sha256Hex, signature: signed213.signatureHex } },
+  };
   await refreshConsoleBundle({
     currentVersion: '2.1.1',
-    publicKeyHex,
-    fetchFn: async (url) => new Response(url.endsWith('latest.json') ? JSON.stringify(manifest) : bytes, { status: 200 }),
+    publicKeyHex: signed213.publicKeyHex,
+    fetchFn: async (url) => new Response(url.endsWith('latest.json') ? JSON.stringify(manifest213) : bytes213, { status: 200 }),
     cryptoObj: webcrypto,
     stage,
     storage,
   });
-  const okBoot1 = await selectBootBundle({ currentVersion: '2.1.1', publicKeyHex, stage, storage, cryptoObj: webcrypto });
-  assert.equal(okBoot1?.version, '2.1.2');
-  markStagedBootOk('2.1.2', storage);
-  const okBoot2 = await selectBootBundle({ currentVersion: '2.1.1', publicKeyHex, stage, storage, cryptoObj: webcrypto });
-  assert.equal(okBoot2?.version, '2.1.2');
+  const okBoot1 = await selectBootBundle({ currentVersion: '2.1.1', publicKeyHex: signed213.publicKeyHex, stage, storage, cryptoObj: webcrypto });
+  assert.equal(okBoot1?.version, '2.1.3');
+  markStagedBootOk('2.1.3', storage);
+  const okBoot2 = await selectBootBundle({ currentVersion: '2.1.1', publicKeyHex: signed213.publicKeyHex, stage, storage, cryptoObj: webcrypto });
+  assert.equal(okBoot2?.version, '2.1.3');
 });
 
 test('verifies asset_signature across refresh and boot (valid, tampered version/platform/hash, missing)', async () => {
@@ -345,4 +353,127 @@ test('verifies asset_signature across refresh and boot (valid, tampered version/
   const saved = await stageGood.read();
   assert.equal(await verifyStagedBundle(saved, '2.1.1', publicKeyHex, webcrypto), true);
   assert.equal(await verifyStagedBundle({ ...saved, asset_signature: '0'.repeat(128) }, '2.1.1', publicKeyHex, webcrypto), false);
+});
+
+test('bad_version blocks re-staging <= failed version and clears only when newer version boots OK', async () => {
+  const pair = await webcrypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  const publicKeyHex = toHex(await webcrypto.subtle.exportKey('raw', pair.publicKey));
+  const makeRelease = async (version) => {
+    const bytes = new TextEncoder().encode(JSON.stringify({ version, js: `/* ${version} */`, css: 'body{}' }));
+    const signatureHex = toHex(await webcrypto.subtle.sign('Ed25519', pair.privateKey, bytes));
+    const sha256Hex = toHex(await webcrypto.subtle.digest('SHA-256', bytes));
+    return {
+      bytes,
+      manifest: {
+        version,
+        platforms: {
+          'android-console': {
+            url: `https://noyce.dev/downloads/console-${version}.json`,
+            sha256: sha256Hex,
+            signature: signatureHex,
+          },
+        },
+      },
+    };
+  };
+
+  const rel212 = await makeRelease('2.1.2');
+  const rel213 = await makeRelease('2.1.3');
+  const stage = makeMemoryStage();
+  const storage = makeMemoryStorage();
+
+  await refreshConsoleBundle({
+    currentVersion: '2.1.1',
+    publicKeyHex,
+    fetchFn: async (u) => new Response(u.endsWith('latest.json') ? JSON.stringify(rel212.manifest) : rel212.bytes, { status: 200 }),
+    cryptoObj: webcrypto,
+    stage,
+    storage,
+  });
+  await selectBootBundle({ currentVersion: '2.1.1', publicKeyHex, stage, storage, cryptoObj: webcrypto });
+  // Crash before markStagedBootOk -> boot 2 records bad_version = 2.1.2
+  assert.equal(await selectBootBundle({ currentVersion: '2.1.1', publicKeyHex, stage, storage, cryptoObj: webcrypto }), null);
+
+  // Never re-stage 2.1.2
+  assert.equal(await refreshConsoleBundle({
+    currentVersion: '2.1.1',
+    publicKeyHex,
+    fetchFn: async (u) => new Response(u.endsWith('latest.json') ? JSON.stringify(rel212.manifest) : rel212.bytes, { status: 200 }),
+    cryptoObj: webcrypto,
+    stage,
+    storage,
+  }), false);
+  assert.equal(await stage.read(), null);
+
+  // Newer 2.1.3 can be staged, and booting OK clears bad_version
+  assert.equal(await refreshConsoleBundle({
+    currentVersion: '2.1.1',
+    publicKeyHex,
+    fetchFn: async (u) => new Response(u.endsWith('latest.json') ? JSON.stringify(rel213.manifest) : rel213.bytes, { status: 200 }),
+    cryptoObj: webcrypto,
+    stage,
+    storage,
+  }), true);
+  await selectBootBundle({ currentVersion: '2.1.1', publicKeyHex, stage, storage, cryptoObj: webcrypto });
+  assert.equal(storage.getItem('noyce_staged_bad_version'), '2.1.2');
+  markStagedBootOk('2.1.3', storage);
+  assert.equal(storage.getItem('noyce_staged_bad_version'), null);
+});
+
+test('monitorStagedBoot supports global markStagedBootOk callback, poll fallback, and rollback on timeout', async () => {
+  const storage1 = makeMemoryStorage();
+  const global1 = {};
+  let rolledBack1 = 0;
+  const ctl1 = monitorStagedBoot({
+    version: '2.1.2',
+    storage: storage1,
+    globalTarget: global1,
+    isMounted: () => false,
+    onRollback: () => { rolledBack1 += 1; },
+    pollIntervalMs: 10,
+    timeoutMs: 200,
+  });
+  assert.equal(typeof global1.markStagedBootOk, 'function');
+  global1.markStagedBootOk();
+  assert.equal(storage1.getItem('noyce_staged_boot_ok'), '2.1.2');
+  assert.equal(rolledBack1, 0);
+  ctl1.cancel();
+
+  // Poll fallback when callback is not invoked
+  const storage2 = makeMemoryStorage();
+  const global2 = {};
+  let mounted2 = false;
+  let rolledBack2 = 0;
+  const ctl2 = monitorStagedBoot({
+    version: '2.1.3',
+    storage: storage2,
+    globalTarget: global2,
+    isMounted: () => mounted2,
+    onRollback: () => { rolledBack2 += 1; },
+    pollIntervalMs: 10,
+    timeoutMs: 200,
+  });
+  mounted2 = true;
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(storage2.getItem('noyce_staged_boot_ok'), '2.1.3');
+  assert.equal(rolledBack2, 0);
+  ctl2.cancel();
+
+  // Timeout without mount triggers rollback and records bad_version
+  const storage3 = makeMemoryStorage();
+  const global3 = {};
+  let rolledBack3 = 0;
+  monitorStagedBoot({
+    version: '2.1.4',
+    storage: storage3,
+    globalTarget: global3,
+    isMounted: () => false,
+    onRollback: () => { rolledBack3 += 1; },
+    pollIntervalMs: 10,
+    timeoutMs: 35,
+  });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(rolledBack3, 1);
+  assert.equal(storage3.getItem('noyce_staged_bad_version'), '2.1.4');
+  assert.equal(typeof markStagedBootFailed, 'function');
 });
