@@ -1599,7 +1599,10 @@ mod daemon_lock_tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
             false
         });
-        assert!(released, "lock was not released after the first daemon exited");
+        assert!(
+            released,
+            "lock was not released after the first daemon exited"
+        );
     }
 }
 
