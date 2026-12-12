@@ -84,7 +84,14 @@ export function useSpotify(source: Source, { enabled = true, pollMs = 3000 }: { 
   useEffect(() => {
     if (!enabled) return;
     let stop = false;
-    const tick = () => { if (!stop && document.visibilityState === 'visible') void raw({ action: 'status' }).catch((e) => setError(e instanceof Error ? e.message : 'Spotify did not respond.')); };
+    let inFlight = false;
+    const tick = () => {
+      if (stop || document.visibilityState !== 'visible' || inFlight) return;
+      inFlight = true;
+      void raw({ action: 'status' })
+        .catch((e) => setError(e instanceof Error ? e.message : 'Spotify did not respond.'))
+        .finally(() => { inFlight = false; });
+    };
     tick();
     void refreshDevices();
     const id = window.setInterval(tick, pollMs);

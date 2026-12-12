@@ -831,6 +831,17 @@ pub(super) async fn list_hosted_sessions_handler(
             // Nothing Noyce hosts: no rows and no bindings, so no reason to wait for the lock.
             return Ok(Json(json!({ "sessions": [] })));
         }
+        let fast = crate::reads::read_blocking(&db, |read_db| {
+            let sessions = read_db.list_active_sessions(usize::MAX).unwrap_or_default();
+            if crate::remote::needs_conversation_binding_sync(read_db, &sessions, &hosted) {
+                Ok(None)
+            } else {
+                hosted_session_rows_readonly(read_db, &sessions, &hosted).map(Some)
+            }
+        })?;
+        if let Some(rows) = fast {
+            return Ok(Json(rows));
+        }
         hosted_session_rows(&db.blocking_lock(), &hosted).map(Json)
     })
     .await
@@ -843,9 +854,17 @@ fn hosted_session_rows(
     hosted: &[noyce_pty::SessionRecord],
 ) -> Result<serde_json::Value, StatusCode> {
     let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
-    let bindings = crate::remote::session_bindings(&sessions, hosted);
     crate::remote::sync_conversation_bindings(db, &sessions, hosted)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    hosted_session_rows_readonly(db, &sessions, hosted)
+}
+
+fn hosted_session_rows_readonly(
+    db: &noyce_store::Database,
+    sessions: &[noyce_core::Session],
+    hosted: &[noyce_pty::SessionRecord],
+) -> Result<serde_json::Value, StatusCode> {
+    let bindings = crate::remote::session_bindings(sessions, hosted);
     let records: Vec<serde_json::Value> = hosted
         .iter()
         .filter(|record| {
@@ -1185,9 +1204,10 @@ pub(super) async fn queue_get_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let db = state.db.lock().await;
-    let items = db
-        .scheduled_messages(&id)
+    let session_id = id.clone();
+    let items = crate::reads::read(&state.db, move |db| db.scheduled_messages(&session_id))
+        .await
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({ "session_id": id, "items": items })))
 }
@@ -1531,26 +1551,54 @@ pub(super) async fn live_snapshot_handler(
     let limit = params.limit.unwrap_or(10).clamp(1, 100);
     let offset = (page - 1).saturating_mul(limit);
 
-    let db = state.db.lock().await;
-
-    let report = db
-        .generate_usage_report_timeline(range, params.from.as_deref(), params.to.as_deref())
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let user_profile = db
-        .get_user_profile()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let live_hosted = crate::remote::live_hosted_native_ids(&db);
-    let (mut sessions, total_count) = db
-        .list_sessions_paginated_with_hosts(
-            params.agent.as_deref(),
-            params.status.as_deref(),
+    let query_range = range.to_owned();
+    let from = params.from.clone();
+    let to = params.to.clone();
+    let agent_filter = params.agent.clone();
+    let status_filter = params.status.clone();
+    let (
+        report,
+        user_profile,
+        mut sessions,
+        total_count,
+        ongoing_count,
+        active_count,
+        quota,
+        custom_pricing,
+    ) = crate::reads::read(&state.db, move |db| {
+        let report =
+            db.generate_usage_report_timeline(&query_range, from.as_deref(), to.as_deref())?;
+        let user_profile = db.get_user_profile()?;
+        let live_hosted = crate::remote::live_hosted_native_ids(db);
+        let (sessions, total_count) = db.list_sessions_paginated_with_hosts(
+            agent_filter.as_deref(),
+            status_filter.as_deref(),
             &live_hosted,
             offset,
             limit,
-        )
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        )?;
+        let (_, ongoing_count) = db
+            .list_sessions_paginated_with_hosts(None, Some("ongoing"), &live_hosted, 0, 1)
+            .unwrap_or_default();
+        let (_, active_count) = db
+            .list_sessions_paginated_with_hosts(None, Some("active"), &live_hosted, 0, 1)
+            .unwrap_or_default();
+        let quota = db.get_latest_quota_snapshots()?;
+        let custom_pricing = db.get_custom_model_pricings()?;
+        Ok::<_, noyce_store::Error>((
+            report,
+            user_profile,
+            sessions,
+            total_count,
+            ongoing_count,
+            active_count,
+            quota,
+            custom_pricing,
+        ))
+    })
+    .await
+    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let host = noyce_platform::hostname();
     for s in &mut sessions {
@@ -1558,21 +1606,6 @@ pub(super) async fn live_snapshot_handler(
             s.device_name = Some(host.clone());
         }
     }
-
-    let (_, ongoing_count) = db
-        .list_sessions_paginated_with_hosts(None, Some("ongoing"), &live_hosted, 0, 1)
-        .unwrap_or_default();
-    let (_, active_count) = db
-        .list_sessions_paginated_with_hosts(None, Some("active"), &live_hosted, 0, 1)
-        .unwrap_or_default();
-
-    let quota = db
-        .get_latest_quota_snapshots()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let custom_pricing = db
-        .get_custom_model_pricings()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let mut roi_by_provider = Vec::new();
     let mut combined_plan = 0.0;

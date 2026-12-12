@@ -144,3 +144,14 @@ test('the demo Spotify plays, pauses, skips and queues like the desktop answers'
   assert.ok(s.command({ action: 'search', query: 'harbor' }).results.tracks.length >= 1);
   assert.match(first.track.art_url, /^data:image\/svg\+xml,/);
 });
+
+test('SpotifyPane adapts across docked pane widths without horizontal scrolling', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../app-ui/app.css', import.meta.url), 'utf8');
+  const pane = readFileSync(new URL('../app-ui/screens/SpotifyPane.tsx', import.meta.url), 'utf8');
+  assert.match(css, /\.sp-pane \.sp-body\s*\{[^}]*overflow-x:\s*hidden/);
+  assert.match(css, /@container \(max-width:\s*400px\)\s*\{[\s\S]*\.sp-now:not\(\.is-compact\)\s*>\s*:not\(\.sp-art\):not\(\.sp-meta\)\s*\{\s*grid-column:\s*1\s*\/\s*-1;/);
+  assert.match(css, /@container \(max-width:\s*260px\)\s*\{[\s\S]*\.sp-now:not\(\.is-compact\) \.media-btn/);
+  assert.match(css, /\.sp-device\s*>\s*\.sub,\s*\.sp-device \.control-select\s*\{[^}]*min-width:\s*0/);
+  assert.match(pane, /<span className="ellipsis">\{openList\.name\}<\/span>/);
+});

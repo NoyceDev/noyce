@@ -245,6 +245,7 @@ impl Rig {
             .start(StartRequest {
                 lead_id: "lead-1".into(),
                 agent: "claude-code".into(),
+                model: None,
                 task: "Add a feature file\nwith details".into(),
                 repo_path: self.repo.to_string_lossy().into_owned(),
             })
@@ -457,6 +458,7 @@ async fn start_is_refused_past_the_stop_threshold_and_launches_nothing() {
         .start(StartRequest {
             lead_id: "lead-1".into(),
             agent: "codex".into(),
+            model: None,
             task: "do it".into(),
             repo_path: rig.repo.to_string_lossy().into_owned(),
         })
@@ -678,12 +680,25 @@ async fn invalid_requests_say_what_to_fix() {
         .start(StartRequest {
             lead_id: "l".into(),
             agent: "codex".into(),
+            model: None,
             task: "  ".into(),
             repo_path: rig.repo.to_string_lossy().into_owned(),
         })
         .await
         .expect_err("empty task");
     assert!(matches!(err, StartError::Invalid(m) if m.contains("no task")));
+    let bad_model = rig
+        .supervisor
+        .start(StartRequest {
+            lead_id: "l".into(),
+            agent: "antigravity".into(),
+            model: Some("--yolo".into()),
+            task: "do it".into(),
+            repo_path: rig.repo.to_string_lossy().into_owned(),
+        })
+        .await
+        .expect_err("unsafe model");
+    assert!(matches!(bad_model, StartError::Invalid(m) if m.contains("valid model")));
     assert_eq!(rig.host.launches.load(Ordering::SeqCst), 0);
 }
 
@@ -905,6 +920,7 @@ async fn a_worker_is_refused_when_its_agent_cannot_reach_the_folder() {
         .start(StartRequest {
             lead_id: "lead-1".into(),
             agent: "claude-code@wsl:Ubuntu".into(),
+            model: None,
             task: "Do the thing".into(),
             repo_path: r"\\wsl.localhost\Debian\home\a\proj".into(),
         })
@@ -924,6 +940,7 @@ async fn a_worker_is_refused_when_its_agent_cannot_reach_the_folder() {
             .start(StartRequest {
                 lead_id: "lead-1".into(),
                 agent: "claude-code".into(),
+                model: None,
                 task: "Do the thing".into(),
                 repo_path: "/home/a/proj".into(),
             })
@@ -951,6 +968,7 @@ async fn a_distro_agent_takes_only_a_repository_that_distro_holds() {
         .start(StartRequest {
             lead_id: "lead-1".into(),
             agent: "claude-code@wsl:Ubuntu".into(),
+            model: None,
             task: "Do the thing".into(),
             repo_path: rig.repo.to_string_lossy().into_owned(),
         })
@@ -1060,6 +1078,7 @@ async fn worker_transition_pings_spawner_once_per_state() {
         .start(StartRequest {
             lead_id: "lead-1".into(),
             agent: "codex".into(),
+            model: None,
             task: "Finish and ping".into(),
             repo_path: rig.repo.to_string_lossy().into_owned(),
         })

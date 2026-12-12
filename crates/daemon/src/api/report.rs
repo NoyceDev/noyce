@@ -108,12 +108,11 @@ pub(super) async fn activity_heatmap_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let heatmap = tokio::task::spawn_blocking(move || {
-        let db = state.db.blocking_lock();
+    let heatmap = crate::reads::read(&state.db, |db| {
         db.activity_heatmap(chrono::Utc::now().date_naive())
     })
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(heatmap))
 }

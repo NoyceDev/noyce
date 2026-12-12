@@ -106,6 +106,9 @@ pub(crate) struct Worker {
     pub(crate) lead_id: String,
     /// Agent id as launched: `claude-code`, `codex`, `antigravity` or `generic-cli:<profile>`.
     pub(crate) agent: String,
+    /// Optional model ID chosen for this worker; `None` uses the agent's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model: Option<String>,
     /// Display name of the agent.
     pub(crate) agent_name: String,
     /// Key its limits are read under.
@@ -856,6 +859,7 @@ pub(crate) enum StartError {
 pub(crate) struct StartRequest {
     pub(crate) lead_id: String,
     pub(crate) agent: String,
+    pub(crate) model: Option<String>,
     pub(crate) task: String,
     pub(crate) repo_path: String,
 }
@@ -984,13 +988,19 @@ impl Supervisor {
 
     /// Workers of one lead, newest first, with current limit readings on live ones.
     pub(crate) async fn list(&self, lead_id: &str) -> Vec<Worker> {
-        let guard = self.db.lock().await;
-        let snapshots = guard.get_latest_quota_snapshots().unwrap_or_default();
-        let mut workers: Vec<Worker> = load_all(&guard)
-            .into_iter()
-            .filter(|w| w.lead_id == lead_id)
-            .collect();
-        drop(guard);
+        let lead = lead_id.to_owned();
+        let Some((snapshots, mut workers)) = crate::reads::read(&self.db, move |guard| {
+            let snapshots = guard.get_latest_quota_snapshots().unwrap_or_default();
+            let workers: Vec<Worker> = load_all(guard)
+                .into_iter()
+                .filter(|w| w.lead_id == lead)
+                .collect();
+            (snapshots, workers)
+        })
+        .await
+        else {
+            return Vec::new();
+        };
         let now = Utc::now();
         for worker in &mut workers {
             if worker.state.active()
@@ -1022,6 +1032,8 @@ impl Supervisor {
                 "No agent was chosen. Pick which agent should run this worker.".to_owned(),
             ));
         }
+        let model = crate::model_catalog::parse_optional_model(request.model.as_deref())
+            .map_err(StartError::Invalid)?;
         if request.repo_path.trim().is_empty() {
             return Err(StartError::Invalid(
                 "The lead chat has no folder, so there is no repository to branch from. Open a chat in a git repository and try again."
@@ -1085,7 +1097,7 @@ impl Supervisor {
             .host
             .launch(&LaunchRequest {
                 agent: request.agent.clone(),
-                model: None,
+                model: model.clone(),
                 effort: None,
                 repo_path: request.repo_path.clone(),
                 branch,
@@ -1101,6 +1113,7 @@ impl Supervisor {
             id: id.clone(),
             lead_id: request.lead_id,
             agent: request.agent.clone(),
+            model,
             agent_name,
             provider: provider_for(&request.agent),
             task: task.clone(),
@@ -1490,6 +1503,7 @@ impl Supervisor {
             .start(StartRequest {
                 lead_id: old.lead_id.clone(),
                 agent: old.agent.clone(),
+                model: old.model.clone(),
                 task: old.task.clone(),
                 repo_path: old.worktree.repo.clone(),
             })
@@ -2057,12 +2071,17 @@ fn agent_choices(db: &Database) -> Vec<Value> {
         noyce_core::AgentId::OpenCode,
     ] {
         let id = agent.as_str();
-        let binary = if id == "claude-code" { "claude" } else { id };
+        let host_binary = if id == "claude-code" { "claude" } else { id };
+        let wsl_binary = match id {
+            "claude-code" => "claude",
+            "antigravity" => "agy",
+            _ => id,
+        };
         let label = agent_label(db, id);
-        let on_host = noyce_platform::executables::executable_available(binary);
+        let on_host = noyce_platform::executables::executable_available(host_binary);
         // Name the host explicitly once a distro also offers this agent, so the two are told
         // apart in the picker instead of one standing for both.
-        let distros = noyce_platform::wsl::distros_with_cli(binary);
+        let distros = noyce_platform::wsl::distros_with_cli(wsl_binary);
         let host_name = if distros.is_empty() {
             label.clone()
         } else {
@@ -2103,22 +2122,39 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     match kind {
         "workers_list" => {
             let supervisor = Supervisor::live(db);
-            let lead = text("lead_id");
+            let lead = text("lead_id").to_owned();
             if lead.is_empty() {
                 return error("Open a lead chat to see its workers.");
             }
-            let workers = supervisor.list(lead).await;
-            let guard = db.lock().await;
-            let settings = load_settings(&guard);
+            let workers = supervisor.list(&lead).await;
+            let lead_for_read = lead.clone();
+            let Some((agents, auto_merge)) = crate::reads::read(db, move |guard| {
+                let settings = load_settings(guard);
+                (
+                    agent_choices(guard),
+                    settings
+                        .auto_merge_leads
+                        .iter()
+                        .any(|l| l == &lead_for_read),
+                )
+            })
+            .await
+            else {
+                return error("Could not read workers right now. Try again.");
+            };
             json!({
                 "type": "workers_list",
                 "workers": workers.iter().map(worker_json).collect::<Vec<_>>(),
-                "agents": agent_choices(&guard),
-                "auto_merge": settings.auto_merge_leads.iter().any(|l| l == lead),
+                "agents": agents,
+                "auto_merge": auto_merge,
             })
         }
         "workers_start" => {
             let lead = text("lead_id").to_owned();
+            let model = request
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             // A lead chat on an SSH target starts its workers on that host.
             let start = async {
                 let repo = {
@@ -2132,6 +2168,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     .start(StartRequest {
                         lead_id: lead.clone(),
                         agent: text("agent").to_owned(),
+                        model,
                         task: text("task").to_owned(),
                         repo_path: repo,
                     })
@@ -2190,8 +2227,12 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
         }
         "workers_settings" => {
-            let guard = db.lock().await;
-            json!({"type": "workers_settings", "settings": load_settings(&guard), "agents": agent_choices(&guard)})
+            let Some((settings, agents)) =
+                crate::reads::read(db, |guard| (load_settings(guard), agent_choices(guard))).await
+            else {
+                return error("Could not read worker settings right now. Try again.");
+            };
+            json!({"type": "workers_settings", "settings": settings, "agents": agents})
         }
         "workers_settings_save" => {
             let Some(raw) = request.get("settings") else {

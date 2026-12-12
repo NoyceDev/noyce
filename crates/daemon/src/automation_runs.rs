@@ -17,6 +17,8 @@ pub(crate) struct RunRequest {
     pub name: String,
     pub repo: String,
     pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub prompt: String,
     pub budget_usd: Option<f64>,
     /// A bot follow-up: the earlier run whose chat and worktree this run continues.
@@ -349,7 +351,11 @@ async fn start_agent(
     cwd: &Path,
 ) -> Result<(), String> {
     let env = unattended_env(run);
-    let (model, effort) = crate::bots::run_model_checked(db, run).await;
+    let (model, effort) = if run.request.source == "bot" {
+        crate::bots::run_model_checked(db, run).await
+    } else {
+        (run.request.model.clone(), None)
+    };
     let record = noyce_pty::launch_session_with_env(
         &run.session_id,
         &run.request.agent,
@@ -540,7 +546,11 @@ async fn continue_chat(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Re
     }
     crate::agent_ready::check_unattended(&run.request.agent, cwd).await?;
     let env = unattended_env(run);
-    let (model, effort) = crate::bots::run_model_checked(db, run).await;
+    let (model, effort) = if run.request.source == "bot" {
+        crate::bots::run_model_checked(db, run).await
+    } else {
+        (run.request.model.clone(), None)
+    };
     let record = noyce_pty::resume_session_with_env(
         &run.id,
         &run.request.agent,
@@ -1140,6 +1150,7 @@ mod tests {
             name: "Check project".into(),
             repo: "/fixture".into(),
             agent: "codex".into(),
+            model: None,
             prompt: "Run project checks".into(),
             budget_usd: None,
             continues: None,

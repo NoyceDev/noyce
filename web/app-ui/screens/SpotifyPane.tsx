@@ -114,7 +114,7 @@ export function SpotifyPane({
           ) : openList ? (
             <div className="sp-list">
               <div className="sp-list-head">
-                <button type="button" className="btn ghost sp-link" onClick={() => setOpenList(null)}><Icon name="back" size={14} /> {openList.name}</button>
+                <button type="button" className="btn ghost sp-link" onClick={() => setOpenList(null)} title={openList.name}><Icon name="back" size={14} /> <span className="ellipsis">{openList.name}</span></button>
                 <button type="button" className="btn primary sp-link" onClick={() => play({ context_uri: openList.uri })}><Icon name="media-play" size={12} /> Play</button>
               </div>
               {listTracks.map((t, i) => <Row key={`${t.uri}-${i}`} source={source} art={t.art_url} title={t.name} sub={t.artist} meta={formatDurationMs(t.duration_ms)} onPlay={() => play({ uri: t.uri })} onQueue={() => enqueue(t.uri)} />)}

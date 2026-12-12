@@ -995,6 +995,14 @@ async fn api_request(
         let mut req = client.request(method.clone(), &url).bearer_auth(&token);
         if let Some(ref json_body) = body {
             req = req.json(json_body);
+        } else if matches!(
+            method,
+            reqwest::Method::PUT | reqwest::Method::POST | reqwest::Method::DELETE
+        ) {
+            // Spotify's edge can reject empty PUT/POST without an explicit Content-Length: 0.
+            req = req
+                .header(reqwest::header::CONTENT_LENGTH, 0)
+                .body(Vec::new());
         }
         let response = req.send().await.map_err(|_| {
             SpotifyError::new(
@@ -1032,31 +1040,41 @@ async fn api_request(
         let text = response.text().await.unwrap_or_default();
         if !status.is_success() {
             let kind = classify_api_error(status.as_u16(), &text);
-            let msg = match kind {
+            tracing::warn!(status = status.as_u16(), %method, path, "spotify api error");
+            let fallback = || {
+                match kind {
                 SpotifyErrorKind::Unauthorized => {
                     "Spotify session expired. Reconnect in Settings > Integrations > Spotify."
+                        .to_owned()
                 }
                 SpotifyErrorKind::PremiumRequired => {
-                    "Spotify Premium is required for remote playback control."
+                    "Spotify Premium is required for remote playback control.".to_owned()
                 }
                 SpotifyErrorKind::NoActiveDevice => {
-                    "No active Spotify Connect device. Pick a device or open Spotify."
+                    "No active Spotify Connect device. Pick a device or open Spotify.".to_owned()
                 }
-                SpotifyErrorKind::RateLimited => "Spotify rate limit reached. Try again shortly.",
+                SpotifyErrorKind::RateLimited => {
+                    "Spotify rate limit reached. Try again shortly.".to_owned()
+                }
                 SpotifyErrorKind::Forbidden => {
                     "Spotify rejected the request (check Development Mode allowlist or permissions)."
+                        .to_owned()
                 }
                 SpotifyErrorKind::DeviceNotFound => {
                     "The selected device is not reachable. Open Spotify on it, or pick another device."
+                        .to_owned()
                 }
-                SpotifyErrorKind::Network => "Spotify Web API request failed.",
+                SpotifyErrorKind::Network => {
+                    format!("Spotify Web API request failed (HTTP {}).", status.as_u16())
+                }
+            }
             };
             // Spotify says what went wrong; keep its words rather than a generic failure.
             let msg = match (kind, noyce_core::spotify::api_error_reason(&text)) {
                 (SpotifyErrorKind::Network, Some(reason)) => {
                     format!("Spotify: {}.", reason.trim_end_matches('.'))
                 }
-                _ => msg.to_owned(),
+                _ => fallback(),
             };
             return Err(SpotifyError::new(kind, msg));
         }
@@ -1218,11 +1236,13 @@ fn error_response(err: SpotifyError) -> Value {
 
 /// Dispatches `POST /api/v1/command` requests with `type: "spotify"`.
 /// Desktop-only in Phase 1 (not exposed over `remote.rs`).
-pub(crate) async fn handle_command(db: &tokio::sync::Mutex<Database>, request: Value) -> Value {
-    let cfg = {
-        let guard = db.lock().await;
-        load_config(&guard)
-    };
+pub(crate) async fn handle_command(
+    db: &std::sync::Arc<tokio::sync::Mutex<Database>>,
+    request: Value,
+) -> Value {
+    let cfg = crate::reads::read(db, load_config)
+        .await
+        .unwrap_or_default();
     handle_command_with_endpoints(
         &cfg,
         &os_spotify_store(),
@@ -2740,5 +2760,109 @@ mod tests {
         );
         assert!(fresh_store.value.lock().unwrap().is_some());
         assert!(!fallback.exists());
+    }
+
+    #[tokio::test]
+    async fn empty_put_commands_send_content_length_zero_and_surface_http_status() {
+        let _lock = TEST_LOCK.lock().await;
+        reset_statics();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let creds = dir.path().join("spotify-credentials.json");
+        let store = test_store();
+        write_tokens_with_store(
+            store.as_ref(),
+            &creds,
+            &SpotifyTokens {
+                access_token: "access-ok".to_owned(),
+                refresh_token: "refresh-ok".to_owned(),
+                expires_at_unix_secs: now_unix_secs() + 3600,
+                scopes: vec!["user-modify-playback-state".to_owned()],
+            },
+        )
+        .expect("write");
+
+        let fail_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fail_ref = Arc::clone(&fail_next);
+        let seen_headers = Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_ref = Arc::clone(&seen_headers);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let fail_ref = Arc::clone(&fail_ref);
+                let seen_ref = Arc::clone(&seen_ref);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    *seen_ref.lock().expect("lock") = req.clone();
+                    let resp = if fail_ref.load(Ordering::SeqCst) {
+                        "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Gateway"
+                    } else if req
+                        .to_ascii_lowercase()
+                        .contains("\r\ncontent-length: 0\r\n")
+                    {
+                        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 411 Length Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    };
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let endpoints = SpotifyEndpoints {
+            token_url: format!("http://{addr}/api/token"),
+            api_base: format!("http://{addr}/v1"),
+        };
+        let cfg = SpotifyConfig {
+            client_id: TEST_CLIENT_ID.to_owned(),
+            preferred_device_id: None,
+        };
+
+        let ok = handle_command_with_endpoints(
+            &cfg,
+            &store,
+            &creds,
+            &endpoints,
+            json!({ "type": "spotify", "action": "pause" }),
+        )
+        .await;
+        assert_eq!(
+            ok["ok"], true,
+            "pause should send Content-Length: 0, got {ok}"
+        );
+        assert!(
+            seen_headers
+                .lock()
+                .expect("lock")
+                .to_ascii_lowercase()
+                .contains("content-length: 0")
+        );
+
+        fail_next.store(true, Ordering::SeqCst);
+        let err = handle_command_with_endpoints(
+            &cfg,
+            &store,
+            &creds,
+            &endpoints,
+            json!({ "type": "spotify", "action": "pause" }),
+        )
+        .await;
+        assert_eq!(err["type"], "error");
+        assert!(
+            err["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("HTTP 502")),
+            "expected HTTP status in error, got {err}"
+        );
+        server.abort();
     }
 }

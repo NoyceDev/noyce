@@ -10,6 +10,7 @@ export interface Worker {
   id: string;
   lead_id: string;
   agent: string;
+  model?: string | null;
   agent_name: string;
   provider: string;
   task: string;
@@ -152,6 +153,7 @@ export interface PlanWorker {
   id: string;
   label: string;
   agent: string;
+  model?: string | null;
   prompt: string;
   depends_on: string[];
   worktree_branch?: string | null;

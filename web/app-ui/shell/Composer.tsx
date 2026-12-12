@@ -142,7 +142,7 @@ function slashTag(c: AgentCommand): string {
   return '';
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, stopping = false, chips = true, compact = false, approvals, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal }: {
   source: Source;
   /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
   onOpenTerminal?: () => void;
@@ -156,6 +156,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   onSend: (text: string, options: SendOptions) => void | Promise<boolean>;
   onPreviewFile?: (file: File) => void;
   running?: boolean;
+  /** Pending queued messages exist, so Send now can jump ahead even between turns. */
+  hasQueued?: boolean;
   onStop?: () => void;
   /** The stop request is on its way: the button waits for it instead of sending another. */
   stopping?: boolean;
@@ -665,7 +667,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
   // Files of the send in flight: they leave the box at once, but Cancel stays until they are up.
   const [uploading, setUploading] = useState(false);
-  const canSendNow = Boolean(sessionId && source.sendWithReceipt && running && (text.trim() || files.length) && !/^[!/$]/.test(text.trimStart()));
+  const canSendNow = Boolean(sessionId && source.sendWithReceipt && (running || hasQueued) && (text.trim() || files.length) && !/^[!/$]/.test(text.trimStart()));
   const send = async (dueAt?: number, sendNow = false) => {
     if (busy || sending || disabled || (sendBlocked && !dueAt)) return;
     const value = text.trim();
@@ -1237,7 +1239,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             <button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button>
           )}
           {canSendNow && (
-            <button type="button" className="btn sm" aria-keyshortcuts="Alt+Enter" title="Send now (Alt+Enter). May interrupt the current turn."
+            <button type="button" className="btn sm send-now-btn" aria-keyshortcuts="Alt+Enter" title="Send now (Alt+Enter). May interrupt the current turn."
               disabled={busy || sending || sendBlocked || disabled} onClick={() => void send(undefined, true)}>Send now</button>
           )}
           {running && !text.trim() && files.length === 0 && onStop ? (

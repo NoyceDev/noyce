@@ -114,3 +114,12 @@ test('only a custom CLI agent carries a note on how Noyce sees it finish', () =>
   assert.match(finishNote(cli, true), /shows as stalled/);
   assert.doesNotMatch(finishNote(cli, false), /\u2014/);
 });
+
+test('WorkersPane includes a model picker alongside the agent picker', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const pane = fs.readFileSync(path.resolve(import.meta.dirname, '../app-ui/shell/WorkersPane.tsx'), 'utf8');
+  assert.match(pane, /aria-label="Model"/);
+  assert.match(pane, /type: 'workers_start',[\s\S]*pickedModel/);
+  assert.match(pane, /type: 'orchestration_create',[\s\S]*pickedModel/);
+});

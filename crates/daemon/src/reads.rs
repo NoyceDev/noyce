@@ -176,6 +176,11 @@ mod tests {
             "/api/v1/providers/overview",
             "/api/v1/report?range=today",
             "/api/v1/projects?range=all",
+            "/api/v1/approvals",
+            "/api/v1/activity/feed?needs_attention=true&limit=1",
+            "/api/v1/activity/heatmap",
+            "/api/v1/sessions/missing/chat",
+            "/api/v1/sessions/missing/queue",
         ] {
             let request = Request::builder()
                 .uri(uri)

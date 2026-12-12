@@ -1434,13 +1434,11 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
         // from the local API, which a Remote client cannot reach.
         Some("provider_usage") => {
             let now = chrono::Utc::now();
-            let db = db.clone();
-            let overviews = tokio::task::spawn_blocking(move || {
-                let guard = db.blocking_lock();
-                crate::api::providers::provider_usage_overviews(&guard, now)
+            let overviews = crate::reads::read(db, move |guard| {
+                crate::api::providers::provider_usage_overviews(guard, now)
             })
             .await
-            .unwrap_or_else(|_| Err(noyce_store::Error::Migration("usage task failed".into())));
+            .unwrap_or_else(|| Err(noyce_store::Error::Migration("usage task failed".into())));
             match overviews {
                 Ok(providers) => json!({"type":"provider_usage","providers":providers}),
                 Err(_) => json!({
@@ -1546,75 +1544,41 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             {
                 return json!({"type":"sessions","sessions":[],"deleted":deleted_ids,"cursor":cursor,"delta":true});
             }
-            let result = db.lock().await.list_active_sessions(usize::MAX);
+            let since_owned = since.map(str::to_owned);
+            let cursor_owned = cursor.clone();
+            let request_for_page = request.clone();
+            let result = crate::reads::read(db, move |guard| {
+                let sessions = guard.list_active_sessions(usize::MAX)?;
+                let hosted = noyce_pty::list_active_sessions();
+                if needs_conversation_binding_sync(guard, &sessions, &hosted) {
+                    return Ok::<_, noyce_store::Error>(None);
+                }
+                build_sessions_page(
+                    guard,
+                    &sessions,
+                    &hosted,
+                    &request_for_page,
+                    since_owned.as_deref(),
+                    &cursor_owned,
+                    false,
+                )
+                .map(Some)
+            })
+            .await;
             match result {
-                Ok(sessions) => {
-                    let hosted = noyce_pty::list_active_sessions();
-                    let guard = db.lock().await;
-                    let mut visible = match conversation_sessions(&guard, &sessions, &hosted) {
-                        Ok(rows) => rows,
-                        Err(_) => {
-                            return json!({"type":"error","message":"Could not load conversations."});
-                        }
-                    };
-                    for row in &mut visible {
-                        if row["title"].as_str().is_none_or(str::is_empty) {
-                            let id = row["id"].as_str().unwrap_or_default();
-                            let source = guard
-                                .conversation_source(id)
-                                .unwrap_or_else(|_| id.to_owned());
-                            let native = source.as_str();
-                            let title = crate::conversation_title(&guard, native)
-                                .or_else(|| {
-                                    guard
-                                        .get_session_focus_target(native)
-                                        .ok()
-                                        .flatten()
-                                        .and_then(|target| target.repo_root)
-                                        .and_then(|root| {
-                                            Path::new(&root)
-                                                .file_name()
-                                                .map(|name| name.to_string_lossy().into_owned())
-                                        })
-                                })
-                                .unwrap_or_else(|| "New conversation".to_owned());
-                            row["title"] = json!(title);
-                        }
-                    }
-                    nest_subagents(&mut visible);
-                    if let Some((changed_ids, deleted_ids)) =
-                        since.and_then(crate::changes::sessions_delta_since)
-                    {
-                        let changed_parents: Vec<String> = visible
-                            .iter()
-                            .filter(|row| {
-                                row["id"]
-                                    .as_str()
-                                    .is_some_and(|id| changed_ids.iter().any(|c| c == id))
-                            })
-                            .filter_map(|row| row["parent_session_id"].as_str().map(str::to_owned))
-                            .collect();
-                        visible.retain(|row| {
-                            row["id"].as_str().is_some_and(|id| {
-                                changed_ids.iter().any(|c| c == id)
-                                    || changed_parents.iter().any(|p| p == id)
-                            })
-                        });
-                        let mut page = conversation_page(visible, &request);
-                        page["type"] = json!("sessions");
-                        page["deleted"] = json!(deleted_ids);
-                        page["cursor"] = json!(cursor);
-                        page["delta"] = json!(true);
-                        page
-                    } else {
-                        let mut page = conversation_page(visible, &request);
-                        page["type"] = json!("sessions");
-                        page["cursor"] = json!(cursor);
-                        page["delta"] = json!(false);
-                        page
+                Some(Ok(Some(page))) => page,
+                Some(Ok(None)) => {
+                    let db = db.lock().await;
+                    let page = db.list_active_sessions(usize::MAX).and_then(|sessions| {
+                        let hosted = noyce_pty::list_active_sessions();
+                        build_sessions_page(&db, &sessions, &hosted, &request, since, &cursor, true)
+                    });
+                    match page {
+                        Ok(page) => page,
+                        Err(_) => json!({"type":"error","message":"Could not load conversations."}),
                     }
                 }
-                Err(_) => json!({"type":"error","message":"Could not load sessions"}),
+                _ => json!({"type":"error","message":"Could not load conversations."}),
             }
         }
         Some("launch") => {
@@ -1754,15 +1718,14 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 Ok(valid) => valid,
                 Err(message) => return json!({"type":"error","message":message}),
             };
-            let guard = db.clone().lock_owned().await;
-            let outcome = tokio::task::spawn_blocking(move || {
+            let outcome = crate::reads::read(db, move |guard| {
                 guard
                     .search_chat_messages(&needle, &filters)
                     .map(|page| (needle, page))
             })
             .await;
             match outcome {
-                Ok(Ok((needle, page))) => {
+                Some(Ok((needle, page))) => {
                     json!({
                         "type": "search",
                         "query": needle,
@@ -1803,45 +1766,80 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 .and_then(Value::as_u64)
                 .unwrap_or(200)
                 .min(1500);
-            let db = db.lock().await;
-            let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
-            let native_id =
-                conversation_session_id(session_id, &sessions, &noyce_pty::list_active_sessions());
-            match conversation_chat(
-                &db,
-                session_id,
-                &native_id,
-                &sessions,
-                Some(limit as usize),
-                before,
-            ) {
-                Ok(events) => {
-                    let raw_len = events.len();
-                    let mut events = noyce_adapters::codex::clean_stored_conversation(
-                        noyce_adapters::antigravity::clean_stored_conversation(events),
-                    );
-                    if before.is_none()
-                        && let Some(since_rev) = since.and_then(crate::changes::parse_cursor)
-                        && let Some(turn) = after_turn
-                        && crate::changes::chat_allows_delta(session_id, since_rev, turn)
-                    {
-                        let delta_count = events
-                            .iter()
-                            .filter(|e| u64::try_from(e.turn_index).unwrap_or(0) >= turn)
-                            .count();
-                        let truncated_by_limit = raw_len >= limit as usize
-                            && (delta_count >= limit as usize
-                                || events.first().is_some_and(|e| {
-                                    u64::try_from(e.turn_index).unwrap_or(0) > turn
-                                }));
-                        if !truncated_by_limit {
-                            events.retain(|e| u64::try_from(e.turn_index).unwrap_or(0) >= turn);
-                            return json!({"type":"chat","session_id":session_id,"before":before,"events":events,"deleted":[],"cursor":cursor,"delta":true});
-                        }
-                    }
-                    json!({"type":"chat","session_id":session_id,"before":before,"events":events,"cursor":cursor,"delta":false})
+            let session_owned = session_id.to_owned();
+            let before_owned = before.map(str::to_owned);
+            let since_owned = since.map(str::to_owned);
+            let cursor_owned = cursor.clone();
+            let result = crate::reads::read(db, move |db| {
+                let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+                let hosted = noyce_pty::list_active_sessions();
+                let native_id = conversation_session_id(&session_owned, &sessions, &hosted);
+                if conversation_chat_needs_sync(db, &session_owned, &native_id, &sessions, &hosted)
+                {
+                    return Ok::<_, noyce_store::Error>(None);
                 }
-                Err(_) => json!({"type":"error","message":"Could not load chat"}),
+                let events = conversation_chat_readonly(
+                    db,
+                    &session_owned,
+                    &native_id,
+                    Some(limit as usize),
+                    before_owned.as_deref(),
+                )?;
+                let raw_len = events.len();
+                let mut events = noyce_adapters::codex::clean_stored_conversation(
+                    noyce_adapters::antigravity::clean_stored_conversation(events),
+                );
+                if before_owned.is_none()
+                    && let Some(since_rev) =
+                        since_owned.as_deref().and_then(crate::changes::parse_cursor)
+                    && let Some(turn) = after_turn
+                    && crate::changes::chat_allows_delta(&session_owned, since_rev, turn)
+                {
+                    let delta_count = events
+                        .iter()
+                        .filter(|e| u64::try_from(e.turn_index).unwrap_or(0) >= turn)
+                        .count();
+                    let truncated_by_limit = raw_len >= limit as usize
+                        && (delta_count >= limit as usize
+                            || events.first().is_some_and(|e| {
+                                u64::try_from(e.turn_index).unwrap_or(0) > turn
+                            }));
+                    if !truncated_by_limit {
+                        events.retain(|e| u64::try_from(e.turn_index).unwrap_or(0) >= turn);
+                        return Ok(Some(json!({"type":"chat","session_id":session_owned,"before":before_owned,"events":events,"deleted":[],"cursor":cursor_owned,"delta":true})));
+                    }
+                }
+                Ok(Some(json!({"type":"chat","session_id":session_owned,"before":before_owned,"events":events,"cursor":cursor_owned,"delta":false})))
+            })
+            .await;
+            match result {
+                Some(Ok(Some(reply))) => reply,
+                Some(Ok(None)) => {
+                    let db = db.lock().await;
+                    let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+                    let native_id = conversation_session_id(
+                        session_id,
+                        &sessions,
+                        &noyce_pty::list_active_sessions(),
+                    );
+                    match conversation_chat(
+                        &db,
+                        session_id,
+                        &native_id,
+                        &sessions,
+                        Some(limit as usize),
+                        before,
+                    ) {
+                        Ok(events) => {
+                            let events = noyce_adapters::codex::clean_stored_conversation(
+                                noyce_adapters::antigravity::clean_stored_conversation(events),
+                            );
+                            json!({"type":"chat","session_id":session_id,"before":before,"events":events,"cursor":cursor,"delta":false})
+                        }
+                        Err(_) => json!({"type":"error","message":"Could not load chat"}),
+                    }
+                }
+                _ => json!({"type":"error","message":"Could not load chat"}),
             }
         }
         Some(
@@ -2188,9 +2186,11 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
                 return json!({ "type": "error", "message": "Missing session_id." });
             };
-            match db.lock().await.list_queued_messages(session_id) {
-                Ok(items) => json!({ "type": "chat_queue", "items": items }),
-                Err(e) => json!({ "type": "error", "message": e.to_string() }),
+            let id = session_id.to_owned();
+            match crate::reads::read(db, move |db| db.list_queued_messages(&id)).await {
+                Some(Ok(items)) => json!({ "type": "chat_queue", "items": items }),
+                Some(Err(e)) => json!({ "type": "error", "message": e.to_string() }),
+                None => json!({ "type": "error", "message": "Could not load queued messages." }),
             }
         }
         Some("chat_queue_add") => {
@@ -2479,6 +2479,35 @@ pub(crate) fn record_model_change(
     Ok(())
 }
 
+pub(crate) fn needs_conversation_binding_sync(
+    db: &Database,
+    sessions: &[Session],
+    hosted: &[noyce_pty::SessionRecord],
+) -> bool {
+    let missing_launch = hosted
+        .iter()
+        .filter(|record| crate::agent_for_model("@default", Some(&record.agent)).is_some())
+        .any(|record| {
+            db.conversation_launch(&record.session_id)
+                .ok()
+                .flatten()
+                .is_none()
+        });
+    if missing_launch {
+        return true;
+    }
+    session_bindings(sessions, hosted)
+        .into_iter()
+        .any(|(session, record)| {
+            db.conversation_target(&record.session_id)
+                .ok()
+                .flatten()
+                .and_then(|(_, native, _)| native)
+                .as_deref()
+                != Some(session.id.as_str())
+        })
+}
+
 pub(crate) fn sync_conversation_bindings(
     db: &Database,
     sessions: &[Session],
@@ -2549,6 +2578,59 @@ fn conversation_host_in<'s, 'a>(
     Ok(record.filter(|record| crate::agent_for_model("@default", Some(&record.agent)).is_some()))
 }
 
+pub(crate) fn conversation_chat_needs_sync(
+    db: &Database,
+    requested: &str,
+    native: &str,
+    sessions: &[Session],
+    hosted: &[noyce_pty::SessionRecord],
+) -> bool {
+    let matching: Vec<&noyce_pty::SessionRecord> = hosted
+        .iter()
+        .filter(|record| {
+            crate::agent_for_model("@default", Some(&record.agent)).is_some()
+                && (record.session_id == requested
+                    || session_bindings(sessions, std::slice::from_ref(*record))
+                        .into_iter()
+                        .any(|(session, _)| session.id == requested || session.id == native))
+        })
+        .collect();
+    let needs_binding = matching.iter().any(|record| {
+        db.conversation_launch(&record.session_id)
+            .ok()
+            .flatten()
+            .is_none()
+            || session_bindings(sessions, std::slice::from_ref(*record))
+                .into_iter()
+                .any(|(session, rec)| {
+                    db.conversation_target(&rec.session_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|(_, bound, _)| bound)
+                        .as_deref()
+                        != Some(session.id.as_str())
+                })
+    });
+    if needs_binding {
+        return true;
+    }
+    requested != native
+        && matches!(
+            db.conversation_target(requested),
+            Ok(Some((ref host, None, _))) if host == requested
+        )
+}
+
+pub(crate) fn conversation_chat_readonly(
+    db: &Database,
+    requested: &str,
+    native: &str,
+    limit: Option<usize>,
+    before: Option<&str>,
+) -> Result<Vec<noyce_core::ChatEvent>, noyce_store::Error> {
+    conversation_chat_inner(db, requested, native, &[], limit, before, false)
+}
+
 pub(crate) fn conversation_chat(
     db: &Database,
     requested: &str,
@@ -2557,14 +2639,28 @@ pub(crate) fn conversation_chat(
     limit: Option<usize>,
     before: Option<&str>,
 ) -> Result<Vec<noyce_core::ChatEvent>, noyce_store::Error> {
-    sync_conversation_bindings(db, sessions, &noyce_pty::list_active_sessions())?;
-    if requested != native && db.conversation_target(requested)?.is_some() {
-        // History can arrive after the new host was linked, including after restart.
-        let target = db.conversation_target(requested)?;
-        if let Some((host, None, _)) = target
-            && host == requested
-        {
-            db.bind_conversation_host(&host, native)?;
+    conversation_chat_inner(db, requested, native, sessions, limit, before, true)
+}
+
+fn conversation_chat_inner(
+    db: &Database,
+    requested: &str,
+    native: &str,
+    sessions: &[Session],
+    limit: Option<usize>,
+    before: Option<&str>,
+    sync: bool,
+) -> Result<Vec<noyce_core::ChatEvent>, noyce_store::Error> {
+    if sync {
+        sync_conversation_bindings(db, sessions, &noyce_pty::list_active_sessions())?;
+        if requested != native && db.conversation_target(requested)?.is_some() {
+            // History can arrive after the new host was linked, including after restart.
+            let target = db.conversation_target(requested)?;
+            if let Some((host, None, _)) = target
+                && host == requested
+            {
+                db.bind_conversation_host(&host, native)?;
+            }
         }
     }
     let id = if db.conversation_target(requested)?.is_some() {
@@ -2860,7 +2956,88 @@ pub(crate) fn conversation_sessions(
     sessions: &[Session],
     hosted: &[noyce_pty::SessionRecord],
 ) -> Result<Vec<Value>, noyce_store::Error> {
-    sync_conversation_bindings(db, sessions, hosted)?;
+    conversation_sessions_inner(db, sessions, hosted, true)
+}
+
+pub(crate) fn conversation_sessions_readonly(
+    db: &Database,
+    sessions: &[Session],
+    hosted: &[noyce_pty::SessionRecord],
+) -> Result<Vec<Value>, noyce_store::Error> {
+    conversation_sessions_inner(db, sessions, hosted, false)
+}
+
+fn build_sessions_page(
+    db: &Database,
+    sessions: &[Session],
+    hosted: &[noyce_pty::SessionRecord],
+    request: &Value,
+    since: Option<&str>,
+    cursor: &str,
+    sync: bool,
+) -> Result<Value, noyce_store::Error> {
+    let mut visible = conversation_sessions_inner(db, sessions, hosted, sync)?;
+    for row in &mut visible {
+        if row["title"].as_str().is_none_or(str::is_empty) {
+            let id = row["id"].as_str().unwrap_or_default();
+            let source = db.conversation_source(id).unwrap_or_else(|_| id.to_owned());
+            let native = source.as_str();
+            let title = crate::conversation_title(db, native)
+                .or_else(|| {
+                    db.get_session_focus_target(native)
+                        .ok()
+                        .flatten()
+                        .and_then(|target| target.repo_root)
+                        .and_then(|root| {
+                            Path::new(&root)
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                        })
+                })
+                .unwrap_or_else(|| "New conversation".to_owned());
+            row["title"] = json!(title);
+        }
+    }
+    nest_subagents(&mut visible);
+    if let Some((changed_ids, deleted_ids)) = since.and_then(crate::changes::sessions_delta_since) {
+        let changed_parents: Vec<String> = visible
+            .iter()
+            .filter(|row| {
+                row["id"]
+                    .as_str()
+                    .is_some_and(|id| changed_ids.iter().any(|c| c == id))
+            })
+            .filter_map(|row| row["parent_session_id"].as_str().map(str::to_owned))
+            .collect();
+        visible.retain(|row| {
+            row["id"].as_str().is_some_and(|id| {
+                changed_ids.iter().any(|c| c == id) || changed_parents.iter().any(|p| p == id)
+            })
+        });
+        let mut page = conversation_page(visible, request);
+        page["type"] = json!("sessions");
+        page["deleted"] = json!(deleted_ids);
+        page["cursor"] = json!(cursor);
+        page["delta"] = json!(true);
+        Ok(page)
+    } else {
+        let mut page = conversation_page(visible, request);
+        page["type"] = json!("sessions");
+        page["cursor"] = json!(cursor);
+        page["delta"] = json!(false);
+        Ok(page)
+    }
+}
+
+fn conversation_sessions_inner(
+    db: &Database,
+    sessions: &[Session],
+    hosted: &[noyce_pty::SessionRecord],
+    sync: bool,
+) -> Result<Vec<Value>, noyce_store::Error> {
+    if sync {
+        sync_conversation_bindings(db, sessions, hosted)?;
+    }
     // Bindings run Git for each host; work them out once for the whole list.
     let bindings = session_bindings(sessions, hosted);
     let quota = db.get_latest_quota_snapshots()?;

@@ -184,6 +184,18 @@ pub struct ChatQuery {
     pub before: Option<String>,
 }
 
+fn clean_chat_events(
+    db: &noyce_store::Database,
+    requested: &str,
+    events: Vec<noyce_core::ChatEvent>,
+) -> Vec<noyce_core::ChatEvent> {
+    let mut cleaned = noyce_adapters::codex::clean_stored_conversation(
+        noyce_adapters::antigravity::clean_stored_conversation(events),
+    );
+    rewrite_codex_image_refs(db, requested, &mut cleaned);
+    cleaned
+}
+
 pub(super) async fn chat_get_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -191,28 +203,51 @@ pub(super) async fn chat_get_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    let requested_for_read = id.clone();
+    let before_for_read = query.before.clone();
+    let fast = crate::reads::read(&state.db, move |db| {
+        let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+        let hosted = noyce_pty::list_active_sessions();
+        let resolved =
+            crate::remote::conversation_session_id(&requested_for_read, &sessions, &hosted);
+        if crate::remote::conversation_chat_needs_sync(
+            db,
+            &requested_for_read,
+            &resolved,
+            &sessions,
+            &hosted,
+        ) {
+            return Ok::<_, noyce_store::Error>(None);
+        }
+        let events = crate::remote::conversation_chat_readonly(
+            db,
+            &requested_for_read,
+            &resolved,
+            query.limit,
+            before_for_read.as_deref(),
+        )?;
+        Ok(Some(clean_chat_events(db, &requested_for_read, events)))
+    })
+    .await
+    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if let Some(cleaned) = fast {
+        return Ok(Json(cleaned));
+    }
     let db = state.db.lock().await;
     let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
-    let requested = id.clone();
-    let id =
+    let resolved =
         crate::remote::conversation_session_id(&id, &sessions, &noyce_pty::list_active_sessions());
-    match crate::remote::conversation_chat(
+    let events = crate::remote::conversation_chat(
         &db,
-        &requested,
         &id,
+        &resolved,
         &sessions,
         query.limit,
         query.before.as_deref(),
-    ) {
-        Ok(events) => {
-            let mut cleaned = noyce_adapters::codex::clean_stored_conversation(
-                noyce_adapters::antigravity::clean_stored_conversation(events),
-            );
-            rewrite_codex_image_refs(&db, &requested, &mut cleaned);
-            Ok(Json(cleaned))
-        }
-        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
-    }
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(clean_chat_events(&db, &id, events)))
 }
 
 const IMAGE_PLACEHOLDER: &str = "[Image attachment: preview unavailable in imported history]";
@@ -422,13 +457,28 @@ pub(super) async fn list_conversations_handler(
     Query(params): Query<SessionQueryParams>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let db = state.db.lock().await;
-    let sessions = db
-        .list_active_sessions(usize::MAX)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let mut rows =
-        crate::remote::conversation_sessions(&db, &sessions, &noyce_pty::list_active_sessions())
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let fast = crate::reads::read(&state.db, |db| {
+        let sessions = db.list_active_sessions(usize::MAX)?;
+        let hosted = noyce_pty::list_active_sessions();
+        if crate::remote::needs_conversation_binding_sync(db, &sessions, &hosted) {
+            return Ok::<_, noyce_store::Error>(None);
+        }
+        crate::remote::conversation_sessions_readonly(db, &sessions, &hosted).map(Some)
+    })
+    .await
+    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut rows = match fast {
+        Some(rows) => rows,
+        None => {
+            let db = state.db.lock().await;
+            let sessions = db
+                .list_active_sessions(usize::MAX)
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            crate::remote::conversation_sessions(&db, &sessions, &noyce_pty::list_active_sessions())
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        }
+    };
     crate::remote::nest_subagents(&mut rows);
     let page = crate::remote::conversation_page(
         rows,

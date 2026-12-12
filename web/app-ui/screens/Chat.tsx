@@ -1026,7 +1026,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             onEndSession: () => setEndingApprovalSession(true),
           } : undefined}
           placeholder={isOffline ? offlineCopy.placeholder : 'Reply, @ to mention files, / for commands'}
-          running={chat.state === 'running' && !settled && !setup?.blocker && !setup?.limitMessage}
+          running={((chat.state === 'running' && !settled) || Boolean(setup?.busy)) && !setup?.blocker && !setup?.limitMessage}
+          hasQueued={Boolean(chat.queuedCount) && !setup?.blocker && !setup?.limitMessage}
           sendBlocked={Boolean(setup?.blocker) || isOffline}
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt').finally(reloadSetup)}
           stopping={busy.busy('interrupt')}
