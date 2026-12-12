@@ -87,9 +87,62 @@ pub fn confirm_by_process(tasks: &mut [BackgroundTask], starts: &[u64], now: &st
     }
 }
 
-/// What Antigravity's `RUN_COMMAND` step says when a command outlives `WaitMsBeforeAsync`:
-/// `Tool is running as a background task with task id <path>/task-<n>`.
-const ANTIGRAVITY_BACKGROUND: &str = "running as a background task with task id ";
+/// What Antigravity steps say when a command outlives `WaitMsBeforeAsync`:
+/// Legacy 1.x (`RUN_COMMAND`): `Tool is running as a background task with task id <path>/task-<n>`.
+/// Antigravity 2.0 (`GENERIC`): `Tool is running as a background task with task id: <brain>/task-<n>`.
+const ANTIGRAVITY_BACKGROUND: &str = "running as a background task with task id";
+
+fn extract_task_id_token(raw: &str) -> Option<&str> {
+    let token = raw
+        .trim_start_matches([':', ' ', '\t', '"'])
+        .split([' ', '\t', '\r', '\n', '"'])
+        .next()?;
+    let id = token
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(['.', ',', ')']);
+    id.starts_with("task-").then_some(id)
+}
+
+fn antigravity_task_description(content: &str) -> Option<&str> {
+    content.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("Task Description:")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
+}
+
+fn antigravity_message_timestamp(row: &Value, content: &str) -> Option<String> {
+    if let Some(ts) = row
+        .get("created_at")
+        .and_then(Value::as_str)
+        .filter(|s| DateTime::parse_from_rfc3339(s).is_ok())
+    {
+        return Some(ts.to_owned());
+    }
+    content.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("[Message]")?;
+        let (_, ts_part) = rest.split_once("timestamp=")?;
+        let ts = ts_part.split_whitespace().next()?;
+        DateTime::parse_from_rfc3339(ts).ok()?;
+        Some(ts.to_owned())
+    })
+}
+
+fn antigravity_exit_state(content: &str) -> &'static str {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Command exited with code ") {
+            let code_str = rest.trim_end_matches('.').trim();
+            if let Ok(code) = code_str.parse::<i64>() {
+                return if code == 0 { "completed" } else { "failed" };
+            }
+        }
+    }
+    "completed"
+}
 
 enum CodexCall {
     /// A new command, named by its command line.
@@ -226,9 +279,11 @@ impl TaskMonitor {
         }
     }
 
-    /// Antigravity names a command in a `PLANNER_RESPONSE` `run_command` call; its
-    /// `RUN_COMMAND` step says when the command moved to the background. Nothing in the
-    /// transcript marks the end, so the job stays `unknown` rather than claiming `running`.
+    /// Antigravity 2.0 logs background command launches as `GENERIC` steps
+    /// (`Tool is running as a background task with task id: <brain>/task-<n>`) and their
+    /// completion, failure or cancellation as `SYSTEM_MESSAGE` steps (`sender=<brain>/task-<n>`).
+    /// Legacy 1.x logs only `RUN_COMMAND` launches with no recorded end, which stay `unknown`
+    /// unless confirmed by a live descendant process.
     fn observe_antigravity(&mut self, row: &Value) {
         let timestamp = row
             .get("created_at")
@@ -249,33 +304,70 @@ impl TaskMonitor {
                     self.antigravity_command = Some(command.to_owned());
                 }
             }
-            Some("RUN_COMMAND") => {
+            Some(kind @ ("GENERIC" | "RUN_COMMAND")) => {
                 let Some(content) = row.get("content").and_then(Value::as_str) else {
                     return;
                 };
                 let Some((_, rest)) = content.split_once(ANTIGRAVITY_BACKGROUND) else {
                     return;
                 };
-                let path = rest.split_whitespace().next().unwrap_or("");
-                let id = path
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or("")
-                    .trim_end_matches(['.', ',', ')']);
-                if !id.starts_with("task-") {
+                let Some(id) = extract_task_id_token(rest) else {
                     return;
-                }
-                let label = self
-                    .antigravity_command
-                    .take()
+                };
+                let fallback_cmd = self.antigravity_command.take();
+                let label = antigravity_task_description(content)
+                    .map(str::to_owned)
+                    .or(fallback_cmd)
                     .unwrap_or_else(|| "Background command".to_owned());
                 self.record(id, &label, "running", timestamp);
-                if let Some(task) = self.jobs.get_mut(id)
+                if kind == "RUN_COMMAND"
+                    && let Some(task) = self.jobs.get_mut(id)
                     && task.state == "running"
                 {
                     task.state = "unknown".into();
                     task.elapsed_seconds = None;
                     task.trust = "unknown";
+                }
+            }
+            Some("SYSTEM_MESSAGE") => {
+                let Some(content) = row.get("content").and_then(Value::as_str) else {
+                    return;
+                };
+                let id = content
+                    .split_once("sender=")
+                    .and_then(|(_, rest)| extract_task_id_token(rest))
+                    .or_else(|| {
+                        content
+                            .split_once("Task id ")
+                            .and_then(|(_, rest)| extract_task_id_token(rest))
+                    });
+                let Some(id) = id else {
+                    return;
+                };
+                let ts = antigravity_message_timestamp(row, content);
+                let ts_ref = ts.as_deref();
+                if content.contains("was canceled with result:") {
+                    self.record(id, "Background command", "stopped", ts_ref);
+                } else if content.contains("finished with result:") {
+                    let state = antigravity_exit_state(content);
+                    self.record(id, "Background command", state, ts_ref);
+                } else if let Some((_, after_msg)) =
+                    content.split_once("Background command is still running after ")
+                {
+                    let label = self
+                        .jobs
+                        .get(id)
+                        .map(|t| t.label.clone())
+                        .filter(|l| !l.is_empty())
+                        .unwrap_or_else(|| {
+                            after_msg
+                                .split_once(':')
+                                .map(|(_, cmd)| cmd.trim())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("Background command")
+                                .to_owned()
+                        });
+                    self.record(id, &label, "running", ts_ref);
                 }
             }
             _ => {}
@@ -664,6 +756,72 @@ mod tests {
             (None, "unknown")
         );
         assert!(lifecycle_gap("antigravity").is_some() && lifecycle_gap("codex").is_none());
+    }
+
+    #[test]
+    fn antigravity_2_generic_and_system_message_track_full_lifecycle() {
+        let mut jobs = TaskMonitor::default();
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "GENERIC",
+                "created_at": "2026-12-12T08:00:00Z",
+                "content": "Created At: 2026-12-12T13:00:00+05:00\nTool is running as a background task with task id: conv-1/task-11\nTask Description: cargo test --workspace\nTask logs are available at: file:///tmp/task-11.log"
+            }),
+        );
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "GENERIC",
+                "created_at": "2026-12-12T08:00:05Z",
+                "content": "Tool is running as a background task with task id: conv-1/task-12\nTask Description: cargo clippy"
+            }),
+        );
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "GENERIC",
+                "created_at": "2026-12-12T08:00:10Z",
+                "content": "Tool is running as a background task with task id: conv-1/task-13\nTask Description: npm run lint"
+            }),
+        );
+
+        let running = jobs.at("2026-12-12T08:00:30Z");
+        assert_eq!(running.len(), 3);
+        assert_eq!(running[0].id, "task-11");
+        assert_eq!(running[0].label, "cargo test --workspace");
+        assert_eq!(running[0].state, "running");
+        assert_eq!(running[0].elapsed_seconds, Some(30));
+
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "SYSTEM_MESSAGE",
+                "created_at": "2026-12-12T08:00:40Z",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-12T08:00:40Z sender=conv-1/task-12 priority=MESSAGE_PRIORITY_HIGH content=Task id \"conv-1/task-12\" finished with result:\nDuration: 35s\nCommand exited with code 0.\n</SYSTEM_MESSAGE>"
+            }),
+        );
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "SYSTEM_MESSAGE",
+                "created_at": "2026-12-12T08:00:45Z",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-12T08:00:45Z sender=conv-1/task-13 priority=MESSAGE_PRIORITY_HIGH content=Task id \"conv-1/task-13\" finished with result:\nDuration: 35s\nCommand exited with code 1.\n</SYSTEM_MESSAGE>"
+            }),
+        );
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "SYSTEM_MESSAGE",
+                "created_at": "2026-12-12T08:00:50Z",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-12T08:00:50Z sender=conv-1/task-11 priority=MESSAGE_PRIORITY_LOW content=Task id \"conv-1/task-11\" was canceled with result:\nTool execution was canceled\n</SYSTEM_MESSAGE>"
+            }),
+        );
+
+        let done = jobs.at("2026-12-12T08:01:00Z");
+        assert_eq!(done[0].state, "stopped");
+        assert_eq!(done[1].state, "completed");
+        assert_eq!(done[2].state, "failed");
     }
 
     /// Antigravity never records a job's end, so its process says whether it still runs.

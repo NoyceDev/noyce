@@ -3,7 +3,7 @@
 // when it finishes, Noyce runs the project checks, opens a pull request and can merge it. A plan
 // (orchestration_*) splits a job into several workers that start in order, a few at a time.
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import type { Chat, Source } from '../data/source';
+import type { Chat, Model, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { Icon } from '../ui/Icon';
 import { Select, SelectOption } from '../ui/Select';
@@ -19,6 +19,7 @@ import {
 const FALLBACK_AGENTS: AgentChoice[] = [
   { id: 'claude-code', name: 'Claude Code', installed: true, provider: 'claude-code', used_pct: null, stop_pct: 100, blocked: false },
   { id: 'codex', name: 'Codex', installed: true, provider: 'codex', used_pct: null, stop_pct: 100, blocked: false },
+  { id: 'antigravity', name: 'Antigravity', installed: true, provider: 'antigravity', used_pct: null, stop_pct: 100, blocked: false },
 ];
 const MAX_TASKS = 8;
 /** Fired after the pane starts, stops or changes a worker, so the Overview row reads the lists again at once. */
@@ -47,31 +48,38 @@ export function useWorkers(source: Source, chat: Chat): WorkersData {
   const [failed, setFailed] = useState('');
   const [stale, setStale] = useState(false);
   const loaded = useRef(false);
+  const inFlight = useRef(false);
   const leadId = chat.id;
   const reload = useCallback(async () => {
-    const [w, p] = await Promise.allSettled([
-      source.command({ type: 'workers_list', lead_id: leadId }, 'workers_list', 15000),
-      source.command({ type: 'orchestration_list' }, 'orchestration_list', 10000),
-    ]);
-    const problems: string[] = [];
-    if (w.status === 'fulfilled') {
-      setWorkers(Array.isArray(w.value.workers) ? (w.value.workers as Worker[]) : []);
-      setAgents(Array.isArray(w.value.agents) ? (w.value.agents as AgentChoice[]) : []);
-      setAutoMerge(Boolean(w.value.auto_merge));
-    } else {
-      problems.push(w.reason instanceof Error && w.reason.message ? w.reason.message : 'Noyce did not answer.');
-      setWorkers((v) => v ?? []);
+    if (inFlight.current) return;
+    inFlight.current = true;
+    try {
+      const [w, p] = await Promise.allSettled([
+        source.command({ type: 'workers_list', lead_id: leadId }, 'workers_list', 15000),
+        source.command({ type: 'orchestration_list' }, 'orchestration_list', 10000),
+      ]);
+      const problems: string[] = [];
+      if (w.status === 'fulfilled') {
+        setWorkers(Array.isArray(w.value.workers) ? (w.value.workers as Worker[]) : []);
+        setAgents(Array.isArray(w.value.agents) ? (w.value.agents as AgentChoice[]) : []);
+        setAutoMerge(Boolean(w.value.auto_merge));
+      } else {
+        problems.push(w.reason instanceof Error && w.reason.message ? w.reason.message : 'Noyce did not answer.');
+        setWorkers((v) => v ?? []);
+      }
+      if (p.status === 'fulfilled') setAllPlans(Array.isArray(p.value.plans) ? (p.value.plans as Plan[]) : []);
+      else {
+        const why = p.reason instanceof Error && p.reason.message ? p.reason.message : 'Noyce did not answer.';
+        if (!problems.includes(why)) problems.push(why);
+        setAllPlans((v) => v ?? []);
+      }
+      // Once something loaded, a failed refresh keeps the last list and only says it may be old.
+      setStale(loaded.current && problems.length > 0);
+      if (!loaded.current || !problems.length) setFailed(problems.join(' '));
+      if (!problems.length) loaded.current = true;
+    } finally {
+      inFlight.current = false;
     }
-    if (p.status === 'fulfilled') setAllPlans(Array.isArray(p.value.plans) ? (p.value.plans as Plan[]) : []);
-    else {
-      const why = p.reason instanceof Error && p.reason.message ? p.reason.message : 'Noyce did not answer.';
-      if (!problems.includes(why)) problems.push(why);
-      setAllPlans((v) => v ?? []);
-    }
-    // Once something loaded, a failed refresh keeps the last list and only says it may be old.
-    setStale(loaded.current && problems.length > 0);
-    if (!loaded.current || !problems.length) setFailed(problems.join(' '));
-    if (!problems.length) loaded.current = true;
   }, [source, leadId]);
   useEffect(() => { loaded.current = false; setWorkers(null); setAllPlans(null); setFailed(''); void reload(); }, [reload]);
   const folderPlans = plans === null ? null : plansForChat(plans, chat, chat.workspace);
@@ -123,9 +131,11 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
   const data = useWorkers(source, chat);
   const { workers, plans, agents, autoMerge, failed, stale, reload } = data;
   const [composing, setComposing] = useState(false);
+  const [models, setModels] = useState<Model[]>([]);
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { source.models().then(setModels).catch(() => setModels([])); }, [source]);
   const anyActive = (workers ?? []).some((w) => isActive(w.state));
   useEffect(() => {
     if (!anyActive) return undefined;
@@ -194,7 +204,7 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
           Hand parts of a job to other agents. Each worker runs in its own worktree; Noyce starts the next ones as earlier ones finish.
         </SectionHelp>
         {composing
-          ? <PlanForm source={source} chat={chat} agents={agents} onCancel={() => setComposing(false)}
+          ? <PlanForm source={source} chat={chat} agents={agents} models={models} onCancel={() => setComposing(false)}
               onStarted={(text, plan) => {
                 setComposing(false);
                 if (plan) data.setPlans((list) => [...list.filter((p) => p.id !== plan.id), plan]);
@@ -236,10 +246,11 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
 type Draft = { text: string; after: number | null };
 
 /** New plan: one task starts a worker now; two or more make a plan that starts them in order. */
-function PlanForm({ source, chat, agents, onCancel, onStarted }: {
+function PlanForm({ source, chat, agents, models, onCancel, onStarted }: {
   source: Source;
   chat: Chat;
   agents: AgentChoice[];
+  models: Model[];
   onCancel: () => void;
   onStarted: (message: string, plan?: Plan) => void;
 }) {
@@ -247,6 +258,7 @@ function PlanForm({ source, chat, agents, onCancel, onStarted }: {
   const [title, setTitle] = useState('');
   const [tasks, setTasks] = useState<Draft[]>([{ text: '', after: null }]);
   const [agent, setAgent] = useState('');
+  const [model, setModel] = useState('');
   const [concurrency, setConcurrency] = useState(2);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
@@ -256,6 +268,9 @@ function PlanForm({ source, chat, agents, onCancel, onStarted }: {
   const choices = agents.length ? agents : FALLBACK_AGENTS;
   const picked = choices.find((a) => a.id === agent && a.installed) ?? choices.find((a) => a.installed && !a.blocked) ?? choices.find((a) => a.installed);
   const agentId = picked?.id ?? '';
+  const baseAgent = agentId.split('@')[0];
+  const agentModels = models.filter((m) => m.agent === baseAgent);
+  const pickedModel = agentModels.some((m) => m.id === model) ? model : '';
   const missing = filled.length === 0 ? 'Describe what the worker should do.'
     : !single && !title.trim() ? 'Name the plan so you can find it later.'
       : !agentId ? 'No agent is installed to run a worker. Install Claude Code or Codex on your computer, then try again.' : '';
@@ -266,7 +281,7 @@ function PlanForm({ source, chat, agents, onCancel, onStarted }: {
 
   const startSingle = (id: string) => {
     setStarting(true); setError(''); setRefusal(null);
-    void source.command({ type: 'workers_start', lead_id: chat.id, agent: id, task: filled[0].text }, 'workers_start', 60000)
+    void source.command({ type: 'workers_start', lead_id: chat.id, agent: id, ...(pickedModel ? { model: pickedModel } : {}), task: filled[0].text }, 'workers_start', 60000)
       .then((r) => {
         if (r.ok === false && r.refused) { setRefusal(r.refused as Refusal); return; }
         onStarted('Worker started in its own worktree.');
@@ -290,6 +305,7 @@ function PlanForm({ source, chat, agents, onCancel, onStarted }: {
           id: `w${i + 1}`,
           label: `Worker ${i + 1}`,
           agent: agentId,
+          ...(pickedModel ? { model: pickedModel } : {}),
           prompt: text,
           depends_on: after !== null && kept.has(after) ? [`w${after + 1}`] : [],
         })),
@@ -354,10 +370,19 @@ function PlanForm({ source, chat, agents, onCancel, onStarted }: {
       <div className="ov-field-pair">
         <div className="ov-field">
           <label className="ov-field-label" htmlFor={`${uid}-agent`}>Agent</label>
-          <Select id={`${uid}-agent`} aria-label="Agent" value={agentId} onValueChange={(v) => { setAgent(v); setRefusal(null); }} disabled={starting}>
+          <Select id={`${uid}-agent`} aria-label="Agent" value={agentId} onValueChange={(v) => { setAgent(v); setModel(''); setRefusal(null); }} disabled={starting}>
             {choices.map((a) => <SelectOption key={a.id} value={a.id} disabled={!a.installed}>{agentOptionLabel(a)}</SelectOption>)}
           </Select>
         </div>
+        {!baseAgent.startsWith('generic-cli:') && (
+          <div className="ov-field">
+            <label className="ov-field-label" htmlFor={`${uid}-model`}>Model</label>
+            <Select id={`${uid}-model`} aria-label="Model" value={pickedModel} onValueChange={setModel} disabled={starting}>
+              <SelectOption value="">Default (agent&apos;s own)</SelectOption>
+              {agentModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
+            </Select>
+          </div>
+        )}
         {!single && (
           <div className="ov-field">
             <label className="ov-field-label" htmlFor={`${uid}-conc`}>Run at once</label>
@@ -471,6 +496,7 @@ function WorkerCard({ worker, now, busy, onOpenChat, onAct }: { worker: Worker; 
       </button>
       <p className="wk-task-text">{worker.task}</p>
       <dl className="wk-facts">
+        {worker.model && <div><dt>Model</dt><dd className="ellipsis" title={worker.model}>{worker.model}</dd></div>}
         <div><dt>Branch</dt><dd className="ellipsis" title={`${worker.branch} from ${worker.base_branch}`}>{worker.branch}</dd></div>
         <div><dt>Worktree</dt><dd className="ellipsis" title={worker.worktree_path}>{worker.worktree_path}</dd></div>
         <div><dt>Limit</dt><dd>{limitLabel(worker.limit_used_pct)}</dd></div>

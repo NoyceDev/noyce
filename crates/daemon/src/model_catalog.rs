@@ -3,10 +3,21 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 const LIMIT: u64 = 2 * 1024 * 1024;
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
+const CACHE_TTL: Duration = Duration::from_secs(300);
+
+struct CachedCatalog {
+    providers: Vec<ProviderCatalog>,
+    refreshed_at: Instant,
+}
+
+static CACHE: LazyLock<StdMutex<Option<CachedCatalog>>> = LazyLock::new(|| StdMutex::new(None));
+static DISCOVER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// One selectable model with its explicit host CLI.
 #[derive(Clone, Debug, Serialize)]
@@ -55,13 +66,29 @@ impl ProviderCatalog {
     }
 }
 
-fn valid_model(model: &str) -> bool {
+pub(crate) fn valid_model(model: &str) -> bool {
     !model.is_empty()
         && model.len() <= 128
         && !model.starts_with('-')
         && model
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/[]".contains(&byte))
+}
+
+/// Normalizes an optional model selection: empty or `@default` uses the agent's own default;
+/// invalid model strings are rejected before launch.
+pub(crate) fn parse_optional_model(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(trimmed) = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "@default")
+    else {
+        return Ok(None);
+    };
+    if valid_model(trimmed) {
+        Ok(Some(trimmed.to_owned()))
+    } else {
+        Err("Choose a valid model ID, or leave it on Default.".into())
+    }
 }
 
 fn choices(agent: &str, source: &str, models: &Value) -> Vec<ModelChoice> {
@@ -148,8 +175,10 @@ fn claude_effort(agent: &str, row: &Value) -> Option<crate::api::ReasoningEffort
 }
 
 pub(crate) async fn claude_effort_levels(model: &str) -> Option<Vec<String>> {
-    discover_provider("claude", "Claude Code")
+    discover()
         .await
+        .into_iter()
+        .find(|provider| provider.agent == "claude")?
         .models
         .into_iter()
         .find(|entry| entry.model == model || entry.aliases.iter().any(|alias| alias == model))
@@ -345,7 +374,7 @@ async fn discover_provider(agent: &str, name: &str) -> ProviderCatalog {
         }
         Some(())
     };
-    let _ = tokio::time::timeout(Duration::from_secs(8), discovery).await;
+    let _ = tokio::time::timeout(DISCOVERY_TIMEOUT, discovery).await;
     if matches!(result.status.as_str(), "authenticated" | "configured")
         && !result.models.iter().any(|model| model.model == "@default")
     {
@@ -364,14 +393,82 @@ async fn discover_provider(agent: &str, name: &str) -> ProviderCatalog {
     result
 }
 
-/// Discovers all supported CLI providers concurrently, without prompts or credential-file reads.
-pub async fn discover() -> Vec<ProviderCatalog> {
+/// Preserves previously discovered models when a refresh fails transiently (`unknown`), while
+/// still reflecting explicit sign-out or uninstall states.
+fn merge_provider_catalog(
+    previous: Option<ProviderCatalog>,
+    next: ProviderCatalog,
+) -> ProviderCatalog {
+    match previous {
+        Some(prev)
+            if !prev.models.is_empty() && next.models.is_empty() && next.status == "unknown" =>
+        {
+            prev
+        }
+        _ => next,
+    }
+}
+
+async fn discover_uncached() -> Vec<ProviderCatalog> {
     let (codex, claude, antigravity) = tokio::join!(
         discover_provider("codex", "OpenAI Codex"),
         discover_provider("claude", "Claude Code"),
         discover_provider("antigravity", "Antigravity")
     );
     vec![codex, claude, antigravity]
+}
+
+fn cached_if_fresh() -> Option<Vec<ProviderCatalog>> {
+    let guard = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard
+        .as_ref()
+        .filter(|entry| entry.refreshed_at.elapsed() < CACHE_TTL)
+        .map(|entry| entry.providers.clone())
+}
+
+/// Discovers all supported CLI providers concurrently, without prompts or credential-file reads,
+/// caching the result in memory and coalescing concurrent refreshes.
+pub async fn discover() -> Vec<ProviderCatalog> {
+    if let Some(cached) = cached_if_fresh() {
+        return cached;
+    }
+    let _singleflight = DISCOVER_LOCK.lock().await;
+    if let Some(cached) = cached_if_fresh() {
+        return cached;
+    }
+    let fresh = discover_uncached().await;
+    let mut guard = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let previous = guard
+        .take()
+        .map(|entry| entry.providers)
+        .unwrap_or_default();
+    let merged: Vec<ProviderCatalog> = fresh
+        .into_iter()
+        .map(|next| {
+            let prev = previous
+                .iter()
+                .find(|item| item.agent == next.agent)
+                .cloned();
+            merge_provider_catalog(prev, next)
+        })
+        .collect();
+    *guard = Some(CachedCatalog {
+        providers: merged.clone(),
+        refreshed_at: Instant::now(),
+    });
+    merged
+}
+
+/// Warms the model catalog cache in the background at daemon startup so the first UI request
+/// does not wait on CLI subprocesses.
+pub fn warm() {
+    tokio::spawn(async {
+        let _ = discover().await;
+    });
 }
 
 #[cfg(test)]
@@ -433,11 +530,56 @@ mod tests {
     }
     #[test]
     fn antigravity_catalog_uses_only_valid_tab_separated_native_models() {
-        let models = antigravity_models(b"Fetching available models...\nmodel-one\tModel One\nmodel-one\tDuplicate\n--yolo\tUnsafe\nnot a model\tInvalid\n");
-        assert_eq!(models.len(), 1);
+        let models = antigravity_models(b"Fetching available models...\nmodel-one\tModel One\r\nmodel-one\tDuplicate\n--yolo\tUnsafe\nnot a model\tInvalid\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n");
+        assert_eq!(models.len(), 2);
         assert_eq!(models[0].agent, "antigravity");
         assert_eq!(models[0].model, "model-one");
         assert_eq!(models[0].display_name, "Model One");
+        assert_eq!(models[1].model, "gemini-4-hydrogen-high");
+        assert_eq!(models[1].display_name, "Gemini 4 Hydrogen (High)");
+    }
+
+    #[test]
+    fn merge_provider_catalog_preserves_models_on_transient_timeout_only() {
+        let prev = ProviderCatalog {
+            agent: "antigravity".into(),
+            name: "Antigravity".into(),
+            status: "configured".into(),
+            message: "ok".into(),
+            models: vec![ModelChoice {
+                agent: "antigravity".into(),
+                model: "gemini-4-hydrogen-high".into(),
+                display_name: "Gemini 4 Hydrogen (High)".into(),
+                reasoning_effort: None,
+                availability_source: "antigravity_cli_models".into(),
+                aliases: Vec::new(),
+            }],
+        };
+        let transient = ProviderCatalog {
+            agent: "antigravity".into(),
+            name: "Antigravity".into(),
+            status: "unknown".into(),
+            message: "timed out".into(),
+            models: Vec::new(),
+        };
+        assert_eq!(
+            merge_provider_catalog(Some(prev.clone()), transient)
+                .models
+                .len(),
+            1
+        );
+        let removed = ProviderCatalog {
+            agent: "antigravity".into(),
+            name: "Antigravity".into(),
+            status: "unavailable".into(),
+            message: "not found".into(),
+            models: Vec::new(),
+        };
+        assert!(
+            merge_provider_catalog(Some(prev), removed)
+                .models
+                .is_empty()
+        );
     }
     #[test]
     fn native_choices_are_safe_deduplicated_and_never_include_account_fields() {

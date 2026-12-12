@@ -119,8 +119,14 @@ function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; ch
   useEffect(() => {
     let live = true;
     let misses = 0;
-    const load = () => source.approvals().then((all) => { misses = 0; if (live) { setPending(all); setPollError(''); } })
-      .catch((e: Error) => { misses += 1; if (live && misses >= 2) setPollError(explainServiceError(e, 'Noyce', 'the connection did not answer').text); });
+    let inFlight = false;
+    const load = () => {
+      if (inFlight) return;
+      inFlight = true;
+      void source.approvals().then((all) => { misses = 0; if (live) { setPending(all); setPollError(''); } })
+        .catch((e: Error) => { misses += 1; if (live && misses >= 2) setPollError(explainServiceError(e, 'Noyce', 'the connection did not answer').text); })
+        .finally(() => { inFlight = false; });
+    };
     load();
     const timer = window.setInterval(load, 4000);
     return () => { live = false; window.clearInterval(timer); };
@@ -248,11 +254,14 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   useDataChanged(source, ['worktrees', 'git'], () => setWorktreesHeard((n) => n + 1), 1500);
   useEffect(() => {
     let live = true;
+    let inFlight = false;
     const poll = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible' || inFlight) return;
+      inFlight = true;
       source.command({ type: 'conflicts' }, 'conflicts', 15000)
         .then((r) => { if (live) setConflicts(conflictIndex(entriesOf(r))); })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => { inFlight = false; });
     };
     poll();
     const timer = window.setInterval(poll, 30000);
@@ -269,9 +278,15 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   // Open Activity items that need the person (waiting, failed), resolved from live state by the
   // daemon and without the ones dismissed. Informational events never count.
   const [activityCount, setActivityCount] = useState(0);
+  const activityInFlight = useRef(false);
   const refreshActivityCount = useCallback(() => {
     if (!source.activityFeed) { setActivityCount(0); return; }
-    source.activityFeed({ needsAttention: true, limit: 1 }).then((res) => setActivityCount(res.total)).catch(() => undefined);
+    if (activityInFlight.current) return;
+    activityInFlight.current = true;
+    source.activityFeed({ needsAttention: true, limit: 1 })
+      .then((res) => setActivityCount(res.total))
+      .catch(() => undefined)
+      .finally(() => { activityInFlight.current = false; });
   }, [source]);
   useEffect(() => {
     refreshActivityCount();

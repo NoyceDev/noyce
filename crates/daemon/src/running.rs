@@ -163,7 +163,7 @@ fn inspect(inputs: Vec<ChatInput>, all: bool) -> Value {
         let tasks_notice = if !noyce_core::running::tracks_jobs(&input.agent) {
             Some("Background task status unknown: this agent has no verified job lifecycle schema.")
         } else if let Some(gap) = noyce_core::running::lifecycle_gap(&input.agent)
-            && !tasks.is_empty()
+            && tasks.iter().any(|task| task.state == "unknown")
         {
             Some(gap)
         } else if !complete {

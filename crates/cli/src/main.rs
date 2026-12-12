@@ -1411,6 +1411,7 @@ async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<
     let _cloud_sync_handle =
         noyce_daemon::sync::spawn_cloud_sync(orchestrator.db(), remote.clone());
     let _update_handle = noyce_daemon::update::spawn(orchestrator.db());
+    noyce_daemon::model_catalog::warm();
 
     let state = noyce_daemon::api::AppState {
         db: orchestrator.db(),

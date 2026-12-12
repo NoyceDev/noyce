@@ -519,6 +519,7 @@ function General({ api }: { api: DesktopApi }) {
                 <span className="order-controls">
                 <Select className="order-model" aria-label={`Model to switch to on ${AGENT_NAMES[p] || p}`} value={picks[p] || ''} onValueChange={(nextValue) => pick(p, nextValue)}>
                   <SelectOption value="">Agent default</SelectOption>
+                  {picks[p] && !modelsFor(p).some((m) => m.model === picks[p]) && <SelectOption value={picks[p]}>{picks[p]}</SelectOption>}
                   {modelsFor(p).map((m) => <SelectOption key={m.model} value={m.model}>{m.display_name}</SelectOption>)}
                 </Select>
                 <button type="button" className="icon-btn" aria-label={`Move ${AGENT_NAMES[p] || p} up`} disabled={i === 0} onClick={() => move(i, -1)}><Icon name="chevronUp" size={14} /></button>

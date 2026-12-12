@@ -14,6 +14,7 @@ export type Job = {
   name: string;
   repo: string;
   agent: string;
+  model?: string | null;
   prompt: string;
   trigger_kind: 'interval' | 'pr_opened' | 'pr_check_failed' | 'pr_review_requested';
   repeat?: 'interval' | 'daily' | 'weekdays';
@@ -39,6 +40,7 @@ export type Run = {
   name: string;
   repo: string;
   agent: string;
+  model?: string | null;
   prompt: string;
   session_id: string;
   status: string;
@@ -56,6 +58,7 @@ export type Run = {
 export type FormState = {
   name: string;
   agent: AgentId;
+  model: string;
   repo: string;
   prompt: string;
   when: When;
@@ -77,7 +80,7 @@ export const MIN_MINUTES = 5;
 export const MAX_MINUTES = 10080;
 
 export function defaultForm(): FormState {
-  return { name: '', agent: 'claude-code', repo: '', prompt: '', when: 'daily', every: '1', unit: 'hours', time: '09:00', access: 'project', askFirst: false, timeout: '60', missed: 'run_once' };
+  return { name: '', agent: 'claude-code', model: '', repo: '', prompt: '', when: 'daily', every: '1', unit: 'hours', time: '09:00', access: 'project', askFirst: false, timeout: '60', missed: 'run_once' };
 }
 
 const PR_WHENS: When[] = ['pr_opened', 'pr_check_failed', 'pr_review_requested'];
@@ -93,6 +96,7 @@ export function formFromJob(job: Job): FormState {
     ...base,
     name: job.name,
     agent: (['claude-code', 'codex', 'antigravity'].includes(job.agent) ? job.agent : 'codex') as AgentId,
+    model: job.model?.trim() || '',
     repo: job.repo,
     prompt: job.prompt,
     when,
@@ -150,6 +154,7 @@ export function toRequest(state: FormState, timezoneOffsetMinutes: number): Reco
   return {
     name: state.name.trim(),
     agent: state.agent,
+    model: state.model.trim() || null,
     repo: state.repo.trim(),
     prompt: state.prompt.trim(),
     trigger_kind: pr ? state.when : 'interval',

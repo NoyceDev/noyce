@@ -2096,22 +2096,20 @@ pub(crate) fn respond_session(db: &Database, request: &Value, ctx: &Context) -> 
 }
 
 pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
-    let db = Arc::clone(db);
     let request = request.clone();
-    tokio::task::spawn_blocking(move || {
+    crate::reads::read(db, move |guard| {
         let hosted = noyce_pty::list_active_sessions();
         let approvals = crate::approvals::global().pending();
-        let guard = db.blocking_lock();
-        match Context::load(&guard, hosted, approvals, Utc::now()) {
+        match Context::load(guard, hosted, approvals, Utc::now()) {
             Ok(ctx) => match request.get("type").and_then(Value::as_str) {
-                Some("agent_graph_session") => respond_session(&guard, &request, &ctx),
-                _ => respond(&guard, &request, &ctx),
+                Some("agent_graph_session") => respond_session(guard, &request, &ctx),
+                _ => respond(guard, &request, &ctx),
             },
             Err(_) => json!({"type":"error","message":READ_FAILED}),
         }
     })
     .await
-    .unwrap_or_else(|_| json!({"type":"error","message":READ_FAILED}))
+    .unwrap_or_else(|| json!({"type":"error","message":READ_FAILED}))
 }
 
 #[cfg(test)]

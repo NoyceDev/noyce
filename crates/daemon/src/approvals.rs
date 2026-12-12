@@ -489,10 +489,9 @@ pub(crate) async fn list_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     global().touch_console();
-    let db = state.db.clone();
-    let projects = tokio::task::spawn_blocking(move || db.blocking_lock().trusted_projects())
+    let projects = crate::reads::read(&state.db, |db| db.trusted_projects())
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(
         json!({"items": global().pending(), "grants": global().grants(), "projects": projects}),

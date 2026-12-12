@@ -37,6 +37,28 @@ fn schedule_id(request: &Value) -> Result<String, String> {
         .ok_or_else(|| "Invalid schedule ID: use 1 to 128 letters, digits, '-' or '_'.".to_owned())
 }
 
+async fn try_deliver_now(db: &Arc<Mutex<Database>>, conversation: &str, id: &str) {
+    for attempt in 0..5 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        deliver_due_inner(db, Some(id)).await;
+        let pending = store(db, {
+            let conversation = conversation.to_owned();
+            let id = id.to_owned();
+            move |db| {
+                Ok(db
+                    .get_scheduled_message(&conversation, &id)?
+                    .is_some_and(|m| m.status == "pending"))
+            }
+        })
+        .await;
+        if !matches!(pending, Ok(true)) {
+            break;
+        }
+    }
+}
+
 /// Puts a queued message first and stops the running turn, so it is delivered next. Runs
 /// outside the conversation lock because the interrupt takes it.
 async fn send_now(
@@ -63,13 +85,14 @@ async fn send_now(
         }
     })
     .await?;
-    if let Some(host) = host
-        && let Some(controls) = noyce_pty::native_turn_controls(&host).await
+    if let Some(ref host_record) = host
+        && let Some(controls) = noyce_pty::native_turn_controls(host_record).await
     {
         if controls.can_background {
-            noyce_pty::native_turn_action(&host, "background", "")
+            noyce_pty::native_turn_action(host_record, "background", "")
                 .await
                 .map_err(|e| e.to_string())?;
+            try_deliver_now(db, &conversation, &id).await;
             return Ok(
                 json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":false,"send_now_mode":"background"}),
             );
@@ -89,7 +112,7 @@ async fn send_now(
             })
             .await?
             .ok_or("That message was already sent.")?;
-            let result = noyce_pty::native_turn_action(&host, "steer", &message.text).await;
+            let result = noyce_pty::native_turn_action(host_record, "steer", &message.text).await;
             let status = if result.is_ok() {
                 "delivered"
             } else {
@@ -112,8 +135,11 @@ async fn send_now(
         json!({"session_id": conversation, "request_id": format!("now-{nanos}")}),
     )
     .await;
-    // The message is first either way; it goes as soon as the agent is free.
+    // Bypass REACTION_GRACE_MS and deliver immediately when a live host is present.
     let interrupted = stop["sent"].as_bool().unwrap_or(false);
+    if host.is_some() {
+        try_deliver_now(db, &conversation, &id).await;
+    }
     Ok(
         json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":interrupted,"send_now_mode":"interrupt"}),
     )

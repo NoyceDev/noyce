@@ -73,14 +73,20 @@ test('the request carries the schedule, access, time limit and missed-run choice
 });
 
 test('Edit fills the same form from a saved task', () => {
-  const job = { id: 'j', name: 'Deps', repo: '/r', agent: 'codex', prompt: 'Check', trigger_kind: 'interval', repeat: 'interval', interval_minutes: 360, time_of_day: null, paused: false, cancelled: false, next_run_at: '', access: 'commands', ask_before_run: false, timeout_minutes: 30, missed: 'skip', last_skip: null };
+  const job = { id: 'j', name: 'Deps', repo: '/r', agent: 'antigravity', model: 'gemini-4-hydrogen-high', prompt: 'Check', trigger_kind: 'interval', repeat: 'interval', interval_minutes: 360, time_of_day: null, paused: false, cancelled: false, next_run_at: '', access: 'commands', ask_before_run: false, timeout_minutes: 30, missed: 'skip', last_skip: null };
   const form = formFromJob(job);
   assert.equal(form.when, 'every');
   assert.equal(form.every, '6');
   assert.equal(form.unit, 'hours');
   assert.equal(form.timeout, '30');
   assert.equal(form.missed, 'skip');
-  assert.deepEqual(toRequest(form, 0).interval_minutes, 360);
+  assert.equal(form.model, 'gemini-4-hydrogen-high');
+  const req = toRequest(form, 0);
+  assert.deepEqual(req.interval_minutes, 360);
+  assert.equal(req.model, 'gemini-4-hydrogen-high');
+  assert.equal(toRequest(defaultForm(), 0).model, null);
+  const tasks = read('app-ui/screens/automations/ScheduledTasksTab.tsx');
+  assert.match(tasks, /aria-label="Model"/);
 });
 
 test('schedules read as plain words and the next run is previewed', () => {

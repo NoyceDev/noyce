@@ -110,6 +110,8 @@ export interface Chat {
   canBackground?: boolean;
   /** Read-only messages queued inside the agent's own terminal UI. */
   nativeQueue?: { id: string; text: string }[];
+  /** Number of pending scheduled/queued prompts on this chat. */
+  queuedCount?: number;
 }
 
 export interface HibernationSettings {

@@ -746,21 +746,22 @@ async fn feed_sources(
     agent: Option<&str>,
 ) -> Result<FeedSources, noyce_store::Error> {
     let agent = agent_filter(agent);
-    let (events, sessions, dismissed, live) = {
-        let db = db.lock().await;
-        (
+    let (events, sessions, dismissed, live) = crate::reads::read(db, move |db| {
+        Ok::<_, noyce_store::Error>((
             db.list_activity_feed_rows(500, agent.as_deref())?,
             db.list_activity_sessions(200, agent.as_deref())?,
             db.list_activity_dismissals()?.into_iter().collect(),
             live_items(
-                &crate::automation_runs::load(&db).unwrap_or_default(),
-                &crate::spend_watch::hits(&db),
+                &crate::automation_runs::load(db).unwrap_or_default(),
+                &crate::spend_watch::hits(db),
             )
             .into_iter()
-            .chain(bot_items(&crate::bot_inbound::lost_connections(&db)))
+            .chain(bot_items(&crate::bot_inbound::lost_connections(db)))
             .collect(),
-        )
-    };
+        ))
+    })
+    .await
+    .ok_or_else(|| noyce_store::Error::Migration("activity read worker stopped".into()))??;
     Ok(FeedSources {
         events,
         sessions,

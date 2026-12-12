@@ -1,7 +1,7 @@
 // Automations > Scheduled tasks: tasks the owner writes once and an agent runs on a schedule.
 import { EmptyState } from '../../ui/Primitives';
 import { type FormEvent, useCallback, useEffect, useId, useMemo, useState } from 'react';
-import type { Source } from '../../data/source';
+import type { Model, Source } from '../../data/source';
 import { useDataChanged } from '../../data/changes';
 import { Select, SelectOption } from '../../ui/Select';
 import { LoadingState, SkRows } from '../../ui/Skeleton';
@@ -37,6 +37,7 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
   const [folders, setFolders] = useState<string[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [trust, setTrust] = useState<Trust | null>(null);
+  const [models, setModels] = useState<Model[]>([]);
   const [now, setNow] = useState(() => new Date());
 
   const load = useCallback(() => {
@@ -58,6 +59,7 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
       .then((setup) => setGithubReady(Boolean(setup.github?.gh_signed_in || setup.github?.token_saved)))
       .catch(() => setGithubReady(false));
     source.projects().then((items) => setFolders(items.filter((p) => !p.archived).map((p) => p.folder))).catch(() => setFolders([]));
+    source.models().then(setModels).catch(() => setModels([]));
   }, [source]);
 
   useEffect(() => {
@@ -80,6 +82,7 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
   const line = trustLine(trust);
 
   const live = (jobs ?? []).filter((job) => !job.cancelled);
+  const agentModels = useMemo(() => models.filter((m) => m.agent === form.agent), [models, form.agent]);
   const lastRuns = useMemo(() => lastRunByTask(runs), [runs]);
   const errors = validate(form, githubReady);
   const invalid = Object.keys(errors).length > 0;
@@ -144,12 +147,21 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
 
           <fieldset className="auto-form-section">
             <legend>What</legend>
-            <div className="auto-row">
-              <Field label="Task name" error={show('name')} grow>
-                {(id, described) => <input id={id} aria-describedby={described} aria-invalid={Boolean(show('name'))} type="text" placeholder="Morning test run" value={form.name} onChange={(e) => set('name', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, name: true }))} />}
-              </Field>
+            <Field label="Task name" error={show('name')}>
+              {(id, described) => <input id={id} aria-describedby={described} aria-invalid={Boolean(show('name'))} type="text" placeholder="Morning test run" value={form.name} onChange={(e) => set('name', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, name: true }))} />}
+            </Field>
+            <div className="auto-pair">
               <Field label="Agent">
-                {(id) => <Select id={id} aria-label="Agent" value={form.agent} onValueChange={(v) => set('agent', v as AgentId)}>{(Object.keys(AGENT_NAMES) as AgentId[]).map((a) => <SelectOption key={a} value={a}>{AGENT_NAMES[a]}</SelectOption>)}</Select>}
+                {(id) => <Select id={id} aria-label="Agent" value={form.agent} onValueChange={(v) => setForm((f) => ({ ...f, agent: v as AgentId, model: '' }))}>{(Object.keys(AGENT_NAMES) as AgentId[]).map((a) => <SelectOption key={a} value={a}>{AGENT_NAMES[a]}</SelectOption>)}</Select>}
+              </Field>
+              <Field label="Model">
+                {(id) => (
+                  <Select id={id} aria-label="Model" value={form.model} onValueChange={(v) => set('model', v)}>
+                    <SelectOption value="">Default (agent&apos;s own)</SelectOption>
+                    {form.model && !agentModels.some((m) => m.id === form.model) && <SelectOption value={form.model}>{form.model}</SelectOption>}
+                    {agentModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
+                  </Select>
+                )}
               </Field>
             </div>
             <Field label="What should the agent do?" hint="Write it like a message to the agent. It gets exactly this text each run." error={show('prompt')}>
@@ -256,10 +268,11 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
             const running = last && runActive(last);
             const pr = job.trigger_kind !== 'interval';
             const skip = skipText(job.last_skip, now);
+            const modelLabel = job.model ? (models.find((m) => m.agent === job.agent && m.id === job.model)?.name ?? job.model) : '';
             return (
               <li key={job.id} className={`auto-item${job.paused ? ' off' : ''}`}>
                 <div className="auto-item-main">
-                  <div className="auto-item-title"><b>{job.name}</b><span className="faint small">{AGENT_NAMES[job.agent as AgentId] ?? job.agent}</span></div>
+                  <div className="auto-item-title"><b>{job.name}</b><span className="faint small">{AGENT_NAMES[job.agent as AgentId] ?? job.agent}{modelLabel ? ` · ${modelLabel}` : ''}</span></div>
                   <div className="auto-item-meta">
                     <span>{describeSchedule(job)}</span>
                     {!job.paused && <span>{pr ? 'Checks GitHub every 2 minutes' : `Next: ${formatWhen(new Date(job.next_run_at), now)}`}</span>}

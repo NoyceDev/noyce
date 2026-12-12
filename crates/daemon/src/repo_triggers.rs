@@ -46,6 +46,8 @@ pub(crate) struct AutomationJob {
     pub last_run_key: Option<String>,
     #[serde(default = "default_agent")]
     pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// How an `Interval` task repeats: every N minutes, daily, or on weekdays.
     #[serde(default)]
     pub repeat: crate::schedule::Repeat,
@@ -113,6 +115,7 @@ struct Settings {
     repo: String,
     prompt: String,
     agent: String,
+    model: Option<String>,
     trigger_kind: TriggerKind,
     repeat: crate::schedule::Repeat,
     interval_minutes: u64,
@@ -153,6 +156,8 @@ fn settings(request: &Value) -> Result<Settings, String> {
         agent @ ("codex" | "claude-code" | "antigravity") => agent.to_owned(),
         _ => return Err("Choose Claude Code, Codex or Antigravity.".into()),
     };
+    let model =
+        crate::model_catalog::parse_optional_model(request.get("model").and_then(Value::as_str))?;
     let trigger_kind = match text("trigger_kind").as_str() {
         "pr_check_failed" => TriggerKind::PrCheckFailed,
         "pr_opened" => TriggerKind::PrOpened,
@@ -195,6 +200,7 @@ fn settings(request: &Value) -> Result<Settings, String> {
         repo,
         prompt,
         agent,
+        model,
         trigger_kind,
         repeat,
         interval_minutes: interval_minutes.clamp(MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES),
@@ -224,6 +230,7 @@ impl AutomationJob {
         self.repo = settings.repo;
         self.prompt = settings.prompt;
         self.agent = settings.agent;
+        self.model = settings.model;
         self.trigger_kind = settings.trigger_kind;
         self.repeat = settings.repeat;
         self.interval_minutes = settings.interval_minutes;
@@ -361,6 +368,7 @@ fn blank_job(id: String) -> AutomationJob {
         last_run_at: None,
         last_run_key: None,
         agent: default_agent(),
+        model: None,
         repeat: crate::schedule::Repeat::Interval,
         time_of_day: None,
         ask_before_run: false,
@@ -536,6 +544,7 @@ fn stage(
             name: task.name,
             repo: task.repo,
             agent: task.agent,
+            model: task.model,
             prompt,
             budget_usd: None,
             continues: None,
@@ -889,6 +898,10 @@ mod tests {
                 json!({"agent": "gemini"}),
                 "Choose Claude Code, Codex or Antigravity.",
             ),
+            (
+                json!({"model": "--yolo"}),
+                "Choose a valid model ID, or leave it on Default.",
+            ),
             (json!({"name": " "}), "Give the task a name."),
         ] {
             let reply = create_at(&db, &approvals, now, extra).await;
@@ -900,7 +913,7 @@ mod tests {
         assert_eq!(created["job"]["timeout_minutes"], 60);
         assert_eq!(created["job"]["ask_before_run"], false);
         let updated = remote_command_at(&db, &approvals, &json!({"type": "automation_job_update", "id": id,
-            "name": "Weekday checks", "repo": "/fixture", "prompt": "Run checks", "agent": "codex",
+            "name": "Weekday checks", "repo": "/fixture", "prompt": "Run checks", "agent": "antigravity", "model": "gemini-4-hydrogen-high",
             "repeat": "weekdays", "time_of_day": "9:30", "access": "commands", "timeout_minutes": 90, "missed": "skip"}),
             now, &lahore()).await;
         assert_eq!(updated["type"], "automation_job_updated", "{updated}");
@@ -908,11 +921,20 @@ mod tests {
         assert_eq!(
             (
                 job.name.as_str(),
+                job.agent.as_str(),
+                job.model.as_deref(),
                 job.time_of_day.as_deref(),
                 job.access,
                 job.timeout_minutes
             ),
-            ("Weekday checks", Some("09:30"), Access::Project, 90)
+            (
+                "Weekday checks",
+                "antigravity",
+                Some("gemini-4-hydrogen-high"),
+                Some("09:30"),
+                Access::Project,
+                90
+            )
         );
         // Friday 15:00 in Lahore: the next weekday 09:30 is Monday.
         assert_eq!(job.next_run_at, "2026-12-07T04:30:00+00:00");

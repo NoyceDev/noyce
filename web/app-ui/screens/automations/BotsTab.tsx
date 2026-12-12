@@ -253,6 +253,7 @@ function AllBotsDefault({ source, defaults, onSaved }: { source: Source; default
         </Select>
         <Select aria-label="Default model for all bots" value={value.model} disabled={value.agent === ''} onValueChange={(model) => setValue({ ...value, model, effort: '' })}>
           <SelectOption value="">Default model{defaults.economical[value.agent]?.model ? ` · ${defaults.economical[value.agent]?.model}` : ''}</SelectOption>
+          {value.model && !own.some((m) => m.id === value.model) && <SelectOption value={value.model}>{value.model}</SelectOption>}
           {own.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
         </Select>
         <Select aria-label="Default effort for all bots" value={levels.includes(value.effort) ? value.effort : ''} disabled={levels.length === 0} onValueChange={(effort) => setValue({ ...value, effort })}>
@@ -287,6 +288,7 @@ function AgentPicker({ id, label, value, onChange, models, agents }: {
       {!cli && (
         <Select aria-label={`${label} model`} value={value.model ?? ''} onValueChange={(model) => onChange({ ...value, model, effort: '' })}>
           <SelectOption value="">{resolved.model ? `Default · ${resolved.model}` : "Default · agent's own model"}</SelectOption>
+          {value.model && !own.some((m) => m.id === value.model) && <SelectOption value={value.model}>{value.model}</SelectOption>}
           {own.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
         </Select>
       )}

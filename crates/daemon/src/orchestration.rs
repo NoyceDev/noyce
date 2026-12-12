@@ -1115,12 +1115,18 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                             .collect()
                     })
                     .unwrap_or_default();
+                let model = match crate::model_catalog::parse_optional_model(
+                    w.get("model").and_then(Value::as_str),
+                ) {
+                    Ok(model) => model,
+                    Err(message) => return json!({"type":"error","message":message}),
+                };
                 workers.push(WorkerNode {
                     id,
                     label,
                     agent,
                     prompt,
-                    model: w.get("model").and_then(Value::as_str).map(str::to_owned),
+                    model,
                     effort: w.get("effort").and_then(Value::as_str).map(str::to_owned),
                     depends_on,
                     worktree_branch: None,

@@ -179,6 +179,7 @@ export type RawSession = {
   send_now_mode?: string | null;
   can_background?: boolean;
   native_queue?: unknown;
+  delivery_capability?: { queued_count?: number };
   last_event_at?: string;
   total_cost_usd?: number;
   /** Measured session tokens with cache counted once. */
@@ -236,6 +237,7 @@ export function chatFromRow(raw: RawSession): Chat {
       canBackground: Boolean(raw.can_background ?? raw.live?.can_background),
     }),
     ...((raw.native_queue || raw.live?.native_queue) ? { nativeQueue: normalizeNativeQueue(raw.native_queue ?? raw.live?.native_queue) } : {}),
+    ...(typeof raw.delivery_capability?.queued_count === 'number' && { queuedCount: raw.delivery_capability.queued_count }),
     agent: (raw.agent || 'unknown') as Agent,
     model: raw.model || undefined,
     // Older desktops send no project name to the phone; the folder's name is the same thing.
@@ -448,7 +450,7 @@ export class LocalSource implements Source {
   }
 
   async models(): Promise<Model[]> {
-    const data = await get<{ providers?: ProviderModels[] }>('/api/v1/model-catalog');
+    const data = await get<{ providers?: ProviderModels[] }>('/api/v1/model-catalog', 25000);
     return catalogModels(data.providers);
   }
 

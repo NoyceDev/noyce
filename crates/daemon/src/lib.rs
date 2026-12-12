@@ -1564,10 +1564,10 @@ impl DaemonOrchestrator {
             loop {
                 let guard = backfill_db.clone().lock_owned().await;
                 let step =
-                    tokio::task::spawn_blocking(move || guard.backfill_chat_fts_batch(500)).await;
+                    tokio::task::spawn_blocking(move || guard.backfill_chat_fts_batch(250)).await;
                 match step {
                     Ok(Ok(0)) => break,
-                    Ok(Ok(_)) => tokio::time::sleep(Duration::from_millis(25)).await,
+                    Ok(Ok(_)) => tokio::time::sleep(Duration::from_millis(100)).await,
                     Ok(Err(err)) => {
                         tracing::warn!(error = %err, "chat FTS backfill failed, retrying in 30s");
                         tokio::time::sleep(Duration::from_secs(30)).await;
