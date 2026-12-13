@@ -3,7 +3,7 @@
 // and behave the same on desktop, web and phone because they go through the Source.
 import { Select, SelectOption } from '../ui/Select';
 import { validateAttachmentFiles } from './sources';
-import { useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { limitsForOrigin, noLimitsText, originName, originOfDistro } from '../data/limits-origin';
 import type { Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
@@ -142,7 +142,7 @@ function slashTag(c: AgentCommand): string {
   return '';
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal }: {
   source: Source;
   /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
   onOpenTerminal?: () => void;
@@ -167,6 +167,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   compact?: boolean;
   /** Approval settings menu actions for an open chat. */
   approvals?: { managed?: boolean; onOpenTerminal: () => void; onEndSession: () => void };
+  /** Plan mode toggle control rendered inside the composer toolbar when supported. */
+  planModeControl?: ReactNode;
   projects?: Project[];
   onProject?: (p: Project) => void;
   /** Opens the folder browser. */
@@ -1178,6 +1180,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </div>
             {profileError && <p className="error" role="alert">{profileError}</p>}
           </div>}
+          {planModeControl}
           <span className="grow" />
           {dictAvailable && <button type="button" className="btn sm dictate-btn" aria-haspopup="dialog" aria-expanded={menu === 'dictate'}
             aria-label={dictRecording ? 'Recording...' : 'Dictate'} onClick={() => setMenu(menu === 'dictate' ? null : 'dictate')}>

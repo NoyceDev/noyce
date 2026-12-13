@@ -127,8 +127,9 @@ export function SetupNotice({ source, chat, setup, onDone, onTerminal }: { sourc
 /** Plan mode toggle, shown only for an agent that offers one (decided by its capability). */
 export function PlanModeToggle({ source, chat, on, onChanged, onError }: { source: Source; chat: Chat; on: boolean; onChanged: () => void; onError: (message: string) => void }) {
   const [busy, setBusy] = useState(false);
+  const label = busy ? 'Switching...' : on ? 'Plan mode on' : 'Plan mode';
   return (
-    <button type="button" className="btn plan-toggle" aria-pressed={on} disabled={busy}
+    <button type="button" className="btn plan-toggle" aria-pressed={on} aria-label={label} disabled={busy}
       title={on ? 'Plan mode is on: the agent plans and asks before it changes anything' : 'Turn on plan mode: the agent plans and asks before it changes anything'}
       onClick={() => {
         setBusy(true);
@@ -137,7 +138,7 @@ export function PlanModeToggle({ source, chat, on, onChanged, onError }: { sourc
           .catch((e: Error) => onError(`Could not ${on ? 'turn off' : 'turn on'} plan mode: ${e.message}`))
           .finally(() => setBusy(false));
       }}>
-      <Icon name="flag" size={14} />{busy ? 'Switching...' : on ? 'Plan mode on' : 'Plan mode'}
+      <Icon name="flag" size={14} /><span className="plan-toggle-label">{label}</span>
     </button>
   );
 }

@@ -450,6 +450,23 @@ pub fn hostname() -> String {
         .unwrap_or_else(|_| "local".to_owned())
 }
 
+/// Returns the Antigravity artifact brain directories
+/// (`~/.gemini/{antigravity,antigravity-ide,antigravity-cli}/brain`), respecting `GEMINI_HOME`.
+#[must_use]
+pub fn antigravity_brain_roots() -> Vec<PathBuf> {
+    let home = user_home_dir();
+    let gemini_base = env::var("GEMINI_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map_or_else(|| home.join(".gemini"), PathBuf::from);
+    vec![
+        gemini_base.join("antigravity").join("brain"),
+        // Older Antigravity IDE builds kept history in a separate home.
+        gemini_base.join("antigravity-ide").join("brain"),
+        gemini_base.join("antigravity-cli").join("brain"),
+    ]
+}
+
 /// Returns the candidate log root directories for supported agents, respecting
 /// environment variable overrides (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `GEMINI_HOME`, which locates Antigravity data).
 #[must_use]
@@ -467,16 +484,6 @@ pub fn discover_agent_roots() -> Vec<AgentRoot> {
         .map_or_else(|| home.join(".codex"), PathBuf::from);
     let codex_root = codex_home.join("sessions");
     let codex_archive_root = codex_home.join("archived_sessions");
-
-    let gemini_base = env::var("GEMINI_HOME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(|| home.join(".gemini"), PathBuf::from);
-
-    let antigravity_root = gemini_base.join("antigravity").join("brain");
-    // Older Antigravity IDE builds kept history in a separate home.
-    let antigravity_ide_root = gemini_base.join("antigravity-ide").join("brain");
-    let antigravity_cli_root = gemini_base.join("antigravity-cli").join("brain");
 
     let opencode_root = env::var("OPENCODE_HOME")
         .ok()
@@ -498,24 +505,9 @@ pub fn discover_agent_roots() -> Vec<AgentRoot> {
             path: codex_root,
         },
         AgentRoot {
-            agent: AgentId::Antigravity,
-            exists: antigravity_root.exists(),
-            path: antigravity_root,
-        },
-        AgentRoot {
             agent: AgentId::Codex,
             exists: codex_archive_root.exists(),
             path: codex_archive_root,
-        },
-        AgentRoot {
-            agent: AgentId::Antigravity,
-            exists: antigravity_ide_root.exists(),
-            path: antigravity_ide_root,
-        },
-        AgentRoot {
-            agent: AgentId::Antigravity,
-            exists: antigravity_cli_root.exists(),
-            path: antigravity_cli_root,
         },
         AgentRoot {
             agent: AgentId::OpenCode,
@@ -523,6 +515,13 @@ pub fn discover_agent_roots() -> Vec<AgentRoot> {
             path: opencode_root,
         },
     ];
+    for path in antigravity_brain_roots() {
+        roots.push(AgentRoot {
+            agent: AgentId::Antigravity,
+            exists: path.exists(),
+            path,
+        });
+    }
     // Running WSL distros only (ADR 0060); stopped ones are never touched.
     roots.extend(wsl::discover_wsl_roots());
     wsl::dedupe_roots(roots)

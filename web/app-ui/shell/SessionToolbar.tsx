@@ -22,6 +22,7 @@ export function SessionToolbar({
   onToast,
   leading,
   trailing,
+  renderTrailing,
   remoteHost,
 }: {
   source: Source;
@@ -40,6 +41,8 @@ export function SessionToolbar({
   leading?: ReactNode;
   /** Shown last in the row (the Add pane button). */
   trailing?: ReactNode;
+  /** Optional builder receiving secondary toolbar triggers (such as Jira linking). */
+  renderTrailing?: (helpers: { openJiraPicker: () => void }) => ReactNode;
   /** The agent runs on this SSH host: the Git pane and Sync work on local folders, so they are hidden. */
   remoteHost?: string;
 }) {
@@ -62,6 +65,7 @@ export function SessionToolbar({
   const branch = worktreeBranch || gitBranch?.name || '';
   const isDirty = changes.length > 0;
   const repoLabel = chat.project || (chat.workspace ? chat.workspace.split(/[\\/]/).filter(Boolean).pop() : 'Workspace');
+  const hasSyncDelta = Boolean(gitBranch && (gitBranch.behind > 0 || gitBranch.ahead > 0));
 
   const sync = async () => {
     setBusy(true);
@@ -103,7 +107,7 @@ export function SessionToolbar({
           {stashCount > 0 && <span className="badge st-stash-badge" aria-label={`${stashCount} stashes`}>{stashCount}</span>}
         </button>
 
-        {source.desktop && (jiraLink ? (
+        {source.desktop && jiraLink && (
           <span className="jira-session-badge" data-testid="session-jira-badge">
             <a href={jiraLink.url} target="_blank" rel="noreferrer" className="jira-session-link" title={jiraLink.summary}>
               {jiraLink.key}
@@ -123,11 +127,7 @@ export function SessionToolbar({
               <Icon name="close" size={12} />
             </button>
           </span>
-        ) : (
-          <button type="button" className="btn sm st-jira" aria-label="Link Jira issue" title="Link Jira issue" onClick={() => setJiraPickerOpen(true)}>
-            <Icon name="issue" size={13} /><span className="st-label">Jira</span>
-          </button>
-        ))}
+        )}
 
         {jiraPickerOpen && source.desktop && createPortal(
           <JiraPicker
@@ -154,12 +154,18 @@ export function SessionToolbar({
               <path d="M13.5 6.5A5.5 5.5 0 0 0 3.2 4.6M2.5 9.5a5.5 5.5 0 0 0 10.3 1.9" />
               <path d="M3 2v3h3M13 14v-3h-3" />
             </svg>
-            <span className="tabular st-label">{gitBranch.behind}&darr; {gitBranch.ahead}&uarr;</span>
+            {hasSyncDelta && (
+              <span className="tabular st-label">
+                {gitBranch.behind > 0 && <>{gitBranch.behind}&darr;</>}
+                {gitBranch.behind > 0 && gitBranch.ahead > 0 && ' '}
+                {gitBranch.ahead > 0 && <>{gitBranch.ahead}&uarr;</>}
+              </span>
+            )}
           </button>
         )}
 
         <ExportChatMenu source={source} chat={chat} onToast={onToast} />
-        {trailing}
+        {renderTrailing ? renderTrailing({ openJiraPicker: () => setJiraPickerOpen(true) }) : trailing}
       </div>
     </div>
   );

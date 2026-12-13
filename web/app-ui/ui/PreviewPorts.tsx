@@ -21,33 +21,66 @@ function safeUrl(url: string): boolean {
   }
 }
 
+function parsePortReply(reply: Reply): PortReply | null {
+  if (!Array.isArray(reply.previews) || !Array.isArray(reply.busy) || reply.range === undefined) {
+    return null;
+  }
+  return reply as PortReply;
+}
+
 export function PreviewPorts({ source, sessionId, onOpenPane }: {
   source: Source;
   sessionId: string;
   onOpenPane: (url: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [probe, setProbe] = useState<PortReply | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    setOpen(false);
+    setProbe(null);
+    let active = true;
+    void source.command({ type: 'worktree_ports', session_id: sessionId }, 'worktree_ports', 10000)
+      .then((reply) => {
+        if (!active) return;
+        setProbe(parsePortReply(reply));
+      })
+      .catch(() => {
+        if (active) setProbe(null);
+      });
+    return () => { active = false; };
+  }, [source, sessionId]);
+
+  if (!probe || (probe.range === null && probe.previews.length === 0)) return null;
+  const activePreviews = probe.previews.some((item) => safeUrl(item.url));
+
   return <>
-    <button ref={trigger} type="button" className="btn sm st-preview" aria-haspopup="dialog" aria-label="Preview ports" title="Preview ports" onClick={() => setOpen(true)}><Icon name="open" size={13} /><span className="st-label">Preview ports</span></button>
-    {open && <PortSheet source={source} sessionId={sessionId} close={() => {
+    <button ref={trigger} type="button" className="btn sm st-preview" aria-haspopup="dialog" aria-label="Preview ports" title="Preview ports" onClick={() => setOpen(true)}>
+      <Icon name="open" size={13} />
+      <span className="st-label">Preview ports</span>
+      {activePreviews && <span className="st-preview-dot" aria-hidden="true" />}
+    </button>
+    {open && <PortSheet source={source} sessionId={sessionId} initialResult={probe} onUpdated={setProbe} close={() => {
       setOpen(false);
       requestAnimationFrame(() => trigger.current?.focus());
     }} onOpenPane={onOpenPane} />}
   </>;
 }
 
-function PortSheet({ source, sessionId, close, onOpenPane }: {
+function PortSheet({ source, sessionId, initialResult, onUpdated, close, onOpenPane }: {
   source: Source;
   sessionId: string;
+  initialResult?: PortReply | null;
+  onUpdated?: (reply: PortReply) => void;
   close: () => void;
   onOpenPane: (url: string) => void;
 }) {
   const title = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const [revision, setRevision] = useState(0);
-  const [result, setResult] = useState<PortReply | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [result, setResult] = useState<PortReply | null>(initialResult ?? null);
+  const [loading, setLoading] = useState(!initialResult);
   const [error, setError] = useState('');
   const [clipboard, setClipboard] = useState('');
   const local = source.kind === 'local';
@@ -61,20 +94,29 @@ function PortSheet({ source, sessionId, close, onOpenPane }: {
   }, []);
 
   useEffect(() => {
+    if (revision === 0 && initialResult) {
+      setResult(initialResult);
+      setLoading(false);
+      return;
+    }
     let active = true;
     void source.command({ type: 'worktree_ports', session_id: sessionId }, 'worktree_ports', 10000)
       .then((reply) => {
-        if (!Array.isArray(reply.previews) || !Array.isArray(reply.busy) || reply.range === undefined) {
+        const parsed = parsePortReply(reply);
+        if (!parsed) {
           throw new Error('The desktop returned an incomplete port list. Update Noyce and refresh.');
         }
-        if (active) setResult(reply as PortReply);
+        if (active) {
+          setResult(parsed);
+          onUpdated?.(parsed);
+        }
       })
       .catch((cause: unknown) => {
         if (active) setError(`Could not load preview ports. ${cause instanceof Error ? cause.message : 'The desktop did not return port information.'} Refresh to try again.`);
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [source, sessionId, revision]);
+  }, [source, sessionId, revision, initialResult, onUpdated]);
 
   const previews = result?.previews.filter((item) => safeUrl(item.url)) || [];
   const busy = result?.busy || [];

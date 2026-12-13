@@ -507,7 +507,7 @@ pub(crate) async fn prune_if_due() {
 }
 
 /// Reads `raw` back as a native path: on Windows a WSL agent's `/mnt/c/...` is `C:\...`.
-fn from_agent_path(raw: &str) -> PathBuf {
+pub(crate) fn from_agent_path(raw: &str) -> PathBuf {
     #[cfg(windows)]
     if let Some(rest) = raw.strip_prefix("/mnt/")
         && rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
@@ -522,11 +522,12 @@ fn from_agent_path(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
-/// The attachment file a chat message names, for preview: an absolute path inside `root`, or an
-/// older `.gnomcode/attachments/<name>` reference whose file was moved out of `workspace`.
-/// `None` when `raw` is not an attachment reference or the file is not inside `root`.
+/// The attachment file a chat message names, for preview: an absolute path or `file://` URL
+/// inside `root`, or an older `.gnomcode/attachments/<name>` reference whose file was moved
+/// out of `workspace`. `None` when `raw` is not an attachment reference or not inside `root`.
 pub(crate) fn resolve_reference(root: &Path, workspace: &Path, raw: &str) -> Option<PathBuf> {
-    let candidate = if let Some(name) = raw.strip_prefix(".gnomcode/attachments/") {
+    let (decoded, _) = crate::workspace_files::decode_file_link(raw)?;
+    let candidate = if let Some(name) = decoded.strip_prefix(".gnomcode/attachments/") {
         if workspace
             .join(".gnomcode")
             .join("attachments")
@@ -538,7 +539,7 @@ pub(crate) fn resolve_reference(root: &Path, workspace: &Path, raw: &str) -> Opt
         }
         moved_dir(root, workspace).join(name)
     } else {
-        let path = from_agent_path(raw);
+        let path = from_agent_path(&decoded);
         if !path.is_absolute() {
             return None;
         }
@@ -1218,5 +1219,32 @@ mod tests {
         assert!(!gnomcode.join("attachments").exists());
         assert!(gnomcode.join("HANDOFF.md").exists());
         assert!(delete_legacy(repo.path()).is_err());
+    }
+
+    #[test]
+    fn resolve_reference_decodes_file_urls_and_fragments() {
+        let home = tempfile::tempdir().expect("home");
+        let repo = tempfile::tempdir().expect("repo");
+        let outside = tempfile::tempdir().expect("outside");
+        let att_dir = home.path().join("chat-1");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        let target = att_dir.join("shot 1.png");
+        std::fs::write(&target, b"png").unwrap();
+        let secret = outside.path().join("secret.png");
+        std::fs::write(&secret, b"secret").unwrap();
+
+        let raw_url = format!(
+            "file:///{}#L1-L5",
+            target
+                .to_string_lossy()
+                .replace('\\', "/")
+                .replace(' ', "%20")
+        );
+        let resolved = resolve_reference(home.path(), repo.path(), &raw_url)
+            .expect("file:/// attachment URL resolves");
+        assert_eq!(std::fs::read(&resolved).unwrap(), b"png");
+
+        let outside_url = format!("file:///{}", secret.to_string_lossy().replace('\\', "/"));
+        assert!(resolve_reference(home.path(), repo.path(), &outside_url).is_none());
     }
 }
