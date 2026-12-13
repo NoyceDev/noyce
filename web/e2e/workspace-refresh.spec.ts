@@ -4,6 +4,66 @@ import { startDaemon } from './daemon';
 import { test, expect } from './fixtures';
 import AxeBuilder from '@axe-core/playwright';
 
+for (const pane of ['spotify', 'pr:123']) {
+  for (const action of ['detach', 'drag', 'menu']) {
+    test(`${pane} ${action} despite closed panes filling the saved grid`, async ({ page, openApp }) => {
+      await openApp();
+      await page.locator('.chat-row').first().click();
+      const showOverview = page.getByRole('button', { name: 'Show overview', exact: true });
+      if (await showOverview.isVisible()) await showOverview.click();
+      await page.locator('.move-workspace-pane summary').click();
+      await page.getByRole('button', { name: 'Move pane', exact: true }).click();
+      await expect.poll(() => page.evaluate(() => Object.keys(localStorage).some((key) => key.startsWith('noyce-workspace-resources:')))).toBe(true);
+      await page.evaluate((pane) => {
+        const resourcesKey = Object.keys(localStorage).find((key) => key.startsWith('noyce-workspace-resources:'))!;
+        const layoutKey = Object.keys(localStorage).find((key) => key.startsWith('noyce-workspace-layout:'))!;
+        const resources = JSON.parse(localStorage.getItem(resourcesKey)!);
+        resources.spotify = pane === 'spotify';
+        resources.prs = pane.startsWith('pr:') ? [123] : [];
+        localStorage.setItem(resourcesKey, JSON.stringify(resources));
+        const layout = JSON.parse(localStorage.getItem(layoutKey)!);
+        layout.grid = {
+          rowWeights: [1, 1, 1], rowColWeights: [Array(9).fill(1), [1], [1]],
+          cells: [
+            { row: 0, col: 0, rowSpan: 1, colSpan: 1, tabs: ['chat', 'file', 'diff', 'terminal', pane] },
+            ...Array.from({ length: 7 }, (_, i) => ({ row: 0, col: i + 1, rowSpan: 1, colSpan: 1, tabs: [`browser:closed-${i}`] })),
+            { row: 0, col: 8, rowSpan: 1, colSpan: 1, tabs: ['overview'] },
+          ],
+        };
+        localStorage.setItem(layoutKey, JSON.stringify(layout));
+      }, pane);
+      await page.reload();
+      const tab = page.locator(`.split-pane-tabs button[data-tab-pane="${pane}"]`);
+      await tab.click();
+      if (action === 'detach') {
+        await page.getByRole('button', { name: 'Open active tab in separate pane', exact: true }).click();
+      } else if (action === 'drag') {
+        await tab.dragTo(page.locator(`[data-pane="${pane}"]`), { targetPosition: { x: 6, y: 60 } });
+      } else {
+        await page.locator('.move-workspace-pane summary').click();
+        await page.getByRole('combobox', { name: 'Pane', exact: true }).click();
+        await page.getByRole('option', { name: pane === 'spotify' ? 'Spotify' : 'PR #123', exact: true }).click();
+        await page.getByRole('combobox', { name: 'Target', exact: true }).click();
+        await page.getByRole('option', { name: 'Chat', exact: true }).click();
+        await page.getByRole('button', { name: 'Move pane', exact: true }).click();
+      }
+      await expect(tab).toHaveCount(0);
+      await expect(page.locator(`[data-pane="${pane}"]`)).toBeVisible();
+      await expect(page.locator('[data-pane="chat"]')).toBeVisible();
+      await expect(page.locator('[data-pane="overview"]')).toBeVisible();
+      const boxes = await Promise.all([pane, 'chat', 'overview'].map((id) => page.locator(`[data-pane="${id}"]`).boundingBox()));
+      for (let i = 0; i < boxes.length; i++) {
+        const a = boxes[i]!;
+        expect(a.width).toBeGreaterThan(0);
+        for (const b of boxes.slice(i + 1)) {
+          expect(a.x + a.width <= b!.x + 1 || b!.x + b!.width <= a.x + 1 || a.y + a.height <= b!.y + 1 || b!.y + b!.height <= a.y + 1).toBe(true);
+        }
+      }
+      if (action === 'detach') await page.screenshot({ path: test.info().outputPath('three-panes.png') });
+    });
+  }
+}
+
 test.beforeEach(async ({ page }) => {
   await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
   await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));

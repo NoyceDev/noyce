@@ -1936,8 +1936,6 @@ pub(crate) fn respond(db: &Database, request: &Value, ctx: &Context) -> Value {
         Err(_) => return json!({"type":"error","message":READ_FAILED}),
     };
     let counts = graph.counts();
-    // Building the first graph can bind conversation metadata; cache the resulting state.
-    let revision = self::revision(db, ctx, request).unwrap_or(revision);
     json!({
         "type": "agent_graph",
         "scope": if scoped { "all" } else { "chat" },
@@ -2097,15 +2095,39 @@ pub(crate) fn respond_session(db: &Database, request: &Value, ctx: &Context) -> 
 
 pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let request = request.clone();
-    crate::reads::read(db, move |guard| {
+    let loaded = crate::reads::read(db, move |guard| {
         let hosted = noyce_pty::list_active_sessions();
         let approvals = crate::approvals::global().pending();
-        match Context::load(guard, hosted, approvals, Utc::now()) {
-            Ok(ctx) => match request.get("type").and_then(Value::as_str) {
-                Some("agent_graph_session") => respond_session(guard, &request, &ctx),
-                _ => respond(guard, &request, &ctx),
-            },
-            Err(_) => json!({"type":"error","message":READ_FAILED}),
+        let ctx = Context::load(guard, hosted, approvals, Utc::now())?;
+        let needs_sync =
+            crate::remote::needs_conversation_binding_sync(guard, &ctx.sessions, &ctx.hosted);
+        Ok::<_, noyce_store::Error>((ctx, needs_sync))
+    })
+    .await;
+    let Some(Ok((mut ctx, needs_sync))) = loaded else {
+        return json!({"type":"error","message":READ_FAILED});
+    };
+    if needs_sync {
+        // Bind new hosts briefly on the writer; history and graph construction stay on readers.
+        let writer = Arc::clone(db);
+        let synced = tokio::task::spawn_blocking(move || {
+            crate::remote::sync_conversation_bindings(
+                &writer.blocking_lock(),
+                &ctx.sessions,
+                &ctx.hosted,
+            )?;
+            Ok::<_, noyce_store::Error>(ctx)
+        })
+        .await;
+        match synced {
+            Ok(Ok(updated)) => ctx = updated,
+            _ => return json!({"type":"error","message":READ_FAILED}),
+        }
+    }
+    crate::reads::read(db, move |guard| {
+        match request.get("type").and_then(Value::as_str) {
+            Some("agent_graph_session") => respond_session(guard, &request, &ctx),
+            _ => respond(guard, &request, &ctx),
         }
     })
     .await

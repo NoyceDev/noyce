@@ -1702,19 +1702,18 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         .route("/stop", post(host_stop_handler))
         .with_state(state);
 
-    let server = axum::serve(listener, app);
     let session_id_clean = session_id.to_owned();
-    tokio::select! {
-        _ = server => {},
-        _ = async {
-            while !stopping.load(Ordering::Relaxed) {
+    let shutdown = Arc::clone(&stopping);
+    let _ = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            while !shutdown.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 if !is_pid_alive(child_pid) {
                     break;
                 }
             }
-        } => {}
-    }
+        })
+        .await;
 
     let stop_requested = stopping.swap(true, Ordering::Relaxed);
     let since_ctrl_c = last_ctrl_c
@@ -2716,7 +2715,11 @@ async fn host_stop_handler(
         return StatusCode::UNAUTHORIZED;
     }
 
-    if noyce_platform::stop_owned_process(state.child_pid).is_err() {
+    let child_pid = state.child_pid;
+    if !matches!(
+        tokio::task::spawn_blocking(move || noyce_platform::stop_owned_process(child_pid)).await,
+        Ok(Ok(()))
+    ) {
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
     state.stopping.store(true, Ordering::Relaxed);
@@ -3123,7 +3126,8 @@ async fn stop_session_in(dir: &Path, session_id: &str) -> Result<(), Error> {
 
 async fn send_stop(record: &SessionRecord) -> Result<(), Error> {
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
+        // Windows process-tree teardown can exceed three seconds on a busy machine.
+        .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| Error::Process(e.to_string()))?;
 

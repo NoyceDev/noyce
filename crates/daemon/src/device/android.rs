@@ -58,7 +58,8 @@ pub(crate) async fn run_adb_with(
     ) {
         start_server(program, timeout).await;
     }
-    let mut cmd = tokio::process::Command::new(program);
+    let mut cmd =
+        tokio::process::Command::from(noyce_platform::executables::background_command(program));
     // kill_on_drop: when the timeout drops the output future, the child is killed, not leaked.
     cmd.args(args)
         .stdin(std::process::Stdio::null())
@@ -85,7 +86,8 @@ pub(crate) async fn run_adb_with(
 /// keeps that command's stdout open (on Windows it inherits the handle), so reading the output
 /// would wait for the server to exit. Errors surface on the real command.
 async fn start_server(program: &Path, timeout: Duration) {
-    let mut cmd = tokio::process::Command::new(program);
+    let mut cmd =
+        tokio::process::Command::from(noyce_platform::executables::background_command(program));
     cmd.arg("start-server")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
