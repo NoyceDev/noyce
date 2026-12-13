@@ -209,6 +209,9 @@ export type RawProvider = {
   enable_hint: string | null;
   account?: string;
   origins?: string[];
+  auth_state?: 'expired' | 'auth_required' | null;
+  source_issue?: string | null;
+  enabled?: boolean;
 };
 
 function state(raw: RawSession): ChatState {
@@ -274,16 +277,29 @@ function window_(raw: RawWindow): LimitWindow {
 /** Provider overview rows (daemon or snapshot) to the app's limits. */
 export function limitsFromViews(rows: RawProvider[]): ProviderLimits[] {
   return rows.map((p) => {
-    const windows = p.windows.map(window_);
+    const authState = p.auth_state ?? null;
+    const windows = authState ? [] : p.windows.map(window_);
+    const note = authState === 'expired'
+      ? 'Expired'
+      : authState === 'auth_required'
+        ? 'Auth required'
+        : windows.length
+          ? null
+          : p.enable_hint
+            ? 'Limits are off'
+            : 'No reading yet';
     return {
       provider: p.provider,
       name: p.display_name,
       plan: p.plan,
       windows,
       headline: p.headline_window == null ? null : windows[p.headline_window] ?? null,
-      note: windows.length ? null : p.enable_hint ? 'Limits are off' : 'No reading yet',
+      note,
       ...(p.account ? { account: p.account } : {}),
       ...(p.origins?.length ? { origins: p.origins } : {}),
+      ...(authState ? { authState } : {}),
+      ...(p.source_issue ? { sourceIssue: p.source_issue } : {}),
+      ...(typeof p.enabled === 'boolean' ? { enabled: p.enabled } : {}),
     };
   });
 }

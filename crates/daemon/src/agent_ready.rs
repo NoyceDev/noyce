@@ -70,41 +70,67 @@ pub(crate) fn judge(success: bool, output: &str) -> Probe {
     }
 }
 
+/// Profile credential directory environment variables honored by readiness probes.
+const PROFILE_CREDENTIAL_ENVS: &[&str] = &[
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "GEMINI_HOME",
+    "OPENCODE_HOME",
+];
+
 /// Probes `provider`'s sign-in status in `repo` without sending a model request.
 ///
 /// Antigravity returns [`Probe::Unknown`] without running anything: it has no status command that
 /// answers signed in or out without a model request. A throwaway HOME/GEMINI_HOME still reads
 /// the active session/server, and the local language server hub only exists while an
 /// Antigravity process is running.
-pub(crate) async fn probe_unattended(provider: &str, repo: &Path) -> Probe {
+pub(crate) async fn probe_unattended_with_env(
+    provider: &str,
+    repo: &Path,
+    env_overrides: &[(String, String)],
+) -> Probe {
     let Some((program, args)) = status_args(provider) else {
         return Probe::Unknown;
     };
-    let command = check_command(program, args, repo);
+    let command = check_command_with_env(program, args, repo, env_overrides);
     tokio::task::spawn_blocking(move || run_check(command))
         .await
         .unwrap_or(Probe::Unknown)
 }
 
-/// Checks that `agent` can run unattended in `repo` before Noyce starts it.
+/// Probes `provider`'s sign-in status in `repo` under the default environment without sending a
+/// model request.
+#[cfg(test)]
+pub(crate) async fn probe_unattended(provider: &str, repo: &Path) -> Probe {
+    probe_unattended_with_env(provider, repo, &[]).await
+}
+
+/// Checks that `agent` can run unattended in `repo` under `profile_id` and `env_overrides`
+/// before Noyce starts it.
 ///
 /// # Errors
 /// Returns the shared signed-out reason, with its recovery step, when the agent is signed out.
-pub(crate) async fn check_unattended(agent: &str, repo: &Path) -> Result<(), String> {
+pub(crate) async fn check_unattended_with_profile(
+    agent: &str,
+    repo: &Path,
+    profile_id: &str,
+    env_overrides: &[(String, String)],
+) -> Result<(), String> {
     let Some(provider) = provider_id(agent) else {
         return Ok(());
     };
     let distro = noyce_pty::wsl::target(repo).map(|(distro, _)| distro);
-    // A saved long-lived token for this environment signs the run in by itself. Each
-    // environment (this computer, each WSL distro) has its own; none stands in for another.
-    let long_lived = match distro.as_deref() {
-        Some(distro) => noyce_pty::claude_token::distro_token(distro).is_some(),
-        None => noyce_pty::claude_token::for_headless(agent).is_some(),
-    };
+    // A saved long-lived token for this (profile, environment) signs the run in by itself.
+    // Neither profiles nor environments ever share or fall back across boundaries.
+    let long_lived = noyce_pty::claude_token::profile_token(profile_id, distro.as_deref())
+        .is_some()
+        || (profile_id == noyce_core::profiles::DEFAULT_PROFILE_ID
+            && distro.is_none()
+            && noyce_pty::claude_token::for_headless(agent).is_some());
     if provider == "claude" && long_lived {
         return Ok(());
     }
-    let probe = probe_unattended(provider, repo).await;
+    let probe = probe_unattended_with_env(provider, repo, env_overrides).await;
     if ready(probe) {
         Ok(())
     } else {
@@ -116,9 +142,23 @@ pub(crate) async fn check_unattended(agent: &str, repo: &Path) -> Result<(), Str
     }
 }
 
+/// Checks that `agent` can run unattended in `repo` under the default profile before Noyce starts it.
+///
+/// # Errors
+/// Returns the shared signed-out reason, with its recovery step, when the agent is signed out.
+#[cfg(test)]
+pub(crate) async fn check_unattended(agent: &str, repo: &Path) -> Result<(), String> {
+    check_unattended_with_profile(agent, repo, noyce_core::profiles::DEFAULT_PROFILE_ID, &[]).await
+}
+
 /// The check for this computer's agent, or the one installed in the WSL distro that owns
-/// `repo` (a WSL folder runs the distro's agent).
-fn check_command(program: &str, args: &[&str], repo: &Path) -> std::process::Command {
+/// `repo` (a WSL folder runs the distro's agent), scoped by `env_overrides`.
+fn check_command_with_env(
+    program: &str,
+    args: &[&str],
+    repo: &Path,
+    env_overrides: &[(String, String)],
+) -> std::process::Command {
     let mut command = match noyce_pty::wsl::target(repo) {
         Some((distro, _)) => {
             let mut command = std::process::Command::new("wsl.exe");
@@ -127,6 +167,19 @@ fn check_command(program: &str, args: &[&str], repo: &Path) -> std::process::Com
                 .collect::<Vec<_>>()
                 .join(" ");
             command.args(["-d", &distro, "--exec", "sh", "-lc", &line]);
+            let mut wslenv_keys: Vec<String> = Vec::new();
+            for (key, value) in env_overrides {
+                if PROFILE_CREDENTIAL_ENVS.contains(&key.as_str())
+                    && value.starts_with('/')
+                    && !value.chars().any(char::is_control)
+                {
+                    command.env(key, value);
+                    wslenv_keys.push(format!("{key}/u"));
+                }
+            }
+            if !wslenv_keys.is_empty() {
+                command.env("WSLENV", wslenv_keys.join(":"));
+            }
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt as _;
@@ -137,11 +190,21 @@ fn check_command(program: &str, args: &[&str], repo: &Path) -> std::process::Com
         None => {
             let mut command = noyce_platform::executables::background_agent_command(program);
             command.args(args);
+            for (key, value) in env_overrides {
+                if PROFILE_CREDENTIAL_ENVS.contains(&key.as_str()) {
+                    command.env(key, value);
+                }
+            }
             command
         }
     };
     command.env_remove(noyce_pty::claude_token::ENV);
     command
+}
+
+#[cfg(test)]
+fn check_command(program: &str, args: &[&str], repo: &Path) -> std::process::Command {
+    check_command_with_env(program, args, repo, &[])
 }
 
 /// Runs a check with no input, killing it at the timeout. Output is read only for the
@@ -187,14 +250,23 @@ fn run_check(mut command: std::process::Command) -> Probe {
     judge(status.success(), &output)
 }
 
-/// Whether any enabled bot (primary or fallback agent) or active scheduled task runs Claude,
-/// so Noyce should keep the Claude sign-in fresh.
+/// Whether any enabled bot (primary or fallback agent) across any profile, or active scheduled
+/// task, runs Claude, so Noyce should keep the Claude sign-in fresh.
 #[must_use]
 pub(crate) fn uses_claude_unattended(db: &Database) -> bool {
     let claude = |agent: &str| provider_id(agent) == Some("claude");
     let jobs = crate::repo_triggers::load_jobs(db).unwrap_or_default();
-    let bots: Vec<crate::bots::BotConnector> =
+    let mut bots: Vec<crate::bots::BotConnector> =
         crate::bots::load_json(db, crate::bots::CONNECTORS_KEY).unwrap_or_default();
+    if let Ok(profiles) = db.list_profiles() {
+        for profile in profiles {
+            if let Ok(Some(raw)) = db.get_profile_pref(&profile.id, crate::bots::CONNECTORS_KEY)
+                && let Ok(scoped) = serde_json::from_str::<Vec<crate::bots::BotConnector>>(&raw)
+            {
+                bots.extend(scoped);
+            }
+        }
+    }
     any_claude(
         jobs.iter()
             .filter(|job| !job.paused && !job.cancelled)
@@ -356,5 +428,81 @@ mod tests {
             keepalive_due(false, true),
             "independent of the exact-limits switch"
         );
+    }
+
+    #[test]
+    fn check_command_honors_profile_credential_envs_and_rejects_windows_paths_on_wsl() {
+        let env = vec![
+            (
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                "/home/dev/.claude-work".to_owned(),
+            ),
+            ("CODEX_HOME".to_owned(), r"D:\windows\codex".to_owned()),
+            ("UNRELATED_SECRET".to_owned(), "should-not-pass".to_owned()),
+        ];
+
+        let host_cmd = check_command_with_env(
+            "claude",
+            &["auth", "status"],
+            Path::new("D:\\work\\repo"),
+            &env,
+        );
+        assert!(host_cmd.get_envs().any(|(k, v)| {
+            k == "CLAUDE_CONFIG_DIR" && v == Some(std::ffi::OsStr::new("/home/dev/.claude-work"))
+        }));
+        assert!(host_cmd.get_envs().any(|(k, v)| {
+            k == "CODEX_HOME" && v == Some(std::ffi::OsStr::new(r"D:\windows\codex"))
+        }));
+        assert!(!host_cmd.get_envs().any(|(k, _)| k == "UNRELATED_SECRET"));
+
+        let wsl_cmd = check_command_with_env(
+            "claude",
+            &["auth", "status"],
+            Path::new(r"\\wsl.localhost\Ubuntu-22.04\home\dev\repo"),
+            &env,
+        );
+        assert!(wsl_cmd.get_envs().any(|(k, v)| {
+            k == "CLAUDE_CONFIG_DIR" && v == Some(std::ffi::OsStr::new("/home/dev/.claude-work"))
+        }));
+        assert!(
+            !wsl_cmd
+                .get_envs()
+                .any(|(k, v)| k == "CODEX_HOME" && v.is_some()),
+            "Windows path must never be forwarded into WSL probes"
+        );
+        let wslenv = wsl_cmd
+            .get_envs()
+            .find(|(k, _)| *k == "WSLENV")
+            .and_then(|(_, v)| v)
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        assert_eq!(wslenv, "CLAUDE_CONFIG_DIR/u");
+    }
+
+    #[test]
+    fn uses_claude_unattended_scans_profile_scoped_bots() {
+        let db = Database::open_in_memory().expect("database");
+        db.save_profile(&noyce_core::profiles::Profile {
+            id: "work".into(),
+            name: "Work".into(),
+            color: "#3b82f6".into(),
+            is_default: false,
+            repo_rules: Vec::new(),
+            folder_rules: Vec::new(),
+            agents: Default::default(),
+            browser_partition: noyce_core::profiles::browser_partition_for("work"),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .expect("save work profile");
+        let bot = crate::bots::BotConnector {
+            agent: "claude-code".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&[bot]).expect("encode");
+        db.set_profile_pref("work", crate::bots::CONNECTORS_KEY, &encoded)
+            .expect("set pref");
+        assert!(uses_claude_unattended(&db));
     }
 }

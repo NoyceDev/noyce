@@ -56,3 +56,16 @@ test('limit meters show what is used, number and bar alike', () => {
 test('limit meters turn yellow past half, orange past 85% and red when used up', () => {
   assert.deepEqual([null, 0, 50, 51, 85, 86, 99, 100].map(usedTone), ['', '', '', 'warn', 'warn', 'high', 'high', 'danger']);
 });
+
+test('condenseUsage handles expired providers with no windows alongside active accounts', () => {
+  const expired = { provider: 'claude-code', headline: null, windows: [] };
+  const usage = [expired, row('codex', 40), row('antigravity', 60), row('claude-code', 15), row('codex', 80)];
+  const { shown, more } = condenseUsage(usage);
+  assert.equal(shown.length, 3);
+  assert.equal(more, 2);
+});
+
+test('Insights contains no double-encoded UTF-8 mojibake', () => {
+  const insights = readFileSync(new URL('../app-ui/screens/Insights.tsx', import.meta.url), 'utf8');
+  assert.ok(!insights.includes('Â·'), 'Insights.tsx must not contain Â· mojibake');
+});

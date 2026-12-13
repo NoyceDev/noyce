@@ -12,12 +12,14 @@
 
 use crate::api::{AppState, validate_auth};
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use noyce_core::profiles::{DEFAULT_PROFILE_ID, validate_profile_id};
 use noyce_pty::claude_token as pty_token;
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::Digest as _;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -37,37 +39,109 @@ pub(crate) const FAILING_REASON: &str = "Claude refused the token when a run sta
 /// A run's note when it was started again without the token.
 pub(crate) const RUN_FALLBACK: &str = "Your long-lived Claude token was refused when this run started, so Noyce started it again with your normal Claude sign-in. To use the token again, run claude setup-token in a terminal, paste the new token in Settings > Agents, then choose Test.";
 
-/// Whose token: this computer's, or one WSL distro's own (created with `claude setup-token`
-/// inside that distro). Each has its own secret store entry and settings; none is ever handed
-/// to another.
+fn short_sha256_hex(input: &str, hex_chars: usize) -> String {
+    use std::fmt::Write as _;
+    let digest = sha2::Sha256::digest(input.as_bytes());
+    let mut out = String::with_capacity(hex_chars);
+    for byte in digest {
+        let _ = write!(&mut out, "{byte:02x}");
+        if out.len() >= hex_chars {
+            out.truncate(hex_chars);
+            break;
+        }
+    }
+    out
+}
+
+/// Whose token: this computer's, one WSL distro's own (created with `claude setup-token`
+/// inside that distro), or a non-default unified profile's host/WSL slot. Each keeps its own
+/// secret store entry and settings; none is ever handed to another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Scope {
     Host,
     Wsl(String),
+    ProfileHost(String),
+    ProfileWsl(String, String),
 }
 
 impl Scope {
-    /// A distro scope for a valid distro name, or `None`.
+    /// A distro scope for a valid distro name in the default profile, or `None`.
     pub(crate) fn wsl(distro: &str) -> Option<Self> {
         noyce_core::wsl::valid_origin(&format!("wsl:{distro}"))
             .then(|| Self::Wsl(distro.to_owned()))
     }
-    fn key(&self) -> &str {
-        match self {
-            Self::Host => "",
-            Self::Wsl(distro) => distro,
+
+    /// Resolves a scope for `(profile_id, distro)`, validating both identifiers.
+    pub(crate) fn for_profile(profile_id: &str, distro: Option<&str>) -> Option<Self> {
+        if profile_id == DEFAULT_PROFILE_ID {
+            return match distro {
+                Some(d) => Self::wsl(d),
+                None => Some(Self::Host),
+            };
+        }
+        validate_profile_id(profile_id).ok()?;
+        match distro {
+            Some(d) => noyce_core::wsl::valid_origin(&format!("wsl:{d}"))
+                .then(|| Self::ProfileWsl(profile_id.to_owned(), d.to_owned())),
+            None => Some(Self::ProfileHost(profile_id.to_owned())),
         }
     }
+
+    /// Unified profile identifier that owns this scope.
+    pub(crate) fn profile_id(&self) -> &str {
+        match self {
+            Self::Host | Self::Wsl(_) => DEFAULT_PROFILE_ID,
+            Self::ProfileHost(pid) | Self::ProfileWsl(pid, _) => pid,
+        }
+    }
+
+    /// WSL distro name for this scope, or `None` for a host scope.
+    pub(crate) fn distro(&self) -> Option<&str> {
+        match self {
+            Self::Host | Self::ProfileHost(_) => None,
+            Self::Wsl(d) | Self::ProfileWsl(_, d) => Some(d),
+        }
+    }
+
+    fn key(&self) -> String {
+        match self {
+            Self::Host => String::new(),
+            Self::Wsl(distro) => distro.clone(),
+            Self::ProfileHost(pid) => format!("{pid}:"),
+            Self::ProfileWsl(pid, distro) => format!("{pid}:{distro}"),
+        }
+    }
+
     fn pref_key(&self) -> String {
         match self {
             Self::Host => PREF_KEY.to_owned(),
             Self::Wsl(distro) => format!("{PREF_KEY}_wsl:{distro}"),
+            Self::ProfileHost(pid) => noyce_core::profiles::pref_key(pid, PREF_KEY),
+            Self::ProfileWsl(pid, distro) => {
+                noyce_core::profiles::pref_key(pid, &format!("{PREF_KEY}_wsl:{distro}"))
+            }
         }
     }
+
     pub(crate) fn secret_name(&self) -> String {
         match self {
             Self::Host => SECRET_NAME.to_owned(),
-            Self::Wsl(distro) => format!("{SECRET_NAME}-wsl-{distro}"),
+            Self::Wsl(distro) => {
+                if distro
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    && SECRET_NAME.len() + 5 + distro.len() <= 64
+                {
+                    format!("{SECRET_NAME}-wsl-{distro}")
+                } else {
+                    format!("claude-tok-wsl-{}", short_sha256_hex(distro, 16))
+                }
+            }
+            Self::ProfileHost(pid) => noyce_core::profiles::secret_key(pid, SECRET_NAME),
+            Self::ProfileWsl(pid, distro) => noyce_core::profiles::secret_key(
+                pid,
+                &format!("claude-wsl-{}", short_sha256_hex(distro, 12)),
+            ),
         }
     }
 }
@@ -206,7 +280,7 @@ fn saved_in(scope: &Scope) -> Option<String> {
     SAVED
         .lock()
         .ok()
-        .and_then(|map| map.get(scope.key()).cloned())
+        .and_then(|map| map.get(&scope.key()).cloned())
 }
 
 #[cfg(test)]
@@ -217,8 +291,8 @@ fn set_saved(token: Option<String>) {
 fn set_saved_in(scope: &Scope, token: Option<String>) {
     if let Ok(mut map) = SAVED.lock() {
         match token {
-            Some(token) => map.insert(scope.key().to_owned(), token),
-            None => map.remove(scope.key()),
+            Some(token) => map.insert(scope.key(), token),
+            None => map.remove(&scope.key()),
         };
     }
 }
@@ -237,10 +311,7 @@ fn in_use(prefs: &Prefs) -> bool {
 /// Hands the token to new Claude launches in `scope`, or stops doing so.
 fn apply_in(scope: &Scope, prefs: &Prefs) {
     let token = if in_use(prefs) { saved_in(scope) } else { None };
-    match scope {
-        Scope::Host => pty_token::set(token),
-        Scope::Wsl(distro) => pty_token::set_distro(distro, token),
-    }
+    pty_token::set_for_profile(scope.profile_id(), scope.distro(), token);
 }
 
 /// The app's view: never the token, only whether one is saved and its last four characters.
@@ -300,6 +371,32 @@ pub(crate) async fn load_at_start(db: Arc<Mutex<Database>>) {
             load_scope_at_start(&scope, &prefs).await;
         }
     }
+    let profile_ids: Vec<String> = {
+        let guard = db.lock().await;
+        guard
+            .list_profiles()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.id != DEFAULT_PROFILE_ID)
+            .map(|p| p.id)
+            .collect()
+    };
+    for pid in profile_ids {
+        if let Some(scope) = Scope::for_profile(&pid, None)
+            && let Ok(prefs) = load_prefs_in(&*db.lock().await, &scope)
+            && prefs.configured
+        {
+            load_scope_at_start(&scope, &prefs).await;
+        }
+        for distro in &distros {
+            if let Some(scope) = Scope::for_profile(&pid, Some(distro))
+                && let Ok(prefs) = load_prefs_in(&*db.lock().await, &scope)
+                && prefs.configured
+            {
+                load_scope_at_start(&scope, &prefs).await;
+            }
+        }
+    }
 }
 
 async fn load_scope_at_start(scope: &Scope, prefs: &Prefs) {
@@ -311,34 +408,34 @@ async fn load_scope_at_start(scope: &Scope, prefs: &Prefs) {
     apply_in(scope, prefs);
 }
 
-/// The scope (this computer, or a WSL distro) for a launch in `repo`.
-pub(crate) fn scope_for_repo(repo: &std::path::Path) -> Scope {
-    noyce_pty::wsl::target(repo)
-        .and_then(|(distro, _)| Scope::wsl(&distro))
-        .unwrap_or(Scope::Host)
+/// The scope a launch ran in. A launch that recorded a WSL distro or profile belongs exclusively
+/// to that `(profile_id, environment)`: if either identifier is rejected there is no scope
+/// (`None`), never the host's or the default profile's.
+pub(crate) fn launch_scope(
+    launched_profile: Option<&str>,
+    launched_distro: Option<&str>,
+    repo: &std::path::Path,
+) -> Option<Scope> {
+    let profile_id = launched_profile.unwrap_or(DEFAULT_PROFILE_ID);
+    let distro = match launched_distro {
+        Some(d) => Some(d.to_owned()),
+        None => noyce_pty::wsl::target(repo).map(|(d, _)| d),
+    };
+    Scope::for_profile(profile_id, distro.as_deref())
 }
 
-/// The scope a launch ran in. A launch that recorded a WSL distro belongs to that distro: when
-/// the scope rejects the name there is no scope (`None`), never the host's. Without a recorded
-/// distro the launch is scoped by where its folder lives.
-pub(crate) fn launch_scope(launched_distro: Option<&str>, repo: &std::path::Path) -> Option<Scope> {
-    match launched_distro {
-        Some(distro) => Scope::wsl(distro),
-        None => Some(scope_for_repo(repo)),
-    }
-}
-
-/// [`mark_failing_in`] for the scope of a launch. A distro the scope rejects changes nothing
-/// (the host's token is not the one Claude refused) and is logged without any secret.
+/// [`mark_failing_in`] for the scope of a launch. A distro or profile rejected by scope parsing
+/// changes nothing and is logged without any secret.
 pub(crate) async fn mark_failing_for_launch(
     db: &Mutex<Database>,
+    launched_profile: Option<&str>,
     launched_distro: Option<&str>,
     repo: &std::path::Path,
 ) {
-    match launch_scope(launched_distro, repo) {
+    match launch_scope(launched_profile, launched_distro, repo) {
         Some(scope) => mark_failing_in(db, &scope).await,
         None => tracing::warn!(
-            "Claude refused a token in a WSL distro whose name is not valid; no token was changed"
+            "Claude refused a token in a WSL distro or profile whose name is not valid; no token was changed"
         ),
     }
 }
@@ -397,6 +494,7 @@ pub(crate) async fn watch(db: Arc<Mutex<Database>>) {
             if noyce_pty::auth_failed(&record).await {
                 mark_failing_for_launch(
                     &db,
+                    pty_token::launched_profile(&id).as_deref(),
                     pty_token::launched_distro(&id).as_deref(),
                     std::path::Path::new(&record.repo_path),
                 )
@@ -452,6 +550,7 @@ pub(crate) async fn get_view_in(
     let prefs = load_prefs_in(&*db.lock().await, scope)?;
     let loaded = ensure_loaded_in(&prefs, store, scope).await;
     let mut out = view(&prefs, saved_in(scope).as_deref());
+    out["profile_id"] = Value::from(scope.profile_id());
     if let Err((_, Json(body))) = loaded {
         out["store_error"] = body["message"].clone();
     }
@@ -501,7 +600,9 @@ pub(crate) async fn save_in(
     save_prefs_in(&*db.lock().await, scope, &prefs)?;
     ensure_loaded_in(&prefs, store, scope).await?;
     apply_in(scope, &prefs);
-    Ok(view(&prefs, saved_in(scope).as_deref()))
+    let mut out = view(&prefs, saved_in(scope).as_deref());
+    out["profile_id"] = Value::from(scope.profile_id());
+    Ok(out)
 }
 
 pub(crate) async fn remove_in(
@@ -517,7 +618,9 @@ pub(crate) async fn remove_in(
     save_prefs_in(&*db.lock().await, scope, &prefs)?;
     pty_token::clear_launches();
     apply_in(scope, &prefs);
-    Ok(view(&prefs, None))
+    let mut out = view(&prefs, None);
+    out["profile_id"] = Value::from(scope.profile_id());
+    Ok(out)
 }
 
 pub(crate) async fn test_in(
@@ -554,14 +657,43 @@ pub(crate) async fn test_in(
         apply_in(scope, &prefs);
     }
     let mut out = view(&prefs, saved_in(scope).as_deref());
+    out["profile_id"] = Value::from(scope.profile_id());
     out["result"] = serde_json::to_value(&result).unwrap_or(Value::Null);
     Ok(out)
 }
 
+/// Removes all host and WSL long-lived Claude tokens held for `profile_id`.
+pub(crate) async fn clear_profile_tokens(db: &Mutex<Database>, profile_id: &str) {
+    if let Some(host_scope) = Scope::for_profile(profile_id, None) {
+        let configured = load_prefs_in(&*db.lock().await, &host_scope)
+            .map(|p| p.configured)
+            .unwrap_or(false);
+        if configured || saved_in(&host_scope).is_some() {
+            let _ = remove_in(db, &os_store(&host_scope), &host_scope).await;
+        }
+    }
+    let distros = tokio::task::spawn_blocking(noyce_platform::wsl::registered_distros)
+        .await
+        .unwrap_or_default();
+    for distro in distros {
+        if let Some(scope) = Scope::for_profile(profile_id, Some(&distro)) {
+            let configured = load_prefs_in(&*db.lock().await, &scope)
+                .map(|p| p.configured)
+                .unwrap_or(false);
+            if configured || saved_in(&scope).is_some() {
+                let _ = remove_in(db, &os_store(&scope), &scope).await;
+            }
+        }
+    }
+    pty_token::clear_profile(profile_id);
+}
+
+#[cfg(test)]
 pub(crate) async fn get_view(db: &Mutex<Database>, store: &Store) -> Result<Value, ApiError> {
     get_view_in(db, store, &Scope::Host).await
 }
 
+#[cfg(test)]
 pub(crate) async fn save(
     db: &Mutex<Database>,
     store: &Store,
@@ -570,10 +702,12 @@ pub(crate) async fn save(
     save_in(db, store, &Scope::Host, request).await
 }
 
+#[cfg(test)]
 pub(crate) async fn remove(db: &Mutex<Database>, store: &Store) -> Result<Value, ApiError> {
     remove_in(db, store, &Scope::Host).await
 }
 
+#[cfg(all(test, unix))]
 pub(crate) async fn test(
     db: &Mutex<Database>,
     store: &Store,
@@ -782,21 +916,64 @@ fn authorize(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
     })
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ProfileQuery {
+    #[serde(default)]
+    pub profile_id: Option<String>,
+}
+
+async fn resolve_profile_scope(
+    db: &Mutex<Database>,
+    requested: Option<&str>,
+    distro: Option<&str>,
+) -> Result<Scope, ApiError> {
+    let pid = match requested.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let exists = db
+                .lock()
+                .await
+                .get_profile(raw)
+                .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?
+                .is_some();
+            if !exists {
+                return Err(error(
+                    StatusCode::NOT_FOUND,
+                    format!("Profile '{raw}' was not found."),
+                ));
+            }
+            raw.to_owned()
+        }
+        None => DEFAULT_PROFILE_ID.to_owned(),
+    };
+    Scope::for_profile(&pid, distro).ok_or_else(|| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "That is not a WSL distro or profile name Noyce can use. Reload Settings and try again.",
+        )
+    })
+}
+
 pub(crate) async fn get_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<ProfileQuery>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    get_view(&state.db, &os_store(&Scope::Host)).await.map(Json)
+    let scope = resolve_profile_scope(&state.db, query.profile_id.as_deref(), None).await?;
+    get_view_in(&state.db, &os_store(&scope), &scope)
+        .await
+        .map(Json)
 }
 
 pub(crate) async fn save_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<ProfileQuery>,
     Json(request): Json<SaveRequest>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    save(&state.db, &os_store(&Scope::Host), request)
+    let scope = resolve_profile_scope(&state.db, query.profile_id.as_deref(), None).await?;
+    save_in(&state.db, &os_store(&scope), &scope, request)
         .await
         .map(Json)
 }
@@ -804,32 +981,35 @@ pub(crate) async fn save_handler(
 pub(crate) async fn delete_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<ProfileQuery>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    remove(&state.db, &os_store(&Scope::Host)).await.map(Json)
+    let scope = resolve_profile_scope(&state.db, query.profile_id.as_deref(), None).await?;
+    remove_in(&state.db, &os_store(&scope), &scope)
+        .await
+        .map(Json)
 }
 
 pub(crate) async fn test_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<ProfileQuery>,
     Json(request): Json<TestRequest>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    test(&state.db, &os_store(&Scope::Host), request, claude_command)
-        .await
-        .map(Json)
+    let scope = resolve_profile_scope(&state.db, query.profile_id.as_deref(), None).await?;
+    test_in(
+        &state.db,
+        &os_store(&scope),
+        &scope,
+        request,
+        claude_command,
+    )
+    .await
+    .map(Json)
 }
 
 // ---- WSL distros: each its own token ----
-
-fn distro_scope(distro: &str) -> Result<Scope, ApiError> {
-    Scope::wsl(distro).ok_or_else(|| {
-        error(
-            StatusCode::BAD_REQUEST,
-            "That is not a WSL distro name Noyce can use. Reload Settings and try again.",
-        )
-    })
-}
 
 /// Running distros where Claude Code has been used (a home has a `.claude` folder). Never boots
 /// a stopped distro.
@@ -848,8 +1028,11 @@ fn distros_with_claude() -> Vec<String> {
 pub(crate) async fn wsl_list_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<ProfileQuery>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
+    let host_scope = resolve_profile_scope(&state.db, query.profile_id.as_deref(), None).await?;
+    let profile_id = host_scope.profile_id().to_owned();
     let (registered, with_claude) = tokio::task::spawn_blocking(|| {
         (
             noyce_platform::wsl::registered_distros(),
@@ -859,25 +1042,30 @@ pub(crate) async fn wsl_list_handler(
     .await
     .unwrap_or_default();
     let mut rows = Vec::new();
-    for scope in registered.iter().filter_map(|d| Scope::wsl(d)) {
+    for distro in &registered {
+        let Some(scope) = Scope::for_profile(&profile_id, Some(distro)) else {
+            continue;
+        };
         let prefs = load_prefs_in(&*state.db.lock().await, &scope)?;
-        if !prefs.configured && !with_claude.iter().any(|d| d == scope.key()) {
+        if !prefs.configured && !with_claude.iter().any(|d| d == distro) {
             continue;
         }
         let mut row = get_view_in(&state.db, &os_store(&scope), &scope).await?;
-        row["distro"] = Value::from(scope.key());
+        row["distro"] = Value::from(distro.as_str());
         rows.push(row);
     }
-    Ok(Json(json!({ "distros": rows })))
+    Ok(Json(json!({ "distros": rows, "profile_id": profile_id })))
 }
 
 pub(crate) async fn wsl_get_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
     axum::extract::Path(distro): axum::extract::Path<String>,
+    Query(query): Query<ProfileQuery>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    let scope = distro_scope(&distro)?;
+    let scope =
+        resolve_profile_scope(&state.db, query.profile_id.as_deref(), Some(&distro)).await?;
     get_view_in(&state.db, &os_store(&scope), &scope)
         .await
         .map(Json)
@@ -887,10 +1075,12 @@ pub(crate) async fn wsl_save_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
     axum::extract::Path(distro): axum::extract::Path<String>,
+    Query(query): Query<ProfileQuery>,
     Json(request): Json<SaveRequest>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    let scope = distro_scope(&distro)?;
+    let scope =
+        resolve_profile_scope(&state.db, query.profile_id.as_deref(), Some(&distro)).await?;
     save_in(&state.db, &os_store(&scope), &scope, request)
         .await
         .map(Json)
@@ -900,9 +1090,11 @@ pub(crate) async fn wsl_delete_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
     axum::extract::Path(distro): axum::extract::Path<String>,
+    Query(query): Query<ProfileQuery>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    let scope = distro_scope(&distro)?;
+    let scope =
+        resolve_profile_scope(&state.db, query.profile_id.as_deref(), Some(&distro)).await?;
     remove_in(&state.db, &os_store(&scope), &scope)
         .await
         .map(Json)
@@ -912,10 +1104,12 @@ pub(crate) async fn wsl_test_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
     axum::extract::Path(distro): axum::extract::Path<String>,
+    Query(query): Query<ProfileQuery>,
     Json(request): Json<TestRequest>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    let scope = distro_scope(&distro)?;
+    let scope =
+        resolve_profile_scope(&state.db, query.profile_id.as_deref(), Some(&distro)).await?;
     test_in(&state.db, &os_store(&scope), &scope, request, || {
         wsl_claude_command(&distro)
     })

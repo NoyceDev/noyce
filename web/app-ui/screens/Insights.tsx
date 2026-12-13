@@ -45,15 +45,15 @@ function Limits({ limits, error, onRetry, children }: { limits: ProviderLimits[]
       />
       {limits?.map((p) => (
         <section key={`${p.provider}:${p.account ?? ''}`} className="limit-card" aria-label={p.account ? `${p.name} ${p.account}` : p.name}>
-          <div className="limit-head"><b>{p.name}</b>{p.account && <span className="faint small">{p.account}</span>}{p.plan && <span className="faint small">{p.plan}</span>}</div>
-          {p.windows.length === 0 && <p className="faint small">{p.note === 'No reading yet' ? 'No reading yet. Run the agent once, or turn on its limits source in Settings > Agents.' : p.note || 'No limits reported yet.'}</p>}
+          <div className="limit-head"><b>{p.name}</b>{p.account && <span className="faint small">{p.account}</span>}{p.plan && <span className="faint small">{p.plan}</span>}{p.authState && <span className="status warn">{p.authState === 'expired' ? 'Expired' : 'Auth required'}</span>}</div>
+          {p.windows.length === 0 && <p className="faint small">{p.sourceIssue || (p.note === 'No reading yet' ? 'No reading yet. Run the agent once, or turn on its limits source in Settings > Agents.' : p.note || 'No limits reported yet.')}</p>}
           {p.windows.map((w, i) => (
             <div key={i} className="limit-row">
               <div className="limit-line"><span className="grow">{w.label}</span><span className={`left ${usedTone(w.leftPct == null ? null : usedPct(w.leftPct))}`}>{w.leftPct == null ? 'Not reported' : `${usedPct(w.leftPct)}% used`}</span></div>
               {w.leftPct != null && <div className="meter" role="img" aria-label={`${usedPct(w.leftPct)}% used`}><span className={usedTone(usedPct(w.leftPct))} style={{ width: `${usedPct(w.leftPct)}%` }} /></div>}
               {w.leftPct == null && w.resetsAt && new Date(w.resetsAt).getTime() < Date.now()
                 ? <div className="faint small">Reset passed, waiting for a new reading</div>
-                : (w.runsOutAt || w.resetsAt || (w.leftPct != null && trustChip(w))) && <div className="faint small">{[w.leftPct != null && trustChip(w), w.resetsAt && `Resets ${when(w.resetsAt)}`, w.runsOutAt && `Runs out ~${when(w.runsOutAt)} (estimate)`].filter(Boolean).join(' Â· ')}</div>}
+                : (w.runsOutAt || w.resetsAt || (w.leftPct != null && trustChip(w))) && <div className="faint small">{[w.leftPct != null && trustChip(w), w.resetsAt && `Resets ${when(w.resetsAt)}`, w.runsOutAt && `Runs out ~${when(w.runsOutAt)} (estimate)`].filter(Boolean).join(' \u00b7 ')}</div>}
             </div>
           ))}
         </section>
@@ -127,7 +127,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
                     {shown.map((d) => <span key={d.date} className={`cell l${d.level}`} title={`${d.date}: ${compact(d.tokens)} tokens`} />)}
                   </div>
                 </div>
-                <div className="heat-foot"><span>{data.activeDays} active days Â· {data.streak} day streak</span><span className="legend" aria-hidden="true">Less <i className="cell l0" /><i className="cell l1" /><i className="cell l2" /><i className="cell l3" /><i className="cell l4" /> More</span></div>
+                <div className="heat-foot"><span>{data.activeDays} active days {'\u00b7'} {data.streak} day streak</span><span className="legend" aria-hidden="true">Less <i className="cell l0" /><i className="cell l1" /><i className="cell l2" /><i className="cell l3" /><i className="cell l4" /> More</span></div>
               </section>
             )}
 
