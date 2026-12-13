@@ -11,7 +11,7 @@ test.beforeEach(async ({ page }) => {
     await route.fulfill({ response, json: body });
   });
   await page.route('**/api/v1/command', (route) => route.request().postDataJSON().type === 'worktree_ports'
-    ? route.fulfill({ json: { type: 'worktree_ports', range: null, previews: [], busy: [] } }) : route.continue());
+    ? route.fulfill({ json: { type: 'worktree_ports', range: { base: 20000, end: 20019 }, previews: [], busy: [] } }) : route.continue());
 });
 
 for (const width of [1440, 390]) {

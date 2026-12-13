@@ -92,7 +92,7 @@ for (const rule of ['fence', 'code_block'] as const) {
   const render = md.renderer.rules[rule];
   md.renderer.rules[rule] = (tokens, index, options, env, renderer) =>
     '<div class="reply-snippet"><div class="snippet-bar"><button type="button" class="btn snippet-copy" aria-label="Copy snippet">Copy</button></div>' +
-    render(tokens, index, options, env, renderer) + '</div>';
+    render(tokens, index, options, env, renderer).replace(/^<pre(?=[ >])/, '<pre tabindex="0"') + '</div>';
 }
 
 function ReplyMarkdown({ text, thought = false }: { text: string; thought?: boolean }) {
@@ -951,7 +951,6 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         }} />}
       <div className="chat-composer">
         <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
-        {!watchOnly && setup?.planMode != null && <PlanModeToggle source={source} chat={chat} on={setup.planMode} onChanged={reloadSetup} onError={setError} />}
         {/* A card above answers the agent here, so a banner sending you to its terminal would ask twice. */}
         {setup && !(approvals.length > 0 && (setup.blocker === 'permission' || setup.blocker === 'setup')) && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
         {chat.hibernated && (
@@ -1025,6 +1024,9 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             onOpenTerminal: () => openTerminal(),
             onEndSession: () => setEndingApprovalSession(true),
           } : undefined}
+          planModeControl={!watchOnly && setup?.planMode != null ? (
+            <PlanModeToggle source={source} chat={chat} on={setup.planMode} onChanged={reloadSetup} onError={setError} />
+          ) : undefined}
           placeholder={isOffline ? offlineCopy.placeholder : 'Reply, @ to mention files, / for commands'}
           running={((chat.state === 'running' && !settled) || Boolean(setup?.busy)) && !setup?.blocker && !setup?.limitMessage}
           hasQueued={Boolean(chat.queuedCount) && !setup?.blocker && !setup?.limitMessage}
@@ -1494,10 +1496,11 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     catch { /* Resource views remain usable without persistent storage. */ }
   }, [previews, terminalViews, terminal, browserViews, chatViews, prViews, graphViews, workersPaneOpen, spotifyPaneOpen, devicePaneOpen, restoringResources, resourceKey]);
   const [gitPaneOpen, setGitPaneOpen] = useState(false);
-  // The Git pane needs branch and origin info even when the Overview is not mounted (phone), so it is
-  // read here whenever the pane is open instead of only inside Overview.
+  // The toolbar and Git pane need branch, dirty status, and upstream sync info even when Overview is
+  // unmounted (phone or collapsed desktop sidebar), so read whenever Overview is absent or Git opens.
   useEffect(() => {
-    if (!gitPaneOpen) return;
+    if (panelOpen && !gitPaneOpen) return;
+    if (isRemoteChat(chat)) return;
     let live = true;
     source.command({ type: 'session_changes', session_id: chat.id }, 'session_changes', 30000)
       .then((r) => {
@@ -1511,7 +1514,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       })
       .catch(() => undefined);
     return () => { live = false; };
-  }, [gitPaneOpen, source, chat.id, changesTick, handleBranchInfo]);
+  }, [panelOpen, gitPaneOpen, chat, source, changesTick, handleBranchInfo]);
   const [gitFocusSeq, setGitFocusSeq] = useState(0);
   const [stashCount, setStashCount] = useState(0);
   const [diffWidth, setDiffWidth] = useStoredWidth('noyce-app-diff-width', 560, 320, 1100);
@@ -1836,12 +1839,13 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           onRefresh={() => setChangesTick((t) => t + 1)}
           onToast={setToast}
           leading={<PaneDragHandle pane="chat" />}
-          trailing={<AddPaneMenu onOpen={() => { void source.chats().then(setAgentChoices).catch((e: Error) => setError(`Could not list other chats: ${reason(e, 'no answer')}. Open Add pane again to retry.`)); }}>
+          renderTrailing={({ openJiraPicker }) => <AddPaneMenu onOpen={() => { void source.chats().then(setAgentChoices).catch((e: Error) => setError(`Could not list other chats: ${reason(e, 'no answer')}. Open Add pane again to retry.`)); }}>
             <button type="button" className="btn" disabled={conv.isOffline} onClick={() => openTerminal('workspace', true)}>New workspace terminal</button>
             <button type="button" className="btn" disabled={conv.isOffline} onClick={() => openTerminal('agent')}>Main agent terminal</button>
             <button type="button" className="btn" onClick={() => openBrowser()}>Browser</button>
             <button type="button" className="btn" onClick={openDevicePane}>Device</button>
             {spotifyConnected && <button type="button" className="btn" onClick={openSpotifyPane}>Spotify</button>}
+            {source.desktop && <button type="button" className="btn" onClick={openJiraPicker}>Link Jira issue</button>}
             {browserViews.some((view) => !view.hidden) && <button type="button" className="btn" onClick={() => openBrowser(undefined, true)}>New browser pane</button>}
             {pluginPanels.length > 0 && <div className="add-pane-section" role="group" aria-labelledby={`add-pane-plugins-${chat.id}`}>
               <span className="add-pane-heading" id={`add-pane-plugins-${chat.id}`}>Plugin panels</span>
