@@ -2,7 +2,9 @@
 //! macOS Keychain, Linux Secret Service). Secrets are never written in
 //! plaintext and never logged.
 
-use crate::{Error, noyce_home, write_private_file};
+#[cfg(not(target_os = "macos"))]
+use crate::noyce_home;
+use crate::{Error, write_private_file};
 use std::io;
 use std::path::{Path, PathBuf};
 

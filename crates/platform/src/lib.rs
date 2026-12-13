@@ -1501,17 +1501,15 @@ pub fn disk_free_bytes(path: &Path) -> Option<u64> {
 /// Returns whether an interactive desktop display is attached to this process.
 #[must_use]
 pub fn has_gui_environment() -> bool {
-    if noyce_core::env::var_os("HEADLESS").is_some_and(|v| v == "1") {
-        return false;
-    }
+    let forced_headless = noyce_core::env::var_os("HEADLESS").is_some_and(|v| v == "1");
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
-        true
+        !forced_headless
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let non_empty = |key: &str| env::var_os(key).is_some_and(|v| !v.is_empty());
-        non_empty("DISPLAY") || non_empty("WAYLAND_DISPLAY")
+        !forced_headless && (non_empty("DISPLAY") || non_empty("WAYLAND_DISPLAY"))
     }
 }
 
