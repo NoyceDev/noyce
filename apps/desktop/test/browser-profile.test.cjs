@@ -5,12 +5,21 @@ const os = require('node:os');
 const path = require('node:path');
 const dist = (name) => require(process.env.NOYCE_DESKTOP_TEST_DIST
   ? path.join(process.env.NOYCE_DESKTOP_TEST_DIST, name) : `../dist/${name}`);
-const { ZoomStore, PermissionStore, CookieClock, DownloadList, JsonFile, stepZoom, shortcutFor, contextMenuItems, siteKey, BROWSER_PARTITION } = dist('browser-profile.js');
+const { ZoomStore, PermissionStore, CookieClock, DownloadList, JsonFile, stepZoom, shortcutFor, contextMenuItems, siteKey, BROWSER_PARTITION, DEFAULT_BROWSER_PROFILE_ID, normalizeBrowserProfileId, partitionForProfile } = dist('browser-profile.js');
 
 const tempFile = (name) => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-profile-')), name);
 
-test('the profile is one persistent partition shared by every tab', () => {
-  assert.equal(BROWSER_PARTITION, 'persist:gnomcode-browser');
+test('the default profile partition matches noyce-profile-default and custom profiles isolate cleanly', () => {
+  assert.equal(DEFAULT_BROWSER_PROFILE_ID, 'default');
+  assert.equal(BROWSER_PARTITION, 'persist:noyce-profile-default');
+  assert.equal(partitionForProfile(undefined), 'persist:noyce-profile-default');
+  assert.equal(partitionForProfile(''), 'persist:noyce-profile-default');
+  assert.equal(partitionForProfile('default'), 'persist:noyce-profile-default');
+  assert.equal(partitionForProfile('work'), 'persist:noyce-profile-work');
+  assert.equal(normalizeBrowserProfileId('client-acme_1'), 'client-acme_1');
+  for (const bad of ['../evil', 'bad__id', 'Upper', 'has space', 123]) {
+    assert.throws(() => normalizeBrowserProfileId(bad), /Invalid browser profile/);
+  }
 });
 
 test('zoom steps like Chrome, is remembered per site and survives a restart', () => {

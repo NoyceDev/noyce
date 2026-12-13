@@ -1,4 +1,4 @@
-import { BROWSER_PARTITION, contextMenuItems, shortcutFor, type MenuItem, type ZoomStore } from './browser-profile';
+import { contextMenuItems, partitionForProfile, shortcutFor, type MenuItem, type ZoomStore } from './browser-profile';
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, WebContentsView as WebContentsViewType } from 'electron';
 import { AGENT_WORLD, CONTROL_CSS, PageLog, SENSITIVE_FIELD, agentScript, keyInput, type AgentJob } from './browser-agent';
 import { ANNOTATE_WORLD, MAX_NOTES, annotateCall, annotateColors, annotateScript, captureRect, type AnnotateColors, type Rect } from './annotate';
@@ -27,9 +27,9 @@ export interface AnnotationNote {
   partial?: boolean;
 }
 
-/** Every workspace browses in the one dedicated, persistent profile, separate from the app's own session and from the user's Chrome. */
-export function workspacePartition(): string {
-  return BROWSER_PARTITION;
+/** Each profile browses in its own isolated persistent partition (`persist:noyce-profile-<id>`), separate from other profiles and Chromium. */
+export function workspacePartition(profileId?: string): string {
+  return partitionForProfile(profileId);
 }
 
 /** Something the page asked the app to do, delivered with the next state poll. */
@@ -63,9 +63,9 @@ export function isAllowedBrowserNavigation(input: unknown): input is string {
 }
 
 /** Strictly isolated WebPreferences: zero preload, zero Node access, sandboxed. */
-export function isolatedBrowserWebPreferences(): Electron.WebPreferences {
+export function isolatedBrowserWebPreferences(profileId?: string): Electron.WebPreferences {
   return {
-    partition: workspacePartition(),
+    partition: workspacePartition(profileId),
     contextIsolation: true,
     nodeIntegration: false,
     sandbox: true,
@@ -124,6 +124,7 @@ export function sanitizeAnnotation(raw: unknown, url: string): AnnotationNote | 
 export class EmbeddedBrowserController {
   private view: WebContentsViewType | null = null;
   private workspaceKey = 'default';
+  private partition = workspacePartition();
   private navigation = 0;
   private error = '';
   private favicon = '';
@@ -143,19 +144,27 @@ export class EmbeddedBrowserController {
   constructor(
     private readonly host: BrowserWindow,
     private readonly createView: (opts: Electron.WebContentsViewConstructorOptions) => WebContentsViewType,
-    private readonly hooks: BrowserHooks = {},
+    private hooks: BrowserHooks = {},
   ) {}
 
   private queue(event: BrowserEvent): void {
     if (this.events.length < 20) this.events.push(event);
   }
 
-  async open(workspaceKey: string, url: string, bounds: BrowserBounds): Promise<{ url: string; partition: string }> {
+  async open(
+    workspaceKey: string,
+    url: string,
+    bounds: BrowserBounds,
+    opts?: { profileId?: string; hooks?: BrowserHooks },
+  ): Promise<{ url: string; partition: string }> {
     if (!isAllowedBrowserNavigation(url)) throw new Error('Could not open the page because its protocol or credentials are unsupported. Enter an HTTP or HTTPS address without credentials.');
-    if (this.view && this.workspaceKey !== workspaceKey) this.close();
+    const nextPartition = workspacePartition(opts?.profileId);
+    if (this.view && (this.workspaceKey !== workspaceKey || this.partition !== nextPartition)) this.close();
     this.workspaceKey = workspaceKey;
+    this.partition = nextPartition;
+    if (opts?.hooks) this.hooks = opts.hooks;
     if (!this.view) {
-      const prefs = isolatedBrowserWebPreferences();
+      const prefs = isolatedBrowserWebPreferences(opts?.profileId);
       const view = this.createView({ webPreferences: prefs });
       view.setVisible(false);
       // target=_blank and window.open become tabs in this pane; the page never gets its own window.
@@ -225,7 +234,7 @@ export class EmbeddedBrowserController {
     }
     this.view.setBounds(bounds);
     const loaded = await this.load(url);
-    return { url: loaded, partition: workspacePartition() };
+    return { url: loaded, partition: this.partition };
   }
 
   async navigate(url: string): Promise<string> {

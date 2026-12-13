@@ -70,6 +70,8 @@ export async function startDaemon(options: {
   gnomcodeHome?: boolean;
   /** A scratch folder put first on PATH, for stand-in agent CLIs. */
   binFirst?: string;
+  /** Extra environment variables passed to the test daemon. */
+  env?: Record<string, string>;
 } = {}): Promise<Daemon> {
   const home = await mkdtemp(path.join(tmpdir(), 'noyce-e2e-'));
   if (options.seedWith) await options.seedWith(home);
@@ -100,6 +102,7 @@ export async function startDaemon(options: {
     CODEX_HOME: path.join(home, 'codex'),
     // Never read this machine's WSL distros (ADR 0060); tests mock the picker.
     NOYCE_DISABLE_WSL: '1',
+    ...(options.env ?? {}),
   };
   const port = await freePort();
   const child: ChildProcess = spawn(binaryPath(), ['daemon', '--port', String(port)], {

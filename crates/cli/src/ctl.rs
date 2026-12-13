@@ -208,9 +208,12 @@ pub(crate) enum BrowserAction {
 pub(crate) struct BrowserArgs {
     /// Browser action to request.
     pub action: BrowserAction,
-    /// ID of the chat open in Noyce Desktop (defaults to the chat that started this agent).
+    /// ID of the chat open in Noyce Desktop (defaults to the chat that started this agent, or `cli` when run standalone).
     #[arg(long, env = "NOYCE_HOST_SESSION_ID")]
-    pub session: String,
+    pub session: Option<String>,
+    /// Profile ID whose isolated browser storage to use (defaults to the chat's profile or active profile).
+    #[arg(long, env = "NOYCE_PROFILE_ID")]
+    pub profile: Option<String>,
     /// HTTP or HTTPS address for opening a tab.
     #[arg(long, required_if_eq("action", "open"))]
     pub url: Option<String>,
@@ -288,11 +291,25 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
                 BrowserAction::Select => "select",
                 BrowserAction::Wait => "wait",
             };
+            let session = args
+                .session
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("cli");
             let mut payload = json!({
                 "type": "browser_agent",
                 "action": action,
-                "session_id": args.session,
+                "session_id": session,
             });
+            if let Some(profile) = args
+                .profile
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                payload["profile_id"] = json!(profile);
+            }
             if let Some(url) = &args.url {
                 payload["url"] = json!(url);
             }
@@ -856,7 +873,8 @@ mod tests {
 
         let (payload, confirm) = build_request(&CtlCommand::Browser(BrowserArgs {
             action: BrowserAction::Type,
-            session: "chat-1".into(),
+            session: Some("chat-1".into()),
+            profile: Some("work".into()),
             url: None,
             tab: Some("t-1".into()),
             element_ref: Some("e4".into()),
@@ -871,14 +889,36 @@ mod tests {
         }));
         assert!(!confirm);
         assert_eq!(payload["action"], "type");
+        assert_eq!(payload["session_id"], "chat-1");
+        assert_eq!(payload["profile_id"], "work");
         assert_eq!(payload["ref"], "e4");
         assert_eq!(payload["text"], "hello");
         assert_eq!(payload["submit"], true);
         assert!(noyce_daemon::browser_commands::agent_request(&payload).is_ok());
 
+        let (cli_default_payload, _) = build_request(&CtlCommand::Browser(BrowserArgs {
+            action: BrowserAction::List,
+            session: None,
+            profile: None,
+            url: None,
+            tab: None,
+            element_ref: None,
+            selector: None,
+            text: None,
+            submit: false,
+            key: None,
+            direction: None,
+            value: None,
+            full_page: false,
+            timeout_ms: None,
+        }));
+        assert_eq!(cli_default_payload["session_id"], "cli");
+        assert!(cli_default_payload.get("profile_id").is_none());
+
         let (bad_payload, _) = build_request(&CtlCommand::Browser(BrowserArgs {
             action: BrowserAction::Click,
-            session: "chat-1".into(),
+            session: Some("chat-1".into()),
+            profile: None,
             url: None,
             tab: Some("t-1".into()),
             element_ref: None,

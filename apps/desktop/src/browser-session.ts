@@ -1,10 +1,12 @@
 import { app, BrowserWindow, clipboard, dialog, Menu, session, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
-import { BROWSER_PARTITION, CookieClock, DownloadList, JsonFile, PermissionStore, ZoomStore, type MenuItem } from './browser-profile';
+import { CookieClock, DEFAULT_BROWSER_PROFILE_ID, DownloadList, JsonFile, PermissionStore, ZoomStore, normalizeBrowserProfileId, partitionForProfile, type MenuItem } from './browser-profile';
 import type { BrowserHooks } from './browser';
 
 export interface BrowserProfile {
+  profileId: string;
+  partition: string;
   hooks: BrowserHooks;
   downloads: DownloadList;
   cancelDownload(id: string): void;
@@ -20,10 +22,12 @@ const READABLE_PERMISSION: Record<string, string> = {
   'clipboard-read': 'read your clipboard',
 };
 
-/** Sets up the one persistent browsing profile: permissions, downloads, cookie tracking, zoom and menus. */
-export function configureBrowserProfile(getWindow: () => BrowserWindow | null): BrowserProfile {
-  const folder = path.join(app.getPath('userData'), 'browser-profile');
-  const ses = session.fromPartition(BROWSER_PARTITION);
+/** Sets up one profile-isolated persistent browsing partition: permissions, downloads, cookie tracking, zoom and menus. */
+export function configureBrowserProfile(getWindow: () => BrowserWindow | null, profileId: string = DEFAULT_BROWSER_PROFILE_ID): BrowserProfile {
+  const safeId = normalizeBrowserProfileId(profileId);
+  const partition = partitionForProfile(safeId);
+  const folder = path.join(app.getPath('userData'), 'browser-profiles', safeId);
+  const ses = session.fromPartition(partition);
   const zoom = new ZoomStore(new JsonFile(path.join(folder, 'zoom.json'), () => ({})));
   const permissions = new PermissionStore(new JsonFile(path.join(folder, 'permissions.json'), () => ({})));
   const clock = new CookieClock(new JsonFile(path.join(folder, 'cookies-seen.json'), () => ({})));
@@ -87,7 +91,7 @@ export function configureBrowserProfile(getWindow: () => BrowserWindow | null): 
 
   const known = (id: string) => downloads.get(id);
   return {
-    hooks, downloads,
+    profileId: safeId, partition, hooks, downloads,
     cancelDownload: (id) => { items.get(id)?.cancel(); },
     openDownload: async (id) => {
       const entry = known(id);
