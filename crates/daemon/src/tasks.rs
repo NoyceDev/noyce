@@ -155,6 +155,11 @@ fn cache_key(provider: TaskProvider, scope: &str) -> String {
     format!("tasks_cache:{}:{scope}", provider.as_str())
 }
 
+fn profile_cache_key(profile_id: &str, provider: TaskProvider, scope: &str) -> String {
+    format!("tasks_cache:{profile_id}:{}:{scope}", provider.as_str())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn save_tasks_cache(db: &Database, provider: TaskProvider, scope: &str, items: &[TaskItem]) {
     let payload = json!({
         "cached_at": chrono::Utc::now().to_rfc3339(),
@@ -163,6 +168,24 @@ fn save_tasks_cache(db: &Database, provider: TaskProvider, scope: &str, items: &
     let _ = db.conn_execute_pref(&cache_key(provider, scope), &payload.to_string());
 }
 
+fn save_tasks_cache_for_profile(
+    db: &Database,
+    profile_id: &str,
+    provider: TaskProvider,
+    scope: &str,
+    items: &[TaskItem],
+) {
+    let payload = json!({
+        "cached_at": chrono::Utc::now().to_rfc3339(),
+        "items": items,
+    });
+    let _ = db.conn_execute_pref(
+        &profile_cache_key(profile_id, provider, scope),
+        &payload.to_string(),
+    );
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn load_tasks_cache(
     db: &Database,
     provider: TaskProvider,
@@ -175,8 +198,58 @@ fn load_tasks_cache(
     Some((cached_at, items))
 }
 
+fn load_tasks_cache_for_profile(
+    db: &Database,
+    profile_id: &str,
+    provider: TaskProvider,
+    scope: &str,
+) -> Option<(String, Vec<TaskItem>)> {
+    let raw = db
+        .conn_query_pref(&profile_cache_key(profile_id, provider, scope))
+        .ok()??;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let cached_at = v.get("cached_at")?.as_str()?.to_owned();
+    let items: Vec<TaskItem> = serde_json::from_value(v.get("items")?.clone()).ok()?;
+    Some((cached_at, items))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn clear_tasks_cache(db: &Database, provider: TaskProvider, scope: &str) {
     let _ = db.conn_delete_pref(&cache_key(provider, scope));
+}
+
+fn clear_tasks_cache_for_profile(
+    db: &Database,
+    profile_id: &str,
+    provider: TaskProvider,
+    scope: &str,
+) {
+    let _ = db.conn_delete_pref(&profile_cache_key(profile_id, provider, scope));
+}
+
+/// Resolves the Linear API key for `profile_id` fail-closed.
+///
+/// Only `"default"` may fall back to `env_key` (`LINEAR_API_KEY`) when no profile secret is stored.
+pub(crate) fn resolve_linear_api_key_with(
+    store: &dyn crate::profiles::ProfileSecretStore,
+    profile_id: &str,
+    env_key: Option<&str>,
+) -> Option<String> {
+    let stored = crate::profiles::load_profile_secret_with(store, profile_id, "linear_api_key")
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if stored.is_some() {
+        return stored;
+    }
+    if profile_id == noyce_core::profiles::DEFAULT_PROFILE_ID {
+        return env_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+    }
+    None
 }
 
 pub(crate) fn parse_github_issues_json(raw: &str) -> Result<Vec<TaskItem>, String> {
@@ -478,6 +551,26 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 .get("session_id")
                 .and_then(Value::as_str)
                 .unwrap_or("default");
+            let requested_profile = request.get("profile_id").and_then(Value::as_str);
+            let (profile_id, profile_name) = {
+                let guard = db.lock().await;
+                if let Some(req_pid) = requested_profile {
+                    match crate::profiles::effective_profile_id(&guard, Some(req_pid)) {
+                        Ok(pid) => {
+                            let name = crate::profiles::profile_display_name(&guard, &pid);
+                            (pid, name)
+                        }
+                        Err(msg) => return json!({"type": "error", "message": msg}),
+                    }
+                } else {
+                    let ws = crate::workspace_files::resolve_session_workspace(&guard, scope).ok();
+                    crate::profiles::session_or_workspace_profile(
+                        &guard,
+                        (scope != "default").then_some(scope),
+                        ws.as_deref(),
+                    )
+                }
+            };
 
             match provider {
                 TaskProvider::Github => {
@@ -492,20 +585,26 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                         Ok(all) => {
                             {
                                 let guard = db.lock().await;
-                                save_tasks_cache(&guard, provider, scope, &all);
+                                save_tasks_cache_for_profile(
+                                    &guard,
+                                    &profile_id,
+                                    provider,
+                                    scope,
+                                    &all,
+                                );
                             }
                             let (slice, has_more) = paginate(&all, page, page_size);
                             json!({"type":"tasks","provider":"github","tasks":slice,"stale":false,"has_more":has_more,"page":page})
                         }
                         Err((true, msg)) => {
                             let guard = db.lock().await;
-                            clear_tasks_cache(&guard, provider, scope);
+                            clear_tasks_cache_for_profile(&guard, &profile_id, provider, scope);
                             json!({"type":"tasks","provider":"github","tasks":[],"stale":false,"revoked":true,"has_more":false,"error":msg})
                         }
                         Err((false, msg)) => {
                             let guard = db.lock().await;
                             if let Some((cached_at, cached)) =
-                                load_tasks_cache(&guard, provider, scope)
+                                load_tasks_cache_for_profile(&guard, &profile_id, provider, scope)
                             {
                                 let (slice, has_more) = paginate(&cached, page, page_size);
                                 json!({"type":"tasks","provider":"github","tasks":slice,"stale":true,"cached_at":cached_at,"has_more":has_more,"page":page,"warning":msg})
@@ -516,17 +615,32 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     }
                 }
                 TaskProvider::Linear => {
-                    let api_key = std::env::var("LINEAR_API_KEY")
-                        .ok()
-                        .filter(|s| !s.trim().is_empty());
+                    let pid_for_secret = profile_id.clone();
+                    let api_key = tokio::task::spawn_blocking(move || {
+                        let env_val = std::env::var("LINEAR_API_KEY").ok();
+                        resolve_linear_api_key_with(
+                            &crate::profiles::OsProfileSecretStore,
+                            &pid_for_secret,
+                            env_val.as_deref(),
+                        )
+                    })
+                    .await
+                    .ok()
+                    .flatten();
                     let Some(api_key) = api_key else {
+                        let unavailable = if profile_id == noyce_core::profiles::DEFAULT_PROFILE_ID
+                        {
+                            "Linear is not configured. Set LINEAR_API_KEY (read-only scope) in your environment to view Linear issues.".to_owned()
+                        } else {
+                            noyce_core::profiles::fail_closed_error("Linear", &profile_name)
+                        };
                         return json!({
                             "type": "tasks",
                             "provider": "linear",
                             "tasks": [],
                             "stale": false,
                             "has_more": false,
-                            "unavailable": "Linear is not configured. Set LINEAR_API_KEY (read-only scope) in your environment to view Linear issues."
+                            "unavailable": unavailable
                         });
                     };
                     let cursor = request.get("cursor").and_then(Value::as_str);
@@ -546,19 +660,25 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                                 .collect();
                             {
                                 let guard = db.lock().await;
-                                save_tasks_cache(&guard, provider, scope, &filtered);
+                                save_tasks_cache_for_profile(
+                                    &guard,
+                                    &profile_id,
+                                    provider,
+                                    scope,
+                                    &filtered,
+                                );
                             }
                             json!({"type":"tasks","provider":"linear","tasks":filtered,"stale":false,"has_more":next_cursor.is_some(),"next_cursor":next_cursor,"page":page})
                         }
                         Err((true, msg)) => {
                             let guard = db.lock().await;
-                            clear_tasks_cache(&guard, provider, scope);
+                            clear_tasks_cache_for_profile(&guard, &profile_id, provider, scope);
                             json!({"type":"tasks","provider":"linear","tasks":[],"stale":false,"revoked":true,"has_more":false,"error":msg})
                         }
                         Err((false, msg)) => {
                             let guard = db.lock().await;
                             if let Some((cached_at, cached)) =
-                                load_tasks_cache(&guard, provider, scope)
+                                load_tasks_cache_for_profile(&guard, &profile_id, provider, scope)
                             {
                                 let (slice, has_more) = paginate(&cached, page, page_size);
                                 json!({"type":"tasks","provider":"linear","tasks":slice,"stale":true,"cached_at":cached_at,"has_more":has_more,"page":page,"warning":msg})

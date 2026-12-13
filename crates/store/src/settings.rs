@@ -691,6 +691,18 @@ impl Database {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [key, profile_id.to_owned()],
         )?;
+        self.conn.execute(
+            "UPDATE conversation_member SET profile_id = ?1 WHERE conversation_id = ?2",
+            params![profile_id, &root],
+        )?;
+        self.conn.execute(
+            "UPDATE session SET profile_id = ?1
+             WHERE id = ?2 OR id = ?3 OR id IN (
+                 SELECT native_id FROM conversation_member
+                 WHERE conversation_id = ?3 AND native_id IS NOT NULL
+             )",
+            params![profile_id, id, &root],
+        )?;
         Ok(())
     }
 
@@ -749,42 +761,28 @@ impl Database {
         Ok(())
     }
 
-    /// Reads non-secret Slack notification settings.
+    /// Reads non-secret Slack notification settings for the default profile.
     ///
     /// # Errors
     /// Returns [`Error`] on SQLite query failure.
     pub fn get_slack_settings(&self) -> Result<SlackSettings, Error> {
-        let raw: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT value FROM desktop_preferences WHERE key = 'slack_settings'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(raw
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default())
+        self.get_slack_settings_for_profile(noyce_core::profiles::DEFAULT_PROFILE_ID)
     }
 
-    /// Saves non-secret Slack notification settings (never stores tokens or webhook URLs).
+    /// Saves non-secret Slack notification settings for the default profile.
     ///
     /// # Errors
     /// Returns [`Error`] on SQLite write or serialization failure.
     pub fn save_slack_settings(&self, settings: &SlackSettings) -> Result<(), Error> {
-        self.conn.execute(
-            "INSERT INTO desktop_preferences(key,value) VALUES ('slack_settings',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [serde_json::to_string(settings)?],
-        )?;
-        Ok(())
+        self.save_slack_settings_for_profile(noyce_core::profiles::DEFAULT_PROFILE_ID, settings)
     }
 
-    /// Clears saved Slack notification settings.
+    /// Clears saved Slack notification settings for the default profile.
     ///
     /// # Errors
     /// Returns [`Error`] if deletion fails.
     pub fn clear_slack_settings(&self) -> Result<(), Error> {
-        self.conn_delete_pref("slack_settings")
+        self.clear_slack_settings_for_profile(noyce_core::profiles::DEFAULT_PROFILE_ID)
     }
 }
 

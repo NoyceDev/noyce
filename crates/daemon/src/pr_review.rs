@@ -421,8 +421,12 @@ async fn github_token(workspace: &Path, host: &str) -> R<String> {
     Ok(token)
 }
 
-/// Builds the forge context for a workspace from its `origin` remote and saved credentials.
-pub(crate) async fn forge_for_workspace(workspace: &Path) -> R<ForgeCtx> {
+/// Builds the forge context for a workspace scoped strictly to `profile_id` (fail closed).
+pub(crate) async fn forge_for_workspace_in_profile(
+    workspace: &Path,
+    profile_id: &str,
+    profile_name: &str,
+) -> R<ForgeCtx> {
     let remote = worktree_session::run("git", workspace, &["remote", "get-url", "origin"])
         .await
         .ok()
@@ -432,7 +436,7 @@ pub(crate) async fn forge_for_workspace(workspace: &Path) -> R<ForgeCtx> {
         .ok_or_else(|| {
             "This project has no origin remote, so it has no pull requests to show. Add the repository as origin (git remote add origin <url>), push your branch, then try again.".to_owned()
         })?;
-    let gitlab: Option<GitLabConfig> = forge::load_gitlab_config();
+    let gitlab: Option<GitLabConfig> = forge::load_gitlab_config_for_profile(profile_id);
     let plan = plan_forge(&remote, gitlab.as_ref().map(|c| c.host.as_str()))?;
     match plan {
         ForgePlan::Github { host, owner, repo } => {
@@ -448,9 +452,11 @@ pub(crate) async fn forge_for_workspace(workspace: &Path) -> R<ForgeCtx> {
         }
         ForgePlan::Gitlab(api_base, project) => {
             let cfg = gitlab.ok_or_else(|| {
-                forge::ForgeError::GitlabMissingToken {
-                    host: forge::host_from_api_base(&api_base),
-                }
+                forge::missing_gitlab_error(
+                    forge::host_from_api_base(&api_base),
+                    profile_id,
+                    profile_name,
+                )
                 .to_string()
             })?;
             Ok(ForgeCtx::Gitlab(GitlabCtx {
@@ -460,8 +466,10 @@ pub(crate) async fn forge_for_workspace(workspace: &Path) -> R<ForgeCtx> {
             }))
         }
         ForgePlan::Bitbucket(api_base, project) => {
-            let cfg: BitbucketConfig = forge::load_bitbucket_config()
-                .ok_or_else(|| forge::ForgeError::BitbucketMissingCredentials.to_string())?;
+            let cfg: BitbucketConfig = forge::load_bitbucket_config_for_profile(profile_id)
+                .ok_or_else(|| {
+                    forge::missing_bitbucket_error(profile_id, profile_name).to_string()
+                })?;
             Ok(ForgeCtx::Bitbucket(BitbucketCtx {
                 api_base,
                 project,
@@ -2247,10 +2255,17 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             "No pull request number was given. Open the pull request again from Overview or the Git pane.",
         );
     };
-    let workspace = {
+    let (workspace, (profile_id, profile_name)) = {
         let guard = db.lock().await;
         match crate::workspace_files::resolve_session_workspace(&guard, session) {
-            Ok(path) => path,
+            Ok(path) => {
+                let resolved_profile = crate::profiles::session_or_workspace_profile(
+                    &guard,
+                    Some(session),
+                    Some(&path),
+                );
+                (path, resolved_profile)
+            }
             Err(message) => {
                 return error(format!(
                     "Could not find this chat's project folder ({message}). Reopen the chat from its project, then try again."
@@ -2258,7 +2273,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
         }
     };
-    let ctx = match forge_for_workspace(&workspace).await {
+    let ctx = match forge_for_workspace_in_profile(&workspace, &profile_id, &profile_name).await {
         Ok(ctx) => ctx,
         Err(message) => return error(message),
     };

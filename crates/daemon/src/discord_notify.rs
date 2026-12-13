@@ -50,18 +50,30 @@ impl Settings {
     }
 }
 
-pub(crate) fn load(db: &Database) -> Settings {
-    db.conn_query_pref(SETTINGS_KEY)
+pub(crate) fn load_for_profile(db: &Database, profile_id: &str) -> Settings {
+    db.get_profile_pref(profile_id, SETTINGS_KEY)
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
 }
 
-pub(crate) fn save(db: &Database, settings: &Settings) -> Result<(), String> {
+pub(crate) fn save_for_profile(
+    db: &Database,
+    profile_id: &str,
+    settings: &Settings,
+) -> Result<(), String> {
     let raw = serde_json::to_string(settings).map_err(|e| e.to_string())?;
-    db.conn_execute_pref(SETTINGS_KEY, &raw)
+    db.set_profile_pref(profile_id, SETTINGS_KEY, &raw)
         .map_err(|_| "Noyce could not save the Discord notification settings.".to_owned())
+}
+
+pub(crate) fn load(db: &Database) -> Settings {
+    load_for_profile(db, noyce_core::profiles::DEFAULT_PROFILE_ID)
+}
+
+pub(crate) fn save(db: &Database, settings: &Settings) -> Result<(), String> {
+    save_for_profile(db, noyce_core::profiles::DEFAULT_PROFILE_ID, settings)
 }
 
 fn one_line(raw: &str, max: usize) -> String {
@@ -104,7 +116,7 @@ pub(crate) fn format(event: &SlackEvent) -> String {
     parts.join(" | ")
 }
 
-/// Posts one event now. Used by the Test button and by [`dispatch`].
+/// Posts one event now. Used by the Test button and by [`dispatch_for_profile`].
 pub(crate) async fn send(
     api: &str,
     token: &str,
@@ -128,12 +140,15 @@ pub(crate) async fn send(
     .map_err(|error| error.text())
 }
 
-/// Sends an event to Discord in the background when notifications are on, a token is saved and
-/// this computer runs the bot. Identical events within a minute are sent once.
-pub(crate) fn dispatch(db: Arc<Mutex<Database>>, event: SlackEvent) {
+/// Sends an event to Discord in the background scoped strictly to `profile_id` (fail closed).
+pub(crate) fn dispatch_for_profile(
+    db: Arc<Mutex<Database>>,
+    profile_id: String,
+    event: SlackEvent,
+) {
     static RECENT: StdMutex<Option<HashMap<String, Instant>>> = StdMutex::new(None);
     tokio::spawn(async move {
-        let settings = load(&*db.lock().await);
+        let settings = load_for_profile(&*db.lock().await, &profile_id);
         if !settings.enabled
             || settings.channel_id.trim().is_empty()
             || !settings.wants(event.kind)
@@ -142,8 +157,8 @@ pub(crate) fn dispatch(db: Arc<Mutex<Database>>, event: SlackEvent) {
             return;
         }
         let key = format!(
-            "{}|{}|{:?}",
-            event.project_name, event.agent_name, event.kind
+            "{}|{}|{}|{:?}",
+            profile_id, event.project_name, event.agent_name, event.kind
         );
         {
             let mut recent = RECENT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -154,9 +169,14 @@ pub(crate) fn dispatch(db: Arc<Mutex<Database>>, event: SlackEvent) {
             }
             recent.insert(key, Instant::now());
         }
-        let Some(token) =
-            crate::bot_inbound::load_secret(crate::bot_inbound::DISCORD_TOKEN_KEY).await
-        else {
+        let Some(token) = tokio::task::spawn_blocking(move || {
+            crate::profiles::load_profile_secret(&profile_id, crate::bot_inbound::DISCORD_TOKEN_KEY)
+                .ok()
+                .flatten()
+        })
+        .await
+        .ok()
+        .flatten() else {
             return;
         };
         let api = crate::bot_inbound::Endpoints::default().discord_api;

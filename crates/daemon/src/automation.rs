@@ -1181,7 +1181,9 @@ fn early_handoff_events(
         if session.state != noyce_core::SessionState::Idle
             || session.parent_session_id.is_some()
             || db.conversation_launch(&id)?.is_none()
-            || db.conversation_profile(&id)?.is_some()
+            || db
+                .conversation_profile(&id)?
+                .is_some_and(|p| p != noyce_core::profiles::DEFAULT_PROFILE_ID)
         {
             continue;
         }

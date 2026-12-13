@@ -6,7 +6,7 @@
 
 use crate::api::{AppState, validate_auth};
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use noyce_pty::mcp_servers::{
     self as mcp, McpServer, PREF_KEY, SECRET_NAME, ServerValues, Transport, Values, handshake,
@@ -51,10 +51,21 @@ fn secret_store_error(action: &str) -> ApiError {
     )
 }
 
-/// Reads the saved server list.
-fn load_servers(db: &Database) -> Result<Vec<McpServer>, ApiError> {
+#[derive(Debug, Deserialize)]
+pub(crate) struct ProfileQuery {
+    #[serde(default)]
+    profile_id: Option<String>,
+}
+
+fn resolve_profile(db: &Database, requested: Option<&str>) -> Result<String, ApiError> {
+    crate::profiles::effective_profile_id(db, requested)
+        .map_err(|msg| error(StatusCode::BAD_REQUEST, msg))
+}
+
+/// Reads the saved server list for `profile_id` (fail closed for non-default profiles).
+fn load_servers_for_profile(db: &Database, profile_id: &str) -> Result<Vec<McpServer>, ApiError> {
     let text = db
-        .conn_query_pref(PREF_KEY)
+        .get_profile_pref(profile_id, PREF_KEY)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?;
     match text {
         None => Ok(Vec::new()),
@@ -67,30 +78,38 @@ fn load_servers(db: &Database) -> Result<Vec<McpServer>, ApiError> {
     }
 }
 
-fn save_servers(db: &Database, servers: &[McpServer]) -> Result<(), ApiError> {
+fn save_servers_for_profile(
+    db: &Database,
+    profile_id: &str,
+    servers: &[McpServer],
+) -> Result<(), ApiError> {
     let text = serde_json::to_string(servers)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?;
-    db.conn_execute_pref(PREF_KEY, &text)
+    db.set_profile_pref(profile_id, PREF_KEY, &text)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))
 }
 
-async fn load_values() -> Result<Values, ApiError> {
-    let loaded = tokio::task::spawn_blocking(|| noyce_platform::secrets::load_secret(SECRET_NAME))
-        .await
-        .map_err(|_| secret_store_error("read the saved values"))?
-        .map_err(|_| secret_store_error("read the saved values"))?;
+async fn load_values_for_profile(profile_id: &str) -> Result<Values, ApiError> {
+    let pid = profile_id.to_owned();
+    let loaded = tokio::task::spawn_blocking(move || {
+        crate::profiles::load_profile_secret(&pid, SECRET_NAME)
+    })
+    .await
+    .map_err(|_| secret_store_error("read the saved values"))?
+    .map_err(|_| secret_store_error("read the saved values"))?;
     Ok(loaded
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default())
 }
 
-async fn save_values(values: Values) -> Result<(), ApiError> {
+async fn save_values_for_profile(profile_id: &str, values: Values) -> Result<(), ApiError> {
+    let pid = profile_id.to_owned();
     tokio::task::spawn_blocking(move || {
         let text = serde_json::to_string(&values).unwrap_or_else(|_| "{}".to_owned());
         if values.is_empty() {
-            noyce_platform::secrets::delete_secret(SECRET_NAME)
+            crate::profiles::delete_profile_secret(&pid, SECRET_NAME)
         } else {
-            noyce_platform::secrets::save_secret(SECRET_NAME, &text)
+            crate::profiles::save_profile_secret(&pid, SECRET_NAME, &text)
         }
     })
     .await
@@ -143,22 +162,29 @@ fn project_folders(db: &Database) -> Vec<String> {
 pub(crate) async fn list_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<ProfileQuery>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    let (servers, projects, tools) = {
+    let (profile_id, servers, projects, tools) = {
         let db = state.db.lock().await;
+        let pid = resolve_profile(&db, query.profile_id.as_deref())?;
         let tools = db
             .get_feature_toggles()
             .map(|t| t.agent_tools_enabled)
             .unwrap_or(true);
-        (load_servers(&db)?, project_folders(&db), tools)
+        (
+            pid.clone(),
+            load_servers_for_profile(&db, &pid)?,
+            project_folders(&db),
+            tools,
+        )
     };
     // Values are read only to say which keys have one; a store that can't be read says unknown.
     let needs_values = servers
         .iter()
         .any(|s| !s.transport.secret_keys().is_empty());
     let values = if needs_values {
-        load_values().await.ok()
+        load_values_for_profile(&profile_id).await.ok()
     } else {
         None
     };
@@ -182,6 +208,8 @@ pub(crate) struct KeyValue {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct SaveRequest {
+    #[serde(default)]
+    profile_id: Option<String>,
     server: McpServer,
     #[serde(default)]
     values: Vec<KeyValue>,
@@ -265,7 +293,12 @@ pub(crate) async fn save_handler(
     if server.id.trim().is_empty() {
         server.id = mcp::new_id();
     }
-    let mut servers = load_servers(&*state.db.lock().await)?;
+    let (profile_id, mut servers) = {
+        let db = state.db.lock().await;
+        let pid = resolve_profile(&db, request.profile_id.as_deref())?;
+        let servers = load_servers_for_profile(&db, &pid)?;
+        (pid, servers)
+    };
     mcp::validate(&server, &servers).map_err(|m| error(StatusCode::BAD_REQUEST, m))?;
     let had_values = servers
         .iter()
@@ -273,7 +306,7 @@ pub(crate) async fn save_handler(
         .is_some_and(|s| !s.transport.secret_keys().is_empty());
     let has_values = !given.is_empty();
     if has_values || had_values {
-        let mut all = load_values().await?;
+        let mut all = load_values_for_profile(&profile_id).await?;
         if has_values {
             let merged = merged_values(&server, &given, all.get(&server.id))
                 .map_err(|m| error(StatusCode::BAD_REQUEST, m))?;
@@ -281,18 +314,20 @@ pub(crate) async fn save_handler(
         } else {
             all.remove(&server.id);
         }
-        save_values(all).await?;
+        save_values_for_profile(&profile_id, all).await?;
     }
     match servers.iter_mut().find(|s| s.id == server.id) {
         Some(existing) => *existing = server.clone(),
         None => servers.push(server.clone()),
     }
-    save_servers(&*state.db.lock().await, &servers)?;
+    save_servers_for_profile(&*state.db.lock().await, &profile_id, &servers)?;
     Ok(Json(json!({"ok": true, "server": view(&server, None)})))
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct IdRequest {
+    #[serde(default)]
+    profile_id: Option<String>,
     id: String,
 }
 
@@ -304,7 +339,8 @@ pub(crate) async fn delete_handler(
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
     let db = state.db.lock().await;
-    let mut servers = load_servers(&db)?;
+    let profile_id = resolve_profile(&db, request.profile_id.as_deref())?;
+    let mut servers = load_servers_for_profile(&db, &profile_id)?;
     let Some(index) = servers.iter().position(|s| s.id == request.id) else {
         return Err(error(
             StatusCode::NOT_FOUND,
@@ -312,13 +348,13 @@ pub(crate) async fn delete_handler(
         ));
     };
     let removed = servers.remove(index);
-    save_servers(&db, &servers)?;
+    save_servers_for_profile(&db, &profile_id, &servers)?;
     drop(db);
     if !removed.transport.secret_keys().is_empty() {
         // Best effort: a value left behind belongs to no server and is never used.
-        if let Ok(mut all) = load_values().await
+        if let Ok(mut all) = load_values_for_profile(&profile_id).await
             && all.remove(&removed.id).is_some()
-            && save_values(all).await.is_err()
+            && save_values_for_profile(&profile_id, all).await.is_err()
         {
             tracing::warn!(
                 "An MCP server's saved values could not be removed from the secret store"
@@ -369,10 +405,18 @@ fn plugin_found(root: &std::path::Path, entry: crate::plugins::McpServerEntry) -
     }
 }
 
-async fn scan_with_projects(state: &AppState) -> Result<(import::Scan, Vec<McpServer>), ApiError> {
-    let (projects, servers) = {
+async fn scan_with_projects(
+    state: &AppState,
+    requested_profile: Option<&str>,
+) -> Result<(String, import::Scan, Vec<McpServer>), ApiError> {
+    let (profile_id, projects, servers) = {
         let db = state.db.lock().await;
-        (project_folders(&db), load_servers(&db)?)
+        let pid = resolve_profile(&db, requested_profile)?;
+        (
+            pid.clone(),
+            project_folders(&db),
+            load_servers_for_profile(&db, &pid)?,
+        )
     };
     let scan = tokio::task::spawn_blocking(move || scan_now(projects))
         .await
@@ -382,16 +426,17 @@ async fn scan_with_projects(state: &AppState) -> Result<(import::Scan, Vec<McpSe
                 "Reading the agents' settings stopped unexpectedly. Try again.",
             )
         })?;
-    Ok((scan, servers))
+    Ok((profile_id, scan, servers))
 }
 
 /// `GET settings/mcp-servers/found`: servers in the agents' own settings (keys only).
 pub(crate) async fn found_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<ProfileQuery>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    let (scan, servers) = scan_with_projects(&state).await?;
+    let (_, scan, servers) = scan_with_projects(&state, query.profile_id.as_deref()).await?;
     let found: Vec<Value> = scan
         .servers
         .iter()
@@ -415,6 +460,8 @@ pub(crate) async fn found_handler(
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ImportRequest {
+    #[serde(default)]
+    profile_id: Option<String>,
     key: String,
 }
 
@@ -426,7 +473,8 @@ pub(crate) async fn import_handler(
     Json(request): Json<ImportRequest>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    let (scan, servers) = scan_with_projects(&state).await?;
+    let (profile_id, scan, servers) =
+        scan_with_projects(&state, request.profile_id.as_deref()).await?;
     let Some(found) = scan.servers.iter().find(|f| f.key == request.key) else {
         return Err(error(
             StatusCode::NOT_FOUND,
@@ -443,18 +491,20 @@ pub(crate) async fn import_handler(
     mcp::validate(&server, &servers).map_err(|m| error(StatusCode::BAD_REQUEST, m))?;
     let given = found.values.for_transport(&found.transport);
     if !given.is_empty() {
-        let mut all = load_values().await?;
+        let mut all = load_values_for_profile(&profile_id).await?;
         all.insert(server.id.clone(), found.values.clone());
-        save_values(all).await?;
+        save_values_for_profile(&profile_id, all).await?;
     }
     let mut servers = servers;
     servers.push(server.clone());
-    save_servers(&*state.db.lock().await, &servers)?;
+    save_servers_for_profile(&*state.db.lock().await, &profile_id, &servers)?;
     Ok(Json(json!({"ok": true, "server": view(&server, None)})))
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct TestRequest {
+    #[serde(default)]
+    profile_id: Option<String>,
     /// A saved server to test as saved.
     #[serde(default)]
     id: Option<String>,
@@ -472,7 +522,12 @@ pub(crate) async fn test_handler(
     Json(request): Json<TestRequest>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    let servers = load_servers(&*state.db.lock().await)?;
+    let (profile_id, servers) = {
+        let db = state.db.lock().await;
+        let pid = resolve_profile(&db, request.profile_id.as_deref())?;
+        let servers = load_servers_for_profile(&db, &pid)?;
+        (pid, servers)
+    };
     let (server, given) = match (request.server, request.id) {
         (Some(draft), _) => with_keys(draft, &request.values),
         (None, Some(id)) => {
@@ -511,7 +566,9 @@ pub(crate) async fn test_handler(
     }
     let needs_saved = given.iter().any(|(_, v)| v.is_none());
     let saved = if needs_saved {
-        load_values().await?.remove(&server.id)
+        load_values_for_profile(&profile_id)
+            .await?
+            .remove(&server.id)
     } else {
         None
     };

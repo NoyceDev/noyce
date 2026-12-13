@@ -52,7 +52,15 @@ pub(super) async fn notification_settings_post_handler(
 }
 
 #[derive(serde::Deserialize)]
+pub(super) struct ProfileQuery {
+    #[serde(default)]
+    profile_id: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
 pub(super) struct BitbucketSettingsPayload {
+    #[serde(default)]
+    profile_id: Option<String>,
     #[serde(default)]
     workspace: String,
     #[serde(default)]
@@ -66,10 +74,17 @@ pub(super) struct BitbucketSettingsPayload {
 pub(super) async fn bitbucket_settings_get_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<ProfileQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let path = crate::forge::bitbucket_config_path();
-    Ok(Json(crate::forge::bitbucket_config_status_from(&path)))
+    let pid = {
+        let db = state.db.lock().await;
+        crate::profiles::effective_profile_id(&db, query.profile_id.as_deref())
+            .map_err(|_| StatusCode::BAD_REQUEST)?
+    };
+    Ok(Json(crate::forge::bitbucket_config_status_for_profile(
+        &pid,
+    )))
 }
 
 pub(super) async fn bitbucket_settings_post_handler(
@@ -79,12 +94,16 @@ pub(super) async fn bitbucket_settings_post_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     validate_auth(&headers, &state.bearer_token)
         .map_err(|s| (s, Json(json!({ "error": "Unauthorized." }))))?;
-    let path = crate::forge::bitbucket_config_path();
+    let pid = {
+        let db = state.db.lock().await;
+        crate::profiles::effective_profile_id(&db, payload.profile_id.as_deref())
+            .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?
+    };
     let result = if payload.clear {
-        crate::forge::clear_bitbucket_config_at(&path)
+        crate::forge::clear_bitbucket_config_for_profile(&pid)
     } else {
-        crate::forge::save_bitbucket_config_at(
-            &path,
+        crate::forge::save_bitbucket_config_for_profile(
+            &pid,
             &payload.workspace,
             &payload.username,
             &payload.token,
@@ -106,7 +125,16 @@ pub(super) async fn bitbucket_settings_test_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     validate_auth(&headers, &state.bearer_token)
         .map_err(|s| (s, Json(json!({ "error": "Unauthorized." }))))?;
-    let saved = crate::forge::load_bitbucket_config();
+    let pid = {
+        let db = state.db.lock().await;
+        crate::profiles::effective_profile_id(&db, payload.profile_id.as_deref()).map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": e })),
+            )
+        })?
+    };
+    let saved = crate::forge::load_bitbucket_config_for_profile(&pid);
     let workspace = if payload.workspace.trim().is_empty() {
         saved
             .as_ref()
@@ -147,6 +175,8 @@ pub(super) async fn bitbucket_settings_test_handler(
 #[derive(serde::Deserialize)]
 pub(super) struct GitLabSettingsPayload {
     #[serde(default)]
+    profile_id: Option<String>,
+    #[serde(default)]
     host: String,
     #[serde(default)]
     token: String,
@@ -157,9 +187,15 @@ pub(super) struct GitLabSettingsPayload {
 pub(super) async fn gitlab_settings_get_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<ProfileQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let status = crate::forge::gitlab_config_status_from(&crate::forge::config_path());
+    let pid = {
+        let db = state.db.lock().await;
+        crate::profiles::effective_profile_id(&db, query.profile_id.as_deref())
+            .map_err(|_| StatusCode::BAD_REQUEST)?
+    };
+    let status = crate::forge::gitlab_config_status_for_profile(&pid);
     Ok(Json(status))
 }
 
@@ -170,11 +206,15 @@ pub(super) async fn gitlab_settings_post_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     validate_auth(&headers, &state.bearer_token)
         .map_err(|s| (s, Json(json!({ "error": "Unauthorized." }))))?;
-    let path = crate::forge::config_path();
+    let pid = {
+        let db = state.db.lock().await;
+        crate::profiles::effective_profile_id(&db, payload.profile_id.as_deref())
+            .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?
+    };
     let result = if payload.clear {
-        crate::forge::clear_gitlab_config_at(&path)
+        crate::forge::clear_gitlab_config_for_profile(&pid)
     } else {
-        crate::forge::save_gitlab_config_at(&path, &payload.host, &payload.token)
+        crate::forge::save_gitlab_config_for_profile(&pid, &payload.host, &payload.token)
     };
     match result {
         Ok(status) => Ok(Json(status)),
@@ -192,7 +232,16 @@ pub(super) async fn gitlab_settings_test_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     validate_auth(&headers, &state.bearer_token)
         .map_err(|s| (s, Json(json!({ "error": "Unauthorized." }))))?;
-    let saved = crate::forge::load_gitlab_config();
+    let pid = {
+        let db = state.db.lock().await;
+        crate::profiles::effective_profile_id(&db, payload.profile_id.as_deref()).map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": e })),
+            )
+        })?
+    };
+    let saved = crate::forge::load_gitlab_config_for_profile(&pid);
     let (host, token) =
         crate::forge::resolve_test_credentials(saved.as_ref(), &payload.host, &payload.token)
             .map_err(|err| {

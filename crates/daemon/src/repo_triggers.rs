@@ -48,6 +48,9 @@ pub(crate) struct AutomationJob {
     pub agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Optional unified profile identifier to run this task under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
     /// How an `Interval` task repeats: every N minutes, daily, or on weekdays.
     #[serde(default)]
     pub repeat: crate::schedule::Repeat,
@@ -116,6 +119,7 @@ struct Settings {
     prompt: String,
     agent: String,
     model: Option<String>,
+    profile_id: Option<String>,
     trigger_kind: TriggerKind,
     repeat: crate::schedule::Repeat,
     interval_minutes: u64,
@@ -158,6 +162,16 @@ fn settings(request: &Value) -> Result<Settings, String> {
     };
     let model =
         crate::model_catalog::parse_optional_model(request.get("model").and_then(Value::as_str))?;
+    let profile_id = request
+        .get("profile_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|pid| {
+            noyce_core::profiles::validate_profile_id(pid)?;
+            Ok::<String, String>(pid.to_owned())
+        })
+        .transpose()?;
     let trigger_kind = match text("trigger_kind").as_str() {
         "pr_check_failed" => TriggerKind::PrCheckFailed,
         "pr_opened" => TriggerKind::PrOpened,
@@ -201,6 +215,7 @@ fn settings(request: &Value) -> Result<Settings, String> {
         prompt,
         agent,
         model,
+        profile_id,
         trigger_kind,
         repeat,
         interval_minutes: interval_minutes.clamp(MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES),
@@ -231,6 +246,7 @@ impl AutomationJob {
         self.prompt = settings.prompt;
         self.agent = settings.agent;
         self.model = settings.model;
+        self.profile_id = settings.profile_id;
         self.trigger_kind = settings.trigger_kind;
         self.repeat = settings.repeat;
         self.interval_minutes = settings.interval_minutes;
@@ -369,6 +385,7 @@ fn blank_job(id: String) -> AutomationJob {
         last_run_key: None,
         agent: default_agent(),
         model: None,
+        profile_id: None,
         repeat: crate::schedule::Repeat::Interval,
         time_of_day: None,
         ask_before_run: false,
@@ -545,6 +562,7 @@ fn stage(
             repo: task.repo,
             agent: task.agent,
             model: task.model,
+            profile_id: task.profile_id,
             prompt,
             budget_usd: None,
             continues: None,

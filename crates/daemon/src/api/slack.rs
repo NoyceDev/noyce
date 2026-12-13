@@ -15,7 +15,15 @@ struct SlackSettingsResponse {
 }
 
 #[derive(Debug, serde::Deserialize)]
+pub(super) struct SlackProfileQuery {
+    #[serde(default)]
+    profile_id: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
 pub(super) struct SlackSaveRequest {
+    #[serde(default)]
+    profile_id: Option<String>,
     #[serde(flatten)]
     settings: SlackSettings,
     /// Optional new bot token or webhook URL; omitted or empty keeps existing secret.
@@ -24,6 +32,8 @@ pub(super) struct SlackSaveRequest {
 
 #[derive(Debug, serde::Deserialize)]
 pub(super) struct SlackTestConnectionRequest {
+    #[serde(default)]
+    profile_id: Option<String>,
     mode: SlackMode,
     /// Optional unsaved secret to test before saving.
     secret: Option<String>,
@@ -31,6 +41,8 @@ pub(super) struct SlackTestConnectionRequest {
 
 #[derive(Debug, serde::Deserialize)]
 pub(super) struct SlackTestMessageRequest {
+    #[serde(default)]
+    profile_id: Option<String>,
     /// Optional channel override for the test message.
     channel: Option<SlackChannelRef>,
 }
@@ -71,27 +83,40 @@ fn settings_store_error(action: &str) -> ApiError {
     )
 }
 
-async fn load_stored_secret() -> Result<Option<String>, ApiError> {
-    tokio::task::spawn_blocking(|| noyce_platform::secrets::load_secret(SLACK_SECRET_KEY))
-        .await
-        .map_err(|_| secret_store_error("read the saved Slack credential"))?
-        .map_err(|_| secret_store_error("read the saved Slack credential"))
+async fn resolve_profile(state: &AppState, requested: Option<&str>) -> Result<String, ApiError> {
+    let db = state.db.lock().await;
+    crate::profiles::effective_profile_id(&db, requested)
+        .map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))
 }
 
-async fn save_stored_secret(value: String) -> Result<(), ApiError> {
+async fn load_stored_secret_for(profile_id: &str) -> Result<Option<String>, ApiError> {
+    let pid = profile_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        noyce_platform::secrets::save_secret(SLACK_SECRET_KEY, &value)
+        crate::profiles::load_profile_secret(&pid, SLACK_SECRET_KEY)
+    })
+    .await
+    .map_err(|_| secret_store_error("read the saved Slack credential"))?
+    .map_err(|_| secret_store_error("read the saved Slack credential"))
+}
+
+async fn save_stored_secret_for(profile_id: &str, value: String) -> Result<(), ApiError> {
+    let pid = profile_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        crate::profiles::save_profile_secret(&pid, SLACK_SECRET_KEY, &value)
     })
     .await
     .map_err(|_| secret_store_error("save the Slack credential"))?
     .map_err(|_| secret_store_error("save the Slack credential"))
 }
 
-async fn delete_stored_secret() -> Result<(), ApiError> {
-    tokio::task::spawn_blocking(|| noyce_platform::secrets::delete_secret(SLACK_SECRET_KEY))
-        .await
-        .map_err(|_| secret_store_error("remove the Slack credential"))?
-        .map_err(|_| secret_store_error("remove the Slack credential"))
+async fn delete_stored_secret_for(profile_id: &str) -> Result<(), ApiError> {
+    let pid = profile_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        crate::profiles::delete_profile_secret(&pid, SLACK_SECRET_KEY)
+    })
+    .await
+    .map_err(|_| secret_store_error("remove the Slack credential"))?
+    .map_err(|_| secret_store_error("remove the Slack credential"))
 }
 
 /// Checks the secret against the chosen connection method before anything is stored.
@@ -145,14 +170,16 @@ fn slack_error_response(err: &SlackError) -> (StatusCode, Json<serde_json::Value
 pub(super) async fn slack_settings_get_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<SlackProfileQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     authorize(&headers, &state)?;
+    let profile_id = resolve_profile(&state, query.profile_id.as_deref()).await?;
     let settings = {
         let db = state.db.lock().await;
-        db.get_slack_settings()
+        db.get_slack_settings_for_profile(&profile_id)
             .map_err(|_| settings_store_error("read"))?
     };
-    let has_secret = load_stored_secret().await?.is_some();
+    let has_secret = load_stored_secret_for(&profile_id).await?.is_some();
     Ok(Json(SlackSettingsResponse {
         settings,
         has_secret,
@@ -165,6 +192,7 @@ pub(super) async fn slack_settings_post_handler(
     Json(req): Json<SlackSaveRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     authorize(&headers, &state)?;
+    let profile_id = resolve_profile(&state, req.profile_id.as_deref()).await?;
     let new_secret = req
         .secret
         .as_deref()
@@ -172,7 +200,7 @@ pub(super) async fn slack_settings_post_handler(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     let stored = if new_secret.is_none() {
-        load_stored_secret().await?
+        load_stored_secret_for(&profile_id).await?
     } else {
         None
     };
@@ -181,13 +209,13 @@ pub(super) async fn slack_settings_post_handler(
     }
     {
         let db = state.db.lock().await;
-        db.save_slack_settings(&req.settings)
+        db.save_slack_settings_for_profile(&profile_id, &req.settings)
             .map_err(|_| settings_store_error("save"))?;
     }
     if let Some(secret) = new_secret {
-        save_stored_secret(secret).await?;
+        save_stored_secret_for(&profile_id, secret).await?;
     }
-    let has_secret = load_stored_secret().await?.is_some();
+    let has_secret = load_stored_secret_for(&profile_id).await?.is_some();
     Ok(Json(SlackSettingsResponse {
         settings: req.settings,
         has_secret,
@@ -197,12 +225,14 @@ pub(super) async fn slack_settings_post_handler(
 pub(super) async fn slack_settings_delete_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<SlackProfileQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     authorize(&headers, &state)?;
-    delete_stored_secret().await?;
+    let profile_id = resolve_profile(&state, query.profile_id.as_deref()).await?;
+    delete_stored_secret_for(&profile_id).await?;
     {
         let db = state.db.lock().await;
-        db.clear_slack_settings()
+        db.clear_slack_settings_for_profile(&profile_id)
             .map_err(|_| settings_store_error("clear"))?;
     }
     Ok(Json(SlackSettingsResponse {
@@ -217,6 +247,7 @@ pub(super) async fn slack_test_connection_handler(
     Json(req): Json<SlackTestConnectionRequest>,
 ) -> Result<axum::response::Response, ApiError> {
     authorize(&headers, &state)?;
+    let profile_id = resolve_profile(&state, req.profile_id.as_deref()).await?;
     let secret = match req
         .secret
         .as_deref()
@@ -224,7 +255,7 @@ pub(super) async fn slack_test_connection_handler(
         .filter(|s| !s.is_empty())
     {
         Some(s) => s.to_owned(),
-        None => match load_stored_secret().await? {
+        None => match load_stored_secret_for(&profile_id).await? {
             Some(s) => s,
             None => {
                 let err = match req.mode {
@@ -250,9 +281,11 @@ pub(super) async fn slack_test_connection_handler(
 pub(super) async fn slack_channels_get_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<SlackProfileQuery>,
 ) -> Result<axum::response::Response, ApiError> {
     authorize(&headers, &state)?;
-    let Some(secret) = load_stored_secret().await? else {
+    let profile_id = resolve_profile(&state, query.profile_id.as_deref()).await?;
+    let Some(secret) = load_stored_secret_for(&profile_id).await? else {
         return Ok(slack_error_response(&SlackError::InvalidToken).into_response());
     };
     let client = SlackClient::default();
@@ -272,12 +305,13 @@ pub(super) async fn slack_test_message_handler(
     Json(req): Json<SlackTestMessageRequest>,
 ) -> Result<axum::response::Response, ApiError> {
     authorize(&headers, &state)?;
+    let profile_id = resolve_profile(&state, req.profile_id.as_deref()).await?;
     let settings = {
         let db = state.db.lock().await;
-        db.get_slack_settings()
+        db.get_slack_settings_for_profile(&profile_id)
             .map_err(|_| settings_store_error("read"))?
     };
-    let Some(secret) = load_stored_secret().await? else {
+    let Some(secret) = load_stored_secret_for(&profile_id).await? else {
         let err = match settings.mode {
             SlackMode::BotToken => SlackError::InvalidToken,
             SlackMode::Webhook => SlackError::InvalidWebhookUrl,
