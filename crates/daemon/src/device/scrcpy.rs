@@ -823,8 +823,9 @@ mod tests {
         let log = dir.path().join("calls.log");
         let pidfile = dir.path().join("pid");
         let adb = dir.path().join("adb");
+        // Rejection can stop the shell mid-startup; never publish a partially written PID.
         let body = format!(
-            "#!/bin/sh\necho \"$@\" >> {log}\ncase \"$3\" in\n  forward) if [ \"$4\" = \"tcp:0\" ]; then echo {port}; fi; exit 0;;\n  push) exit 0;;\n  shell) case \"$4\" in CLASSPATH=*) echo $$ > {pid}; exec sleep 60;; esac; exit 0;;\nesac\nexit 0\n",
+            "#!/bin/sh\necho \"$@\" >> {log}\ncase \"$3\" in\n  forward) if [ \"$4\" = \"tcp:0\" ]; then echo {port}; fi; exit 0;;\n  push) exit 0;;\n  shell) case \"$4\" in CLASSPATH=*) echo $$ > {pid}.tmp; mv {pid}.tmp {pid}; exec sleep 60;; esac; exit 0;;\nesac\nexit 0\n",
             log = log.display(),
             pid = pidfile.display()
         );
