@@ -170,7 +170,7 @@ pub(crate) async fn prepare_handoff_summary(
             });
         }
         let native = crate::remote::active_conversation_id(&guard, id, &sessions, &hosted)?;
-        let is_same_agent = matches!(target_agent, "codex" | "claude-code")
+        let is_same_agent = matches!(target_agent, "codex" | "claude-code" | "antigravity")
             && target_model != "@default"
             && current
                 .map(|r| r.agent.as_str())
@@ -649,6 +649,28 @@ mod tests {
         let res = prepare_handoff_summary(&db, "handoff-short", "@default", Some("codex"))
             .await
             .expect("prepare");
+        assert_eq!(res["needs_question"], false);
+        assert_eq!(res["trimmed"], false);
+    }
+
+    #[tokio::test]
+    async fn long_antigravity_same_agent_switch_asks_no_question() {
+        let mut db = Database::open_in_memory().expect("database");
+        seed_handoff_chat(
+            &mut db,
+            "antigravity:long-chat",
+            noyce_core::AgentId::Antigravity,
+            true,
+        );
+        let db = Arc::new(Mutex::new(db));
+        let res = prepare_handoff_summary(
+            &db,
+            "antigravity:long-chat",
+            "gemini-4-neon-high",
+            Some("antigravity"),
+        )
+        .await
+        .expect("prepare");
         assert_eq!(res["needs_question"], false);
         assert_eq!(res["trimmed"], false);
     }

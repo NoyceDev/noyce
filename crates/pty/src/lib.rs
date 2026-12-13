@@ -79,6 +79,19 @@ pub struct LaunchCommand {
     pub arguments: Vec<String>,
 }
 
+fn validate_model_arg(model: &str) -> Result<(), Error> {
+    if model.is_empty()
+        || model.starts_with('-')
+        || model.len() > 128
+        || !model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/[]".contains(&byte))
+    {
+        return Err(Error::InvalidModel(model.to_owned()));
+    }
+    Ok(())
+}
+
 /// Validates a launch request and constructs the official agent command.
 ///
 /// # Errors
@@ -119,9 +132,7 @@ pub fn launch_command(
     let mut arguments = Vec::new();
     // `@default` is the catalog's "provider default" entry, not a CLI model id: omit `--model`.
     if let Some(model) = model.filter(|model| *model != "@default") {
-        if model.is_empty() || model.starts_with('-') {
-            return Err(Error::InvalidModel(model.to_owned()));
-        }
+        validate_model_arg(model)?;
         arguments.extend(["--model".to_owned(), model.to_owned()]);
     }
     Ok(LaunchCommand {
@@ -138,7 +149,7 @@ fn launch_with_effort(
     effort: Option<&str>,
 ) -> Result<LaunchCommand, Error> {
     let mut launch = match resume_id {
-        Some(id) => resume_command(agent, repo, id)?,
+        Some(id) => resume_command_with_model(agent, repo, id, model)?,
         None => launch_command(agent, repo, model)?,
     };
     if let Some(effort) = effort {
@@ -436,6 +447,19 @@ fn validate_effort(agent: &str, effort: &str) -> Result<(), Error> {
 /// # Errors
 /// Returns an error for unsupported agents or unsafe session identifiers.
 pub fn resume_command(agent: &str, repo: &Path, native_id: &str) -> Result<LaunchCommand, Error> {
+    resume_command_with_model(agent, repo, native_id, None)
+}
+
+/// Validates a resume request and constructs the official agent command with an optional model.
+///
+/// # Errors
+/// Returns an error for unsupported agents, unsafe session identifiers, or invalid model names.
+pub fn resume_command_with_model(
+    agent: &str,
+    repo: &Path,
+    native_id: &str,
+    model: Option<&str>,
+) -> Result<LaunchCommand, Error> {
     if native_id.is_empty()
         || native_id.starts_with('-')
         || native_id.len() > 128
@@ -458,6 +482,12 @@ pub fn resume_command(agent: &str, repo: &Path, native_id: &str) -> Result<Launc
         command
             .arguments
             .extend(["--mode".to_owned(), "plan".to_owned()]);
+    }
+    if let Some(model) = model.filter(|model| *model != "@default") {
+        validate_model_arg(model)?;
+        command
+            .arguments
+            .extend(["--model".to_owned(), model.to_owned()]);
     }
     Ok(command)
 }
@@ -2899,11 +2929,36 @@ pub async fn resume_session_with_env(
     effort: Option<&str>,
     env_overrides: &[(String, String)],
 ) -> Result<SessionRecord, Error> {
+    resume_session_with_model_and_env(
+        session_id,
+        agent,
+        repo,
+        native_id,
+        None,
+        effort,
+        env_overrides,
+    )
+    .await
+}
+
+/// Reopens an exact native session with an explicit model, effort, and environment overrides.
+///
+/// # Errors
+/// Returns an error if the model or effort is unsupported or the host cannot start.
+pub async fn resume_session_with_model_and_env(
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+    native_id: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    env_overrides: &[(String, String)],
+) -> Result<SessionRecord, Error> {
     launch_session_with_resume_and_env(
         session_id,
         agent,
         repo,
-        None,
+        model,
         Some(native_id),
         effort,
         env_overrides,
@@ -3249,17 +3304,12 @@ pub async fn resend_lost_prompt(record: &SessionRecord, prompt: &str) -> Result<
 /// # Errors
 /// Returns an error for unsupported agents, unsafe model names, or failed delivery.
 pub async fn switch_model(record: &SessionRecord, model: &str) -> Result<(), Error> {
-    if model.is_empty()
-        || model.starts_with('-')
-        || model.len() > 128
-        || !model
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/[]".contains(&byte))
-    {
-        return Err(Error::InvalidModel(model.to_owned()));
-    }
+    validate_model_arg(model)?;
     let command = match record.agent.as_str() {
         "codex" | "claude" | "claude-code" => format!("/model {model}"),
+        "antigravity" | "agy" if is_protocol(record).await == Some(true) => {
+            format!("/model {model}")
+        }
         _ => return Err(Error::UnsupportedAgent(record.agent.clone())),
     };
     send_input(record, command.as_bytes()).await?;
@@ -4686,6 +4736,113 @@ mod tests {
             assert!(resume_command("codex", repo.path(), id).is_err());
         }
         assert!(resume_command("terminal", repo.path(), "saved").is_err());
+    }
+
+    #[test]
+    fn resume_command_with_model_validates_and_attaches_model_flag() {
+        let repo = tempfile::tempdir().expect("workspace");
+        for agent in ["antigravity", "agy"] {
+            assert_eq!(
+                resume_command_with_model(
+                    agent,
+                    repo.path(),
+                    "saved-123",
+                    Some("gemini-4-neon-high"),
+                )
+                .expect("agy native resume with model"),
+                LaunchCommand {
+                    executable: "agy".into(),
+                    arguments: vec![
+                        "--conversation".into(),
+                        "saved-123".into(),
+                        "--mode".into(),
+                        "plan".into(),
+                        "--model".into(),
+                        "gemini-4-neon-high".into(),
+                    ],
+                }
+            );
+            assert_eq!(
+                resume_command_with_model(agent, repo.path(), "saved-123", Some("@default"))
+                    .expect("default omits --model")
+                    .arguments,
+                ["--conversation", "saved-123", "--mode", "plan"]
+            );
+            for invalid in ["", "--yolo", "-x", "bad model"] {
+                assert!(
+                    resume_command_with_model(agent, repo.path(), "saved-123", Some(invalid))
+                        .is_err()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn antigravity_switch_model_requires_protocol_mode() {
+        for (protocol, expect_ok) in [(true, true), (false, false)] {
+            let (input_tx, input_rx) = std::sync::mpsc::channel();
+            let (output_tx, _) = broadcast::channel(8);
+            let state = Arc::new(HostState {
+                protocol,
+                agent: "antigravity".into(),
+                token: "agy-switch-test".into(),
+                session_id: "agy-switch-test".into(),
+                child_pid: 0,
+                scrollback: Arc::new(Mutex::new(Scrollback::new(16))),
+                output_tx,
+                input_tx,
+                stopping: Arc::new(AtomicBool::new(false)),
+                resize: Arc::new(|_, _| {}),
+                turn: None,
+                recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+                last_ctrl_c: Arc::new(Mutex::new(None)),
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("listener");
+            let port = listener.local_addr().expect("address").port();
+            let app = Router::new()
+                .route("/health", get(host_health_handler))
+                .route("/input", post(host_input_handler))
+                .with_state(state);
+            let server =
+                tokio::spawn(async move { axum::serve(listener, app).await.expect("server") });
+            let (observed_tx, observed_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                while let Ok(input) = input_rx.recv() {
+                    observed_tx.send(input.bytes).expect("observed input");
+                    if let Some(written) = input.written {
+                        let _ = written.send(true);
+                    }
+                }
+            });
+            let record = SessionRecord {
+                session_id: "agy-switch-test".into(),
+                agent: "antigravity".into(),
+                repo_path: ".".into(),
+                model: None,
+                host_pid: 0,
+                child_pid: 0,
+                port,
+                token: "agy-switch-test".into(),
+                started_at: String::new(),
+                native_id: None,
+                first_input_at: None,
+            };
+            let result = switch_model(&record, "gemini-4-neon-high").await;
+            if expect_ok {
+                result.expect("protocol antigravity switches model");
+                assert_eq!(
+                    observed_rx.try_recv().expect("model command"),
+                    b"/model gemini-4-neon-high"
+                );
+                assert_eq!(observed_rx.try_recv().expect("model submit"), b"\r");
+            } else {
+                assert!(matches!(result, Err(Error::UnsupportedAgent(_))));
+                assert!(observed_rx.try_recv().is_err());
+            }
+            server.abort();
+        }
     }
 
     #[tokio::test]

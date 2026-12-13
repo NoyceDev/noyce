@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { clickedDialogBackdrop } from './dismiss';
-import type { Change, Source } from '../data/source';
+import type { Change, Model, Source } from '../data/source';
 import {
   anchorComments,
   anchorContext,
@@ -47,10 +47,12 @@ interface DraftAnchor {
 export interface NewChatOffer {
   /** Agents Noyce can start here, the suggested one first. */
   agents: { id: string; name: string }[];
+  /** Catalog models offered per agent for the initial chat launch. */
+  models?: Model[];
   /** The folder the new chat starts in, as the person knows it. */
   folder: string;
   /** Starts the chat in the folder with `feedback` as its first message; returns the new chat's id. */
-  start: (agent: string, feedback: string, id: string) => Promise<string>;
+  start: (agent: string, feedback: string, id: string, model?: string) => Promise<string>;
   /** Opens the new chat once its comments are marked as sent. */
   open: (chatId: string) => void;
 }
@@ -212,6 +214,7 @@ export function DiffView({
   const [error, setError] = useState('');
   const [target, setTarget] = useState(sessionId);
   const [newAgent, setNewAgent] = useState('');
+  const [newModel, setNewModel] = useState('');
   const [full, setFull] = useState<FullFile | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [current, setCurrent] = useState(-1);
@@ -366,6 +369,8 @@ export function DiffView({
   const ownerTitle = chatTitle ?? targetList.find((t) => t.owner)?.title ?? 'this chat';
   const feedbackText = formatReviewFeedback(batch, anchors, targetChat?.owner ? {} : { fromChat: ownerTitle });
   const agentId = newChat?.agents.some((a) => a.id === newAgent) ? newAgent : newChat?.agents[0]?.id ?? '';
+  const newAgentModels = (newChat?.models ?? []).filter((m) => m.agent === agentId && m.id !== '@default');
+  const pickedNewModel = newAgentModels.some((m) => m.id === newModel) ? newModel : '';
   const destination = startNew ? 'a new chat' : !targetChat || targetChat.owner ? 'the agent' : targetChat.title;
 
   const list = changes && changes.length > 0 ? changes : [change];
@@ -589,7 +594,7 @@ export function DiffView({
         return;
       }
       // The same batch to the same chat gets the same id, so a retry after a lost reply is not delivered twice.
-      const snapshot = new TextEncoder().encode(JSON.stringify([startNew ? 'new:' + agentId : targetId, batch.map((comment) => {
+      const snapshot = new TextEncoder().encode(JSON.stringify([startNew ? `new:${agentId}:${pickedNewModel}` : targetId, batch.map((comment) => {
         const anchor = anchors.get(comment.id);
         return [comment.id, comment.file, comment.side, anchor?.line ?? comment.line, anchor?.endLine ?? comment.endLine, anchor?.status, comment.quote, comment.body, comment.sentAt];
       })]));
@@ -597,7 +602,7 @@ export function DiffView({
       const id = 'review-' + Array.from(digest.slice(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('');
       let opened = '';
       if (startNew && newChat) {
-        opened = await newChat.start(agentId, feedbackText, id);
+        opened = await newChat.start(agentId, feedbackText, id, pickedNewModel || undefined);
       } else if (!onSendFeedback || !await onSendFeedback(feedbackText, id, targetId)) {
         setError('Could not send review comments because the chat did not accept the message. Check the chat for its error, then send again.');
         return;
@@ -891,8 +896,14 @@ export function DiffView({
             {startNew && newChat ? <>
               <p className="small">No other Noyce chat is open in this project. A new chat starts in {newChat.folder} with these {plural(batch.length, 'comment')} as its first message.</p>
               <label className="diff-send-agent">Agent
-                <Select aria-label="Agent" value={agentId} disabled={sending} onValueChange={setNewAgent}>
+                <Select aria-label="Agent" value={agentId} disabled={sending} onValueChange={(next) => { setNewAgent(next); setNewModel(''); }}>
                   {newChat.agents.map((a) => <SelectOption key={a.id} value={a.id}>{a.name}</SelectOption>)}
+                </Select>
+              </label>
+              <label className="diff-send-agent">Model
+                <Select aria-label="Model" value={pickedNewModel} disabled={sending} onValueChange={setNewModel}>
+                  <SelectOption value="">Default (agent&apos;s own)</SelectOption>
+                  {newAgentModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
                 </Select>
               </label>
             </> : (

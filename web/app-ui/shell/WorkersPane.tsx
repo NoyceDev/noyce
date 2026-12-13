@@ -273,15 +273,16 @@ function PlanForm({ source, chat, agents, models, onCancel, onStarted }: {
   const pickedModel = agentModels.some((m) => m.id === model) ? model : '';
   const missing = filled.length === 0 ? 'Describe what the worker should do.'
     : !single && !title.trim() ? 'Name the plan so you can find it later.'
-      : !agentId ? 'No agent is installed to run a worker. Install Claude Code or Codex on your computer, then try again.' : '';
+      : !agentId ? 'No agent is installed to run a worker. Install Claude Code, Codex or Antigravity on your computer, then try again.' : '';
 
   const setTask = (i: number, patch: Partial<Draft>) => setTasks((list) => list.map((t, j) => (j === i ? { ...t, ...patch } : t)));
   const removeTask = (i: number) => setTasks((list) => list.filter((_, j) => j !== i)
     .map((t) => ({ ...t, after: t.after === null || t.after === i ? null : t.after > i ? t.after - 1 : t.after })));
 
-  const startSingle = (id: string) => {
+  const startSingle = (id: string, modelOverride?: string) => {
+    const chosenModel = modelOverride !== undefined ? modelOverride : pickedModel;
     setStarting(true); setError(''); setRefusal(null);
-    void source.command({ type: 'workers_start', lead_id: chat.id, agent: id, ...(pickedModel ? { model: pickedModel } : {}), task: filled[0].text }, 'workers_start', 60000)
+    void source.command({ type: 'workers_start', lead_id: chat.id, agent: id, ...(chosenModel ? { model: chosenModel } : {}), task: filled[0].text }, 'workers_start', 60000)
       .then((r) => {
         if (r.ok === false && r.refused) { setRefusal(r.refused as Refusal); return; }
         onStarted('Worker started in its own worktree.');
@@ -404,7 +405,7 @@ function PlanForm({ source, chat, agents, models, onCancel, onStarted }: {
           {refusal.alternatives.length > 0 && (
             <span className="wk-alt">
               {refusal.alternatives.map((alt) => (
-                <button key={alt.agent} type="button" className="btn sm outline" disabled={starting} onClick={() => { setAgent(alt.agent); startSingle(alt.agent); }}>
+                <button key={alt.agent} type="button" className="btn sm outline" disabled={starting} onClick={() => { setAgent(alt.agent); setModel(''); startSingle(alt.agent, ''); }}>
                   Use {choices.find((a) => a.id === alt.agent)?.name ?? alt.agent} ({Math.round(alt.used_pct)}% used)
                 </button>
               ))}

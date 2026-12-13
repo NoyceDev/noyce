@@ -1260,6 +1260,12 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const [browserAgent, setBrowserAgent] = useState<BrowserRequest | null>(null);
   const [terminalViews, setTerminalViews] = useState<{ id: string; chat: ChatT; workspace: boolean }[]>([]);
   const [agentChoices, setAgentChoices] = useState<ChatT[]>([]);
+  const [models, setModels] = useState<Model[]>([]);
+  useEffect(() => {
+    let alive = true;
+    source.models().then((list) => { if (alive) setModels(list); }).catch(() => { if (alive) setModels([]); });
+    return () => { alive = false; };
+  }, [source]);
   /** The chat started for a review whose comments did not reach it yet; sending again reuses it. */
   const reviewLaunch = useRef<{ key: string; id: string } | null>(null);
   const paneChoices = addPaneChoices(agentChoices, chat.id);
@@ -1616,10 +1622,11 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     : chat.agent && chat.agent !== 'generic-cli' ? [{ id: chat.agent, name: agentName(chat.agent) }] : [];
   const reviewNewChat: NewChatOffer | undefined = watchOnly && reviewFolder && reviewAgents.length > 0 && reviewTargetList.length === 0 ? {
     agents: reviewAgents,
+    models,
     folder: reviewFolder,
-    start: async (agent, feedback, id) => {
-      const key = agent + '\n' + reviewFolder;
-      const started = (reviewLaunch.current?.key === key ? reviewLaunch.current.id : '') || await source.launch(agent, reviewFolder);
+    start: async (agent, feedback, id, model) => {
+      const key = `${agent}\n${model ?? ''}\n${reviewFolder}`;
+      const started = (reviewLaunch.current?.key === key ? reviewLaunch.current.id : '') || await source.launch(agent, reviewFolder, model);
       if (!started) throw new Error(`${agentName(agent)} did not start. Check that it is installed and signed in`);
       reviewLaunch.current = { key, id: started };
       try {

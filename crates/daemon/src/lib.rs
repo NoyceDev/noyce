@@ -520,6 +520,8 @@ pub(crate) struct PreparedSwitch {
     repo: String,
     model: String,
     native: Option<noyce_pty::SessionRecord>,
+    resume_native: Option<String>,
+    env_overrides: Vec<(String, String)>,
     /// The chat's durable id, which names its attachment folder.
     conversation: String,
 }
@@ -551,11 +553,18 @@ pub(crate) async fn prepare_model_change(
     if resume_same_agent {
         let _ = ensure_conversation_running(db, id).await?;
     }
-    let host_unblocked = if let Some(record) = current_host.as_ref() {
-        noyce_pty::limit_message(record).await.is_some()
-            || noyce_pty::turn_busy(record).await == Some(false)
+    let (host_unblocked, current_is_protocol) = if let Some(record) = current_host.as_ref() {
+        let (limit, busy, protocol) = tokio::join!(
+            noyce_pty::limit_message(record),
+            noyce_pty::turn_busy(record),
+            noyce_pty::is_protocol(record),
+        );
+        (
+            limit.is_some() || busy == Some(false),
+            protocol == Some(true),
+        )
     } else {
-        false
+        (false, false)
     };
     prepare_switch_with_host_state(
         &*db.lock().await,
@@ -563,6 +572,7 @@ pub(crate) async fn prepare_model_change(
         model,
         requested_agent,
         host_unblocked,
+        current_is_protocol,
     )
 }
 
@@ -1142,7 +1152,25 @@ pub(crate) fn prepare_switch(
     target_model: &str,
     requested_agent: Option<&str>,
 ) -> Result<PreparedSwitch, HandoffError> {
-    prepare_switch_with_host_state(db, session_id, target_model, requested_agent, false)
+    prepare_switch_with_host_state(db, session_id, target_model, requested_agent, false, false)
+}
+
+#[cfg(test)]
+pub(crate) fn prepare_switch_with_protocol(
+    db: &Database,
+    session_id: &str,
+    target_model: &str,
+    requested_agent: Option<&str>,
+    current_is_protocol: bool,
+) -> Result<PreparedSwitch, HandoffError> {
+    prepare_switch_with_host_state(
+        db,
+        session_id,
+        target_model,
+        requested_agent,
+        false,
+        current_is_protocol,
+    )
 }
 
 fn session_hit_rate_limit_since(db: &Database, session_id: &str, started_at: &str) -> bool {
@@ -1164,6 +1192,7 @@ fn prepare_switch_with_host_state(
     target_model: &str,
     requested_agent: Option<&str>,
     host_unblocked: bool,
+    current_is_protocol: bool,
 ) -> Result<PreparedSwitch, HandoffError> {
     let agent =
         agent_for_model(target_model, requested_agent).ok_or(HandoffError::UnsupportedTarget)?;
@@ -1218,18 +1247,60 @@ fn prepare_switch_with_host_state(
             }
         },
     };
+    let current_agent = current
+        .map(|record| record.agent.clone())
+        .or_else(|| {
+            db.get_session_focus_target(&native_id)
+                .ok()
+                .flatten()
+                .map(|target| target.agent)
+        })
+        .or_else(|| {
+            db.conversation_launch(session_id)
+                .ok()
+                .flatten()
+                .map(|launch| launch.agent)
+        });
+    let same_agent = current_agent
+        .as_deref()
+        .and_then(|a| agent_for_model("@default", Some(a)))
+        == Some(agent);
+    let env_overrides = if same_agent {
+        let profile_id = db.conversation_profile(session_id)?;
+        profiles::resolve_profile_env(db, agent, Path::new(&repo), profile_id.as_deref())
+            .map_err(HandoffError::Launch)?
+            .1
+    } else {
+        Vec::new()
+    };
     let native = current
         .filter(|record| {
             agent_for_model("@default", Some(&record.agent)) == Some(agent)
-                && matches!(agent, "codex" | "claude-code")
                 && target_model != "@default"
+                && (matches!(agent, "codex" | "claude-code")
+                    || (agent == "antigravity" && current_is_protocol))
         })
         .cloned();
+    let resume_native =
+        if native.is_none() && agent == "antigravity" && target_model != "@default" && same_agent {
+            let candidate = current
+                .and_then(|record| record.native_id.as_deref())
+                .unwrap_or(&native_id);
+            candidate
+                .strip_prefix("antigravity:")
+                .or_else(|| candidate.strip_prefix("agy:"))
+                .filter(|raw| !raw.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
+        };
     Ok(PreparedSwitch {
         agent,
         repo,
         model: target_model.to_owned(),
         native,
+        resume_native,
+        env_overrides,
         conversation: db.conversation_id(session_id)?,
     })
 }
@@ -1240,6 +1311,8 @@ pub(crate) async fn execute_switch(
         repo,
         model,
         native,
+        resume_native,
+        env_overrides,
         conversation,
     }: PreparedSwitch,
 ) -> Result<noyce_pty::SessionRecord, HandoffError> {
@@ -1256,13 +1329,31 @@ pub(crate) async fn execute_switch(
     }
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|e| HandoffError::Launch(e.to_string()))?;
-    let new_id = format!("switch-{}", u64::from_be_bytes(random));
+    let rand_id = u64::from_be_bytes(random);
+    if let Some(raw_native) = resume_native {
+        let new_id = format!("resume-{rand_id}");
+        noyce_pty::set_attachment_folder_key(&new_id, &conversation);
+        return noyce_pty::resume_session_with_model_and_env(
+            &new_id,
+            agent,
+            Path::new(&repo),
+            &raw_native,
+            Some(model.as_str()),
+            None,
+            &env_overrides,
+        )
+        .await
+        .map_err(|e| HandoffError::Launch(e.to_string()));
+    }
+    let new_id = format!("switch-{rand_id}");
     noyce_pty::set_attachment_folder_key(&new_id, &conversation);
-    let record = noyce_pty::launch_session(
+    let record = noyce_pty::launch_session_with_env(
         &new_id,
         agent,
         Path::new(&repo),
         (model != "@default").then_some(model.as_str()),
+        None,
+        &env_overrides,
     )
     .await
     .map_err(|e| HandoffError::Launch(e.to_string()))?;
@@ -2039,9 +2130,117 @@ mod tests {
             "gpt-5.6-luna",
             Some("codex"),
             true,
+            false,
         )
         .expect("rate-limited session must allow manual handoff");
         assert_eq!(prepared.agent, "codex");
+    }
+
+    #[test]
+    fn antigravity_same_agent_switch_uses_native_protocol_or_resumes_conversation() {
+        const CHILD: &str = "NOYCE_TEST_AGY_SWITCH";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().expect("root");
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "tests::antigravity_same_agent_switch_uses_native_protocol_or_resumes_conversation",
+                ])
+                .env(CHILD, "1")
+                .env("NOYCE_HOME", root.path())
+                .status()
+                .expect("isolated test");
+            assert!(status.success());
+            return;
+        }
+        let repo = tempfile::tempdir().expect("repo");
+        let repo_str = repo.path().to_string_lossy().into_owned();
+        let now = chrono::Utc::now();
+        let pid = std::process::id();
+        let project = noyce_core::Project::from_origin(None, &repo_str, None);
+        let session = noyce_core::Session {
+            id: "antigravity:conv-agy-1".into(),
+            agent: noyce_core::AgentId::Antigravity,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: Some("gemini-4-carbon-medium".into()),
+            title: None,
+            state: noyce_core::SessionState::Idle,
+            pid: Some(pid),
+            started_at: now,
+            last_event_at: now,
+        };
+        let mut db = noyce_store::Database::open_in_memory().expect("db");
+        db.commit_batch(
+            &[project],
+            &[session],
+            &[],
+            &[],
+            &[],
+            &noyce_store::SourceCheckpoint {
+                file_path: "agy.jsonl".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: "agy".into(),
+                last_ingested_at: now,
+            },
+        )
+        .expect("commit");
+        db.save_conversation_launch("agy-host", "antigravity", &repo_str, None)
+            .expect("launch");
+        db.bind_conversation_host("agy-host", "antigravity:conv-agy-1")
+            .expect("bind");
+
+        // Dormant session (no running host): resumes native conversation without handoff.
+        let dormant = super::prepare_switch_with_protocol(
+            &db,
+            "antigravity:conv-agy-1",
+            "gemini-4-neon-high",
+            Some("antigravity"),
+            false,
+        )
+        .expect("dormant antigravity resume");
+        assert!(dormant.native.is_none());
+        assert_eq!(dormant.resume_native.as_deref(), Some("conv-agy-1"));
+
+        // Running host: protocol switches in-place; terminal resumes native conversation.
+        let record = noyce_pty::SessionRecord {
+            session_id: "agy-host".into(),
+            agent: "antigravity".into(),
+            repo_path: repo_str,
+            model: Some("gemini-4-carbon-medium".into()),
+            host_pid: pid,
+            child_pid: pid,
+            port: 1,
+            token: "test".into(),
+            started_at: now.to_rfc3339(),
+            native_id: Some("antigravity:conv-agy-1".into()),
+            first_input_at: None,
+        };
+        noyce_pty::save_session_record(&record).expect("save host");
+
+        let proto = super::prepare_switch_with_protocol(
+            &db,
+            "agy-host",
+            "gemini-4-neon-high",
+            Some("antigravity"),
+            true,
+        )
+        .expect("protocol antigravity switch");
+        assert!(proto.native.is_some());
+        assert!(proto.resume_native.is_none());
+
+        let term = super::prepare_switch_with_protocol(
+            &db,
+            "agy-host",
+            "gemini-4-neon-high",
+            Some("antigravity"),
+            false,
+        )
+        .expect("terminal antigravity resume");
+        assert!(term.native.is_none());
+        assert_eq!(term.resume_native.as_deref(), Some("conv-agy-1"));
     }
     #[test]
     fn handoff_preparation_rejects_unknown_session() {
