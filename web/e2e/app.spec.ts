@@ -2384,7 +2384,8 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
 
   // Sync shows pull/push counts and explains a failure without opening the Git pane.
   const sync = toolbar.getByRole('button', { name: 'Sync with origin/feat/demo: 0 to pull, 1 to push' });
-  await expect(sync).toContainText('0\u2193 1\u2191');
+  await expect(sync).toContainText('1\u2191');
+  await expect(sync).not.toContainText('0\u2193');
   await sync.click();
   await expect(page.getByRole('status').filter({ hasText: 'have diverged (1 to push, 3 to pull)' }).first()).toBeVisible();
 

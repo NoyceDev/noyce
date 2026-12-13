@@ -447,7 +447,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 }
 @container (max-width: 380px) {
   .composer .bar { gap: 2px; }
-  .composer .bar > .model-btn[aria-haspopup='menu'] { flex: 0 0 auto; max-width: 118px; padding: 0 6px; }
+  .composer .bar > .model-btn[aria-haspopup='menu'] { flex: 0 0 auto; padding: 0 6px; }
+  .composer:has(.plan-toggle) .bar > .model-btn[aria-haspopup='menu'] { max-width: 122px; }
   .composer .bar > .model-btn[aria-haspopup='dialog'] { padding: 0 6px; }
   .composer .bar > .icon-btn, .composer .bar > .plan-toggle, .composer .bar > .effort-btn, .composer .bar > .send { width: 30px; height: 30px; }
   .dictate-btn, .profile-btn { width: 34px; padding: 0; justify-content: center; }
