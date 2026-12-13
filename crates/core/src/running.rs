@@ -36,6 +36,12 @@ pub struct TaskMonitor {
     codex_sessions: BTreeMap<u64, String>,
     /// The command line of Antigravity's latest `run_command` call, to name the job it starts.
     antigravity_command: Option<String>,
+    /// Scheduled `Timer:` jobs mapped to their parsed one-shot duration in seconds when known.
+    antigravity_timers: BTreeMap<String, Option<i64>>,
+    /// Early cancellation conditions (`"any"` or target `task-<n>`) for active `Timer:` jobs.
+    antigravity_timer_conditions: BTreeMap<String, String>,
+    /// `TimerCondition` seen on the latest `schedule` tool call awaiting its background task ID.
+    antigravity_pending_timer_condition: Option<String>,
 }
 
 /// Agents whose logs carry explicit background-job records that [`TaskMonitor`] reads.
@@ -129,6 +135,46 @@ fn antigravity_message_timestamp(row: &Value, content: &str) -> Option<String> {
         DateTime::parse_from_rfc3339(ts).ok()?;
         Some(ts.to_owned())
     })
+}
+
+fn parse_antigravity_timer_duration_secs(label: &str) -> Option<i64> {
+    let rest = label.trim_start().strip_prefix("Timer:")?;
+    let token = rest.split(',').next()?.trim();
+    if token.is_empty() {
+        return None;
+    }
+    let mut total: i64 = 0;
+    let mut current: Option<i64> = None;
+    for byte in token.bytes() {
+        if byte.is_ascii_digit() {
+            let digit = i64::from(byte - b'0');
+            current = Some(current.unwrap_or(0).checked_mul(10)?.checked_add(digit)?);
+        } else {
+            let num = current.take()?;
+            let mult = match byte {
+                b'h' => 3600,
+                b'm' => 60,
+                b's' => 1,
+                _ => return None,
+            };
+            total = total.checked_add(num.checked_mul(mult)?)?;
+        }
+    }
+    if current.is_some() || total <= 0 {
+        return None;
+    }
+    Some(total)
+}
+
+fn normalize_timer_condition(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() || trimmed == "never" {
+        return None;
+    }
+    if trimmed == "any" {
+        return Some("any".to_owned());
+    }
+    extract_task_id_token(trimmed).map(str::to_owned)
 }
 
 fn antigravity_exit_state(content: &str) -> &'static str {
@@ -291,17 +337,29 @@ impl TaskMonitor {
             .filter(|s| DateTime::parse_from_rfc3339(s).is_ok());
         match row.get("type").and_then(Value::as_str) {
             Some("PLANNER_RESPONSE") => {
-                let command = row
-                    .get("tool_calls")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter(|call| call.get("name").and_then(Value::as_str) == Some("run_command"))
-                    .filter_map(|call| call.pointer("/args/CommandLine").and_then(Value::as_str))
-                    .filter_map(|cmd| cmd.lines().find(|line| !line.trim().is_empty()))
-                    .next_back();
-                if let Some(command) = command {
-                    self.antigravity_command = Some(command.to_owned());
+                if let Some(calls) = row.get("tool_calls").and_then(Value::as_array) {
+                    let command = calls
+                        .iter()
+                        .filter(|call| {
+                            call.get("name").and_then(Value::as_str) == Some("run_command")
+                        })
+                        .filter_map(|call| {
+                            call.pointer("/args/CommandLine").and_then(Value::as_str)
+                        })
+                        .filter_map(|cmd| cmd.lines().find(|line| !line.trim().is_empty()))
+                        .next_back();
+                    if let Some(command) = command {
+                        self.antigravity_command = Some(command.to_owned());
+                    }
+                    if let Some(schedule_call) = calls
+                        .iter()
+                        .rfind(|call| call.get("name").and_then(Value::as_str) == Some("schedule"))
+                    {
+                        self.antigravity_pending_timer_condition = schedule_call
+                            .pointer("/args/TimerCondition")
+                            .and_then(Value::as_str)
+                            .and_then(normalize_timer_condition);
+                    }
                 }
             }
             Some(kind @ ("GENERIC" | "RUN_COMMAND")) => {
@@ -320,6 +378,23 @@ impl TaskMonitor {
                     .or(fallback_cmd)
                     .unwrap_or_else(|| "Background command".to_owned());
                 self.record(id, &label, "running", timestamp);
+                if label.trim_start().starts_with("Timer:") {
+                    if self.antigravity_timers.len() < 256
+                        || self.antigravity_timers.contains_key(id)
+                    {
+                        self.antigravity_timers
+                            .insert(id.to_owned(), parse_antigravity_timer_duration_secs(&label));
+                    }
+                    if let Some(cond) = self.antigravity_pending_timer_condition.take()
+                        && (self.antigravity_timer_conditions.len() < 256
+                            || self.antigravity_timer_conditions.contains_key(id))
+                    {
+                        self.antigravity_timer_conditions
+                            .insert(id.to_owned(), cond);
+                    }
+                } else {
+                    self.antigravity_pending_timer_condition = None;
+                }
                 if kind == "RUN_COMMAND"
                     && let Some(task) = self.jobs.get_mut(id)
                     && task.state == "running"
@@ -333,6 +408,25 @@ impl TaskMonitor {
                 let Some(content) = row.get("content").and_then(Value::as_str) else {
                     return;
                 };
+                let ts = antigravity_message_timestamp(row, content);
+                let ts_ref = ts.as_deref();
+                if content.contains("All your subagents and background tasks have been stopped") {
+                    let active_ids: Vec<String> = self
+                        .jobs
+                        .iter()
+                        .filter(|(_, task)| task.state == "running")
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    for task_id in active_ids {
+                        self.record(&task_id, "Background task", "stopped", ts_ref);
+                    }
+                    return;
+                }
+                let sender_is_system = content
+                    .split_once("sender=")
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                    .map(|s| s.trim_matches('"'))
+                    == Some("system");
                 let id = content
                     .split_once("sender=")
                     .and_then(|(_, rest)| extract_task_id_token(rest))
@@ -341,33 +435,55 @@ impl TaskMonitor {
                             .split_once("Task id ")
                             .and_then(|(_, rest)| extract_task_id_token(rest))
                     });
-                let Some(id) = id else {
-                    return;
-                };
-                let ts = antigravity_message_timestamp(row, content);
-                let ts_ref = ts.as_deref();
-                if content.contains("was canceled with result:") {
-                    self.record(id, "Background command", "stopped", ts_ref);
-                } else if content.contains("finished with result:") {
-                    let state = antigravity_exit_state(content);
-                    self.record(id, "Background command", state, ts_ref);
-                } else if let Some((_, after_msg)) =
-                    content.split_once("Background command is still running after ")
-                {
-                    let label = self
-                        .jobs
-                        .get(id)
-                        .map(|t| t.label.clone())
-                        .filter(|l| !l.is_empty())
-                        .unwrap_or_else(|| {
-                            after_msg
-                                .split_once(':')
-                                .map(|(_, cmd)| cmd.trim())
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("Background command")
-                                .to_owned()
-                        });
-                    self.record(id, &label, "running", ts_ref);
+                if let Some(id) = id {
+                    if content.contains("was canceled with result:") {
+                        self.record(id, "Background command", "stopped", ts_ref);
+                    } else if content.contains("finished with result:") {
+                        let state = antigravity_exit_state(content);
+                        self.record(id, "Background command", state, ts_ref);
+                    } else if let Some((_, after_msg)) =
+                        content.split_once("Background command is still running after ")
+                    {
+                        let label = self
+                            .jobs
+                            .get(id)
+                            .map(|t| t.label.clone())
+                            .filter(|l| !l.is_empty())
+                            .unwrap_or_else(|| {
+                                after_msg
+                                    .split_once(':')
+                                    .map(|(_, cmd)| cmd.trim())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or("Background command")
+                                    .to_owned()
+                            });
+                        self.record(id, &label, "running", ts_ref);
+                    } else if self.antigravity_timers.contains_key(id)
+                        && content.contains("[Message]")
+                    {
+                        self.record(id, "Timer", "completed", ts_ref);
+                    }
+                }
+                if content.contains("[Message]") {
+                    let cancelled_timers: Vec<String> = self
+                        .antigravity_timer_conditions
+                        .iter()
+                        .filter(|(tid, cond)| {
+                            Some(tid.as_str()) != id
+                                && self
+                                    .jobs
+                                    .get(tid.as_str())
+                                    .is_some_and(|task| task.state == "running")
+                                && match cond.as_str() {
+                                    "any" => !sender_is_system,
+                                    target => id == Some(target),
+                                }
+                        })
+                        .map(|(tid, _)| tid.clone())
+                        .collect();
+                    for tid in cancelled_timers {
+                        self.record(&tid, "Timer", "stopped", ts_ref);
+                    }
                 }
             }
             _ => {}
@@ -519,6 +635,18 @@ impl TaskMonitor {
                     return None;
                 }
                 if task.state == "running" {
+                    if let Some(Some(dur)) = self.antigravity_timers.get(&task.id)
+                        && let Some(since_start) = elapsed(task.started_at.as_deref(), Some(now))
+                        && since_start > dur + 5
+                    {
+                        if since_start - dur > 3600 {
+                            return None;
+                        }
+                        task.state = "stopped".into();
+                        task.elapsed_seconds = Some(*dur);
+                        task.trust = "estimated";
+                        return Some(task);
+                    }
                     if age > 86400 {
                         task.state = "unknown".into();
                     }
@@ -822,6 +950,219 @@ mod tests {
         assert_eq!(done[0].state, "stopped");
         assert_eq!(done[1].state, "completed");
         assert_eq!(done[2].state, "failed");
+    }
+
+    #[test]
+    fn parse_antigravity_timer_duration_secs_handles_valid_and_invalid_labels() {
+        assert_eq!(
+            parse_antigravity_timer_duration_secs("Timer: 10s, Prompt: Check PR"),
+            Some(10)
+        );
+        assert_eq!(
+            parse_antigravity_timer_duration_secs("Timer: 3m, Prompt: Poll"),
+            Some(180)
+        );
+        assert_eq!(
+            parse_antigravity_timer_duration_secs("Timer: 1h30m, Prompt: Build"),
+            Some(5400)
+        );
+        assert_eq!(
+            parse_antigravity_timer_duration_secs("Timer: 2m30s, Prompt: Wait"),
+            Some(150)
+        );
+        assert_eq!(
+            parse_antigravity_timer_duration_secs("Cron: */5 * * * *, Prompt: Periodic"),
+            None
+        );
+        assert_eq!(
+            parse_antigravity_timer_duration_secs("Timer: bad, Prompt: x"),
+            None
+        );
+        assert_eq!(
+            parse_antigravity_timer_duration_secs("Timer: 0s, Prompt: x"),
+            None
+        );
+    }
+
+    #[test]
+    fn antigravity_2_timer_completes_on_message_cancels_on_condition_and_expires_after_duration() {
+        let mut jobs = TaskMonitor::default();
+
+        // Active shell command task-10 alongside conditional Timer task-22.
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "GENERIC",
+                "created_at": "2026-12-13T10:00:00Z",
+                "content": "Tool is running as a background task with task id: conv-1/task-10\nTask Description: cargo test --workspace"
+            }),
+        );
+        // Timer 1 (task-20, 10s): fires via [Message] sender=conv-1/task-20
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "GENERIC",
+                "created_at": "2026-12-13T10:00:00Z",
+                "content": "Tool is running as a background task with task id: conv-1/task-20\nTask Description: Timer: 10s, Prompt: Check PR"
+            }),
+        );
+        // Timer 2 (task-21, 3m) with TimerCondition pointing at conv-1/task-10.
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{
+                    "name": "schedule",
+                    "args": {
+                        "DurationSeconds": "180",
+                        "Prompt": "\"Check workspace tests\"",
+                        "TimerCondition": "\"conv-1/task-10\""
+                    }
+                }]
+            }),
+        );
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "GENERIC",
+                "created_at": "2026-12-13T10:00:05Z",
+                "content": "Tool is running as a background task with task id: conv-1/task-21\nTask Description: Timer: 3m, Prompt: Check workspace tests"
+            }),
+        );
+        // Timer 3 (task-22, 12m) never logs a SYSTEM_MESSAGE (early-cancelled silently).
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "GENERIC",
+                "created_at": "2026-12-13T10:00:05Z",
+                "content": "Tool is running as a background task with task id: conv-1/task-22\nTask Description: Timer: 12m, Prompt: Check PR #670"
+            }),
+        );
+
+        // At +8s all four are still running.
+        assert_eq!(jobs.at("2026-12-13T10:00:08Z").len(), 4);
+
+        // Timer 1 fires at +10s.
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "SYSTEM_MESSAGE",
+                "created_at": "2026-12-13T10:00:10Z",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-13T10:00:10Z sender=conv-1/task-20 priority=MESSAGE_PRIORITY_HIGH content=Check PR\n</SYSTEM_MESSAGE>"
+            }),
+        );
+
+        // Shell task-10 finishes at +30s -> task-10 completed AND conditional Timer 2 stopped.
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "SYSTEM_MESSAGE",
+                "created_at": "2026-12-13T10:00:30Z",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-13T10:00:30Z sender=conv-1/task-10 priority=MESSAGE_PRIORITY_HIGH content=Task id \"conv-1/task-10\" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>"
+            }),
+        );
+
+        let snap_5m = jobs.at("2026-12-13T10:05:00Z");
+        let by_id = |id: &str| snap_5m.iter().find(|t| t.id == id).expect("task present");
+        assert_eq!(by_id("task-10").state, "completed");
+        assert_eq!(by_id("task-20").state, "completed");
+        assert_eq!(by_id("task-20").label, "Timer: 10s, Prompt: Check PR");
+        assert_eq!(by_id("task-21").state, "stopped");
+        // Timer 3 (12m) is still running at +5m.
+        assert_eq!(by_id("task-22").state, "running");
+
+        // At +13m Timer 3 is past 12m + 5s -> marked stopped with estimated 720s duration.
+        let snap_13m = jobs.at("2026-12-13T10:13:00Z");
+        let t22_13m = snap_13m
+            .iter()
+            .find(|t| t.id == "task-22")
+            .expect("task-22");
+        assert_eq!(t22_13m.state, "stopped");
+        assert_eq!(t22_13m.elapsed_seconds, Some(720));
+        assert_eq!(t22_13m.trust, "estimated");
+
+        // Past +1h13m (1h past timer expiration) Timer 3 ages out completely.
+        let snap_late = jobs.at("2026-12-13T11:13:00Z");
+        assert!(snap_late.iter().all(|t| t.id != "task-22"));
+
+        // Force-cancellation notice marks any active tasks and timers stopped.
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "GENERIC",
+                "created_at": "2026-12-13T10:02:00Z",
+                "content": "Tool is running as a background task with task id: conv-1/task-30\nTask Description: long command"
+            }),
+        );
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "SYSTEM_MESSAGE",
+                "created_at": "2026-12-13T10:02:10Z",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-13T10:02:10Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to user force cancellation.\n</SYSTEM_MESSAGE>"
+            }),
+        );
+        let after_cancel = jobs.at("2026-12-13T10:02:20Z");
+        assert_eq!(
+            after_cancel
+                .iter()
+                .find(|t| t.id == "task-30")
+                .expect("task-30")
+                .state,
+            "stopped"
+        );
+
+        // TimerCondition "any" cancels on the next non-system [Message], never on sender=system.
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{
+                    "name": "schedule",
+                    "args": { "DurationSeconds": "300", "TimerCondition": "\"any\"" }
+                }]
+            }),
+        );
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "GENERIC",
+                "created_at": "2026-12-13T10:03:00Z",
+                "content": "Tool is running as a background task with task id: conv-1/task-40\nTask Description: Timer: 5m, Prompt: wait any"
+            }),
+        );
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "SYSTEM_MESSAGE",
+                "created_at": "2026-12-13T10:03:05Z",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-13T10:03:05Z sender=system priority=MESSAGE_PRIORITY_LOW content=system notice\n</SYSTEM_MESSAGE>"
+            }),
+        );
+        assert_eq!(
+            jobs.at("2026-12-13T10:03:06Z")
+                .iter()
+                .find(|t| t.id == "task-40")
+                .expect("task-40")
+                .state,
+            "running"
+        );
+        jobs.observe(
+            "antigravity",
+            &json!({
+                "type": "SYSTEM_MESSAGE",
+                "created_at": "2026-12-13T10:03:10Z",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-13T10:03:10Z sender=subagent-1 priority=MESSAGE_PRIORITY_HIGH content=done\n</SYSTEM_MESSAGE>"
+            }),
+        );
+        assert_eq!(
+            jobs.at("2026-12-13T10:03:11Z")
+                .iter()
+                .find(|t| t.id == "task-40")
+                .expect("task-40")
+                .state,
+            "stopped"
+        );
     }
 
     /// Antigravity never records a job's end, so its process says whether it still runs.
