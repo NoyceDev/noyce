@@ -281,7 +281,8 @@ async fn forge_here(
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     // A folder with no repository, so gh takes the repository from GH_REPO only.
     let folder = std::env::temp_dir();
-    let mut command = tokio::process::Command::new(program);
+    let mut command =
+        tokio::process::Command::from(noyce_platform::executables::background_command(program));
     command
         .args(&words)
         .current_dir(&folder)

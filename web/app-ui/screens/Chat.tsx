@@ -1719,7 +1719,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     media.addEventListener('change', sync);
     return () => media.removeEventListener('change', sync);
   }, [panelOpen]); // eslint-disable-line react-hooks/exhaustive-deps
-  const paneDrop = usePaneDrop(panes, (pane, target, placement) => { layout.move(pane, target, placement); activatePane(pane); }, splitPanes.groups);
+  const paneDrop = usePaneDrop(panes, (pane, target, placement) => { layout.move(pane, target, placement, new Set(panes)); activatePane(pane); }, splitPanes.groups);
 
   useEffect(() => {
     if (!workspaceBridgeRef) return;
@@ -1793,7 +1793,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const toolControl = <WorkspaceToolControls dock={toolDock} split={splitTools} multiple={toolPanes.length > 1}
     onDock={(dock) => layout.arrangeTools(toolPanes, { dock })} onSplit={() => layout.arrangeTools(toolPanes, { split: !splitTools })}
     onDragDock={setDragToolDock} />;
-  const moveControl = <MovePaneControl panes={panes} move={(pane, target, placement) => { layout.move(pane, target, placement); activatePane(pane); }} canUndo={layout.canUndo} onUndo={layout.undo} />;
+  const moveControl = <MovePaneControl panes={panes} move={(pane, target, placement) => { layout.move(pane, target, placement, new Set(panes)); activatePane(pane); }} canUndo={layout.canUndo} onUndo={layout.undo} />;
 
   return (
     <div className="chat-workspace" {...paneDrop.events} data-drop-pane={paneDrop.hint?.pane} data-drop-placement={paneDrop.hint?.placement} data-drop-label={paneDrop.hint?.label} data-dock={layout.edge} data-overview={panelOpen}
@@ -1809,7 +1809,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
               title={pane.startsWith('terminal:') || pane === 'terminal' ? 'Close tab. The terminal keeps running.' : pane.startsWith('chat:') ? 'Close tab. The agent keeps running.' : 'Close tab'}
               onClick={() => closePane(pane)}><Icon name="close" size={12} /></button>}
           </span>)}
-          <button type="button" className="icon-btn" aria-label="Open active tab in separate pane" title="Open active tab in separate pane" onClick={() => { layout.move(active, tabs.find((pane) => pane !== active)!, 'right'); activatePane(active); }}><Icon name="overview-right" size={16} /></button>
+          <button type="button" className="icon-btn" aria-label="Open active tab in separate pane" title="Open active tab in separate pane" onClick={() => { layout.move(active, tabs.find((pane) => pane !== active)!, 'right', new Set(panes)); activatePane(active); }}><Icon name="overview-right" size={16} /></button>
         </div>
       ))}
       <div className="chat-workspace-main" data-tool-dock={toolDock}>

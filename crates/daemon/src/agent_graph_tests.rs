@@ -251,6 +251,59 @@ fn graph_is_identical_after_a_restart() {
 }
 
 #[test]
+fn graph_collection_does_not_bind_a_host_on_a_readonly_connection() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("graph.db");
+    let mut writer = Database::open(&path).expect("writer");
+    let batch = ingest(
+        &mut writer,
+        &mut noyce_adapters::codex::CodexAdapter::new(),
+        "/fixtures/codex/v0.162/conversation_sample.jsonl",
+        CODEX_SAMPLE,
+    );
+    let native = batch.sessions[0].id.clone();
+    writer
+        .save_conversation_launch("graph-host", "codex", "/repo", None)
+        .expect("launch");
+    let reader = Database::open_read_only(&path).expect("reader");
+    let hosted = serde_json::from_value(json!({
+        "session_id": "graph-host", "agent": "codex", "repo_path": "/repo",
+        "host_pid": 0, "child_pid": 0, "port": 0, "token": "fixture",
+        "started_at": Utc::now().to_rfc3339(), "native_id": native
+    }))
+    .expect("host record");
+    let ctx = Context::load(&reader, vec![hosted], Vec::new(), Utc::now()).expect("context");
+    let reply = respond(&reader, &json!({"session_id": "graph-host"}), &ctx);
+    assert_eq!(reply["type"], "agent_graph", "{reply}");
+    assert!(
+        reader
+            .conversation_target("graph-host")
+            .expect("target")
+            .expect("host")
+            .1
+            .is_none()
+    );
+    writer
+        .bind_conversation_host("graph-host", &native)
+        .expect("bind on writer");
+    let collected = crate::chat_export::collect_from(
+        &reader,
+        "graph-host",
+        &ctx.hosted,
+        &ctx.sessions,
+        CHAT_EVENTS,
+    )
+    .expect("read linked history");
+    assert!(!collected.events.is_empty());
+    assert!(
+        collected
+            .events
+            .iter()
+            .any(|event| event.session_id == native)
+    );
+}
+
+#[test]
 fn claude_subagent_hangs_under_its_session() {
     let mut db = Database::open_in_memory().expect("db");
     let child = ingest(

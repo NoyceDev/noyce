@@ -176,19 +176,30 @@ pub const CLAUDE_PARENT_ENV_VARS: &[&str] = &[
 #[must_use]
 pub fn background_agent_command(name: &str) -> std::process::Command {
     let (program, args) = agent_command(name);
-    let mut command = std::process::Command::new(program);
+    let mut command = background_command(program);
     command.args(args);
     if matches!(name, "claude" | "claude-code") {
         for key in CLAUDE_PARENT_ENV_VARS {
             command.env_remove(key);
         }
     }
+    command
+}
+
+/// Builds a shell-free background helper that cannot open a Windows console window.
+#[must_use]
+pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
+        let mut command = std::process::Command::new(program);
         command.creation_flags(0x0800_0000);
+        command
     }
-    command
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new(program)
+    }
 }
 
 /// On Windows, hooks, the status line and the MCP server run through the windowless
@@ -595,6 +606,25 @@ fn terminal_executable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn background_helpers_have_no_console_window() {
+        let script = r#"
+Add-Type -Name NoyceConsoleProbe -Namespace Tests -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();'
+[Tests.NoyceConsoleProbe]::GetConsoleWindow().ToInt64()
+"#;
+        let output = background_command("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output()
+            .expect("background helper");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
+    }
+
     #[test]
     fn wsl_repository_commands_use_the_owning_distro_and_keep_arguments_separate() {
         let repo = Path::new(r"\\wsl.localhost\Ubuntu-22.04\home\dev\project space");

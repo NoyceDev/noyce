@@ -931,16 +931,17 @@ async fn run_profile(
         .ok()
         .filter(|cwd| cwd.starts_with(&root) && cwd.is_dir())
         .ok_or("The CLI profile's working folder is outside the project. Fix it in Settings.")?;
-    let mut child = tokio::process::Command::new(executable)
-        .args(&profile.args)
-        .current_dir(cwd)
-        .envs(&profile.env)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("The CLI profile's command could not start: {e}"))?;
+    let mut child =
+        tokio::process::Command::from(noyce_platform::executables::background_command(executable))
+            .args(&profile.args)
+            .current_dir(cwd)
+            .envs(&profile.env)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| format!("The CLI profile's command could not start: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         // A command that ignores its input may close it early; that is not a failure.
         let _ = stdin.write_all(prompt.as_bytes()).await;

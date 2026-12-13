@@ -117,11 +117,13 @@ pub(crate) fn collect(
     hosted: &[noyce_pty::SessionRecord],
 ) -> Result<Collected, noyce_store::Error> {
     let sessions = db.list_active_sessions(usize::MAX)?;
+    crate::remote::sync_conversation_bindings(db, &sessions, hosted)?;
     collect_from(db, requested, hosted, &sessions, MAX_READ_EVENTS)
 }
 
 /// [`collect`] with the session list already read and a cap on the events read (the newest
-/// are kept). The agent graph reads many chats at once with a smaller cap.
+/// are kept). Read-only: callers synchronize host bindings on the writer beforehand.
+/// The agent graph reads many chats at once with a smaller cap.
 ///
 /// # Errors
 /// Returns a store error when history cannot be read.
@@ -141,11 +143,10 @@ pub(crate) fn collect_from(
     let mut read = 0usize;
     let mut older_unread = false;
     loop {
-        let page = crate::remote::conversation_chat(
+        let page = crate::remote::conversation_chat_readonly(
             db,
             requested,
             &native,
-            sessions,
             Some(PAGE.min(max_events.saturating_sub(read)).max(1)),
             before.as_deref(),
         )?;
@@ -158,11 +159,10 @@ pub(crate) fn collect_from(
             break;
         }
         if read >= max_events {
-            older_unread = !crate::remote::conversation_chat(
+            older_unread = !crate::remote::conversation_chat_readonly(
                 db,
                 requested,
                 &native,
-                sessions,
                 Some(1),
                 before.as_deref(),
             )?
@@ -226,8 +226,10 @@ pub(crate) fn collect_from(
         }
     }
 
-    let current = crate::remote::active_conversation_id(db, requested, sessions, hosted)
-        .unwrap_or_else(|_| native.clone());
+    let current = db.conversation_target(requested)?.map_or_else(
+        || native.clone(),
+        |(host, native, _)| native.unwrap_or(host),
+    );
     let state = sessions
         .iter()
         .find(|session| session.id == current || session.id == native)
