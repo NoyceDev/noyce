@@ -144,6 +144,21 @@ jobs:
           arguments: ""
           command-arguments: advisories bans sources
 
+  headless-linux-arm64:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
+    name: headless linux arm64
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Headless secrets, BYOVM core, and CLI verification on ARM64 Linux
+        run: |
+          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS NOYCE_HEADLESS=1 cargo test -p noyce-core byovm
+          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS NOYCE_HEADLESS=1 cargo test -p noyce-platform secrets::tests
+          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS NOYCE_HEADLESS=1 cargo test -p noyce --test cli_smoke doctor_headless_and_profile_bundle_export_import_smoke
+
   handoff-evals:
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'

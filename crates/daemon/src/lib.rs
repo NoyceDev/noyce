@@ -23,6 +23,7 @@ mod bots;
 /// Queued browser-pane actions shared by the CLI and the MCP server.
 pub mod browser_commands;
 mod browser_headless;
+pub mod byovm;
 pub(crate) mod changes;
 mod chat_controls;
 mod chat_export;

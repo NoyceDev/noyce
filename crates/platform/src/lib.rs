@@ -1498,6 +1498,31 @@ pub fn disk_free_bytes(path: &Path) -> Option<u64> {
     disk_free::available_bytes(existing)
 }
 
+/// Returns whether an interactive desktop display is attached to this process.
+#[must_use]
+pub fn has_gui_environment() -> bool {
+    if noyce_core::env::var_os("HEADLESS").is_some_and(|v| v == "1") {
+        return false;
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        true
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let non_empty = |key: &str| env::var_os(key).is_some_and(|v| !v.is_empty());
+        non_empty("DISPLAY") || non_empty("WAYLAND_DISPLAY")
+    }
+}
+
+/// Returns `(total_memory_bytes, available_memory_bytes)` reported by the OS.
+#[must_use]
+pub fn memory_stats_bytes() -> (u64, u64) {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    (system.total_memory(), system.available_memory())
+}
+
 /// Resolves symlinks on the existing prefix of a watched path so OS file-watcher events match.
 #[must_use]
 pub fn canonical_watch_path(path: &Path) -> PathBuf {

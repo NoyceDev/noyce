@@ -2,12 +2,9 @@
 //! macOS Keychain, Linux Secret Service). Secrets are never written in
 //! plaintext and never logged.
 
-use crate::Error;
-#[cfg(target_os = "windows")]
-use crate::{noyce_home, write_private_file};
+use crate::{Error, noyce_home, write_private_file};
 use std::io;
-#[cfg(target_os = "windows")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Keychain / Secret Service identity. Kept from the Gnomcode era on purpose: changing it
 /// would orphan secrets that existing installs already stored under this name.
@@ -39,6 +36,135 @@ fn secret_file_path_in(base: &std::path::Path, name: &str) -> PathBuf {
 #[cfg(target_os = "windows")]
 fn secret_file_path(name: &str) -> PathBuf {
     secret_file_path_in(&noyce_home(), name)
+}
+
+#[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
+fn file_secret_path_in(base: &Path, name: &str) -> PathBuf {
+    base.join("secrets").join(format!("{name}.secret"))
+}
+
+#[cfg(unix)]
+fn restrict_secret_dir_700(dir: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let meta = std::fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Refusing symlinked secrets directory",
+        )
+        .into());
+    }
+    let mut perms = meta.permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(dir, perms)?;
+    Ok(())
+}
+
+#[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
+fn save_file_secret_at(path: &Path, value: &str) -> Result<(), Error> {
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Refusing symlinked secret file",
+        )
+        .into());
+    }
+    if let Some(parent) = path.parent() {
+        if let Ok(meta) = std::fs::symlink_metadata(parent)
+            && meta.file_type().is_symlink()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Refusing symlinked secrets directory",
+            )
+            .into());
+        }
+        std::fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        restrict_secret_dir_700(parent)?;
+    }
+    write_private_file(path, value.as_bytes())
+}
+
+#[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
+fn load_file_secret_at(path: &Path) -> Result<Option<String>, Error> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Refusing non-regular secret file",
+        )
+        .into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Refusing to read secret file with group or world permissions",
+            )
+            .into());
+        }
+    }
+    let bytes = std::fs::read(path)?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| io::Error::other("Stored file secret is not valid UTF-8"))?;
+    Ok(Some(text))
+}
+
+#[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
+fn delete_file_secret_at(path: &Path) -> Result<(), Error> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Refusing symlinked secret file",
+            )
+            .into());
+        }
+        Ok(_) => std::fs::remove_file(path)?,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn secret_service_available() -> bool {
+    if noyce_core::env::var_os("HEADLESS").is_some_and(|v| v == "1")
+        || noyce_core::env::var_os("SECRET_BACKEND").is_some_and(|v| v == "file")
+    {
+        return false;
+    }
+    std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty())
+}
+
+/// Returns the active OS/headless secret storage backend description for diagnostics.
+#[must_use]
+pub fn secret_backend_label() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Windows DPAPI"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "macOS Keychain"
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if secret_service_available() {
+            "Linux Secret Service"
+        } else {
+            "Headless file store (0600)"
+        }
+    }
 }
 
 /// Saves a secret using the OS credential protection mechanism.
@@ -208,51 +334,59 @@ fn delete_secret_os(name: &str) -> Result<(), Error> {
 fn save_secret_os(name: &str, value: &str) -> Result<(), Error> {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
-    let mut child = Command::new("secret-tool")
-        .args([
-            "store",
-            "--label",
-            &format!("Noyce {name}"),
-            "service",
-            KEYSTORE_ID,
-            "account",
-            name,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(value.as_bytes())?;
+    if secret_service_available()
+        && let Ok(mut child) = Command::new("secret-tool")
+            .args([
+                "store",
+                "--label",
+                &format!("Noyce {name}"),
+                "service",
+                KEYSTORE_ID,
+                "account",
+                name,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(value.as_bytes());
+        }
+        if let Ok(status) = child.wait()
+            && status.success()
+        {
+            return Ok(());
+        }
     }
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(io::Error::other("Linux Secret Service save failed").into());
-    }
-    Ok(())
+    save_file_secret_at(&file_secret_path_in(&noyce_home(), name), value)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn load_secret_os(name: &str) -> Result<Option<String>, Error> {
     use std::process::Command;
-    let output = Command::new("secret-tool")
-        .args(["lookup", "service", KEYSTORE_ID, "account", name])
-        .output()?;
-    if !output.status.success() || output.stdout.is_empty() {
-        return Ok(None);
+    if secret_service_available()
+        && let Ok(output) = Command::new("secret-tool")
+            .args(["lookup", "service", KEYSTORE_ID, "account", name])
+            .output()
+        && output.status.success()
+        && !output.stdout.is_empty()
+        && let Ok(text) = String::from_utf8(output.stdout)
+    {
+        return Ok(Some(text));
     }
-    let text = String::from_utf8(output.stdout)
-        .map_err(|_| io::Error::other("Secret Service value is not valid UTF-8"))?;
-    Ok(Some(text))
+    load_file_secret_at(&file_secret_path_in(&noyce_home(), name))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn delete_secret_os(name: &str) -> Result<(), Error> {
     use std::process::Command;
-    let _ = Command::new("secret-tool")
-        .args(["clear", "service", KEYSTORE_ID, "account", name])
-        .status();
-    Ok(())
+    if secret_service_available() {
+        let _ = Command::new("secret-tool")
+            .args(["clear", "service", KEYSTORE_ID, "account", name])
+            .status();
+    }
+    delete_file_secret_at(&file_secret_path_in(&noyce_home(), name))
 }
 
 #[cfg(test)]
@@ -287,5 +421,61 @@ mod tests {
 
         delete_secret_at(&path).expect("delete");
         assert_eq!(load_secret_at(&path).expect("after delete"), None);
+    }
+
+    #[test]
+    fn private_file_secret_roundtrip_and_delete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = file_secret_path_in(dir.path(), "linear_test_key");
+        save_file_secret_at(&path, "lin-secret-xyz").expect("save");
+        assert_eq!(
+            load_file_secret_at(&path).expect("load").as_deref(),
+            Some("lin-secret-xyz")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            let mut perms = std::fs::metadata(&path).expect("meta").permissions();
+            perms.set_mode(0o644);
+            std::fs::set_permissions(&path, perms).expect("chmod 644");
+            assert!(load_file_secret_at(&path).is_err());
+        }
+        delete_file_secret_at(&path).expect("delete");
+        assert_eq!(load_file_secret_at(&path).expect("deleted"), None);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_headless_fallback_roundtrips_0600_secret_without_dbus() {
+        if std::env::var_os("NOYCE_TEST_HEADLESS_SECRET").is_some() {
+            save_secret("headless_ci_key", "tok-abc-123").expect("save");
+            assert_eq!(
+                load_secret("headless_ci_key").expect("load").as_deref(),
+                Some("tok-abc-123")
+            );
+            assert_eq!(secret_backend_label(), "Headless file store (0600)");
+            delete_secret("headless_ci_key").expect("delete");
+            assert_eq!(load_secret("headless_ci_key").expect("deleted"), None);
+            return;
+        }
+        let home = tempfile::tempdir().expect("tempdir");
+        let out = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                "secrets::tests::linux_headless_fallback_roundtrips_0600_secret_without_dbus",
+            ])
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env("NOYCE_HOME", home.path())
+            .env("NOYCE_HEADLESS", "1")
+            .env("NOYCE_TEST_HEADLESS_SECRET", "1")
+            .output()
+            .expect("spawn");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
     }
 }
