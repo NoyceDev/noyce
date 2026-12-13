@@ -16,6 +16,7 @@ mod attachments;
 mod automation;
 mod automation_runs;
 mod bot_inbound;
+mod bot_lease;
 mod bot_memory;
 mod bot_publish;
 mod bots;
@@ -41,6 +42,7 @@ mod dictation;
 mod discord;
 mod discord_catchup;
 mod discord_gateway;
+#[cfg(test)]
 mod discord_lease;
 mod discord_notify;
 mod discord_settings;

@@ -68,14 +68,6 @@ pub(crate) fn save_for_profile(
         .map_err(|_| "Noyce could not save the Discord notification settings.".to_owned())
 }
 
-pub(crate) fn load(db: &Database) -> Settings {
-    load_for_profile(db, noyce_core::profiles::DEFAULT_PROFILE_ID)
-}
-
-pub(crate) fn save(db: &Database, settings: &Settings) -> Result<(), String> {
-    save_for_profile(db, noyce_core::profiles::DEFAULT_PROFILE_ID, settings)
-}
-
 fn one_line(raw: &str, max: usize) -> String {
     let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= max {
@@ -152,7 +144,7 @@ pub(crate) fn dispatch_for_profile(
         if !settings.enabled
             || settings.channel_id.trim().is_empty()
             || !settings.wants(event.kind)
-            || !crate::discord_lease::active()
+            || !crate::bot_lease::active(&profile_id, crate::bots::ConnectorKind::Discord)
         {
             return;
         }

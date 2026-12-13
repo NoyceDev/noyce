@@ -437,13 +437,28 @@ fn live_items(
 fn bot_items(lost: &[crate::bot_inbound::LostConnection]) -> Vec<ActivityItem> {
     lost.iter()
         .map(|lost| {
-            let what = format!("{} bots can't connect", lost.label);
+            let is_default = lost.profile_id == noyce_core::profiles::DEFAULT_PROFILE_ID;
+            let what = if is_default {
+                format!("{} bots can't connect", lost.label)
+            } else {
+                format!("{} bots ({}) can't connect", lost.label, lost.profile_id)
+            };
+            let id = if is_default {
+                format!("bot-offline-{}", lost.kind)
+            } else {
+                format!("bot-offline-{}-{}", lost.profile_id, lost.kind)
+            };
+            let session_id = if is_default {
+                format!("bot:{}", lost.kind)
+            } else {
+                format!("bot:{}:{}", lost.profile_id, lost.kind)
+            };
             ActivityItem {
-                id: format!("bot-offline-{}", lost.kind),
+                id,
                 kind: "bot_offline".to_owned(),
                 timestamp: lost.since.clone(),
                 agent: "bot".to_owned(),
-                session_id: format!("bot:{}", lost.kind),
+                session_id,
                 session_title: lost.bots.join(", "),
                 worktree: String::new(),
                 project: String::new(),
@@ -1593,6 +1608,7 @@ mod tests {
         request.tool = "Bot request".to_owned();
         request.summary = "Reviewer asked by @sam in #eng: why is CI red?".to_owned();
         let lost = vec![crate::bot_inbound::LostConnection {
+            profile_id: "default".to_owned(),
             kind: "slack",
             label: "Slack",
             bots: vec!["Reviewer".to_owned()],

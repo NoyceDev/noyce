@@ -4,9 +4,12 @@
 //! Needs an app-level token (`xapp-...`, scope `connections:write`) to listen and the bot token
 //! (`xoxb-...`) to reply in threads.
 
-use crate::bot_inbound::{ConnectorStatus, Creds, Endpoints, Inbound, set_error, set_status};
+use crate::bot_inbound::{
+    ConnectorStatus, Creds, Endpoints, Inbound, set_error_for, set_status_for,
+};
 use crate::bots::{BotOrigin, ConnectorKind};
 use futures_util::{SinkExt, StreamExt};
+use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::Database;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -346,6 +349,7 @@ enum End {
 async fn session(
     db: &Arc<Mutex<Database>>,
     endpoints: &Endpoints,
+    profile_id: &str,
     app_token: &str,
     creds: &Creds,
 ) -> Result<End, SocketError> {
@@ -379,7 +383,7 @@ async fn session(
                 }
                 socket.send(Message::Ping(Vec::new().into())).await.map_err(|_| network("the connection dropped"))?;
                 if caught_up.load(std::sync::atomic::Ordering::SeqCst) {
-                    crate::slack_catchup::mark_listening(&*db.lock().await);
+                    crate::slack_catchup::mark_listening_for_profile(&*db.lock().await, profile_id);
                 }
                 continue;
             }
@@ -409,17 +413,18 @@ async fn session(
         }
         match envelope["type"].as_str() {
             Some("hello") => {
-                set_status(ConnectorKind::Slack, |status| {
+                set_status_for(profile_id, ConnectorKind::Slack, |status| {
                     status.state = "connected".into();
                     status.detail = format!("Connected to {team} as @{bot_name}");
                     status.last_error = None;
                     status.recovery = None;
                 });
                 // Answer what was asked while Noyce was not listening.
-                tokio::spawn(crate::slack_catchup::catch_up(
+                tokio::spawn(crate::slack_catchup::catch_up_for_profile(
                     db.clone(),
                     endpoints.clone(),
                     creds.clone(),
+                    profile_id.to_owned(),
                     bot_token.to_owned(),
                     bot_user_id.clone(),
                     caught_up.clone(),
@@ -435,8 +440,10 @@ async fn session(
                         &mut inbound.origin,
                     )
                     .await;
-                    if let Err(error) =
-                        crate::bot_inbound::receive(db, endpoints, creds, inbound, None).await
+                    if let Err(error) = crate::bot_inbound::receive_for_profile(
+                        db, profile_id, endpoints, creds, inbound, None,
+                    )
+                    .await
                     {
                         tracing::warn!("slack request not stored: {error}");
                     }
@@ -448,15 +455,34 @@ async fn session(
 }
 
 /// Keeps a Socket Mode connection open, reconnecting with backoff.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn run(
     db: Arc<Mutex<Database>>,
     endpoints: Endpoints,
     app_token: String,
     creds: Creds,
 ) {
+    run_for_profile(
+        db,
+        endpoints,
+        DEFAULT_PROFILE_ID.to_owned(),
+        app_token,
+        creds,
+    )
+    .await;
+}
+
+/// Profile-scoped Socket Mode runner.
+pub(crate) async fn run_for_profile(
+    db: Arc<Mutex<Database>>,
+    endpoints: Endpoints,
+    profile_id: String,
+    app_token: String,
+    creds: Creds,
+) {
     let mut backoff = 1_u64;
     loop {
-        set_status(ConnectorKind::Slack, |status| {
+        set_status_for(&profile_id, ConnectorKind::Slack, |status| {
             if status.state != "error" {
                 *status = ConnectorStatus {
                     state: "connecting".into(),
@@ -465,10 +491,15 @@ pub(crate) async fn run(
                 };
             }
         });
-        match session(&db, &endpoints, &app_token, &creds).await {
+        match session(&db, &endpoints, &profile_id, &app_token, &creds).await {
             Ok(End::Reconnect) => backoff = 1,
             Err(error) => {
-                set_error(ConnectorKind::Slack, &error.message, &error.recovery);
+                set_error_for(
+                    &profile_id,
+                    ConnectorKind::Slack,
+                    &error.message,
+                    &error.recovery,
+                );
                 let cap = if error.fatal { 300 } else { 60 };
                 tokio::time::sleep(Duration::from_secs(backoff)).await;
                 backoff = (backoff * 2).min(cap);

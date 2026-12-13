@@ -31,13 +31,13 @@ pub(crate) fn ts_time(ts: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     chrono::DateTime::from_timestamp(secs.parse().ok()?, micros * 1000)
 }
 
-pub(crate) fn listening_until(db: &Database) -> Option<String> {
-    db.conn_query_pref(SEEN_KEY).ok().flatten()
+pub(crate) fn listening_until_for_profile(db: &Database, profile_id: &str) -> Option<String> {
+    db.get_profile_pref(profile_id, SEEN_KEY).ok().flatten()
 }
 
-/// Records that Noyce was listening up to now.
-pub(crate) fn mark_listening(db: &Database) {
-    if let Err(error) = db.conn_execute_pref(SEEN_KEY, &now_ts()) {
+/// Records that Noyce was listening up to now for `profile_id`.
+pub(crate) fn mark_listening_for_profile(db: &Database, profile_id: &str) {
+    if let Err(error) = db.set_profile_pref(profile_id, SEEN_KEY, &now_ts()) {
         tracing::warn!("slack listening time not saved: {error}");
     }
 }
@@ -278,22 +278,29 @@ pub(crate) fn scope_note(names: &[String]) -> Option<String> {
     ))
 }
 
-/// Catches up once after the connection opens; records the listening time when done.
-pub(crate) async fn catch_up(
+/// Profile-scoped catch-up after Socket Mode connects, clamped to any takeover time.
+pub(crate) async fn catch_up_for_profile(
     db: Arc<Mutex<Database>>,
     endpoints: Endpoints,
     creds: Creds,
+    profile_id: String,
     bot_token: String,
     bot_user_id: String,
     done: Arc<std::sync::atomic::AtomicBool>,
 ) {
     let client = crate::bot_inbound::http();
     let started = now_ts();
-    let Some(oldest) = listening_until(&*db.lock().await) else {
+    let Some(raw_oldest) = listening_until_for_profile(&*db.lock().await, &profile_id) else {
         // First connection ever: nothing was missed yet.
-        mark_listening(&*db.lock().await);
+        mark_listening_for_profile(&*db.lock().await, &profile_id);
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         return;
+    };
+    let oldest = match crate::bot_lease::took_over_at(&profile_id, ConnectorKind::Slack) {
+        Some(took) if ts_time(&raw_oldest).is_none_or(|at| at < took) => {
+            format!("{}.{:06}", took.timestamp(), took.timestamp_subsec_micros())
+        }
+        _ => raw_oldest,
     };
     let caught = read_missed(
         &client,
@@ -303,7 +310,7 @@ pub(crate) async fn catch_up(
         &oldest,
     )
     .await;
-    crate::bot_inbound::set_status(ConnectorKind::Slack, |status| {
+    crate::bot_inbound::set_status_for(&profile_id, ConnectorKind::Slack, |status| {
         status.catch_up_note = scope_note(&caught.missing_scopes);
     });
     for mut inbound in caught.requests {
@@ -314,14 +321,25 @@ pub(crate) async fn catch_up(
             &mut inbound.origin,
         )
         .await;
-        if let Err(error) =
-            crate::bot_inbound::receive(&db, &endpoints, &creds, inbound, None).await
+        if let Err(error) = crate::bot_inbound::receive_for_profile(
+            &db,
+            &profile_id,
+            &endpoints,
+            &creds,
+            inbound,
+            None,
+        )
+        .await
         {
             tracing::warn!("slack catch-up request not stored: {error}");
         }
     }
     // Only now is everything up to the start of this catch-up handled.
-    if let Err(error) = db.lock().await.conn_execute_pref(SEEN_KEY, &started) {
+    if let Err(error) = db
+        .lock()
+        .await
+        .set_profile_pref(&profile_id, SEEN_KEY, &started)
+    {
         tracing::warn!("slack listening time not saved: {error}");
     }
     done.store(true, std::sync::atomic::Ordering::SeqCst);

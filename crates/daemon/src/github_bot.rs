@@ -7,6 +7,7 @@
 
 use crate::bot_inbound::{Creds, Endpoints, Inbound, Intake};
 use crate::bots::{BotConnector, BotOrigin, ConnectorKind};
+use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::Database;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -185,17 +186,23 @@ fn stamp(at: chrono::DateTime<chrono::Utc>) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn load_cursors(db: &Database, key: &str) -> HashMap<String, String> {
-    db.conn_query_pref(key)
+fn load_cursors(db: &Database, profile_id: &str, key: &str) -> HashMap<String, String> {
+    db.get_profile_pref(profile_id, key)
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
 }
 
-fn save_cursors(db: &Database, key: &str, cursors: &HashMap<String, String>) -> Result<(), String> {
+fn save_cursors(
+    db: &Database,
+    profile_id: &str,
+    key: &str,
+    cursors: &HashMap<String, String>,
+) -> Result<(), String> {
     let raw = serde_json::to_string(cursors).map_err(|e| e.to_string())?;
-    db.conn_execute_pref(key, &raw).map_err(|e| e.to_string())
+    db.set_profile_pref(profile_id, key, &raw)
+        .map_err(|e| e.to_string())
 }
 
 fn issue_number(item: &Value) -> Option<String> {
@@ -207,11 +214,24 @@ fn issue_number(item: &Value) -> Option<String> {
     })
 }
 
-/// Checks each watched repository once for new requests.
+/// Checks each watched repository once for new requests in the default profile.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn poll(
     db: &Arc<Mutex<Database>>,
     endpoints: &Endpoints,
     creds: &Creds,
+    configs: &[&BotConnector],
+    token: &str,
+) -> Result<(), String> {
+    poll_for_profile(db, endpoints, creds, DEFAULT_PROFILE_ID, configs, token).await
+}
+
+/// Checks each watched repository once for new requests scoped to `profile_id`.
+pub(crate) async fn poll_for_profile(
+    db: &Arc<Mutex<Database>>,
+    endpoints: &Endpoints,
+    creds: &Creds,
+    profile_id: &str,
     configs: &[&BotConnector],
     token: &str,
 ) -> Result<(), String> {
@@ -241,15 +261,15 @@ pub(crate) async fn poll(
                 "\"{repo}\" is not a repository name.|Enter repositories as owner/name."
             ));
         }
-        let cursor = load_cursors(&*db.lock().await, CURSOR_KEY)
+        let cursor = load_cursors(&*db.lock().await, profile_id, CURSOR_KEY)
             .get(repo)
             .cloned();
         let Some(since) = cursor else {
             // First check: start from now, never from old history.
             let guard = db.lock().await;
-            let mut cursors = load_cursors(&guard, CURSOR_KEY);
+            let mut cursors = load_cursors(&guard, profile_id, CURSOR_KEY);
             cursors.insert(repo.to_owned(), stamp(started));
-            save_cursors(&guard, CURSOR_KEY, &cursors)?;
+            save_cursors(&guard, profile_id, CURSOR_KEY, &cursors)?;
             continue;
         };
         let since_at = chrono::DateTime::parse_from_rfc3339(&since)
@@ -335,18 +355,21 @@ pub(crate) async fn poll(
             }
         }
         for inbound in found {
-            let outcome = crate::bot_inbound::receive(db, endpoints, creds, inbound, None).await?;
+            let outcome = crate::bot_inbound::receive_for_profile(
+                db, profile_id, endpoints, creds, inbound, None,
+            )
+            .await?;
             if matches!(outcome, Intake::Accepted(_)) {
                 tracing::info!("github bot request staged for approval");
             }
         }
         let guard = db.lock().await;
-        let mut cursors = load_cursors(&guard, CURSOR_KEY);
+        let mut cursors = load_cursors(&guard, profile_id, CURSOR_KEY);
         cursors.insert(
             repo.to_owned(),
             stamp(started - chrono::Duration::seconds(30)),
         );
-        save_cursors(&guard, CURSOR_KEY, &cursors)?;
+        save_cursors(&guard, profile_id, CURSOR_KEY, &cursors)?;
     }
     Ok(())
 }
@@ -377,16 +400,32 @@ async fn folder_repo(folder: &str) -> Option<String> {
     if out.ok { repo_slug(&out.stdout) } else { None }
 }
 
-/// Fires scheduled tasks waiting for pull request events, at most once per event.
+/// Fires scheduled tasks waiting for pull request events in the default profile.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn poll_triggers(
     db: &Arc<Mutex<Database>>,
     endpoints: &Endpoints,
     token: &str,
 ) -> Result<(), String> {
+    poll_triggers_for_profile(db, endpoints, DEFAULT_PROFILE_ID, token).await
+}
+
+/// Fires scheduled tasks waiting for pull request events scoped to `profile_id`.
+pub(crate) async fn poll_triggers_for_profile(
+    db: &Arc<Mutex<Database>>,
+    endpoints: &Endpoints,
+    profile_id: &str,
+    token: &str,
+) -> Result<(), String> {
     use crate::repo_triggers::TriggerKind;
     let jobs: Vec<_> = crate::repo_triggers::load_jobs(&*db.lock().await)?
         .into_iter()
-        .filter(|job| !job.paused && !job.cancelled && job.trigger_kind != TriggerKind::Interval)
+        .filter(|job| {
+            !job.paused
+                && !job.cancelled
+                && job.trigger_kind != TriggerKind::Interval
+                && job.profile_id.as_deref().unwrap_or(DEFAULT_PROFILE_ID) == profile_id
+        })
         .collect();
     if jobs.is_empty() {
         return Ok(());
@@ -401,14 +440,14 @@ pub(crate) async fn poll_triggers(
             tracing::warn!("pull request trigger skipped: the project has no GitHub origin remote");
             continue;
         };
-        let since = load_cursors(&*db.lock().await, TRIGGER_CURSOR_KEY)
+        let since = load_cursors(&*db.lock().await, profile_id, TRIGGER_CURSOR_KEY)
             .get(&job.id)
             .cloned();
         let Some(since) = since else {
             let guard = db.lock().await;
-            let mut cursors = load_cursors(&guard, TRIGGER_CURSOR_KEY);
+            let mut cursors = load_cursors(&guard, profile_id, TRIGGER_CURSOR_KEY);
             cursors.insert(job.id.clone(), stamp(started));
-            save_cursors(&guard, TRIGGER_CURSOR_KEY, &cursors)?;
+            save_cursors(&guard, profile_id, TRIGGER_CURSOR_KEY, &cursors)?;
             continue;
         };
         let since_at = chrono::DateTime::parse_from_rfc3339(&since)
@@ -508,12 +547,12 @@ pub(crate) async fn poll_triggers(
             }
         }
         let guard = db.lock().await;
-        let mut cursors = load_cursors(&guard, TRIGGER_CURSOR_KEY);
+        let mut cursors = load_cursors(&guard, profile_id, TRIGGER_CURSOR_KEY);
         cursors.insert(
             job.id.clone(),
             stamp(started - chrono::Duration::seconds(30)),
         );
-        save_cursors(&guard, TRIGGER_CURSOR_KEY, &cursors)?;
+        save_cursors(&guard, profile_id, TRIGGER_CURSOR_KEY, &cursors)?;
     }
     Ok(())
 }

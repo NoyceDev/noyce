@@ -203,6 +203,44 @@ pub(crate) fn migrate_v19(conn: &mut Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Applies schema v20: adds `primary_bot_host_id` and monotonic `bot_lease_epoch` to `profiles`.
+pub(crate) fn migrate_v20(conn: &mut Connection) -> Result<(), Error> {
+    let v20_exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=20)",
+        [],
+        |row| row.get(0),
+    )?;
+    if v20_exists {
+        return Ok(());
+    }
+    let has_primary: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('profiles') WHERE name='primary_bot_host_id')",
+        [],
+        |row| row.get(0),
+    )?;
+    let has_epoch: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('profiles') WHERE name='bot_lease_epoch')",
+        [],
+        |row| row.get(0),
+    )?;
+
+    let tx = conn.transaction()?;
+    if !has_primary {
+        tx.execute_batch("ALTER TABLE profiles ADD COLUMN primary_bot_host_id TEXT;")?;
+    }
+    if !has_epoch {
+        tx.execute_batch(
+            "ALTER TABLE profiles ADD COLUMN bot_lease_epoch INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO schema_migrations(version, applied_at) VALUES (20, datetime('now'))",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn unique_slug(name: &str, used: &HashSet<String>) -> String {
     let base = slugify_profile_id(name);
     if base != DEFAULT_PROFILE_ID && !used.contains(&base) {
@@ -228,6 +266,8 @@ fn decode_profile_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
     let browser_partition: String = row.get(7)?;
     let created_at: String = row.get(8)?;
     let updated_at: String = row.get(9)?;
+    let primary_bot_host_id: Option<String> = row.get(10)?;
+    let raw_epoch: i64 = row.get(11)?;
     Ok(Profile {
         repo_rules: serde_json::from_str(&repo_rules_json).unwrap_or_default(),
         folder_rules: serde_json::from_str(&folder_rules_json).unwrap_or_default(),
@@ -237,6 +277,8 @@ fn decode_profile_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
         } else {
             browser_partition
         },
+        primary_bot_host_id: primary_bot_host_id.filter(|s| !s.trim().is_empty()),
+        bot_lease_epoch: u64::try_from(raw_epoch).unwrap_or(0),
         id,
         name,
         color,
@@ -253,7 +295,7 @@ impl Database {
     /// Returns [`Error`] if querying fails.
     pub fn list_profiles(&self) -> Result<Vec<Profile>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, color, is_default, repo_rules_json, folder_rules_json, agents_json, browser_partition, created_at, updated_at
+            "SELECT id, name, color, is_default, repo_rules_json, folder_rules_json, agents_json, browser_partition, created_at, updated_at, primary_bot_host_id, bot_lease_epoch
              FROM profiles
              ORDER BY is_default DESC, name COLLATE NOCASE ASC, id ASC",
         )?;
@@ -268,7 +310,7 @@ impl Database {
     pub fn get_profile(&self, id: &str) -> Result<Option<Profile>, Error> {
         self.conn
             .query_row(
-                "SELECT id, name, color, is_default, repo_rules_json, folder_rules_json, agents_json, browser_partition, created_at, updated_at
+                "SELECT id, name, color, is_default, repo_rules_json, folder_rules_json, agents_json, browser_partition, created_at, updated_at, primary_bot_host_id, bot_lease_epoch
                  FROM profiles WHERE id = ?1",
                 [id],
                 decode_profile_row,
@@ -285,7 +327,7 @@ impl Database {
         if let Some(p) = self
             .conn
             .query_row(
-                "SELECT id, name, color, is_default, repo_rules_json, folder_rules_json, agents_json, browser_partition, created_at, updated_at
+                "SELECT id, name, color, is_default, repo_rules_json, folder_rules_json, agents_json, browser_partition, created_at, updated_at, primary_bot_host_id, bot_lease_epoch
                  FROM profiles WHERE is_default = 1 OR id = ?1 ORDER BY is_default DESC LIMIT 1",
                 [DEFAULT_PROFILE_ID],
                 decode_profile_row,
@@ -326,10 +368,23 @@ impl Database {
         let existing = self.get_profile(&profile.id)?;
         let now = Utc::now().to_rfc3339();
         let created_at = existing
-            .map(|p| p.created_at)
+            .as_ref()
+            .map(|p| p.created_at.clone())
             .filter(|ts| !ts.trim().is_empty())
             .or_else(|| (!profile.created_at.trim().is_empty()).then(|| profile.created_at.clone()))
             .unwrap_or_else(|| now.clone());
+        let primary_bot_host_id = profile
+            .primary_bot_host_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                existing
+                    .as_ref()
+                    .and_then(|p| p.primary_bot_host_id.clone())
+            });
+        let bot_lease_epoch = profile
+            .bot_lease_epoch
+            .max(existing.as_ref().map_or(0, |p| p.bot_lease_epoch));
         let saved = Profile {
             id: profile.id.clone(),
             name: name.to_owned(),
@@ -349,13 +404,16 @@ impl Database {
                 .collect(),
             agents: profile.agents.clone(),
             browser_partition: browser_partition_for(&profile.id),
+            primary_bot_host_id,
+            bot_lease_epoch,
             created_at,
             updated_at: now,
         };
+        let epoch_i64 = i64::try_from(saved.bot_lease_epoch).unwrap_or(i64::MAX);
         self.conn.execute(
             "INSERT INTO profiles
-                (id, name, color, is_default, repo_rules_json, folder_rules_json, agents_json, browser_partition, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                (id, name, color, is_default, repo_rules_json, folder_rules_json, agents_json, browser_partition, created_at, updated_at, primary_bot_host_id, bot_lease_epoch)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 color = excluded.color,
@@ -364,7 +422,9 @@ impl Database {
                 folder_rules_json = excluded.folder_rules_json,
                 agents_json = excluded.agents_json,
                 browser_partition = excluded.browser_partition,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                primary_bot_host_id = excluded.primary_bot_host_id,
+                bot_lease_epoch = MAX(profiles.bot_lease_epoch, excluded.bot_lease_epoch)",
             params![
                 saved.id,
                 saved.name,
@@ -376,9 +436,37 @@ impl Database {
                 saved.browser_partition,
                 saved.created_at,
                 saved.updated_at,
+                saved.primary_bot_host_id,
+                epoch_i64,
             ],
         )?;
         Ok(saved)
+    }
+
+    /// Updates a profile's bot lease holder and monotonic epoch unless a newer epoch is stored.
+    ///
+    /// Returns `true` when a row was updated (`bot_lease_epoch` is strictly or equally monotonic).
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite failure.
+    pub fn update_profile_bot_lease(
+        &self,
+        profile_id: &str,
+        primary_bot_host_id: Option<&str>,
+        bot_lease_epoch: u64,
+    ) -> Result<bool, Error> {
+        let epoch_i64 = i64::try_from(bot_lease_epoch).unwrap_or(i64::MAX);
+        let now = Utc::now().to_rfc3339();
+        let host = primary_bot_host_id.map(str::trim).filter(|s| !s.is_empty());
+        let changed = self.conn.execute(
+            "UPDATE profiles
+             SET primary_bot_host_id = ?2,
+                 bot_lease_epoch = ?3,
+                 updated_at = ?4
+             WHERE id = ?1 AND bot_lease_epoch <= ?3",
+            params![profile_id, host, epoch_i64, now],
+        )?;
+        Ok(changed > 0)
     }
 
     /// Deletes a non-default profile, removes its profile-scoped preferences, and reassigns its
@@ -731,6 +819,8 @@ mod tests {
             folder_rules: vec![],
             agents: BTreeMap::new(),
             browser_partition: browser_partition_for("work"),
+            primary_bot_host_id: None,
+            bot_lease_epoch: 0,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -765,5 +855,67 @@ mod tests {
                 .expect("reassigned"),
             DEFAULT_PROFILE_ID
         );
+    }
+
+    #[test]
+    fn v20_migration_and_monotonic_bot_lease_update() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("v19.db");
+        {
+            let legacy = Database::open(&path).expect("open");
+            // Simulate a v19 database before v20 was applied by stripping v20 columns into a copy table.
+            legacy
+                .conn
+                .execute_batch(
+                    "BEGIN;
+                     CREATE TABLE profiles_v19 (
+                         id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL,
+                         is_default INTEGER NOT NULL DEFAULT 0, repo_rules_json TEXT NOT NULL DEFAULT '[]',
+                         folder_rules_json TEXT NOT NULL DEFAULT '[]', agents_json TEXT NOT NULL DEFAULT '{}',
+                         browser_partition TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                     );
+                     INSERT INTO profiles_v19 SELECT id, name, color, is_default, repo_rules_json, folder_rules_json, agents_json, browser_partition, created_at, updated_at FROM profiles;
+                     DROP TABLE profiles;
+                     ALTER TABLE profiles_v19 RENAME TO profiles;
+                     DELETE FROM schema_migrations WHERE version = 20;
+                     COMMIT;",
+                )
+                .expect("downgrade to v19");
+            legacy
+                .conn
+                .execute(
+                    "INSERT INTO profiles (id, name, color, is_default, repo_rules_json, folder_rules_json, agents_json, browser_partition, created_at, updated_at)
+                     VALUES ('work', 'Work', '#10b981', 0, '[]', '[]', '{}', 'persist:noyce-profile-work', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')",
+                    [],
+                )
+                .expect("insert v19 row");
+        }
+
+        let db = Database::open(&path).expect("upgrade to v20");
+        let work = db.get_profile("work").expect("get").expect("present");
+        assert_eq!(work.primary_bot_host_id, None);
+        assert_eq!(work.bot_lease_epoch, 0);
+
+        // Monotonic lease update succeeds and ignores stale epochs.
+        assert!(
+            db.update_profile_bot_lease("work", Some("m-vm-1"), 2)
+                .expect("bump 2")
+        );
+        assert!(
+            !db.update_profile_bot_lease("work", Some("m-old"), 1)
+                .expect("stale 1 ignored")
+        );
+        let refreshed = db.get_profile("work").expect("get").expect("present");
+        assert_eq!(refreshed.primary_bot_host_id.as_deref(), Some("m-vm-1"));
+        assert_eq!(refreshed.bot_lease_epoch, 2);
+
+        // save_profile with default/empty lease fields preserves existing lease epoch and host.
+        let mut edited = refreshed.clone();
+        edited.name = "Work Updated".to_owned();
+        edited.primary_bot_host_id = None;
+        edited.bot_lease_epoch = 0;
+        let saved = db.save_profile(&edited).expect("save_profile");
+        assert_eq!(saved.primary_bot_host_id.as_deref(), Some("m-vm-1"));
+        assert_eq!(saved.bot_lease_epoch, 2);
     }
 }

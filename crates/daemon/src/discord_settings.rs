@@ -3,6 +3,7 @@
 //! never sent back; only whether one is set.
 
 use crate::bot_inbound::{DISCORD_TOKEN_KEY, Endpoints};
+use crate::bots::ConnectorKind;
 use noyce_store::Database;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -29,27 +30,39 @@ fn error(message: &str, recovery: &str) -> Value {
     json!({"type": "error", "message": format!("{message} {recovery}"), "recovery": recovery})
 }
 
-async fn overview(db: &Arc<Mutex<Database>>) -> Value {
-    let saved = crate::bot_inbound::load_secret(DISCORD_TOKEN_KEY)
-        .await
-        .is_some();
-    let notifications = crate::discord_notify::load(&*db.lock().await);
-    let status = crate::bot_inbound::status_snapshot();
+async fn load_profile_discord_token(profile_id: &str) -> Option<String> {
+    let pid = profile_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        crate::profiles::load_profile_secret(&pid, DISCORD_TOKEN_KEY)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten()
+    .filter(|value| !value.trim().is_empty())
+}
+
+async fn overview(db: &Arc<Mutex<Database>>, profile_id: &str) -> Value {
+    let saved = load_profile_discord_token(profile_id).await.is_some();
+    let notifications = crate::discord_notify::load_for_profile(&*db.lock().await, profile_id);
+    let status = crate::bot_inbound::status_snapshot_for(profile_id);
     json!({
         "type": "discord_settings",
+        "profile_id": profile_id,
         "token_saved": saved,
-        "install_url": crate::discord::known_app_id().map(|id| crate::discord::install_url(&id)),
+        "install_url": crate::discord::known_app_id_for_profile(profile_id).map(|id| crate::discord::install_url(&id)),
         "permissions": crate::discord::PERMISSIONS.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
         "status": status.get("discord").cloned().unwrap_or(Value::Null),
-        "lease": crate::discord_lease::snapshot(),
+        "lease": crate::bot_lease::snapshot(profile_id, ConnectorKind::Discord),
         "notifications": notifications,
     })
 }
 
-async fn store_secret(value: Option<String>) -> Result<(), Value> {
+async fn store_secret(profile_id: &str, value: Option<String>) -> Result<(), Value> {
+    let pid = profile_id.to_owned();
     let result = tokio::task::spawn_blocking(move || match value {
-        Some(value) => noyce_platform::secrets::save_secret(DISCORD_TOKEN_KEY, &value),
-        None => noyce_platform::secrets::delete_secret(DISCORD_TOKEN_KEY),
+        Some(value) => crate::profiles::save_profile_secret(&pid, DISCORD_TOKEN_KEY, &value),
+        None => crate::profiles::delete_profile_secret(&pid, DISCORD_TOKEN_KEY),
     })
     .await;
     if matches!(result, Ok(Ok(()))) {
@@ -62,11 +75,18 @@ async fn store_secret(value: Option<String>) -> Result<(), Value> {
     }
 }
 
-/// Handles one `discord_*` command.
+/// Handles one `discord_*` command scoped to `profile_id` (or active profile).
 pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let endpoints = Endpoints::default();
+    let profile_id = match crate::profiles::effective_profile_id(
+        &*db.lock().await,
+        request.get("profile_id").and_then(Value::as_str),
+    ) {
+        Ok(id) => id,
+        Err(msg) => return error(&msg, "Choose an existing profile and try again."),
+    };
     match request["type"].as_str().unwrap_or_default() {
-        "discord_settings" => overview(db).await,
+        "discord_settings" => overview(db, &profile_id).await,
         "discord_token_save" => {
             let value = clean_token(request["value"].as_str().unwrap_or_default());
             if !token_shape(&value) {
@@ -75,33 +95,35 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     "In the Discord developer portal open your app, choose Bot, then Reset Token, and copy that token. The client secret and public key do not work here.",
                 );
             }
-            if let Err(reply) = store_secret(Some(value)).await {
+            if let Err(reply) = store_secret(&profile_id, Some(value)).await {
                 return reply;
             }
-            crate::discord::remember_app_id(None);
-            crate::discord_lease::reset();
+            crate::discord::remember_app_id_for_profile(&profile_id, None);
+            crate::bot_lease::reset(&profile_id, ConnectorKind::Discord);
             crate::bots::mark_config_changed();
-            overview(db).await
+            overview(db, &profile_id).await
         }
         "discord_token_remove" => {
-            if let Some(token) = crate::bot_inbound::load_secret(DISCORD_TOKEN_KEY).await {
-                crate::discord_lease::release(
+            if let Some(token) = load_profile_discord_token(&profile_id).await {
+                crate::bot_lease::release(
                     &crate::bot_inbound::http(),
                     &endpoints.lease_api,
                     &endpoints.home,
+                    &profile_id,
+                    ConnectorKind::Discord,
                     &token,
                 )
                 .await;
             }
-            if let Err(reply) = store_secret(None).await {
+            if let Err(reply) = store_secret(&profile_id, None).await {
                 return reply;
             }
-            crate::discord::remember_app_id(None);
+            crate::discord::remember_app_id_for_profile(&profile_id, None);
             crate::bots::mark_config_changed();
-            overview(db).await
+            overview(db, &profile_id).await
         }
         "discord_test" => {
-            let Some(token) = crate::bot_inbound::load_secret(DISCORD_TOKEN_KEY).await else {
+            let Some(token) = load_profile_discord_token(&profile_id).await else {
                 return error(
                     "No Discord bot token is saved.",
                     "Paste the token from the Bot page of your app in the Discord developer portal.",
@@ -110,18 +132,20 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             match crate::discord_gateway::test(&endpoints, &token).await {
                 Ok(mut result) => {
                     result["type"] = json!("discord_test");
+                    result["profile_id"] = json!(profile_id);
                     result
                 }
                 Err(failure) => error(&failure.message, &failure.recovery),
             }
         }
         "discord_take_over" => {
-            crate::discord_lease::request_takeover();
+            crate::bot_lease::request_takeover(&profile_id, ConnectorKind::Discord);
             crate::bots::mark_config_changed();
-            overview(db).await
+            overview(db, &profile_id).await
         }
         "discord_notifications_save" => {
-            let mut settings = crate::discord_notify::load(&*db.lock().await);
+            let mut settings =
+                crate::discord_notify::load_for_profile(&*db.lock().await, &profile_id);
             let flag = |key: &str, current: bool| request[key].as_bool().unwrap_or(current);
             settings.enabled = flag("enabled", settings.enabled);
             settings.agent_finished = flag("agent_finished", settings.agent_finished);
@@ -144,14 +168,16 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     "Paste its channel ID (right-click the channel, Copy Channel ID).",
                 );
             }
-            if let Err(message) = crate::discord_notify::save(&*db.lock().await, &settings) {
+            if let Err(message) =
+                crate::discord_notify::save_for_profile(&*db.lock().await, &profile_id, &settings)
+            {
                 return error(&message, "Try again.");
             }
-            overview(db).await
+            overview(db, &profile_id).await
         }
         "discord_notify_test" => {
-            let settings = crate::discord_notify::load(&*db.lock().await);
-            let Some(token) = crate::bot_inbound::load_secret(DISCORD_TOKEN_KEY).await else {
+            let settings = crate::discord_notify::load_for_profile(&*db.lock().await, &profile_id);
+            let Some(token) = load_profile_discord_token(&profile_id).await else {
                 return error("No Discord bot token is saved.", "Paste it above first.");
             };
             if settings.channel_id.is_empty() {
@@ -177,7 +203,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             .await
             {
                 Ok(()) => {
-                    json!({"type": "discord_notify_test", "ok": true, "message": "Test notification sent."})
+                    json!({"type": "discord_notify_test", "profile_id": profile_id, "ok": true, "message": "Test notification sent."})
                 }
                 Err(text) => json!({"type": "error", "message": text}),
             }

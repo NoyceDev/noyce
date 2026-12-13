@@ -96,6 +96,8 @@ fn task(wants_pr: bool) -> BotTask {
         offline: false,
         continues: None,
         channel_only: false,
+        profile_id: "default".into(),
+        host_id: None,
     }
 }
 

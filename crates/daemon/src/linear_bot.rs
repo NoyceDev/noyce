@@ -5,6 +5,7 @@
 
 use crate::bot_inbound::{Creds, Endpoints, Inbound};
 use crate::bots::{BotConnector, BotOrigin, ConnectorKind};
+use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::Database;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -160,19 +161,19 @@ pub(crate) fn asks_bot(body: &str, viewer: &Value, phrase: &str) -> Option<Strin
     })
 }
 
-fn load_cursors(db: &Database) -> HashMap<String, String> {
-    db.conn_query_pref(CURSOR_KEY)
+fn load_cursors(db: &Database, profile_id: &str) -> HashMap<String, String> {
+    db.get_profile_pref(profile_id, CURSOR_KEY)
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
 }
 
-fn save_cursor(db: &Database, at: &str) -> Result<(), String> {
-    let mut cursors = load_cursors(db);
+fn save_cursor(db: &Database, profile_id: &str, at: &str) -> Result<(), String> {
+    let mut cursors = load_cursors(db, profile_id);
     cursors.insert("all".into(), at.to_owned());
     let raw = serde_json::to_string(&cursors).map_err(|e| e.to_string())?;
-    db.conn_execute_pref(CURSOR_KEY, &raw)
+    db.set_profile_pref(profile_id, CURSOR_KEY, &raw)
         .map_err(|e| e.to_string())
 }
 
@@ -199,7 +200,8 @@ fn person(user: &Value) -> (String, String, Option<String>) {
     )
 }
 
-/// Checks Linear once for new requests in the watched teams.
+/// Checks Linear once for new requests in the watched teams for the default profile.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn poll(
     db: &Arc<Mutex<Database>>,
     endpoints: &Endpoints,
@@ -207,11 +209,25 @@ pub(crate) async fn poll(
     configs: &[&BotConnector],
     key: &str,
 ) -> Result<(), String> {
+    poll_for_profile(db, endpoints, creds, DEFAULT_PROFILE_ID, configs, key).await
+}
+
+/// Checks Linear once for new requests in the watched teams scoped to `profile_id`.
+pub(crate) async fn poll_for_profile(
+    db: &Arc<Mutex<Database>>,
+    endpoints: &Endpoints,
+    creds: &Creds,
+    profile_id: &str,
+    configs: &[&BotConnector],
+    key: &str,
+) -> Result<(), String> {
     let started = chrono::Utc::now();
-    let since = load_cursors(&*db.lock().await).get("all").cloned();
+    let since = load_cursors(&*db.lock().await, profile_id)
+        .get("all")
+        .cloned();
     let Some(since) = since else {
         // First check: start from now, never from old history.
-        return save_cursor(&*db.lock().await, &started.to_rfc3339());
+        return save_cursor(&*db.lock().await, profile_id, &started.to_rfc3339());
     };
     let client = crate::bot_inbound::http();
     let data = graphql(
@@ -327,10 +343,19 @@ pub(crate) async fn poll(
         ));
     }
     for (inbound, email) in found {
-        crate::bot_inbound::receive(db, endpoints, creds, inbound, email.as_deref()).await?;
+        crate::bot_inbound::receive_for_profile(
+            db,
+            profile_id,
+            endpoints,
+            creds,
+            inbound,
+            email.as_deref(),
+        )
+        .await?;
     }
     save_cursor(
         &*db.lock().await,
+        profile_id,
         &(started - chrono::Duration::seconds(30)).to_rfc3339(),
     )
 }

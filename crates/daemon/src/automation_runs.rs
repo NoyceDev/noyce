@@ -21,6 +21,8 @@ pub(crate) struct RunRequest {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
     pub prompt: String,
     pub budget_usd: Option<f64>,
     /// A bot follow-up: the earlier run whose chat and worktree this run continues.
@@ -1159,7 +1161,14 @@ fn continue_if_fresh(run: &mut AutomationRun) {
 fn source_enabled(db: &Database, run: &AutomationRun) -> bool {
     match run.request.source.as_str() {
         "job" => crate::repo_triggers::run_enabled(db, &run.request.source_id),
-        "bot" => crate::bots::run_enabled(db, &run.request.source_id),
+        "bot" => crate::bots::run_enabled_for_profile(
+            db,
+            run.request
+                .profile_id
+                .as_deref()
+                .unwrap_or(noyce_core::profiles::DEFAULT_PROFILE_ID),
+            &run.request.source_id,
+        ),
         _ => false,
     }
 }
@@ -1214,6 +1223,7 @@ mod tests {
             agent: "codex".into(),
             model: None,
             profile_id: None,
+            host_id: None,
             prompt: "Run project checks".into(),
             budget_usd: None,
             continues: None,

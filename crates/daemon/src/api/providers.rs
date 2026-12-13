@@ -1390,6 +1390,8 @@ mod tests {
             folder_rules: Vec::new(),
             agents,
             browser_partition: noyce_core::profiles::browser_partition_for("work"),
+            primary_bot_host_id: None,
+            bot_lease_epoch: 0,
             created_at: String::new(),
             updated_at: String::new(),
         })

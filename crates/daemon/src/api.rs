@@ -386,6 +386,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/bots/secret", post(bot_secret_handler))
         .route("/api/v1/bots/test", post(bot_test_handler))
         .route(
+            "/api/v1/profiles/{id}/bots/lease",
+            get(bot_lease_status_handler),
+        )
+        .route(
+            "/api/v1/profiles/{id}/bots/takeover",
+            post(bot_takeover_handler),
+        )
+        .route(
             "/api/v1/settings/slack/test-connection",
             post(slack_test_connection_handler),
         )
