@@ -91,3 +91,19 @@ test('subagents preserve live working state, status fallback, and real name over
   assert.equal(s3.state, 'idle');
   assert.equal(s3.title, 'Investigate auth');
 });
+
+test('chatFromRow preserves profile_id and profile_label when present', () => {
+  const work = chatFromRow({
+    id: 'w1',
+    title: 'Work chat',
+    agent: 'codex',
+    profile_id: 'work',
+    profile_label: 'Work',
+  });
+  assert.equal(work.profileId, 'work');
+  assert.equal(work.profileLabel, 'Work');
+
+  const plain = chatFromRow({ id: 'p1', title: 'Plain', agent: 'codex' });
+  assert.equal(plain.profileId, undefined);
+  assert.equal(plain.profileLabel, undefined);
+});

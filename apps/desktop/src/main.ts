@@ -3,6 +3,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nati
 import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigation, registerAnnotateIpc } from './browser';
 import type { AgentJob } from './browser-agent';
 import { configureBrowserProfile, type BrowserProfile } from './browser-session';
+import { normalizeBrowserProfileId } from './browser-profile';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { closeSync, existsSync, readFileSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
@@ -24,7 +25,7 @@ let quitting = false;
 let daemonPort = 0;
 let spawnedDaemon: ChildProcess | null = null;
 const retainedNotifications=new Set<Notification>();
-let browserProfile: BrowserProfile | null = null;
+const browserProfiles = new Map<string, BrowserProfile>();
 let trayMenuOpen = false;
 let trayMenuKey = '';
 let trayLimitsTooltip: string | null = null;
@@ -320,15 +321,24 @@ async function start(): Promise<void> {
   current.on('close', event => {
     if (!quitting && tray) { event.preventDefault(); current.hide(); }
   });
+  const profileFor = (profileId?: unknown): BrowserProfile => {
+    const safeId = normalizeBrowserProfileId(profileId);
+    let existing = browserProfiles.get(safeId);
+    if (!existing) {
+      existing = configureBrowserProfile(() => window, safeId);
+      browserProfiles.set(safeId, existing);
+    }
+    return existing;
+  };
   const browserPanes = new Map<string, EmbeddedBrowserController>();
-  const browserFor = (paneId: unknown = 'default', create = false) => {
+  const browserFor = (paneId: unknown = 'default', create = false, profileId?: unknown) => {
     if (typeof paneId !== 'string' || !/^[a-zA-Z0-9:_-]{1,80}$/.test(paneId)) throw new Error('Invalid browser pane');
     let controller = browserPanes.get(paneId);
     if (!controller) {
       if (!create) throw new Error('The browser action could not run because the tab is closed. Open a tab and try again.');
       if (browserPanes.size >= 81) throw new Error('Could not open the tab because the browser view limit was reached. Close an existing pane and try again.');
-      browserProfile ??= configureBrowserProfile(() => window);
-      controller = new EmbeddedBrowserController(current, (opts) => new WebContentsView(opts), browserProfile.hooks);
+      const prof = profileFor(profileId);
+      controller = new EmbeddedBrowserController(current, (opts) => new WebContentsView(opts), prof.hooks);
       browserPanes.set(paneId, controller);
     }
     return controller;
@@ -357,8 +367,11 @@ async function start(): Promise<void> {
     const bounds = clampBrowserBounds(o.bounds);
     if (!bounds || typeof o.url !== 'string') throw new Error('Invalid browser open parameters');
     const workspaceKey = typeof o.workspaceKey === 'string' ? o.workspaceKey : 'default';
-    browserProfile ??= configureBrowserProfile(() => window);
-    return browserFor(o.paneId, true).open(workspaceKey, o.url, bounds);
+    const prof = profileFor(o.profileId);
+    return browserFor(o.paneId, true, prof.profileId).open(workspaceKey, o.url, bounds, {
+      profileId: prof.profileId,
+      hooks: prof.hooks,
+    });
   });
   ipcMain.handle('desktop:browser-navigate', async (event, url: unknown, paneId?: unknown) => {
     assertMainSender(event);
@@ -405,7 +418,7 @@ async function start(): Promise<void> {
     const result = await browserFor(paneId).agentAct(job as AgentJob);
     return Buffer.isBuffer(result) ? { path: await saveProofImage(result) } : result;
   });
-  const profile = () => (browserProfile ??= configureBrowserProfile(() => window));
+  const profile = (profileId?: unknown) => profileFor(profileId);
   ipcMain.handle('desktop:browser-find', (event, paneId: unknown, query: unknown, forward: unknown, next: unknown) => {
     assertMainSender(event);
     if (typeof query !== 'string') throw new Error('Invalid search text');
@@ -419,19 +432,19 @@ async function start(): Promise<void> {
   });
   ipcMain.handle('desktop:browser-print', (event, paneId: unknown) => { assertMainSender(event); browserFor(paneId).print(); });
   ipcMain.handle('desktop:browser-devtools', (event, paneId: unknown) => { assertMainSender(event); browserFor(paneId).toggleDevTools(); });
-  ipcMain.handle('desktop:browser-downloads', (event) => { assertMainSender(event); return profile().downloads.list(); });
+  ipcMain.handle('desktop:browser-downloads', (event, profileId?: unknown) => { assertMainSender(event); return profile(profileId).downloads.list(); });
   const downloadId = (id: unknown) => { if (typeof id !== 'string' || id.length > 64) throw new Error('Invalid download'); return id; };
-  ipcMain.handle('desktop:browser-download-cancel', (event, id: unknown) => { assertMainSender(event); profile().cancelDownload(downloadId(id)); });
-  ipcMain.handle('desktop:browser-download-open', (event, id: unknown) => { assertMainSender(event); return profile().openDownload(downloadId(id)); });
-  ipcMain.handle('desktop:browser-download-show', (event, id: unknown) => { assertMainSender(event); profile().showDownload(downloadId(id)); });
-  ipcMain.handle('desktop:browser-download-clear', (event) => { assertMainSender(event); profile().downloads.clearFinished(); });
-  ipcMain.handle('desktop:browser-clear-data', async (event, options: unknown) => {
+  ipcMain.handle('desktop:browser-download-cancel', (event, id: unknown, profileId?: unknown) => { assertMainSender(event); profile(profileId).cancelDownload(downloadId(id)); });
+  ipcMain.handle('desktop:browser-download-open', (event, id: unknown, profileId?: unknown) => { assertMainSender(event); return profile(profileId).openDownload(downloadId(id)); });
+  ipcMain.handle('desktop:browser-download-show', (event, id: unknown, profileId?: unknown) => { assertMainSender(event); profile(profileId).showDownload(downloadId(id)); });
+  ipcMain.handle('desktop:browser-download-clear', (event, profileId?: unknown) => { assertMainSender(event); profile(profileId).downloads.clearFinished(); });
+  ipcMain.handle('desktop:browser-clear-data', async (event, options: unknown, profileId?: unknown) => {
     assertMainSender(event);
     const o = (options && typeof options === 'object' ? options : {}) as Record<string, unknown>;
     if (typeof o.since !== 'number' || !Number.isFinite(o.since) || o.since < 0 || o.since > Date.now() + 60_000 || typeof o.cookies !== 'boolean' || typeof o.cache !== 'boolean') {
       throw new Error('Could not clear browsing data because the request was not valid. Choose a time range and try again.');
     }
-    try { await profile().clearData({ since: o.since, cookies: o.cookies, cache: o.cache }); }
+    try { await profile(profileId).clearData({ since: o.since, cookies: o.cookies, cache: o.cache }); }
     catch (cause) { throw new Error('Could not clear cookies or cache because the browser profile is busy. Close open pages and try again.', { cause }); }
   });
   ipcMain.handle('desktop:browser-external', async (event, url: unknown) => {

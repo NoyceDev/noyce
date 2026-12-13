@@ -163,6 +163,8 @@ export type RawSession = {
   hosted_id?: string | null;
   alias_ids?: string[] | null;
   surface_label?: string | null;
+  profile_id?: string | null;
+  profile_label?: string | null;
   id: string;
   agent?: string;
   title?: string | null;
@@ -254,6 +256,8 @@ export function chatFromRow(raw: RawSession): Chat {
     })),
     costUsd: raw.total_cost_usd,
     costBasis: (raw.cost_basis || 'unknown') as Trust,
+    ...(raw.profile_id ? { profileId: raw.profile_id } : {}),
+    ...(raw.profile_label ? { profileLabel: raw.profile_label } : {}),
     managed: typeof raw.managed === 'boolean' ? raw.managed : undefined,
     canContinueHere: typeof raw.can_continue_here === 'boolean' ? raw.can_continue_here : undefined,
     // Where an outside chat runs, in words that finish "This chat runs in ...".

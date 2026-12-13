@@ -89,18 +89,52 @@ test('stopping a tab discards an in-flight proof result', async () => {
   assert.equal(stopped, true);
 });
 
-test('browser tabs share a dedicated persistent profile without preload', () => {
-  const p1 = workspacePartition('/repo/alpha');
-  const p2 = workspacePartition('/repo/beta');
-  assert.equal(p1, p2);
-  assert.equal(p1, 'persist:gnomcode-browser');
+test('browser tabs isolate partitions by profileId without preload', async () => {
+  const pDefault = workspacePartition();
+  const pWork = workspacePartition('work');
+  assert.equal(pDefault, 'persist:noyce-profile-default');
+  assert.equal(pWork, 'persist:noyce-profile-work');
+  assert.notEqual(pDefault, pWork);
 
-  const prefs = isolatedBrowserWebPreferences('/repo/alpha');
+  const prefs = isolatedBrowserWebPreferences('work');
+  assert.equal(prefs.partition, 'persist:noyce-profile-work');
   assert.equal(prefs.preload, undefined);
   assert.equal(prefs.contextIsolation, true);
   assert.equal(prefs.nodeIntegration, false);
   assert.equal(prefs.sandbox, true);
   assert.equal(prefs.webSecurity, true);
+
+  const partitions = [];
+  let closes = 0;
+  let removes = 0;
+  const controller = new EmbeddedBrowserController(
+    { contentView: { addChildView() {}, removeChildView() { removes++; } } },
+    (opts) => {
+      partitions.push(opts.webPreferences.partition);
+      const view = {
+        url: '',
+        setBounds() {},
+        setVisible() {},
+        webContents: {
+          setWindowOpenHandler() {},
+          on() {},
+          async loadURL(url) { view.url = url; },
+          getURL: () => view.url,
+          isLoading: () => false,
+          navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+          close() { closes++; },
+        },
+      };
+      return view;
+    },
+  );
+  const first = await controller.open('repo', 'http://localhost:3000', { x: 0, y: 0, width: 400, height: 400 }, { profileId: 'default' });
+  assert.equal(first.partition, 'persist:noyce-profile-default');
+  const second = await controller.open('repo', 'http://localhost:3000', { x: 0, y: 0, width: 400, height: 400 }, { profileId: 'work' });
+  assert.equal(second.partition, 'persist:noyce-profile-work');
+  assert.deepEqual(partitions, ['persist:noyce-profile-default', 'persist:noyce-profile-work']);
+  assert.equal(closes, 1);
+  assert.equal(removes, 1);
 });
 
 test('annotation notes from the page are bounded, typed and lose script bodies', () => {

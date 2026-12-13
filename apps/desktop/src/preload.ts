@@ -3,7 +3,7 @@ import type { AnnotationNote, BrowserBounds, BrowserState } from './browser';
 import type { DownloadEntry } from './browser-profile';
 
 export interface DesktopBrowserApi {
-  open(opts: { paneId?: string; workspaceKey: string; url: string; bounds: BrowserBounds }): Promise<{ url: string; partition: string }>;
+  open(opts: { paneId?: string; workspaceKey: string; profileId?: string; url: string; bounds: BrowserBounds }): Promise<{ url: string; partition: string }>;
   navigate(url: string, paneId?: string): Promise<string>;
   setBounds(bounds: BrowserBounds, paneId?: string): Promise<void>;
   setAnnotate(enabled: boolean, paneId: string, colors?: Record<string, string>): Promise<boolean>;
@@ -19,12 +19,12 @@ export interface DesktopBrowserApi {
   zoom(paneId: string, direction: 'in' | 'out' | 'reset'): Promise<number>;
   print(paneId: string): Promise<void>;
   devTools(paneId: string): Promise<void>;
-  downloads(): Promise<DownloadEntry[]>;
-  cancelDownload(id: string): Promise<void>;
-  openDownload(id: string): Promise<void>;
-  showDownload(id: string): Promise<void>;
-  clearFinishedDownloads(): Promise<void>;
-  clearData(options: { since: number; cookies: boolean; cache: boolean }): Promise<void>;
+  downloads(profileId?: string): Promise<DownloadEntry[]>;
+  cancelDownload(id: string, profileId?: string): Promise<void>;
+  openDownload(id: string, profileId?: string): Promise<void>;
+  showDownload(id: string, profileId?: string): Promise<void>;
+  clearFinishedDownloads(profileId?: string): Promise<void>;
+  clearData(options: { since: number; cookies: boolean; cache: boolean }, profileId?: string): Promise<void>;
   history(action: 'back' | 'forward' | 'reload' | 'stop', paneId?: string): Promise<void>;
   proof(action: 'text' | 'screenshot', paneId: string): Promise<string>;
   act(job: Record<string, unknown>, paneId: string): Promise<Record<string, unknown>>;
@@ -65,7 +65,7 @@ const desktop: DesktopApi = Object.freeze({
   installCli: (): Promise<CliStatus> => ipcRenderer.invoke('desktop:install-cli'),
   openSpotify: (uri?: string): Promise<boolean> => ipcRenderer.invoke('desktop:open-spotify', uri ?? 'spotify:'),
   browser: Object.freeze({
-    open: (opts: { paneId?: string; workspaceKey: string; url: string; bounds: BrowserBounds }) => ipcRenderer.invoke('desktop:browser-open', opts),
+    open: (opts: { paneId?: string; workspaceKey: string; profileId?: string; url: string; bounds: BrowserBounds }) => ipcRenderer.invoke('desktop:browser-open', opts),
     navigate: (url: string, paneId?: string) => ipcRenderer.invoke('desktop:browser-navigate', url, paneId),
     setBounds: (bounds: BrowserBounds, paneId?: string) => ipcRenderer.invoke('desktop:browser-bounds', bounds, paneId),
     setAnnotate: (enabled: boolean, paneId: string, colors?: Record<string, string>) => ipcRenderer.invoke('desktop:browser-annotate', enabled, paneId, colors),
@@ -84,12 +84,12 @@ const desktop: DesktopApi = Object.freeze({
     zoom: (paneId: string, direction: 'in' | 'out' | 'reset') => ipcRenderer.invoke('desktop:browser-zoom', paneId, direction),
     print: (paneId: string) => ipcRenderer.invoke('desktop:browser-print', paneId),
     devTools: (paneId: string) => ipcRenderer.invoke('desktop:browser-devtools', paneId),
-    downloads: () => ipcRenderer.invoke('desktop:browser-downloads'),
-    cancelDownload: (id: string) => ipcRenderer.invoke('desktop:browser-download-cancel', id),
-    openDownload: (id: string) => ipcRenderer.invoke('desktop:browser-download-open', id),
-    showDownload: (id: string) => ipcRenderer.invoke('desktop:browser-download-show', id),
-    clearFinishedDownloads: () => ipcRenderer.invoke('desktop:browser-download-clear'),
-    clearData: (options: { since: number; cookies: boolean; cache: boolean }) => ipcRenderer.invoke('desktop:browser-clear-data', options),
+    downloads: (profileId?: string) => ipcRenderer.invoke('desktop:browser-downloads', profileId),
+    cancelDownload: (id: string, profileId?: string) => ipcRenderer.invoke('desktop:browser-download-cancel', id, profileId),
+    openDownload: (id: string, profileId?: string) => ipcRenderer.invoke('desktop:browser-download-open', id, profileId),
+    showDownload: (id: string, profileId?: string) => ipcRenderer.invoke('desktop:browser-download-show', id, profileId),
+    clearFinishedDownloads: (profileId?: string) => ipcRenderer.invoke('desktop:browser-download-clear', profileId),
+    clearData: (options: { since: number; cookies: boolean; cache: boolean }, profileId?: string) => ipcRenderer.invoke('desktop:browser-clear-data', options, profileId),
     openExternal: (url: string) => ipcRenderer.invoke('desktop:browser-external', url),
   }),
 });

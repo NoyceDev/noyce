@@ -30,7 +30,7 @@ export type BrowserRequest = {
 };
 export type BrowserReply = { stopped: true } | { error: string } | { result: unknown };
 type BrowserBridge = AnnotateBridge & {
-  open(options: { paneId: string; workspaceKey: string; url: string; bounds: Bounds }): Promise<unknown>;
+  open(options: { paneId: string; workspaceKey: string; profileId?: string; url: string; bounds: Bounds }): Promise<unknown>;
   navigate(url: string, paneId: string): Promise<string>;
   setBounds(bounds: Bounds, paneId: string): Promise<void>;
   setVisible(visible: boolean, paneId: string): Promise<string | null | void>;
@@ -45,12 +45,12 @@ type BrowserBridge = AnnotateBridge & {
   zoom?(paneId: string, direction: 'in' | 'out' | 'reset'): Promise<number>;
   print?(paneId: string): Promise<void>;
   devTools?(paneId: string): Promise<void>;
-  downloads?(): Promise<Download[]>;
-  cancelDownload?(id: string): Promise<void>;
-  openDownload?(id: string): Promise<void>;
-  showDownload?(id: string): Promise<void>;
-  clearFinishedDownloads?(): Promise<void>;
-  clearData?(options: { since: number; cookies: boolean; cache: boolean }): Promise<void>;
+  downloads?(profileId?: string): Promise<Download[]>;
+  cancelDownload?(id: string, profileId?: string): Promise<void>;
+  openDownload?(id: string, profileId?: string): Promise<void>;
+  showDownload?(id: string, profileId?: string): Promise<void>;
+  clearFinishedDownloads?(profileId?: string): Promise<void>;
+  clearData?(options: { since: number; cookies: boolean; cache: boolean }, profileId?: string): Promise<void>;
 };
 
 /** What the agent is doing, in the words the pane shows. Typed text is not shown, only its length. */
@@ -172,14 +172,15 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
   useEffect(() => {
     try { localStorage.setItem(barKey, barOn ? 'on' : 'off'); } catch { /* The bar still toggles for this session. */ }
   }, [barOn]);
+  const browserProfileId = chat.profileId || 'default';
   useEffect(() => {
     if (!bridge?.downloads) return;
     let alive = true;
     const timer = window.setInterval(() => {
-      void bridge.downloads!().then((list) => { if (alive) setDownloadCount(list.filter((item) => item.state === 'progressing').length); }).catch(() => undefined);
+      void bridge.downloads!(browserProfileId).then((list) => { if (alive) setDownloadCount(list.filter((item) => item.state === 'progressing').length); }).catch(() => undefined);
     }, 1000);
     return () => { alive = false; clearInterval(timer); };
-  }, [bridge]);
+  }, [bridge, browserProfileId]);
   useEffect(() => {
     try { localStorage.setItem(key, JSON.stringify(model)); } catch { /* Tabs still work without storage. */ }
   }, [key, model]);
@@ -338,8 +339,8 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
     </div>}
     {notice && <p className="error browser-message" role="alert">{notice}</p>}
     {page === 'history' && <HistoryPanel library={library} onOpen={openHere} onClear={() => setClearing(true)} onBack={() => setPage('page')} />}
-    {page === 'downloads' && <DownloadsPanel bridge={bridge} onBack={() => setPage('page')} />}
-    {clearing && <ClearDataDialog library={library} bridge={bridge} onDone={(message) => { setClearing(false); setNotice(''); setAgentStatus(message); }} onCancel={() => setClearing(false)} />}
+    {page === 'downloads' && <DownloadsPanel bridge={bridge} profileId={browserProfileId} onBack={() => setPage('page')} />}
+    {clearing && <ClearDataDialog library={library} bridge={bridge} profileId={browserProfileId} onDone={(message) => { setClearing(false); setNotice(''); setAgentStatus(message); }} onCancel={() => setClearing(false)} />}
     {!active && <div className="empty"><button type="button" className="btn" onClick={add}>Open a tab</button></div>}
     {model.tabs.map((tab) => <BrowserTab key={tab.id} tab={tab} restored={restored.has(tab.id)} nativeId={nativeId(tab.id)}
       visible={tab.id === model.active && !switcher && !hidden} native={page === 'page'} bridge={bridge} source={source} chat={chat} onToast={onToast}
@@ -401,6 +402,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
     }
   });
   const workspaceKey = chat.workspace || chat.id;
+  const browserProfileId = chat.profileId || 'default';
   const agentActiveRef = useRef(agentActive);
   agentActiveRef.current = agentActive;
   const syncRef = useRef<(() => void) | null>(null);
@@ -512,7 +514,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       if (started.current) void bridge.close(nativeId).catch(() => undefined);
       started.current = false;
     };
-  }, [bridge, nativeId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [bridge, nativeId, browserProfileId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = async (url: string) => {
     setFailure('');
@@ -522,7 +524,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
     if (!bridge) { reportUrl.current(url); return url; }
     try {
       const opening = started.current ? bridge.navigate(url, nativeId)
-        : bridge.open({ paneId: nativeId, workspaceKey, url, bounds: bounds() });
+        : bridge.open({ paneId: nativeId, workspaceKey, profileId: browserProfileId, url, bounds: bounds() });
       started.current = true;
       setNavigation((state) => ({ ...state, loading: true, error: '' }));
       await opening;
@@ -782,21 +784,21 @@ function HistoryPanel({ library, onOpen, onClear, onBack }: { library: Library; 
   </section>;
 }
 
-function DownloadsPanel({ bridge, onBack }: { bridge?: BrowserBridge; onBack: () => void }) {
+function DownloadsPanel({ bridge, profileId, onBack }: { bridge?: BrowserBridge; profileId: string; onBack: () => void }) {
   const [items, setItems] = useState<Download[]>([]);
   const [problem, setProblem] = useState('');
   useEffect(() => {
     if (!bridge?.downloads) return;
     let alive = true;
-    const poll = () => bridge.downloads!().then((list) => { if (alive) setItems(list); }).catch((cause: unknown) => { if (alive) setProblem(`Could not read your downloads. ${browserError(cause)} Close and reopen the browser, then try again.`); });
+    const poll = () => bridge.downloads!(profileId).then((list) => { if (alive) setItems(list); }).catch((cause: unknown) => { if (alive) setProblem(`Could not read your downloads. ${browserError(cause)} Close and reopen the browser, then try again.`); });
     void poll();
     const timer = window.setInterval(() => void poll(), 500);
     return () => { alive = false; clearInterval(timer); };
-  }, [bridge]);
+  }, [bridge, profileId]);
   const act = (action: () => Promise<unknown>) => { setProblem(''); void action().catch((cause: unknown) => setProblem(browserError(cause))); };
   return <section className="browser-page" aria-label="Downloads">
     <PageHeader title="Downloads" onBack={onBack}>
-      {bridge?.clearFinishedDownloads && <button type="button" className="btn sm" disabled={!items.some((item) => item.state !== 'progressing')} onClick={() => act(() => bridge.clearFinishedDownloads!())}>Clear finished</button>}
+      {bridge?.clearFinishedDownloads && <button type="button" className="btn sm" disabled={!items.some((item) => item.state !== 'progressing')} onClick={() => act(() => bridge.clearFinishedDownloads!(profileId))}>Clear finished</button>}
     </PageHeader>
     <div className="browser-page-body">
       {problem && <p className="error browser-message" role="alert">{problem}</p>}
@@ -809,15 +811,15 @@ function DownloadsPanel({ bridge, onBack }: { bridge?: BrowserBridge; onBack: ()
           {item.state === 'progressing' && <div className="browser-progress" role="progressbar" aria-label={`Progress of ${item.name}`} aria-valuemin={0} aria-valuemax={100}
             aria-valuenow={item.total > 0 ? Math.floor((item.received / item.total) * 100) : undefined}><span style={{ width: item.total > 0 ? `${Math.min(100, (item.received / item.total) * 100)}%` : '30%' }} /></div>}
         </div>
-        {item.state === 'progressing' && <button type="button" className="btn sm outline" onClick={() => act(() => bridge!.cancelDownload!(item.id))}>Cancel</button>}
-        {item.state === 'completed' && <button type="button" className="btn sm outline" onClick={() => act(() => bridge!.openDownload!(item.id))}>Open</button>}
-        <button type="button" className="btn sm" onClick={() => act(() => bridge!.showDownload!(item.id))}>Show in folder</button>
+        {item.state === 'progressing' && <button type="button" className="btn sm outline" onClick={() => act(() => bridge!.cancelDownload!(item.id, profileId))}>Cancel</button>}
+        {item.state === 'completed' && <button type="button" className="btn sm outline" onClick={() => act(() => bridge!.openDownload!(item.id, profileId))}>Open</button>}
+        <button type="button" className="btn sm" onClick={() => act(() => bridge!.showDownload!(item.id, profileId))}>Show in folder</button>
       </div>)}
     </div>
   </section>;
 }
 
-function ClearDataDialog({ library, bridge, onDone, onCancel }: { library: Library; bridge?: BrowserBridge; onDone: (message: string) => void; onCancel: () => void }) {
+function ClearDataDialog({ library, bridge, profileId, onDone, onCancel }: { library: Library; bridge?: BrowserBridge; profileId: string; onDone: (message: string) => void; onCancel: () => void }) {
   const [range, setRange] = useState<'hour' | 'day' | 'week' | 'all'>('hour');
   const [history, setHistory] = useState(true);
   const [cookies, setCookies] = useState(false);
@@ -838,7 +840,7 @@ function ClearDataDialog({ library, bridge, onDone, onCancel }: { library: Libra
     const since = clearCutoff(range, Date.now());
     try {
       if (history) await library({ action: 'clear', since });
-      if ((cookies || cache) && bridge?.clearData) await bridge.clearData({ since, cookies, cache });
+      if ((cookies || cache) && bridge?.clearData) await bridge.clearData({ since, cookies, cache }, profileId);
       onDone('Browsing data cleared.');
     } catch (cause) {
       setBusy(false);

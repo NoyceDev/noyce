@@ -1888,6 +1888,33 @@ pub fn profile_agent_home(profile_id: &str, agent: &str) -> Result<PathBuf, Stri
     profile_agent_home_in(&noyce_home(), profile_id, agent)
 }
 
+#[cfg(unix)]
+fn restrict_dir_mode_700(target: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Ok(meta) = fs::symlink_metadata(target) else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() {
+        return Err("Refusing to restrict permissions on a symlinked directory".to_owned());
+    }
+    let mut perms = meta.permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(target, perms)
+        .map_err(|e| format!("Could not restrict isolated directory permissions: {e}"))
+}
+
+fn ensure_private_dirs(parent: &Path, leaf: &Path, err_label: &str) -> Result<(), String> {
+    fs::create_dir_all(leaf).map_err(|e| format!("{err_label}: {e}"))?;
+    #[cfg(unix)]
+    {
+        restrict_dir_mode_700(parent)?;
+        restrict_dir_mode_700(leaf)?;
+    }
+    #[cfg(not(unix))]
+    let _ = parent;
+    Ok(())
+}
+
 /// Creates (with owner-only permissions on Unix) and returns the isolated CLI home
 /// directory for `(profile_id, agent)` under `base`.
 ///
@@ -1900,26 +1927,47 @@ pub fn ensure_profile_agent_home_in(
 ) -> Result<PathBuf, String> {
     let dir = profile_dir_in(base, profile_id)?;
     let home = profile_agent_home_in(base, profile_id, agent)?;
-    fs::create_dir_all(&home)
-        .map_err(|e| format!("Could not create isolated agent home directory: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        for target in [&dir, &home] {
-            if let Ok(meta) = fs::symlink_metadata(target)
-                && !meta.file_type().is_symlink()
-            {
-                let mut perms = meta.permissions();
-                perms.set_mode(0o700);
-                fs::set_permissions(target, perms).map_err(|e| {
-                    format!("Could not restrict isolated directory permissions: {e}")
-                })?;
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = dir;
+    ensure_private_dirs(
+        &dir,
+        &home,
+        "Could not create isolated agent home directory",
+    )?;
     Ok(home)
+}
+
+/// Creates (with owner-only permissions on Unix) and returns the isolated headless browser
+/// user-data directory for `profile_id` under `base`.
+///
+/// # Errors
+/// Returns an error if validation, directory creation, or permission hardening fails.
+pub fn ensure_profile_browser_data_dir_in(
+    base: &Path,
+    profile_id: &str,
+) -> Result<PathBuf, String> {
+    let dir = profile_dir_in(base, profile_id)?;
+    let browser_dir = dir.join("browser-data");
+    ensure_private_dirs(
+        &dir,
+        &browser_dir,
+        "Could not create isolated browser data directory",
+    )?;
+    Ok(browser_dir)
+}
+
+/// Creates (with owner-only permissions on Unix) and returns the browser screenshot proof
+/// directory under `base`.
+///
+/// # Errors
+/// Returns an error if directory creation or permission hardening fails.
+pub fn ensure_proof_browser_dir_in(base: &Path) -> Result<PathBuf, String> {
+    let proof_dir = base.join("proof");
+    let browser_dir = proof_dir.join("browser");
+    ensure_private_dirs(
+        &proof_dir,
+        &browser_dir,
+        "Could not create browser proof directory",
+    )?;
+    Ok(browser_dir)
 }
 
 /// Creates (with owner-only permissions on Unix) and returns the isolated CLI home
@@ -2184,5 +2232,37 @@ mod profile_tests {
                 .expect("dir")
                 .exists()
         );
+    }
+
+    #[test]
+    fn creates_isolated_browser_data_and_proof_dirs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let browser_dir =
+            super::ensure_profile_browser_data_dir_in(dir.path(), "work").expect("browser dir");
+        assert!(browser_dir.is_dir());
+        assert!(browser_dir.ends_with(Path::new("profiles").join("work").join("browser-data")));
+        assert!(super::ensure_profile_browser_data_dir_in(dir.path(), "../evil").is_err());
+        assert!(super::ensure_profile_browser_data_dir_in(dir.path(), "bad__id").is_err());
+
+        let proof_dir = super::ensure_proof_browser_dir_in(dir.path()).expect("proof dir");
+        assert!(proof_dir.is_dir());
+        assert!(proof_dir.ends_with(Path::new("proof").join("browser")));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&browser_dir)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+            let proof_mode = std::fs::metadata(&proof_dir)
+                .expect("proof meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(proof_mode, 0o700);
+        }
     }
 }

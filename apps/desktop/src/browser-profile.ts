@@ -1,8 +1,28 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'fs';
 import path from 'path';
 
-/** One dedicated persistent profile holds history, cookies, logins, permissions and cache for every browser tab. */
-export const BROWSER_PARTITION = 'persist:gnomcode-browser';
+/** Built-in default profile identifier matching `noyce_core::profiles::DEFAULT_PROFILE_ID`. */
+export const DEFAULT_BROWSER_PROFILE_ID = 'default';
+
+/** Persistent Electron partition for the built-in Personal profile (`persist:noyce-profile-default`). */
+export const BROWSER_PARTITION = `persist:noyce-profile-${DEFAULT_BROWSER_PROFILE_ID}`;
+
+/** Validates and normalizes an optional profile ID (`default`, or 1..=28 lowercase slug without `__`). */
+export function normalizeBrowserProfileId(profileId?: unknown): string {
+  if (profileId === undefined || profileId === null || profileId === '') return DEFAULT_BROWSER_PROFILE_ID;
+  if (typeof profileId !== 'string') throw new Error('Invalid browser profile');
+  const trimmed = profileId.trim();
+  if (!trimmed) return DEFAULT_BROWSER_PROFILE_ID;
+  if (!/^[a-z0-9][a-z0-9_-]{0,27}$/.test(trimmed) || trimmed.includes('__')) {
+    throw new Error('Invalid browser profile');
+  }
+  return trimmed;
+}
+
+/** Returns the persistent Electron session partition name for `profileId`. */
+export function partitionForProfile(profileId?: unknown): string {
+  return `persist:noyce-profile-${normalizeBrowserProfileId(profileId)}`;
+}
 
 /** The host part of a page address, used as the per-site key. */
 export function siteKey(input: string): string {

@@ -8,11 +8,13 @@ use tokio::sync::{Mutex, oneshot};
 struct Job {
     request: Value,
     claimed: bool,
+    claimed_notify: std::sync::Arc<tokio::sync::Notify>,
     reply: oneshot::Sender<Value>,
 }
 
 static JOBS: LazyLock<Mutex<HashMap<String, Job>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 const WAIT: Duration = Duration::from_secs(30);
+const PANE_CLAIM_WAIT: Duration = Duration::from_millis(1500);
 /// Nothing ever asked for the queued job. Only an open chat polls for one, so this means the
 /// chat is not open in Noyce Desktop and the action was never going to run: waiting the full
 /// [`WAIT`] only delayed saying so.
@@ -31,20 +33,52 @@ const fn timeout_message(claimed: bool) -> &'static str {
     if claimed { NO_REPLY } else { NO_PANE }
 }
 
-/// Route native, original and continued chat IDs to the same browser queue.
+fn resolve_browser_profile(db: &noyce_store::Database, request: &Value) -> Result<String, String> {
+    if let Some(pid) = request["profile_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return crate::profiles::effective_profile_id(db, Some(pid));
+    }
+    if let Some(sid) = request["session_id"].as_str() {
+        if let Ok(Some(pid)) = db.conversation_profile(sid) {
+            return Ok(pid);
+        }
+        if let Ok(pid) = db.resolved_conversation_profile_id(sid)
+            && pid != noyce_core::profiles::DEFAULT_PROFILE_ID
+        {
+            return Ok(pid);
+        }
+    }
+    Ok(db
+        .active_profile_id()
+        .unwrap_or_else(|_| noyce_core::profiles::DEFAULT_PROFILE_ID.to_owned()))
+}
+
+/// Route native, original and continued chat IDs to the same browser queue and resolve profile.
 pub(crate) async fn handle_for_conversation(
     db: &std::sync::Arc<Mutex<noyce_store::Database>>,
     mut request: Value,
 ) -> Value {
-    if let Some(id) = request["session_id"].as_str() {
-        let target = db.lock().await.conversation_target(id);
-        match target {
-            Ok(Some((host, _, _))) => request["session_id"] = json!(host),
-            Ok(None) => {}
-            Err(_) => return error("Could not resolve this chat's browser. Retry the action."),
+    let mut profile_id = noyce_core::profiles::DEFAULT_PROFILE_ID.to_owned();
+    let needs_profile = request["type"].as_str() == Some("browser_agent");
+    {
+        let guard = db.lock().await;
+        if let Some(id) = request["session_id"].as_str() {
+            match guard.conversation_target(id) {
+                Ok(Some((host, _, _))) => request["session_id"] = json!(host),
+                Ok(None) => {}
+                Err(_) => return error("Could not resolve this chat's browser. Retry the action."),
+            }
+        }
+        if needs_profile
+            && let Err(msg) = resolve_browser_profile(&guard, &request).map(|pid| profile_id = pid)
+        {
+            return error(&msg);
         }
     }
-    handle(request).await
+    handle_with_profile(request, profile_id).await
 }
 
 /// Chats with a browser action queued, and whether each has been picked up. Claims nothing:
@@ -67,7 +101,12 @@ pub(crate) async fn waiting() -> Value {
     json!({ "type": "browser_waiting", "waiting": waiting })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn handle(request: Value) -> Value {
+    handle_with_profile(request, noyce_core::profiles::DEFAULT_PROFILE_ID.to_owned()).await
+}
+
+pub(crate) async fn handle_with_profile(request: Value, profile_id: String) -> Value {
     let Some(session) = request["session_id"]
         .as_str()
         .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
@@ -86,6 +125,19 @@ pub(crate) async fn handle(request: Value) -> Value {
                 Ok(queued) => queued,
                 Err(message) => return error(message),
             };
+            let force_headless =
+                crate::browser_headless::force_headless_env() || request["headless"] == true;
+            if force_headless && crate::browser_headless::enabled() {
+                drop(jobs);
+                let reply = crate::browser_headless::execute(
+                    &profile_id,
+                    session,
+                    queued,
+                    &noyce_platform::noyce_home(),
+                )
+                .await;
+                return mark_page_content(&action, reply);
+            }
             if jobs.len() >= 16 || jobs.contains_key(session) {
                 return error(
                     "Could not queue the browser action because the browser is busy. Finish or stop the pending request and retry.",
@@ -96,7 +148,8 @@ pub(crate) async fn handle(request: Value) -> Value {
                     "Could not queue the browser action because a request ID could not be generated. Retry the action.",
                 );
             };
-            let (reply, response) = oneshot::channel();
+            let (reply, mut response) = oneshot::channel();
+            let claimed_notify = std::sync::Arc::new(tokio::sync::Notify::new());
             jobs.insert(
                 session.to_owned(),
                 Job {
@@ -106,11 +159,45 @@ pub(crate) async fn handle(request: Value) -> Value {
                         queued
                     },
                     claimed: false,
+                    claimed_notify: claimed_notify.clone(),
                     reply,
                 },
             );
             drop(jobs);
-            match tokio::time::timeout(WAIT, response).await {
+            let started = tokio::time::Instant::now();
+            tokio::select! {
+                res = &mut response => {
+                    return match res {
+                        Ok(result) => mark_page_content(&action, result),
+                        Err(_) => error(NO_REPLY),
+                    };
+                }
+                _ = claimed_notify.notified() => {}
+                _ = tokio::time::sleep(PANE_CLAIM_WAIT) => {
+                    if crate::browser_headless::enabled() {
+                        let maybe_queued = {
+                            let mut jobs = JOBS.lock().await;
+                            if jobs.get(session).is_some_and(|job| !job.claimed) {
+                                jobs.remove(session).map(|removed| removed.request)
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(queued) = maybe_queued {
+                            let reply = crate::browser_headless::execute(
+                                &profile_id,
+                                session,
+                                queued,
+                                &noyce_platform::noyce_home(),
+                            )
+                            .await;
+                            return mark_page_content(&action, reply);
+                        }
+                    }
+                }
+            }
+            let remaining = WAIT.saturating_sub(started.elapsed());
+            match tokio::time::timeout(remaining, response).await {
                 Ok(Ok(result)) => mark_page_content(&action, result),
                 // Say which of the two happened. Reporting one "did not respond" for both sent
                 // people to check a browser pane that was never open.
@@ -127,6 +214,7 @@ pub(crate) async fn handle(request: Value) -> Value {
         Some("browser_poll") => {
             let request = jobs.get_mut(session).filter(|job| !job.claimed).map(|job| {
                 job.claimed = true;
+                job.claimed_notify.notify_one();
                 job.request.clone()
             });
             json!({ "type": "browser_poll", "request": request,
@@ -529,5 +617,38 @@ mod tests {
         assert!(marked["result"].get("text").is_none());
         let listed = json!({"type": "browser_agent", "result": {"tabs": []}});
         assert_eq!(mark_page_content("list", listed.clone()), listed);
+
+        let console_reply = json!({
+            "type": "browser_agent",
+            "result": {
+                "tab_id": "t-1",
+                "url": "http://localhost/",
+                "messages": [{"kind": "network", "message": "GET HTTP 500", "source": "http://localhost/api/fail", "time": "2026-12-13T00:00:00Z"}]
+            }
+        });
+        let marked_console = mark_page_content("console", console_reply);
+        assert_eq!(
+            marked_console["result"]["page_content"]["messages"][0]["kind"],
+            "network"
+        );
+        assert_eq!(marked_console["result"]["notice"], PAGE_CONTENT_NOTICE);
+    }
+
+    #[tokio::test]
+    async fn unknown_explicit_profile_fails_closed() {
+        let database = noyce_store::Database::open_in_memory().expect("database");
+        let db = std::sync::Arc::new(Mutex::new(database));
+        let reply = handle_for_conversation(
+            &db,
+            json!({"type": "browser_agent", "session_id": "chat-1", "profile_id": "missing-profile", "action": "list"}),
+        )
+        .await;
+        assert_eq!(reply["type"], "error");
+        assert!(
+            reply["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("missing-profile")
+        );
     }
 }

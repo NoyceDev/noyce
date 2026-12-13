@@ -237,7 +237,7 @@ enum Commands {
         #[command(flatten)]
         opts: ctl::CtlGlobalOpts,
     },
-    /// Request a visible browser action in the open Noyce Desktop chat.
+    /// Request a browser action in Noyce Desktop or its isolated headless Chromium fallback.
     Browser {
         #[command(flatten)]
         args: ctl::BrowserArgs,
@@ -1445,8 +1445,9 @@ async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<
         res = axum::serve(listener, router) => Some(res),
         _ = tokio::signal::ctrl_c() => None,
     };
-    // Kill scrcpy servers and remove adb forwards instead of leaving them behind.
+    // Kill scrcpy servers, remove adb forwards, and close headless Chromium workers before exit.
     noyce_daemon::shutdown_device_streams().await;
+    noyce_daemon::shutdown_headless_browser().await;
     if let Some(res) = served {
         res.context("daemon HTTP server terminated unexpectedly")?;
     }
