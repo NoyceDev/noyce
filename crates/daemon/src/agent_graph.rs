@@ -1936,8 +1936,6 @@ pub(crate) fn respond(db: &Database, request: &Value, ctx: &Context) -> Value {
         Err(_) => return json!({"type":"error","message":READ_FAILED}),
     };
     let counts = graph.counts();
-    // Building the first graph can bind conversation metadata; cache the resulting state.
-    let revision = self::revision(db, ctx, request).unwrap_or(revision);
     json!({
         "type": "agent_graph",
         "scope": if scoped { "all" } else { "chat" },
