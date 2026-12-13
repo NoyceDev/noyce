@@ -8,8 +8,9 @@
 //! It never reads further back than [`MAX_LOOKBACK_HOURS`], nor from before this computer took
 //! the bot over from another one, so it never answers what the other computer already did.
 
-use crate::bot_inbound::{Creds, Endpoints, set_status};
+use crate::bot_inbound::{Creds, Endpoints, set_status_for};
 use crate::bots::{BotConnector, BotTask, ConnectorKind};
+use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::Database;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,15 +26,16 @@ const PAGE: usize = 100;
 /// Discord's epoch for message IDs (snowflakes), in milliseconds.
 const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
 
-/// Records that Noyce was listening up to now.
-pub(crate) fn mark_listening(db: &Database) {
-    if let Err(error) = db.conn_execute_pref(SEEN_KEY, &chrono::Utc::now().to_rfc3339()) {
+/// Records that `profile_id` was listening to Discord up to now.
+pub(crate) fn mark_listening_for_profile(db: &Database, profile_id: &str) {
+    if let Err(error) = db.set_profile_pref(profile_id, SEEN_KEY, &chrono::Utc::now().to_rfc3339())
+    {
         tracing::warn!("discord listening time not saved: {error}");
     }
 }
 
-fn listening_until(db: &Database) -> Option<chrono::DateTime<chrono::Utc>> {
-    db.conn_query_pref(SEEN_KEY)
+fn listening_until(db: &Database, profile_id: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    db.get_profile_pref(profile_id, SEEN_KEY)
         .ok()
         .flatten()
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
@@ -65,11 +67,13 @@ pub(crate) fn floor(
 }
 
 /// Places worth reading: channels anyone may ask in, and where people recently asked.
-fn places(db: &Database) -> Vec<String> {
+fn places(db: &Database, profile_id: &str) -> Vec<String> {
     let connectors: Vec<BotConnector> =
-        crate::bots::load_json(db, crate::bots::CONNECTORS_KEY).unwrap_or_default();
+        crate::bots::load_json_for_profile(db, profile_id, crate::bots::CONNECTORS_KEY)
+            .unwrap_or_default();
     let tasks: Vec<BotTask> =
-        crate::bots::load_json(db, crate::bots::INBOX_KEY).unwrap_or_default();
+        crate::bots::load_json_for_profile(db, profile_id, crate::bots::INBOX_KEY)
+            .unwrap_or_default();
     let mut out: Vec<String> = Vec::new();
     let mut add = |place: &str| {
         if !place.is_empty() && !out.iter().any(|known| known == place) {
@@ -102,6 +106,7 @@ fn places(db: &Database) -> Vec<String> {
 
 /// Reads what was missed and hands each request to intake. Sets `done` when finished, so the
 /// listening time only moves on once nothing is left behind.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn catch_up(
     db: Arc<Mutex<Database>>,
     endpoints: Endpoints,
@@ -110,19 +115,41 @@ pub(crate) async fn catch_up(
     bot_id: String,
     done: Arc<AtomicBool>,
 ) {
+    catch_up_for_profile(
+        db,
+        endpoints,
+        creds,
+        DEFAULT_PROFILE_ID.to_owned(),
+        token,
+        bot_id,
+        done,
+    )
+    .await;
+}
+
+/// Profile-scoped Discord catch-up after Gateway READY.
+pub(crate) async fn catch_up_for_profile(
+    db: Arc<Mutex<Database>>,
+    endpoints: Endpoints,
+    creds: Creds,
+    profile_id: String,
+    token: String,
+    bot_id: String,
+    done: Arc<AtomicBool>,
+) {
     let (start, places) = {
         let guard = db.lock().await;
         (
             floor(
-                listening_until(&guard),
-                crate::discord_lease::took_over_at(),
+                listening_until(&guard, &profile_id),
+                crate::bot_lease::took_over_at(&profile_id, ConnectorKind::Discord),
                 chrono::Utc::now(),
             ),
-            places(&guard),
+            places(&guard, &profile_id),
         )
     };
     let Some(start) = start else {
-        mark_listening(&*db.lock().await);
+        mark_listening_for_profile(&*db.lock().await, &profile_id);
         done.store(true, Ordering::SeqCst);
         return;
     };
@@ -181,17 +208,24 @@ pub(crate) async fn catch_up(
                 .map(|at| at.with_timezone(&chrono::Utc));
             inbound.caught_up = true;
             crate::discord::decorate(&client, &api, &token, &mut inbound.origin).await;
-            if let Err(error) =
-                crate::bot_inbound::receive(&db, &endpoints, &creds, inbound, None).await
+            if let Err(error) = crate::bot_inbound::receive_for_profile(
+                &db,
+                &profile_id,
+                &endpoints,
+                &creds,
+                inbound,
+                None,
+            )
+            .await
             {
                 tracing::warn!("discord catch-up request not stored: {error}");
             }
         }
     }
-    set_status(ConnectorKind::Discord, |status| {
+    set_status_for(&profile_id, ConnectorKind::Discord, |status| {
         status.catch_up_note = catch_up_note(&failed);
     });
-    mark_listening(&*db.lock().await);
+    mark_listening_for_profile(&*db.lock().await, &profile_id);
     done.store(true, Ordering::SeqCst);
 }
 

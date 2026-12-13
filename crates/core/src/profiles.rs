@@ -171,6 +171,12 @@ pub struct Profile {
     /// Browser cookie/session partition (`persist:noyce-profile-<id>`).
     #[serde(default)]
     pub browser_partition: String,
+    /// Host ID (`bot_lease::host_id`) that currently owns bot leases for this profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_bot_host_id: Option<String>,
+    /// Monotonic bot lease epoch for split-brain prevention across hosts.
+    #[serde(default)]
+    pub bot_lease_epoch: u64,
     /// UTC RFC 3339 creation timestamp.
     #[serde(default)]
     pub created_at: String,
@@ -196,6 +202,8 @@ impl Profile {
             folder_rules: Vec::new(),
             agents,
             browser_partition: browser_partition_for(DEFAULT_PROFILE_ID),
+            primary_bot_host_id: None,
+            bot_lease_epoch: 0,
             created_at: now.to_owned(),
             updated_at: now.to_owned(),
         }

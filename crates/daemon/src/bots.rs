@@ -12,7 +12,7 @@ pub(crate) const CONNECTORS_KEY: &str = "bot_connectors";
 pub(crate) const INBOX_KEY: &str = "bot_inbox";
 
 /// Supported external connector kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ConnectorKind {
     #[default]
@@ -92,10 +92,17 @@ pub(crate) struct BotConnector {
     /// `when_asked` (the request asks for one) or `always`.
     #[serde(default = "default_open_prs")]
     pub open_prs: String,
+    /// Profile that owns this connector configuration (`None` = `"default"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
     /// Requests made while Noyce was off: `run_recent` runs those under 12 hours old,
     /// `ask_again` asks the person to mention the bot again.
     #[serde(default = "default_while_off")]
     pub while_off: String,
+}
+
+fn default_profile_id() -> String {
+    noyce_core::profiles::DEFAULT_PROFILE_ID.to_owned()
 }
 
 fn default_while_off() -> String {
@@ -257,6 +264,12 @@ pub(crate) struct BotTask {
     /// Asked while Noyce was off and run on catch-up; the first status says so.
     #[serde(default)]
     pub offline: bool,
+    /// Profile that received and owns this bot task.
+    #[serde(default = "default_profile_id")]
+    pub profile_id: String,
+    /// Host ID (`bot_lease::host_id`) that ingested/owns execution of this task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
 }
 
 impl BotConnector {
@@ -351,17 +364,21 @@ pub(crate) struct BotDefaults {
     pub effort: String,
 }
 
-pub(crate) fn load_defaults(db: &Database) -> BotDefaults {
-    db.conn_query_pref(DEFAULTS_KEY)
+pub(crate) fn load_defaults_for_profile(db: &Database, profile_id: &str) -> BotDefaults {
+    db.get_profile_pref(profile_id, DEFAULTS_KEY)
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
 }
 
-fn save_defaults(db: &Database, defaults: &BotDefaults) -> Result<(), String> {
+fn save_defaults_for_profile(
+    db: &Database,
+    profile_id: &str,
+    defaults: &BotDefaults,
+) -> Result<(), String> {
     let encoded = serde_json::to_string(defaults).map_err(|e| e.to_string())?;
-    db.conn_execute_pref(DEFAULTS_KEY, &encoded)
+    db.set_profile_pref(profile_id, DEFAULTS_KEY, &encoded)
         .map_err(|e| e.to_string())
 }
 
@@ -402,7 +419,12 @@ fn run_choice(db: &Database, run: &crate::automation_runs::AutomationRun) -> Opt
     if run.request.source != "bot" {
         return None;
     }
-    let tasks: Vec<BotTask> = load_json(db, INBOX_KEY).unwrap_or_default();
+    let profile_id = run
+        .request
+        .profile_id
+        .as_deref()
+        .unwrap_or(noyce_core::profiles::DEFAULT_PROFILE_ID);
+    let tasks: Vec<BotTask> = load_json_for_profile(db, profile_id, INBOX_KEY).unwrap_or_default();
     let choice = tasks
         .iter()
         .find(|task| task.id == run.request.source_id)
@@ -426,7 +448,12 @@ pub(crate) fn run_model(
     let Some(choice) = run_choice(db, run) else {
         return (None, None);
     };
-    let all = load_defaults(db);
+    let profile_id = run
+        .request
+        .profile_id
+        .as_deref()
+        .unwrap_or(noyce_core::profiles::DEFAULT_PROFILE_ID);
+    let all = load_defaults_for_profile(db, profile_id);
     (pick_model(&choice, &all), pick_effort(&choice, &all, None))
 }
 
@@ -436,9 +463,17 @@ pub(crate) async fn run_model_checked(
     db: &AsyncMutex<Database>,
     run: &crate::automation_runs::AutomationRun,
 ) -> (Option<String>, Option<String>) {
+    let profile_id = run
+        .request
+        .profile_id
+        .as_deref()
+        .unwrap_or(noyce_core::profiles::DEFAULT_PROFILE_ID);
     let (choice, all) = {
         let guard = db.lock().await;
-        (run_choice(&guard, run), load_defaults(&guard))
+        (
+            run_choice(&guard, run),
+            load_defaults_for_profile(&guard, profile_id),
+        )
     };
     let Some(choice) = choice else {
         return (None, None);
@@ -472,11 +507,27 @@ pub(crate) fn bot_default(agent: &str) -> (Option<&'static str>, Option<&'static
     }
 }
 
+/// Lists all unified profile IDs (default first), falling back to `["default"]`.
+pub(crate) fn all_profile_ids(db: &Database) -> Vec<String> {
+    match db.list_profiles() {
+        Ok(list) if !list.is_empty() => list.into_iter().map(|p| p.id).collect(),
+        _ => vec![noyce_core::profiles::DEFAULT_PROFILE_ID.to_owned()],
+    }
+}
+
 pub(crate) fn load_json<T: for<'de> Deserialize<'de>>(
     db: &Database,
     key: &str,
 ) -> Result<Vec<T>, String> {
-    db.conn_query_pref(key)
+    load_json_for_profile(db, noyce_core::profiles::DEFAULT_PROFILE_ID, key)
+}
+
+pub(crate) fn load_json_for_profile<T: for<'de> Deserialize<'de>>(
+    db: &Database,
+    profile_id: &str,
+    key: &str,
+) -> Result<Vec<T>, String> {
+    db.get_profile_pref(profile_id, key)
         .map_err(|e| e.to_string())?
         .map(|raw| {
             serde_json::from_str(&raw).map_err(|e| format!("Saved bot data could not be read: {e}"))
@@ -484,10 +535,36 @@ pub(crate) fn load_json<T: for<'de> Deserialize<'de>>(
         .unwrap_or_else(|| Ok(Vec::new()))
 }
 
+#[cfg(test)]
 pub(crate) fn save_json<T: Serialize>(db: &Database, key: &str, items: &[T]) -> Result<(), String> {
+    save_json_for_profile(db, noyce_core::profiles::DEFAULT_PROFILE_ID, key, items)
+}
+
+pub(crate) fn save_json_for_profile<T: Serialize>(
+    db: &Database,
+    profile_id: &str,
+    key: &str,
+    items: &[T],
+) -> Result<(), String> {
     let encoded = serde_json::to_string(items).map_err(|e| e.to_string())?;
-    db.conn_execute_pref(key, &encoded)
+    db.set_profile_pref(profile_id, key, &encoded)
         .map_err(|e| e.to_string())
+}
+
+/// Loads inbox tasks across every profile, tagging legacy items missing a non-empty `profile_id`.
+pub(crate) fn load_all_inbox_tasks(db: &Database) -> Vec<BotTask> {
+    let mut out = Vec::new();
+    for profile_id in all_profile_ids(db) {
+        if let Ok(tasks) = load_json_for_profile::<BotTask>(db, &profile_id, INBOX_KEY) {
+            for mut task in tasks {
+                if task.profile_id.trim().is_empty() {
+                    task.profile_id = profile_id.clone();
+                }
+                out.push(task);
+            }
+        }
+    }
+    out
 }
 
 fn default_agent() -> String {
@@ -550,7 +627,7 @@ fn sanitize_untrusted_text(raw: &str) -> String {
         .join(" ")
 }
 
-fn parse_kind(raw: &str) -> Option<ConnectorKind> {
+pub(crate) fn parse_kind(raw: &str) -> Option<ConnectorKind> {
     match raw {
         "github" => Some(ConnectorKind::Github),
         "linear" => Some(ConnectorKind::Linear),
@@ -560,15 +637,44 @@ fn parse_kind(raw: &str) -> Option<ConnectorKind> {
     }
 }
 
+fn find_task_location(
+    db: &Database,
+    explicit_profile_id: Option<&str>,
+    task_id: &str,
+) -> Result<(String, Option<String>), String> {
+    let primary = crate::profiles::effective_profile_id(db, explicit_profile_id)?;
+    let primary_tasks = load_json_for_profile::<BotTask>(db, &primary, INBOX_KEY)?;
+    if let Some(found) = primary_tasks.iter().find(|t| t.id == task_id) {
+        return Ok((primary, found.run_id.clone()));
+    }
+    if explicit_profile_id.is_none() {
+        for pid in all_profile_ids(db) {
+            if pid == primary {
+                continue;
+            }
+            if let Ok(tasks) = load_json_for_profile::<BotTask>(db, &pid, INBOX_KEY)
+                && let Some(found) = tasks.iter().find(|t| t.id == task_id)
+            {
+                return Ok((pid, found.run_id.clone()));
+            }
+        }
+    }
+    Ok((primary, None))
+}
+
 pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -> Value {
+    let req_profile = request.get("profile_id").and_then(Value::as_str);
     if request["type"] == "bot_task_action" && request["action"] == "stop" {
-        let linked = {
+        let found = {
             let guard = db.lock().await;
-            load_json::<BotTask>(&guard, INBOX_KEY)
-                .unwrap_or_default()
-                .into_iter()
-                .find(|task| Some(task.id.as_str()) == request["id"].as_str())
-                .and_then(|task| task.run_id)
+            let Some(id) = request["id"].as_str() else {
+                return json!({"type": "error", "message": "Missing bot task id."});
+            };
+            find_task_location(&guard, req_profile, id)
+        };
+        let (task_profile_id, linked) = match found {
+            Ok(v) => v,
+            Err(message) => return json!({"type": "error", "message": message}),
         };
         if let Some(run_id) = linked {
             let reply = crate::automation_runs::command(
@@ -580,32 +686,91 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
                 return reply;
             }
             let guard = db.lock().await;
-            let tasks: Vec<BotTask> = match load_json(&guard, INBOX_KEY) {
-                Ok(tasks) => tasks,
-                Err(message) => return json!({"type":"error", "message":message}),
-            };
+            let tasks: Vec<BotTask> =
+                match load_json_for_profile(&guard, &task_profile_id, INBOX_KEY) {
+                    Ok(tasks) => tasks,
+                    Err(message) => return json!({"type":"error", "message":message}),
+                };
             let task = tasks
                 .iter()
                 .find(|task| Some(task.id.as_str()) == request["id"].as_str());
-            return json!({"type":"bot_task_updated", "task":task, "tasks":tasks});
+            return json!({"type":"bot_task_updated", "profile_id": task_profile_id, "task":task, "tasks":tasks});
         }
     }
     match request.get("type").and_then(Value::as_str) {
         Some("bot_connectors_list") => {
             let guard = db.lock().await;
-            let connectors: Vec<BotConnector> = match load_json(&guard, CONNECTORS_KEY) {
+            let profile_id = match crate::profiles::effective_profile_id(&guard, req_profile) {
+                Ok(id) => id,
+                Err(message) => return json!({"type": "error", "message": message}),
+            };
+            let connectors: Vec<BotConnector> =
+                match load_json_for_profile(&guard, &profile_id, CONNECTORS_KEY) {
+                    Ok(items) => items,
+                    Err(message) => return json!({"type":"error", "message":message}),
+                };
+            let tasks: Vec<BotTask> = match load_json_for_profile(&guard, &profile_id, INBOX_KEY) {
                 Ok(items) => items,
                 Err(message) => return json!({"type":"error", "message":message}),
             };
-            let tasks: Vec<BotTask> = match load_json(&guard, INBOX_KEY) {
-                Ok(items) => items,
-                Err(message) => return json!({"type":"error", "message":message}),
+            json!({
+                "type": "bot_connectors_list",
+                "profile_id": profile_id,
+                "connectors": connectors,
+                "tasks": tasks,
+                "status": crate::bot_inbound::status_snapshot_for(&profile_id),
+                "lease": crate::bot_lease::profile_snapshot(&guard, &noyce_platform::noyce_home(), &profile_id),
+                "defaults": load_defaults_for_profile(&guard, &profile_id),
+                "economical": economical_defaults(),
+            })
+        }
+        Some("bot_lease_status") => {
+            let guard = db.lock().await;
+            let profile_id = match crate::profiles::effective_profile_id(&guard, req_profile) {
+                Ok(id) => id,
+                Err(message) => return json!({"type": "error", "message": message}),
             };
-            json!({"type": "bot_connectors_list", "connectors": connectors, "tasks": tasks, "status": crate::bot_inbound::status_snapshot(), "defaults": load_defaults(&guard), "economical": economical_defaults()})
+            json!({
+                "type": "bot_lease_status",
+                "profile_id": profile_id,
+                "lease": crate::bot_lease::profile_snapshot(&guard, &noyce_platform::noyce_home(), &profile_id),
+            })
+        }
+        Some("bot_take_over") => {
+            let guard = db.lock().await;
+            let profile_id = match crate::profiles::effective_profile_id(&guard, req_profile) {
+                Ok(id) => id,
+                Err(message) => return json!({"type": "error", "message": message}),
+            };
+            let kind = match request.get("kind").and_then(Value::as_str) {
+                Some(raw) if !raw.trim().is_empty() => match parse_kind(raw.trim()) {
+                    Some(parsed) => Some(parsed),
+                    None => {
+                        return json!({"type": "error", "message": "Unsupported connector kind."});
+                    }
+                },
+                _ => None,
+            };
+            crate::bot_lease::request_profile_takeover(&profile_id, kind);
+            mark_config_changed();
+            json!({
+                "type": "bot_take_over",
+                "profile_id": profile_id,
+                "lease": crate::bot_lease::profile_snapshot(&guard, &noyce_platform::noyce_home(), &profile_id),
+            })
         }
         Some("bot_defaults_get") => {
             let guard = db.lock().await;
-            json!({"type": "bot_defaults", "defaults": load_defaults(&guard), "economical": economical_defaults()})
+            let profile_id = match crate::profiles::effective_profile_id(&guard, req_profile) {
+                Ok(id) => id,
+                Err(message) => return json!({"type": "error", "message": message}),
+            };
+            json!({
+                "type": "bot_defaults",
+                "profile_id": profile_id,
+                "defaults": load_defaults_for_profile(&guard, &profile_id),
+                "economical": economical_defaults(),
+            })
         }
         Some("bot_defaults_save") => {
             let text = |field: &str| {
@@ -637,11 +802,20 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
                 }
             }
             let guard = db.lock().await;
-            if let Err(err) = save_defaults(&guard, &defaults) {
+            let profile_id = match crate::profiles::effective_profile_id(&guard, req_profile) {
+                Ok(id) => id,
+                Err(message) => return json!({"type": "error", "message": message}),
+            };
+            if let Err(err) = save_defaults_for_profile(&guard, &profile_id, &defaults) {
                 return json!({"type": "error", "message": err});
             }
             mark_config_changed();
-            json!({"type": "bot_defaults", "defaults": defaults, "economical": economical_defaults()})
+            json!({
+                "type": "bot_defaults",
+                "profile_id": profile_id,
+                "defaults": defaults,
+                "economical": economical_defaults(),
+            })
         }
         Some("bot_connector_save") => {
             let Some(kind) = request
@@ -727,6 +901,7 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
                     Some(value @ ("run_recent" | "ask_again")) => value.to_owned(),
                     _ => default_while_off(),
                 },
+                profile_id: None,
             };
             if connector.alias.contains(char::is_whitespace) {
                 return json!({"type":"error", "message":"Use one word for the name people type to pick this bot, like reviewer."});
@@ -748,10 +923,17 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
                 return json!({"type":"error", "message":"Add the repository or team the bot watches before turning on listening."});
             }
             let guard = db.lock().await;
-            let mut connectors: Vec<BotConnector> = match load_json(&guard, CONNECTORS_KEY) {
-                Ok(items) => items,
-                Err(message) => return json!({"type":"error", "message":message}),
+            let profile_id = match crate::profiles::effective_profile_id(&guard, req_profile) {
+                Ok(id) => id,
+                Err(message) => return json!({"type": "error", "message": message}),
             };
+            let mut connector = connector;
+            connector.profile_id = Some(profile_id.clone());
+            let mut connectors: Vec<BotConnector> =
+                match load_json_for_profile(&guard, &profile_id, CONNECTORS_KEY) {
+                    Ok(items) => items,
+                    Err(message) => return json!({"type":"error", "message":message}),
+                };
             let id = connector.bot_id();
             if let Some(other) = connectors.iter().find(|c| {
                 c.bot_id() != id
@@ -771,29 +953,38 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
                 Some(slot) => *slot = connector.clone(),
                 None => connectors.push(connector.clone()),
             }
-            if let Err(err) = save_json(&guard, CONNECTORS_KEY, &connectors) {
+            if let Err(err) =
+                save_json_for_profile(&guard, &profile_id, CONNECTORS_KEY, &connectors)
+            {
                 return json!({"type": "error", "message": err});
             }
             mark_config_changed();
-            json!({"type": "bot_connector_saved", "connector": connector, "connectors": connectors})
+            json!({"type": "bot_connector_saved", "profile_id": profile_id, "connector": connector, "connectors": connectors})
         }
         Some("bot_connector_delete") => {
             let id = request["id"].as_str().unwrap_or("").to_owned();
             let guard = db.lock().await;
-            let mut connectors: Vec<BotConnector> = match load_json(&guard, CONNECTORS_KEY) {
-                Ok(items) => items,
-                Err(message) => return json!({"type":"error", "message":message}),
+            let profile_id = match crate::profiles::effective_profile_id(&guard, req_profile) {
+                Ok(id) => id,
+                Err(message) => return json!({"type": "error", "message": message}),
             };
+            let mut connectors: Vec<BotConnector> =
+                match load_json_for_profile(&guard, &profile_id, CONNECTORS_KEY) {
+                    Ok(items) => items,
+                    Err(message) => return json!({"type":"error", "message":message}),
+                };
             let before = connectors.len();
             connectors.retain(|c| c.bot_id() != id);
             if connectors.len() == before {
                 return json!({"type":"error", "message":"That bot was already removed."});
             }
-            if let Err(err) = save_json(&guard, CONNECTORS_KEY, &connectors) {
+            if let Err(err) =
+                save_json_for_profile(&guard, &profile_id, CONNECTORS_KEY, &connectors)
+            {
                 return json!({"type": "error", "message": err});
             }
             mark_config_changed();
-            json!({"type": "bot_connector_deleted", "connectors": connectors})
+            json!({"type": "bot_connector_deleted", "profile_id": profile_id, "connectors": connectors})
         }
         Some("bot_ingest_event" | "bot_task_create") => {
             let manual = request["type"] == "bot_task_create";
@@ -825,10 +1016,15 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
                 .unwrap_or("")
                 .trim();
             let guard = db.lock().await;
-            let connectors: Vec<BotConnector> = match load_json(&guard, CONNECTORS_KEY) {
-                Ok(items) => items,
-                Err(message) => return json!({"type":"error", "message":message}),
+            let profile_id = match crate::profiles::effective_profile_id(&guard, req_profile) {
+                Ok(id) => id,
+                Err(message) => return json!({"type": "error", "message": message}),
             };
+            let connectors: Vec<BotConnector> =
+                match load_json_for_profile(&guard, &profile_id, CONNECTORS_KEY) {
+                    Ok(items) => items,
+                    Err(message) => return json!({"type":"error", "message":message}),
+                };
             let Some(cfg) = connectors.iter().find(|c| c.kind == kind && c.enabled) else {
                 return json!({"type": "error", "code": "connector_disabled", "message": "Connector is not enabled."});
             };
@@ -838,15 +1034,16 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
             if !cfg.authorized_targets.iter().any(|t| t == target) {
                 return json!({"type": "error", "code": "unauthorized_target", "message": "Repository or channel is not in connector allowlist."});
             }
-            let mut tasks: Vec<BotTask> = match load_json(&guard, INBOX_KEY) {
-                Ok(items) => items,
-                Err(message) => return json!({"type":"error", "message":message}),
-            };
+            let mut tasks: Vec<BotTask> =
+                match load_json_for_profile(&guard, &profile_id, INBOX_KEY) {
+                    Ok(items) => items,
+                    Err(message) => return json!({"type":"error", "message":message}),
+                };
             if let Some(existing) = tasks
                 .iter()
                 .find(|t| t.connector == kind && t.event_id == event_id)
             {
-                return json!({"type": "bot_event_staged", "task": existing, "deduped": true});
+                return json!({"type": "bot_event_staged", "profile_id": profile_id, "task": existing, "deduped": true});
             }
             let id = new_id();
             let summary = sanitize_untrusted_text(
@@ -896,6 +1093,8 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
                 continues: None,
                 channel_only: false,
                 offline: false,
+                profile_id: profile_id.clone(),
+                host_id: Some(crate::bot_lease::host_id(&noyce_platform::noyce_home())),
             };
             if !cfg.repo.is_empty() && !cfg.instructions.is_empty() {
                 match stage_worker(&guard, cfg, &task) {
@@ -907,10 +1106,10 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
                 }
             }
             tasks.push(task.clone());
-            if let Err(err) = save_json(&guard, INBOX_KEY, &tasks) {
+            if let Err(err) = save_json_for_profile(&guard, &profile_id, INBOX_KEY, &tasks) {
                 return json!({"type": "error", "message": err});
             }
-            json!({"type": "bot_event_staged", "task": task, "deduped": false})
+            json!({"type": "bot_event_staged", "profile_id": profile_id, "task": task, "deduped": false})
         }
         Some("bot_task_action") => {
             let Some(id) = request.get("id").and_then(Value::as_str) else {
@@ -918,14 +1117,20 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
             };
             let action = request.get("action").and_then(Value::as_str).unwrap_or("");
             let guard = db.lock().await;
-            let connectors: Vec<BotConnector> = match load_json(&guard, CONNECTORS_KEY) {
-                Ok(items) => items,
-                Err(message) => return json!({"type":"error", "message":message}),
+            let (profile_id, _) = match find_task_location(&guard, req_profile, id) {
+                Ok(v) => v,
+                Err(message) => return json!({"type": "error", "message": message}),
             };
-            let mut tasks: Vec<BotTask> = match load_json(&guard, INBOX_KEY) {
-                Ok(items) => items,
-                Err(message) => return json!({"type":"error", "message":message}),
-            };
+            let connectors: Vec<BotConnector> =
+                match load_json_for_profile(&guard, &profile_id, CONNECTORS_KEY) {
+                    Ok(items) => items,
+                    Err(message) => return json!({"type":"error", "message":message}),
+                };
+            let mut tasks: Vec<BotTask> =
+                match load_json_for_profile(&guard, &profile_id, INBOX_KEY) {
+                    Ok(items) => items,
+                    Err(message) => return json!({"type":"error", "message":message}),
+                };
             let Some(slot) = tasks.iter_mut().find(|t| t.id == id) else {
                 return json!({"type": "error", "message": "Bot task not found."});
             };
@@ -985,10 +1190,10 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
                 _ => return json!({"type": "error", "message": "Unsupported bot task action."}),
             }
             let updated = slot.clone();
-            if let Err(err) = save_json(&guard, INBOX_KEY, &tasks) {
+            if let Err(err) = save_json_for_profile(&guard, &profile_id, INBOX_KEY, &tasks) {
                 return json!({"type": "error", "message": err});
             }
-            json!({"type": "bot_task_updated", "task": updated, "tasks": tasks})
+            json!({"type": "bot_task_updated", "profile_id": profile_id, "task": updated, "tasks": tasks})
         }
         _ => json!({"type": "error", "message": "Unsupported bot command."}),
     }
@@ -1002,23 +1207,37 @@ pub(crate) fn sync_run(
     if run.request.source != "bot" {
         return Ok(());
     }
-    let mut tasks: Vec<BotTask> = load_json(db, INBOX_KEY)?;
-    if let Some(task) = tasks
-        .iter_mut()
-        .find(|task| task.id == run.request.source_id && task.run_id.as_deref() == Some(&run.id))
-    {
-        use crate::automation_runs::RunStatus;
-        task.state = match run.status {
-            RunStatus::Completed => BotTaskState::Completed,
-            RunStatus::Failed => BotTaskState::NeedsRetry,
-            RunStatus::Stopped => BotTaskState::Stopped,
-            RunStatus::AwaitingApproval | RunStatus::Queued => BotTaskState::Staged,
-            _ => BotTaskState::Running,
-        };
-        task.last_error = run.error.clone();
-        // A follow-up may continue its chat in a resumed agent with a new terminal.
-        task.session_id = Some(run.session_id.clone());
-        save_json(db, INBOX_KEY, &tasks)?;
+    let primary = run
+        .request
+        .profile_id
+        .as_deref()
+        .unwrap_or(noyce_core::profiles::DEFAULT_PROFILE_ID)
+        .to_owned();
+    let mut order = vec![primary.clone()];
+    for pid in all_profile_ids(db) {
+        if pid != primary {
+            order.push(pid);
+        }
+    }
+    for profile_id in order {
+        let mut tasks: Vec<BotTask> = load_json_for_profile(db, &profile_id, INBOX_KEY)?;
+        if let Some(task) = tasks.iter_mut().find(|task| {
+            task.id == run.request.source_id && task.run_id.as_deref() == Some(&run.id)
+        }) {
+            use crate::automation_runs::RunStatus;
+            task.state = match run.status {
+                RunStatus::Completed => BotTaskState::Completed,
+                RunStatus::Failed => BotTaskState::NeedsRetry,
+                RunStatus::Stopped => BotTaskState::Stopped,
+                RunStatus::AwaitingApproval | RunStatus::Queued => BotTaskState::Staged,
+                _ => BotTaskState::Running,
+            };
+            task.last_error = run.error.clone();
+            // A follow-up may continue its chat in a resumed agent with a new terminal.
+            task.session_id = Some(run.session_id.clone());
+            save_json_for_profile(db, &profile_id, INBOX_KEY, &tasks)?;
+            return Ok(());
+        }
     }
     Ok(())
 }
@@ -1046,7 +1265,17 @@ pub(crate) fn stage_worker_with(
         &task.untrusted_text
     })
     .map_err(|e| e.to_string())?;
-    let memory = crate::bot_memory::execution_context(db, &config.bot_id());
+    let profile_id = if !task.profile_id.trim().is_empty() {
+        task.profile_id.trim()
+    } else {
+        config
+            .profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(noyce_core::profiles::DEFAULT_PROFILE_ID)
+    };
+    let memory = crate::bot_memory::execution_context_for_profile(db, profile_id, &config.bot_id());
     let origin = task.origin.as_ref().map_or_else(String::new, |origin| {
         let who = serde_json::to_string(&format!(
             "{} ({}) in {}",
@@ -1084,7 +1313,11 @@ pub(crate) fn stage_worker_with(
                 .get(task.attempt)
                 .map_or_else(|| config.agent.clone(), |choice| choice.agent.clone()),
             model: None,
-            profile_id: None,
+            profile_id: Some(profile_id.to_owned()),
+            host_id: task
+                .host_id
+                .clone()
+                .or_else(|| Some(crate::bot_lease::host_id(&noyce_platform::noyce_home()))),
             prompt,
             budget_usd: Some(config.budget_usd),
             continues: task.continues.clone(),
@@ -1094,9 +1327,10 @@ pub(crate) fn stage_worker_with(
     )
 }
 
-pub(crate) fn run_enabled(db: &Database, source_id: &str) -> bool {
-    let tasks: Vec<BotTask> = load_json(db, INBOX_KEY).unwrap_or_default();
-    let configs: Vec<BotConnector> = load_json(db, CONNECTORS_KEY).unwrap_or_default();
+pub(crate) fn run_enabled_for_profile(db: &Database, profile_id: &str, source_id: &str) -> bool {
+    let tasks: Vec<BotTask> = load_json_for_profile(db, profile_id, INBOX_KEY).unwrap_or_default();
+    let configs: Vec<BotConnector> =
+        load_json_for_profile(db, profile_id, CONNECTORS_KEY).unwrap_or_default();
     tasks
         .iter()
         .find(|task| task.id == source_id)

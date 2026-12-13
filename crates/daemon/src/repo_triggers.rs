@@ -563,6 +563,7 @@ fn stage(
             agent: task.agent,
             model: task.model,
             profile_id: task.profile_id,
+            host_id: None,
             prompt,
             budget_usd: None,
             continues: None,
@@ -657,11 +658,19 @@ pub(crate) async fn tick_at<Tz: chrono::TimeZone + Sync>(
     Ok(())
 }
 
-/// Whether any active task waits for a pull request event (checked by polling GitHub).
-pub(crate) fn has_pr_triggers(db: &Database) -> bool {
+/// Whether `profile_id` has any active task waiting for a pull request event.
+pub(crate) fn has_pr_triggers_for_profile(db: &Database, profile_id: &str) -> bool {
     load_jobs(db).is_ok_and(|jobs| {
-        jobs.iter()
-            .any(|job| !job.paused && !job.cancelled && job.trigger_kind != TriggerKind::Interval)
+        jobs.iter().any(|job| {
+            !job.paused
+                && !job.cancelled
+                && job.trigger_kind != TriggerKind::Interval
+                && job
+                    .profile_id
+                    .as_deref()
+                    .unwrap_or(noyce_core::profiles::DEFAULT_PROFILE_ID)
+                    == profile_id
+        })
     })
 }
 

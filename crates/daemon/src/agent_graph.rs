@@ -375,7 +375,7 @@ impl Context {
             workers: pref(db, "agent_workers"),
             plans: pref(db, "orchestration_plans"),
             runs: crate::automation_runs::load(db).unwrap_or_default(),
-            bots: crate::bots::load_json(db, crate::bots::INBOX_KEY).unwrap_or_default(),
+            bots: crate::bots::load_all_inbox_tasks(db),
             jira: pref(db, "jira_session_links"),
             now,
         })

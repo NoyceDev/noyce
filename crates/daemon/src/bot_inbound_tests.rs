@@ -2124,5 +2124,425 @@ async fn github_requests_made_while_noyce_was_off_follow_the_age_rule() {
     forget_approvals(&staged);
 }
 
+fn save_work_profile(db: &Database) {
+    let mut work = noyce_core::profiles::Profile::default_personal("2026-12-13T00:00:00Z");
+    work.id = "work".to_owned();
+    work.name = "Work".to_owned();
+    work.is_default = false;
+    work.browser_partition = noyce_core::profiles::browser_partition_for("work");
+    db.save_profile(&work).expect("save work profile");
+}
+
+#[tokio::test]
+async fn multi_profile_bots_isolate_cursors_inbox_memory_creds_and_tag_runs() {
+    let _serial = SERIAL.lock().await;
+    crate::bot_lease::reset_profile("work");
+    crate::bot_lease::reset_profile("default");
+    clear_profile_status("work");
+
+    let home = tempfile::tempdir().expect("home");
+    let project = tempfile::tempdir().expect("project");
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+    {
+        let guard = db.lock().await;
+        guard
+            .save_generic_cli_profiles(&[echo_profile()])
+            .expect("cli profile");
+        save_work_profile(&guard);
+        guard
+            .save_slack_settings_for_profile(
+                "default",
+                &noyce_store::SlackSettings {
+                    mode: noyce_store::SlackMode::BotToken,
+                    ..noyce_store::SlackSettings::default()
+                },
+            )
+            .expect("default slack mode");
+    }
+
+    for (pid, allowed_user, linear_team) in
+        [("default", "UALICE", "PERS"), ("work", "UBOB", "WORK")]
+    {
+        let saved_slack = crate::bots::remote_command(
+            &db,
+            &json!({
+                "type": "bot_connector_save",
+                "profile_id": pid,
+                "kind": "slack",
+                "enabled": true,
+                "intake": true,
+                "budget_usd": 1.0,
+                "repo": project.path().to_string_lossy(),
+                "agent": "cli:echo",
+                "allowed_users": [allowed_user],
+                "instructions": "Answer briefly."
+            }),
+        )
+        .await;
+        assert_eq!(saved_slack["type"], "bot_connector_saved", "{saved_slack}");
+        let saved_linear = crate::bots::remote_command(
+            &db,
+            &json!({
+                "type": "bot_connector_save",
+                "profile_id": pid,
+                "kind": "linear",
+                "enabled": true,
+                "intake": true,
+                "budget_usd": 1.0,
+                "repo": project.path().to_string_lossy(),
+                "agent": "cli:echo",
+                "authorized_targets": [linear_team],
+                "allowed_users": ["bob@acme.test"],
+                "instructions": "Triage work."
+            }),
+        )
+        .await;
+        assert_eq!(
+            saved_linear["type"], "bot_connector_saved",
+            "{saved_linear}"
+        );
+    }
+
+    // Fail-closed credentials for `work` never inherit `default` settings or host defaults.
+    let work_creds = load_creds_for_profile(&db, "work").await;
+    assert!(work_creds.slack_app.is_none());
+    assert!(work_creds.slack_bot.is_none());
+    assert!(work_creds.discord.is_none());
+
+    // Cursors stay isolated per profile (polling `work` does not seed `default`).
+    let endpoints = endpoints("http://127.0.0.1:9", home.path());
+    let work_configs: Vec<BotConnector> =
+        crate::bots::load_json_for_profile(&*db.lock().await, "work", crate::bots::CONNECTORS_KEY)
+            .expect("work configs");
+    let work_linear: Vec<&BotConnector> = work_configs
+        .iter()
+        .filter(|c| c.kind == ConnectorKind::Linear)
+        .collect();
+    crate::linear_bot::poll_for_profile(&db, &endpoints, &work_creds, "work", &work_linear, "lin")
+        .await
+        .expect("work first cursor poll");
+    {
+        let guard = db.lock().await;
+        crate::slack_catchup::mark_listening_for_profile(&guard, "default");
+        assert!(crate::slack_catchup::listening_until_for_profile(&guard, "default").is_some());
+        assert!(
+            crate::slack_catchup::listening_until_for_profile(&guard, "work").is_none(),
+            "marking default listening must not touch work"
+        );
+        assert!(
+            guard
+                .get_profile_pref("work", "bot_linear_cursor")
+                .expect("work cursor")
+                .is_some()
+        );
+        assert!(
+            guard
+                .get_profile_pref("default", "bot_linear_cursor")
+                .expect("default cursor")
+                .is_none()
+        );
+    }
+
+    // Intake into `default` and `work` isolates inboxes/seen events and tags tasks & runs.
+    let guard = db.lock().await;
+    let personal_task = accepted(
+        intake_for_profile(
+            &guard,
+            "default",
+            &slack_inbound("E-SHARED", "UALICE", "personal prompt"),
+            None,
+        )
+        .expect("default intake"),
+    );
+    let work_task = accepted(
+        intake_for_profile(
+            &guard,
+            "work",
+            &slack_inbound("E-SHARED", "UBOB", "work prompt"),
+            None,
+        )
+        .expect("work intake"),
+    );
+    assert_eq!(personal_task.profile_id, "default");
+    assert_eq!(work_task.profile_id, "work");
+    assert!(personal_task.host_id.is_some());
+    assert!(work_task.host_id.is_some());
+
+    let default_tasks: Vec<BotTask> =
+        crate::bots::load_json_for_profile(&guard, "default", crate::bots::INBOX_KEY)
+            .expect("default inbox");
+    let work_tasks: Vec<BotTask> =
+        crate::bots::load_json_for_profile(&guard, "work", crate::bots::INBOX_KEY)
+            .expect("work inbox");
+    assert_eq!(default_tasks.len(), 1);
+    assert_eq!(work_tasks.len(), 1);
+    assert_ne!(default_tasks[0].id, work_tasks[0].id);
+
+    let runs = crate::automation_runs::load(&guard).expect("runs");
+    let p_run = runs
+        .iter()
+        .find(|r| Some(&r.id) == personal_task.run_id.as_ref())
+        .expect("personal run");
+    let w_run = runs
+        .iter()
+        .find(|r| Some(&r.id) == work_task.run_id.as_ref())
+        .expect("work run");
+    assert_eq!(p_run.request.profile_id.as_deref(), Some("default"));
+    assert_eq!(w_run.request.profile_id.as_deref(), Some("work"));
+    assert!(p_run.request.host_id.is_some());
+    assert!(w_run.request.host_id.is_some());
+
+    // Bot memory files stay separated under `<home>/profiles/work/bot-memory/`.
+    crate::bot_memory::append_note_for_profile(
+        home.path(),
+        &guard,
+        "work",
+        "slack",
+        &work_task.id,
+        "isolated work note",
+    )
+    .expect("work note");
+    crate::bot_memory::append_note_for_profile(
+        home.path(),
+        &guard,
+        "default",
+        "slack",
+        &personal_task.id,
+        "isolated personal note",
+    )
+    .expect("personal note");
+    let work_mem = std::fs::read_to_string(home.path().join("profiles/work/bot-memory/slack.md"))
+        .expect("work memory file");
+    let default_mem =
+        std::fs::read_to_string(home.path().join("bot-memory/slack.md")).expect("default memory");
+    assert!(work_mem.contains("isolated work note"));
+    assert!(!work_mem.contains("isolated personal note"));
+    assert!(default_mem.contains("isolated personal note"));
+    assert!(!default_mem.contains("isolated work note"));
+
+    forget_approvals(&default_tasks);
+    forget_approvals(&work_tasks);
+    clear_profile_status("work");
+    crate::bot_lease::reset_profile("work");
+    crate::bot_lease::reset_profile("default");
+}
+
+#[tokio::test]
+async fn standby_lease_suppresses_bot_replies_until_host_holds_active_lease() {
+    let _serial = SERIAL.lock().await;
+    crate::bot_lease::reset_profile("work");
+    clear_profile_status("work");
+
+    let home = tempfile::tempdir().expect("home");
+    let project = tempfile::tempdir().expect("project");
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+    {
+        let guard = db.lock().await;
+        guard
+            .save_generic_cli_profiles(&[echo_profile()])
+            .expect("cli profile");
+        save_work_profile(&guard);
+    }
+    let saved = crate::bots::remote_command(
+        &db,
+        &json!({
+            "type": "bot_connector_save",
+            "profile_id": "work",
+            "kind": "slack",
+            "enabled": true,
+            "intake": true,
+            "budget_usd": 1.0,
+            "repo": project.path().to_string_lossy(),
+            "agent": "cli:echo",
+            "allowed_users": ["UALICE"],
+            "name": "WorkBot",
+            "ask_first": true,
+            "instructions": "Answer briefly."
+        }),
+    )
+    .await;
+    assert_eq!(saved["type"], "bot_connector_saved", "{saved}");
+
+    let fake = Arc::new(FakeSlack::default());
+    let base = fake_slack(fake.clone()).await;
+    let endpoints = endpoints(&base, home.path());
+    let creds = Creds {
+        slack_bot: Some("xoxb-work".into()),
+        ..Creds::default()
+    };
+
+    let task = accepted(
+        intake_for_profile(
+            &*db.lock().await,
+            "work",
+            &slack_inbound("E-STANDBY", "UALICE", "say hello work"),
+            None,
+        )
+        .expect("intake"),
+    );
+
+    // Standby host must suppress all outbound Slack replies.
+    crate::bot_lease::set_role(
+        "work",
+        ConnectorKind::Slack,
+        crate::bot_lease::Role::Standby("Oracle VM".into()),
+    );
+    notify_tick_for_profile(&db, "work", &endpoints, &creds)
+        .await
+        .expect("standby tick");
+    assert!(
+        fake.posts().is_empty(),
+        "standby host posted unexpectedly: {:?}",
+        fake.posts()
+    );
+
+    // Once active, `notify_tick_for_profile` posts and updates memory under profiles/work.
+    crate::bot_lease::set_role("work", ConnectorKind::Slack, crate::bot_lease::Role::Active);
+    notify_tick_for_profile(&db, "work", &endpoints, &creds)
+        .await
+        .expect("active tick");
+    assert_eq!(fake.posts().len(), 1);
+    assert_eq!(
+        text_of(&fake.posts()[0], "text"),
+        "Waiting for the owner to approve this."
+    );
+
+    crate::approvals::global()
+        .decide(
+            &bot_approval(&task.id),
+            noyce_core::approval::Decision::Allow,
+            noyce_core::approval::Decider::Console,
+        )
+        .expect("allow");
+    let run_id = task.run_id.clone().expect("run");
+    let finished = drive(&db, &run_id).await.expect("finished");
+    assert_eq!(finished.status, RunStatus::Completed);
+    notify_tick_for_profile(&db, "work", &endpoints, &creds)
+        .await
+        .expect("answer tick");
+    assert!(fake.posts().len() >= 2);
+    let task_id = task.id.clone();
+    let bot_id = task.bot_id.clone();
+    let mem_path = home
+        .path()
+        .join(format!("profiles/work/bot-memory/{bot_id}.md"));
+    assert!(mem_path.exists(), "missing work bot memory at {mem_path:?}");
+    let _ = task_id;
+
+    forget_approvals(&[*task]);
+    clear_profile_status("work");
+    crate::bot_lease::reset_profile("work");
+}
+
+#[tokio::test]
+async fn http_api_routes_expose_profile_bot_lease_takeover_and_setup_isolation() {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use tower::ServiceExt as _;
+
+    let _serial = SERIAL.lock().await;
+    crate::bot_lease::reset_profile("work");
+
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+    save_work_profile(&*db.lock().await);
+    let app = crate::api::build_router(crate::api::AppState {
+        db,
+        bearer_token: "test-token".to_owned(),
+        orchestrator: None,
+        remote: Arc::new(crate::remote::RemoteManager::new()),
+    });
+
+    let call = |method: Method, uri: &str, body: Body| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Authorization", "Bearer test-token")
+            .header("Host", "127.0.0.1:41738")
+            .body(body)
+            .expect("request")
+    };
+
+    // 1. GET /api/v1/profiles/work/bots/lease
+    let res = app
+        .clone()
+        .oneshot(call(
+            Method::GET,
+            "/api/v1/profiles/work/bots/lease",
+            Body::empty(),
+        ))
+        .await
+        .expect("lease response");
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .expect("bytes");
+    let lease_json: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(lease_json["ok"], true);
+    assert_eq!(lease_json["profile_id"], "work");
+    for k in ["slack", "discord", "github", "linear"] {
+        assert!(
+            lease_json["lease"]["connectors"][k].is_object(),
+            "{lease_json}"
+        );
+    }
+
+    // 2. POST /api/v1/profiles/work/bots/takeover
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/profiles/work/bots/takeover")
+                .header("Authorization", "Bearer test-token")
+                .header("Host", "127.0.0.1:41738")
+                .header("Content-Type", "application/json")
+                .body(Body::from(r#"{"kind":"slack"}"#))
+                .expect("request"),
+        )
+        .await
+        .expect("takeover response");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(crate::bot_lease::takeover_pending(
+        "work",
+        ConnectorKind::Slack
+    ));
+    assert!(!crate::bot_lease::takeover_pending(
+        "work",
+        ConnectorKind::Linear
+    ));
+
+    // 3. GET /api/v1/bots/setup?profile_id=work
+    let res = app
+        .clone()
+        .oneshot(call(
+            Method::GET,
+            "/api/v1/bots/setup?profile_id=work",
+            Body::empty(),
+        ))
+        .await
+        .expect("setup response");
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .expect("bytes");
+    let setup_json: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(setup_json["profile_id"], "work");
+    assert_eq!(setup_json["github"]["gh_signed_in"], false);
+    assert_eq!(setup_json["linear"]["env_key"], false);
+
+    // 4. GET /api/v1/profiles/missing-profile/bots/lease -> 404
+    let res = app
+        .oneshot(call(
+            Method::GET,
+            "/api/v1/profiles/missing-profile/bots/lease",
+            Body::empty(),
+        ))
+        .await
+        .expect("missing response");
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    crate::bot_lease::reset_profile("work");
+}
+
 #[path = "discord_tests.rs"]
 mod discord_tests;

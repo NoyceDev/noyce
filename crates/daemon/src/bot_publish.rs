@@ -38,58 +38,81 @@ pub(crate) async fn publish_tick(db: &Arc<Mutex<Database>>) -> Result<(), String
     let Ok(_one) = PUBLISHING.try_lock() else {
         return Ok(());
     };
-    let due: Vec<(String, BotTask, String, String, String, String)> = {
+    struct DuePublish {
+        profile_id: String,
+        task_id: String,
+        task: BotTask,
+        worktree_key: String,
+        summary: String,
+        profile_name: String,
+    }
+    let due: Vec<DuePublish> = {
         let guard = db.lock().await;
-        let tasks: Vec<BotTask> = crate::bots::load_json(&guard, crate::bots::INBOX_KEY)?;
         let runs = crate::automation_runs::load(&guard)?;
-        tasks
-            .iter()
-            .filter_map(|task| {
-                let run = runs
+        let mut items = Vec::new();
+        for profile_id in crate::bots::all_profile_ids(&guard) {
+            let tasks: Vec<BotTask> =
+                crate::bots::load_json_for_profile(&guard, &profile_id, crate::bots::INBOX_KEY)?;
+            let profile_name = crate::profiles::profile_display_name(&guard, &profile_id);
+            for task in tasks {
+                let Some(run) = runs
                     .iter()
-                    .find(|run| Some(run.id.as_str()) == task.run_id.as_deref())?;
-                due(task, run).then(|| {
-                    let summary = crate::bot_inbound::run_answer(&guard, run).unwrap_or_default();
-                    let (pid, pname) = crate::profiles::session_or_workspace_profile(
-                        &guard,
-                        run.launched.then_some(run.session_id.as_str()),
-                        Some(Path::new(&run.request.repo)),
-                    );
-                    (
-                        task.id.clone(),
-                        task.clone(),
-                        crate::automation_runs::worktree_key(&runs, run),
-                        summary,
-                        pid,
-                        pname,
-                    )
-                })
-            })
-            .collect()
+                    .find(|run| Some(run.id.as_str()) == task.run_id.as_deref())
+                else {
+                    continue;
+                };
+                if !due(&task, run) {
+                    continue;
+                }
+                let summary = crate::bot_inbound::run_answer(&guard, run).unwrap_or_default();
+                items.push(DuePublish {
+                    profile_id: profile_id.clone(),
+                    task_id: task.id.clone(),
+                    task,
+                    worktree_key: crate::automation_runs::worktree_key(&runs, run),
+                    summary,
+                    profile_name: profile_name.clone(),
+                });
+            }
+        }
+        items
     };
-    for (id, task, key, summary, profile_id, profile_name) in due {
-        let published = match wt::load_record(&wt::managed_root(), &key) {
+    for item in due {
+        let published = match wt::load_record(&wt::managed_root(), &item.worktree_key) {
             Some(record) => {
-                publish_for_profile(&record, &task, &summary, "gh", &profile_id, &profile_name)
-                    .await
+                publish_for_profile(
+                    &record,
+                    &item.task,
+                    &item.summary,
+                    "gh",
+                    &item.profile_id,
+                    &item.profile_name,
+                )
+                .await
             }
             None => Published {
-                outcome: task.wants_pr.then(|| {
+                outcome: item.task.wants_pr.then(|| {
                     "Could not open a pull request: the project folder is not a Git repository, so the run had no branch of its own.".to_owned()
                 }),
                 pr_url: None,
             },
         };
         let guard = db.lock().await;
-        let mut tasks: Vec<BotTask> = crate::bots::load_json(&guard, crate::bots::INBOX_KEY)?;
-        if let Some(task) = tasks.iter_mut().find(|task| task.id == id) {
+        let mut tasks: Vec<BotTask> =
+            crate::bots::load_json_for_profile(&guard, &item.profile_id, crate::bots::INBOX_KEY)?;
+        if let Some(task) = tasks.iter_mut().find(|task| task.id == item.task_id) {
             task.outcome = published.outcome;
             if let Some(url) = published.pr_url {
                 task.pr_number = pr_number(&url);
                 task.pr_url = Some(url);
             }
             task.notified.push(PUBLISHED.to_owned());
-            crate::bots::save_json(&guard, crate::bots::INBOX_KEY, &tasks)?;
+            crate::bots::save_json_for_profile(
+                &guard,
+                &item.profile_id,
+                crate::bots::INBOX_KEY,
+                &tasks,
+            )?;
         }
     }
     Ok(())

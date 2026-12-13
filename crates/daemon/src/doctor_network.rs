@@ -149,18 +149,26 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
         jira: home.join("jira-credentials.json").exists(),
         linear: std::env::var_os("LINEAR_API_KEY").is_some_and(|key| !key.is_empty()),
         slack: db.is_some_and(|db| {
-            db.conn_query_pref("slack_settings")
-                .ok()
-                .flatten()
-                .is_some()
+            crate::bots::all_profile_ids(db).into_iter().any(|pid| {
+                db.get_profile_pref(&pid, "slack_settings")
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
         }),
         discord: db.is_some_and(|db| {
-            crate::bots::load_json::<crate::bots::BotConnector>(db, crate::bots::CONNECTORS_KEY)
+            crate::bots::all_profile_ids(db).into_iter().any(|pid| {
+                crate::bots::load_json_for_profile::<crate::bots::BotConnector>(
+                    db,
+                    &pid,
+                    crate::bots::CONNECTORS_KEY,
+                )
                 .unwrap_or_default()
                 .iter()
                 .any(|bot| {
                     bot.kind == crate::bots::ConnectorKind::Discord && bot.enabled && bot.intake
                 })
+            })
         }),
         spotify: home.join("spotify-credentials.json").exists()
             || home

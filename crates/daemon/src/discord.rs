@@ -7,9 +7,11 @@
 
 use crate::bot_inbound::{Creds, Endpoints, Inbound};
 use crate::bots::{BotConnector, BotOrigin, BotTask, ConnectorKind};
+use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::Database;
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::Mutex;
 
@@ -54,19 +56,28 @@ pub(crate) fn install_url(app_id: &str) -> String {
     )
 }
 
-static APP_ID: StdMutex<Option<String>> = StdMutex::new(None);
+static APP_ID: LazyLock<StdMutex<HashMap<String, String>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
 
-/// The application ID last seen for the saved token, for the install link.
-pub(crate) fn known_app_id() -> Option<String> {
+/// The application ID last seen for `profile_id`'s token, for the install link.
+pub(crate) fn known_app_id_for_profile(profile_id: &str) -> Option<String> {
     APP_ID
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+        .get(profile_id)
+        .cloned()
 }
 
-pub(crate) fn remember_app_id(id: Option<&str>) {
-    *APP_ID.lock().unwrap_or_else(PoisonError::into_inner) =
-        id.filter(|id| !id.is_empty()).map(str::to_owned);
+pub(crate) fn remember_app_id_for_profile(profile_id: &str, id: Option<&str>) {
+    let mut map = APP_ID.lock().unwrap_or_else(PoisonError::into_inner);
+    match id.filter(|id| !id.is_empty()) {
+        Some(id) => {
+            map.insert(profile_id.to_owned(), id.to_owned());
+        }
+        None => {
+            map.remove(profile_id);
+        }
+    }
 }
 
 /// A Discord failure, with what to do about it.
@@ -240,9 +251,20 @@ pub(crate) async fn me(
 }
 
 /// The application ID of the bot's app, for slash commands and the install link.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn application(
     client: &reqwest::Client,
     api: &str,
+    token: &str,
+) -> Result<String, DiscordError> {
+    application_for_profile(client, api, DEFAULT_PROFILE_ID, token).await
+}
+
+/// Profile-scoped variant of [`application`].
+pub(crate) async fn application_for_profile(
+    client: &reqwest::Client,
+    api: &str,
+    profile_id: &str,
     token: &str,
 ) -> Result<String, DiscordError> {
     let body = call(
@@ -254,7 +276,7 @@ pub(crate) async fn application(
     )
     .await?;
     let id = body["id"].as_str().unwrap_or_default().to_owned();
-    remember_app_id(Some(&id));
+    remember_app_id_for_profile(profile_id, Some(&id));
     Ok(id)
 }
 
@@ -471,7 +493,8 @@ fn display_name(user: &Value) -> String {
 /// Role IDs that stand for this bot: its managed role in each server, plus roles the server
 /// gave the bot's member. A mention of any of them counts as mentioning the bot, since the
 /// @ menu in Discord offers the bot's role under the same name as the bot.
-static BOT_ROLES: StdMutex<Vec<String>> = StdMutex::new(Vec::new());
+static BOT_ROLES: LazyLock<StdMutex<HashMap<String, Vec<String>>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
 
 /// Learns the bot's roles from a `GUILD_CREATE`: roles tagged with the bot's ID, and the roles
 /// on the bot's own member entry when the server sent it.
@@ -494,7 +517,8 @@ pub(crate) fn learn_bot_roles(guild: &Value, bot_id: &str) {
             );
         }
     }
-    let mut roles = BOT_ROLES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut all = BOT_ROLES.lock().unwrap_or_else(PoisonError::into_inner);
+    let roles = all.entry(bot_id.to_owned()).or_default();
     for role in found {
         if !role.is_empty() && !roles.contains(&role) {
             roles.push(role);
@@ -502,11 +526,13 @@ pub(crate) fn learn_bot_roles(guild: &Value, bot_id: &str) {
     }
 }
 
-fn bot_roles() -> Vec<String> {
+fn bot_roles(bot_id: &str) -> Vec<String> {
     BOT_ROLES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+        .get(bot_id)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Message text without the bot's own mention or its role's mention.
@@ -524,13 +550,13 @@ fn clean_text(raw: &str, bot_id: &str, roles: &[String]) -> String {
 /// mentions the bot. Everything else, and anything a bot sent, is ignored.
 #[cfg(test)]
 pub(crate) fn parse_message(message: &Value, bot_id: &str) -> Option<Inbound> {
-    parse_message_with(message, bot_id, &bot_roles()).ok()
+    parse_message_with(message, bot_id, &bot_roles(bot_id)).ok()
 }
 
 /// Like [`parse_message`], and logs why a message that could have been for the bot was
 /// dropped (channel, author and reason only, never the text).
 pub(crate) fn parse_or_log(message: &Value, bot_id: &str, source: &str) -> Option<Inbound> {
-    match parse_message_with(message, bot_id, &bot_roles()) {
+    match parse_message_with(message, bot_id, &bot_roles(bot_id)) {
         Ok(inbound) => Some(inbound),
         Err(Dropped::Quiet) => None,
         Err(Dropped::Because(reason)) => {
@@ -805,11 +831,12 @@ impl Interaction<'_> {
     }
 }
 
-/// Handles one `INTERACTION_CREATE`: `/noyce` commands and Approve or Deny clicks.
-pub(crate) async fn interaction(
+/// Profile-scoped Discord `INTERACTION_CREATE` handler.
+pub(crate) async fn interaction_for_profile(
     db: Arc<Mutex<Database>>,
     endpoints: Endpoints,
     creds: Creds,
+    profile_id: String,
     token: String,
     payload: Value,
 ) {
@@ -876,13 +903,23 @@ pub(crate) async fn interaction(
                         format!("{word} {prompt}")
                     };
                     run_command(
-                        &db, &endpoints, &creds, &token, &reply, id, &user_id, &user_name,
-                        &channel, direct, text,
+                        &db,
+                        &endpoints,
+                        &creds,
+                        &profile_id,
+                        &token,
+                        &reply,
+                        id,
+                        &user_id,
+                        &user_name,
+                        &channel,
+                        direct,
+                        text,
                     )
                     .await
                 }
                 "status" => {
-                    let text = status_text(&*db.lock().await, &user_id);
+                    let text = status_text(&*db.lock().await, &profile_id, &user_id);
                     reply
                         .edit_original(
                             &client,
@@ -894,7 +931,7 @@ pub(crate) async fn interaction(
                         .map(|_| ())
                 }
                 "stop" => {
-                    let text = stop_request(&db, &user_id, &channel).await;
+                    let text = stop_request(&db, &profile_id, &user_id, &channel).await;
                     reply
                         .edit_original(
                             &client,
@@ -922,7 +959,8 @@ pub(crate) async fn interaction(
             }
             // Who decided goes in the thread before the decision is recorded: recording it
             // lets the run start, and a quick run would otherwise post its result first.
-            let checked = may_decide(&*db.lock().await, approval, &user_id);
+            let checked =
+                may_decide_for_profile(&*db.lock().await, &profile_id, approval, &user_id);
             match checked {
                 Ok(()) => {
                     let done = match decision {
@@ -963,7 +1001,12 @@ pub(crate) async fn interaction(
         _ => Ok(()),
     };
     if let Err(error) = result {
-        crate::bot_inbound::set_error(ConnectorKind::Discord, &error.message, &error.recovery);
+        crate::bot_inbound::set_error_for(
+            &profile_id,
+            ConnectorKind::Discord,
+            &error.message,
+            &error.recovery,
+        );
     }
 }
 
@@ -984,11 +1027,13 @@ fn gone() -> String {
     "This request was already decided, or it lapsed.".to_owned()
 }
 
-/// Whether `user_id` may decide an Approve or Deny click: the request still waits, and the
-/// person is listed on the bot that took it (being in an open channel is not enough). The
-/// click handler posts who decided between this check and [`record_decision`], so the
-/// notice comes before the run's result.
-pub(crate) fn may_decide(db: &Database, approval: &str, user_id: &str) -> Result<(), String> {
+/// Whether `user_id` may decide an Approve or Deny click for `profile_id`.
+pub(crate) fn may_decide_for_profile(
+    db: &Database,
+    profile_id: &str,
+    approval: &str,
+    user_id: &str,
+) -> Result<(), String> {
     let runs = crate::automation_runs::load(db).map_err(|_| gone())?;
     let run = runs
         .iter()
@@ -997,10 +1042,13 @@ pub(crate) fn may_decide(db: &Database, approval: &str, user_id: &str) -> Result
     if crate::approvals::global().state(approval) != Some(noyce_core::approval::State::Pending) {
         return Err(gone());
     }
+    let effective_profile = run.request.profile_id.as_deref().unwrap_or(profile_id);
     let tasks: Vec<BotTask> =
-        crate::bots::load_json(db, crate::bots::INBOX_KEY).unwrap_or_default();
+        crate::bots::load_json_for_profile(db, effective_profile, crate::bots::INBOX_KEY)
+            .unwrap_or_default();
     let connectors: Vec<BotConnector> =
-        crate::bots::load_json(db, crate::bots::CONNECTORS_KEY).unwrap_or_default();
+        crate::bots::load_json_for_profile(db, effective_profile, crate::bots::CONNECTORS_KEY)
+            .unwrap_or_default();
     let task = tasks
         .iter()
         .find(|task| task.id == run.request.source_id && task.connector == ConnectorKind::Discord)
@@ -1041,6 +1089,7 @@ async fn run_command(
     db: &Arc<Mutex<Database>>,
     endpoints: &Endpoints,
     creds: &Creds,
+    profile_id: &str,
     token: &str,
     reply: &Interaction<'_>,
     interaction_id: &str,
@@ -1090,7 +1139,10 @@ async fn run_command(
         posted_at: None,
         caught_up: false,
     };
-    if let Err(error) = crate::bot_inbound::receive(db, endpoints, creds, inbound, None).await {
+    if let Err(error) =
+        crate::bot_inbound::receive_for_profile(db, profile_id, endpoints, creds, inbound, None)
+            .await
+    {
         tracing::warn!("discord request not stored: {error}");
     }
     Ok(())
@@ -1115,9 +1167,10 @@ fn state_words(task: &BotTask, db: &Database) -> String {
 }
 
 /// `/noyce status`: the person's latest Discord requests.
-fn status_text(db: &Database, user_id: &str) -> String {
+fn status_text(db: &Database, profile_id: &str, user_id: &str) -> String {
     let tasks: Vec<BotTask> =
-        crate::bots::load_json(db, crate::bots::INBOX_KEY).unwrap_or_default();
+        crate::bots::load_json_for_profile(db, profile_id, crate::bots::INBOX_KEY)
+            .unwrap_or_default();
     let mine: Vec<String> = tasks
         .iter()
         .rev()
@@ -1139,11 +1192,17 @@ fn status_text(db: &Database, user_id: &str) -> String {
 }
 
 /// `/noyce stop`: stops the person's request that is running in this channel or thread.
-async fn stop_request(db: &Arc<Mutex<Database>>, user_id: &str, channel: &str) -> String {
+async fn stop_request(
+    db: &Arc<Mutex<Database>>,
+    profile_id: &str,
+    user_id: &str,
+    channel: &str,
+) -> String {
     let found = {
         let guard = db.lock().await;
         let tasks: Vec<BotTask> =
-            crate::bots::load_json(&guard, crate::bots::INBOX_KEY).unwrap_or_default();
+            crate::bots::load_json_for_profile(&guard, profile_id, crate::bots::INBOX_KEY)
+                .unwrap_or_default();
         let runs = crate::automation_runs::load(&guard).unwrap_or_default();
         tasks
             .iter()
@@ -1167,7 +1226,7 @@ async fn stop_request(db: &Arc<Mutex<Database>>, user_id: &str, channel: &str) -
     };
     let result = crate::bots::remote_command(
         db,
-        &json!({"type": "bot_task_action", "action": "stop", "id": task_id}),
+        &json!({"type": "bot_task_action", "action": "stop", "id": task_id, "profile_id": profile_id}),
     )
     .await;
     if result["type"] == "error" {

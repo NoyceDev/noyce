@@ -8,6 +8,7 @@
 
 use crate::automation_runs::{AutomationRun, RunStatus};
 use crate::bots::{BotConnector, BotOrigin, BotTask, BotTaskState, ConnectorKind};
+use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::Database;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -122,7 +123,7 @@ impl Default for Endpoints {
                 .ok()
                 .filter(|url| url.starts_with("http://127.0.0.1:"))
                 .unwrap_or_else(|| crate::discord::DEFAULT_API.to_owned()),
-            lease_api: crate::discord_lease::default_api(),
+            lease_api: crate::bot_lease::default_api(),
             home: noyce_platform::noyce_home(),
             dry_run: None,
         }
@@ -182,7 +183,9 @@ pub(crate) struct ConnectorStatus {
     pub error_since: Option<String>,
 }
 
-static STATUS: LazyLock<StdMutex<HashMap<&'static str, ConnectorStatus>>> =
+type StatusKey = (String, &'static str);
+
+static STATUS: LazyLock<StdMutex<HashMap<StatusKey, ConnectorStatus>>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
 pub(crate) const fn kind_name(kind: ConnectorKind) -> &'static str {
@@ -203,9 +206,15 @@ const fn kind_label(kind: ConnectorKind) -> &'static str {
     }
 }
 
-pub(crate) fn set_status(kind: ConnectorKind, update: impl FnOnce(&mut ConnectorStatus)) {
+pub(crate) fn set_status_for(
+    profile_id: &str,
+    kind: ConnectorKind,
+    update: impl FnOnce(&mut ConnectorStatus),
+) {
     let mut all = STATUS.lock().unwrap_or_else(PoisonError::into_inner);
-    let status = all.entry(kind_name(kind)).or_default();
+    let status = all
+        .entry((profile_id.to_owned(), kind_name(kind)))
+        .or_default();
     let shown = |status: &ConnectorStatus| {
         (
             status.state.clone(),
@@ -230,9 +239,16 @@ pub(crate) fn set_status(kind: ConnectorKind, update: impl FnOnce(&mut Connector
     }
 }
 
+/// Drops cached status entries for a deleted profile.
+pub(crate) fn clear_profile_status(profile_id: &str) {
+    let mut all = STATUS.lock().unwrap_or_else(PoisonError::into_inner);
+    all.retain(|(pid, _), _| pid != profile_id);
+}
+
 /// A source whose bots are listening but cannot connect, for the Activity feed's "needs you".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LostConnection {
+    pub profile_id: String,
     pub kind: &'static str,
     pub label: &'static str,
     pub bots: Vec<String>,
@@ -241,53 +257,74 @@ pub(crate) struct LostConnection {
     pub since: String,
 }
 
-/// Sources with listening bots that are failing now. Worked out from live state, so an entry
-/// disappears once the connection works again or the bots are turned off.
+/// Sources with listening bots that are failing now across all profiles. Worked out from live
+/// state, so an entry disappears once the connection works again or the bots are turned off.
 pub(crate) fn lost_connections(db: &Database) -> Vec<LostConnection> {
-    let connectors: Vec<BotConnector> =
-        crate::bots::load_json(db, crate::bots::CONNECTORS_KEY).unwrap_or_default();
+    let profile_ids = crate::bots::all_profile_ids(db);
     let all = STATUS.lock().unwrap_or_else(PoisonError::into_inner);
-    [
-        ConnectorKind::Slack,
-        ConnectorKind::Discord,
-        ConnectorKind::Github,
-        ConnectorKind::Linear,
-    ]
-    .into_iter()
-    .filter_map(|kind| {
-        let status = all.get(kind_name(kind)).filter(|s| s.state == "error")?;
-        let bots: Vec<String> = connectors
-            .iter()
-            .filter(|c| c.kind == kind && c.enabled && c.intake)
-            .map(BotConnector::display_name)
-            .collect();
-        if bots.is_empty() {
-            return None;
+    let mut out = Vec::new();
+    for profile_id in profile_ids {
+        let connectors: Vec<BotConnector> =
+            crate::bots::load_json_for_profile(db, &profile_id, crate::bots::CONNECTORS_KEY)
+                .unwrap_or_default();
+        for kind in [
+            ConnectorKind::Slack,
+            ConnectorKind::Discord,
+            ConnectorKind::Github,
+            ConnectorKind::Linear,
+        ] {
+            let Some(status) = all
+                .get(&(profile_id.clone(), kind_name(kind)))
+                .filter(|s| s.state == "error")
+            else {
+                continue;
+            };
+            let bots: Vec<String> = connectors
+                .iter()
+                .filter(|c| c.kind == kind && c.enabled && c.intake)
+                .map(BotConnector::display_name)
+                .collect();
+            if bots.is_empty() {
+                continue;
+            }
+            out.push(LostConnection {
+                profile_id: profile_id.clone(),
+                kind: kind_name(kind),
+                label: kind_label(kind),
+                bots,
+                error: status.last_error.clone().unwrap_or_default(),
+                recovery: status.recovery.clone().unwrap_or_default(),
+                since: status.error_since.clone().unwrap_or_else(now_rfc3339),
+            });
         }
-        Some(LostConnection {
-            kind: kind_name(kind),
-            label: kind_label(kind),
-            bots,
-            error: status.last_error.clone().unwrap_or_default(),
-            recovery: status.recovery.clone().unwrap_or_default(),
-            since: status.error_since.clone().unwrap_or_else(now_rfc3339),
-        })
-    })
-    .collect()
+    }
+    out
 }
 
-/// Records a failure with what to do about it.
-pub(crate) fn set_error(kind: ConnectorKind, error: &str, recovery: &str) {
-    set_status(kind, |status| {
+/// Records a failure with what to do about it for `profile_id`.
+pub(crate) fn set_error_for(profile_id: &str, kind: ConnectorKind, error: &str, recovery: &str) {
+    set_status_for(profile_id, kind, |status| {
         status.state = "error".into();
         status.last_error = Some(noyce_core::redact::redact_chat_content(error));
         status.recovery = Some(recovery.to_owned());
     });
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn status_snapshot() -> Value {
+    status_snapshot_for(DEFAULT_PROFILE_ID)
+}
+
+/// Live status map (`slack`, `discord`, `github`, `linear`) for a single profile.
+pub(crate) fn status_snapshot_for(profile_id: &str) -> Value {
     let all = STATUS.lock().unwrap_or_else(PoisonError::into_inner);
-    json!(&*all)
+    let mut map = serde_json::Map::new();
+    for ((pid, kind), status) in &*all {
+        if pid == profile_id {
+            map.insert((*kind).to_owned(), json!(status));
+        }
+    }
+    Value::Object(map)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -361,30 +398,45 @@ fn listening<'a>(connectors: &'a [BotConnector], inbound: &Inbound) -> Vec<&'a B
 
 /// The name a refusal is signed with: the bot the request was for, or none when it named no
 /// bot among several (the Slack app's own name then shows).
-fn refusal_name(db: &Database, inbound: &Inbound) -> String {
+fn refusal_name(db: &Database, profile_id: &str, inbound: &Inbound) -> String {
     let connectors: Vec<BotConnector> =
-        crate::bots::load_json(db, crate::bots::CONNECTORS_KEY).unwrap_or_default();
+        crate::bots::load_json_for_profile(db, profile_id, crate::bots::CONNECTORS_KEY)
+            .unwrap_or_default();
     route(&listening(&connectors, inbound), inbound)
         .map(|(config, _)| config.display_name())
         .unwrap_or_default()
 }
 
-/// Accepts, refuses or ignores one request. `email` helps match Linear people by email.
+/// Accepts, refuses or ignores one request in the default profile. `email` helps match Linear people by email.
+#[cfg(test)]
 pub(crate) fn intake(
     db: &Database,
     inbound: &Inbound,
     email: Option<&str>,
 ) -> Result<Intake, String> {
-    let connectors: Vec<BotConnector> = crate::bots::load_json(db, crate::bots::CONNECTORS_KEY)?;
+    intake_for_profile(db, DEFAULT_PROFILE_ID, inbound, email)
+}
+
+/// Accepts, refuses or ignores one request scoped to `profile_id`.
+pub(crate) fn intake_for_profile(
+    db: &Database,
+    profile_id: &str,
+    inbound: &Inbound,
+    email: Option<&str>,
+) -> Result<Intake, String> {
+    let connectors: Vec<BotConnector> =
+        crate::bots::load_json_for_profile(db, profile_id, crate::bots::CONNECTORS_KEY)?;
     let listening = listening(&connectors, inbound);
     if listening.is_empty() {
         return Ok(Intake::Ignored);
     }
-    let mut seen: Vec<String> = crate::bots::load_json(db, SEEN_KEY).unwrap_or_default();
+    let mut seen: Vec<String> =
+        crate::bots::load_json_for_profile(db, profile_id, SEEN_KEY).unwrap_or_default();
     if seen.iter().any(|id| id == &inbound.event_id) {
         return Ok(Intake::Duplicate);
     }
-    let mut tasks: Vec<BotTask> = crate::bots::load_json(db, crate::bots::INBOX_KEY)?;
+    let mut tasks: Vec<BotTask> =
+        crate::bots::load_json_for_profile(db, profile_id, crate::bots::INBOX_KEY)?;
     if tasks
         .iter()
         .any(|task| task.connector == inbound.kind && task.event_id == inbound.event_id)
@@ -395,8 +447,8 @@ pub(crate) fn intake(
     if seen.len() > MAX_SEEN {
         seen.drain(0..seen.len() - MAX_SEEN);
     }
-    crate::bots::save_json(db, SEEN_KEY, &seen)?;
-    set_status(inbound.kind, |status| {
+    crate::bots::save_json_for_profile(db, profile_id, SEEN_KEY, &seen)?;
+    set_status_for(profile_id, inbound.kind, |status| {
         status.last_event_at = Some(now_rfc3339())
     });
 
@@ -476,6 +528,7 @@ pub(crate) fn intake(
 
     let text: String = text.trim().chars().take(8000).collect();
     let id = crate::bots::new_id();
+    let host_id = crate::bot_lease::host_id(&noyce_platform::noyce_home());
     let mut task = BotTask {
         id: id.clone(),
         event_id: inbound.event_id.clone(),
@@ -510,6 +563,8 @@ pub(crate) fn intake(
         continues: None,
         channel_only: !listed_person(config, &inbound.origin, email),
         offline: offline.is_some(),
+        profile_id: profile_id.to_owned(),
+        host_id: Some(host_id),
     };
     task.wants_pr = match config.open_prs.as_str() {
         "never" => false,
@@ -562,7 +617,7 @@ pub(crate) fn intake(
     }
     tasks.push(task.clone());
     prune(&mut tasks);
-    crate::bots::save_json(db, crate::bots::INBOX_KEY, &tasks)?;
+    crate::bots::save_json_for_profile(db, profile_id, crate::bots::INBOX_KEY, &tasks)?;
     Ok(Intake::Accepted(Box::new(task)))
 }
 
@@ -744,10 +799,15 @@ fn approval_summary(task: &BotTask) -> String {
     } else {
         task.bot_name.clone()
     };
-    format!(
+    let base = format!(
         "{bot} asked by {who} in {}: {}",
         origin.place_label, task.untrusted_summary
-    )
+    );
+    if task.profile_id == DEFAULT_PROFILE_ID || task.profile_id.is_empty() {
+        base
+    } else {
+        format!("[{}] {base}", task.profile_id)
+    }
 }
 
 fn create_approval(task: &BotTask) -> Option<String> {
@@ -792,8 +852,14 @@ pub(crate) fn approval_step(db: &Database, run: &mut AutomationRun) -> Result<bo
         }
         Some(State::AllowedForProviderSession | State::Cancelled) | None => {
             // Lost after a restart, or the approvals list was full: ask again.
+            let profile_id = run
+                .request
+                .profile_id
+                .as_deref()
+                .unwrap_or(DEFAULT_PROFILE_ID);
             let tasks: Vec<BotTask> =
-                crate::bots::load_json(db, crate::bots::INBOX_KEY).unwrap_or_default();
+                crate::bots::load_json_for_profile(db, profile_id, crate::bots::INBOX_KEY)
+                    .unwrap_or_default();
             let Some(task) = tasks.iter().find(|task| task.id == run.request.source_id) else {
                 return Ok(false);
             };
@@ -977,12 +1043,15 @@ async fn run_profile(
 // ---------------------------------------------------------------------------------------------
 // Replies.
 
-/// Posts `text` back where the request came from, with secrets removed, as the bot `name`, and
-/// returns a reference to the new message (Slack ts or comment ID) so it can be edited later.
+/// Posts `text` back where the request came from for `profile_id`, with secrets removed, as the
+/// bot `name`, and returns a reference to the new message (Slack ts or comment ID) so it can be
+/// edited later.
 ///
 /// Slack shows `name` as the sender when the app has the chat:write.customize scope; otherwise
 /// the app's own name, and setup says so. GitHub and Linear replies start with the name.
-pub(crate) async fn reply(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn reply_for_profile(
+    profile_id: &str,
     endpoints: &Endpoints,
     creds: &Creds,
     kind: ConnectorKind,
@@ -1042,7 +1111,7 @@ pub(crate) async fn reply(
                 other => other?,
             };
             if username.is_some() {
-                set_status(ConnectorKind::Slack, |status| {
+                set_status_for(profile_id, ConnectorKind::Slack, |status| {
                     status.note = (!shown).then(|| format!(
                         "Slack replies show your Slack app's name, not each bot's name. To show bot names, add the {} scope to the app and reinstall it.",
                         crate::slack_socket::NAME_SCOPE
@@ -1398,24 +1467,34 @@ pub(crate) fn fallback_reason(run: &AutomationRun, label: &str) -> Option<String
 /// Hands requests whose agent hit a limit, is missing, or could not start to the bot's next
 /// fallback. The owner already approved the request; the same prompt goes to the next agent.
 pub(crate) async fn fallback_tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
-    let candidates: Vec<(String, AutomationRun, String)> = {
+    let candidates: Vec<(String, String, AutomationRun, String)> = {
         let guard = db.lock().await;
-        let tasks: Vec<BotTask> = crate::bots::load_json(&guard, crate::bots::INBOX_KEY)?;
         let runs = crate::automation_runs::load(&guard)?;
-        tasks
-            .iter()
-            .filter(|task| task.attempt + 1 < task.plan.len())
-            .filter_map(|task| {
-                let run = runs
+        let mut out = Vec::new();
+        for profile_id in crate::bots::all_profile_ids(&guard) {
+            let tasks: Vec<BotTask> =
+                crate::bots::load_json_for_profile(&guard, &profile_id, crate::bots::INBOX_KEY)?;
+            for task in tasks
+                .iter()
+                .filter(|task| task.attempt + 1 < task.plan.len())
+            {
+                let Some(run) = runs
                     .iter()
-                    .find(|run| Some(&run.id) == task.run_id.as_ref())?;
-                let label = crate::bots::agent_label(&guard, task.plan.get(task.attempt)?);
-                Some((task.id.clone(), run.clone(), label))
-            })
-            .collect()
+                    .find(|run| Some(&run.id) == task.run_id.as_ref())
+                else {
+                    continue;
+                };
+                let Some(choice) = task.plan.get(task.attempt) else {
+                    continue;
+                };
+                let label = crate::bots::agent_label(&guard, choice);
+                out.push((profile_id.clone(), task.id.clone(), run.clone(), label));
+            }
+        }
+        out
     };
     let mut moves = Vec::new();
-    for (task_id, mut run, label) in candidates {
+    for (profile_id, task_id, mut run, label) in candidates {
         // An agent can show its usage limit before it ever takes the prompt; read the screen.
         if run.launched
             && matches!(
@@ -1428,10 +1507,10 @@ pub(crate) async fn fallback_tick(db: &Arc<Mutex<Database>>) -> Result<(), Strin
             run.limit_hit = true;
         }
         if let Some(reason) = fallback_reason(&run, &label) {
-            moves.push((task_id, run, reason));
+            moves.push((profile_id, task_id, run, reason));
         }
     }
-    for (task_id, run, reason) in moves {
+    for (profile_id, task_id, run, reason) in moves {
         if matches!(
             run.status,
             RunStatus::WaitingForAgent | RunStatus::Delivering | RunStatus::Running
@@ -1446,7 +1525,8 @@ pub(crate) async fn fallback_tick(db: &Arc<Mutex<Database>>) -> Result<(), Strin
             }
         }
         let guard = db.lock().await;
-        let mut tasks: Vec<BotTask> = crate::bots::load_json(&guard, crate::bots::INBOX_KEY)?;
+        let mut tasks: Vec<BotTask> =
+            crate::bots::load_json_for_profile(&guard, &profile_id, crate::bots::INBOX_KEY)?;
         let Some(task) = tasks.iter_mut().find(|task| task.id == task_id) else {
             continue;
         };
@@ -1456,6 +1536,7 @@ pub(crate) async fn fallback_tick(db: &Arc<Mutex<Database>>) -> Result<(), Strin
         let mut request = run.request.clone();
         request.agent = next.agent.clone();
         request.event_key = format!("{}:fallback-{}", task.event_id, task.attempt + 1);
+        request.profile_id.get_or_insert_with(|| profile_id.clone());
         let next_label = crate::bots::agent_label(&guard, &next);
         // Same approved request, next agent: no second approval for the same question.
         let mut queued = match crate::automation_runs::enqueue(&guard, request, None) {
@@ -1464,7 +1545,12 @@ pub(crate) async fn fallback_tick(db: &Arc<Mutex<Database>>) -> Result<(), Strin
                 task.last_error = Some(format!(
                     "{reason}, and {next_label} could not be queued: {error}"
                 ));
-                crate::bots::save_json(&guard, crate::bots::INBOX_KEY, &tasks)?;
+                crate::bots::save_json_for_profile(
+                    &guard,
+                    &profile_id,
+                    crate::bots::INBOX_KEY,
+                    &tasks,
+                )?;
                 continue;
             }
         };
@@ -1476,15 +1562,16 @@ pub(crate) async fn fallback_tick(db: &Arc<Mutex<Database>>) -> Result<(), Strin
         task.session_id = Some(queued.session_id.clone());
         task.run_id = Some(queued.id.clone());
         task.state = BotTaskState::Staged;
-        crate::bots::save_json(&guard, crate::bots::INBOX_KEY, &tasks)?;
+        crate::bots::save_json_for_profile(&guard, &profile_id, crate::bots::INBOX_KEY, &tasks)?;
         tracing::info!("bot request moved to its fallback agent");
     }
     Ok(())
 }
 
-fn owes_replies(db: &Database) -> bool {
+fn owes_replies_for_profile(db: &Database, profile_id: &str) -> bool {
     let tasks: Vec<BotTask> =
-        crate::bots::load_json(db, crate::bots::INBOX_KEY).unwrap_or_default();
+        crate::bots::load_json_for_profile(db, profile_id, crate::bots::INBOX_KEY)
+            .unwrap_or_default();
     let runs = crate::automation_runs::load(db).unwrap_or_default();
     tasks.iter().any(|task| {
         task.origin.is_some()
@@ -1497,9 +1584,20 @@ fn owes_replies(db: &Database) -> bool {
     })
 }
 
-/// Posts owed status replies and records them. Also keeps each bot's memory of finished requests.
+/// Posts owed status replies for the default profile.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn notify_tick(
     db: &Arc<Mutex<Database>>,
+    endpoints: &Endpoints,
+    creds: &Creds,
+) -> Result<(), String> {
+    notify_tick_for_profile(db, DEFAULT_PROFILE_ID, endpoints, creds).await
+}
+
+/// Posts owed status replies and records them for `profile_id`. Keeps each bot's memory of finished requests.
+pub(crate) async fn notify_tick_for_profile(
+    db: &Arc<Mutex<Database>>,
+    profile_id: &str,
     endpoints: &Endpoints,
     creds: &Creds,
 ) -> Result<(), String> {
@@ -1519,15 +1617,14 @@ pub(crate) async fn notify_tick(
     }
     let owed: Vec<Owed> = {
         let guard = db.lock().await;
-        let tasks: Vec<BotTask> = crate::bots::load_json(&guard, crate::bots::INBOX_KEY)?;
+        let tasks: Vec<BotTask> =
+            crate::bots::load_json_for_profile(&guard, profile_id, crate::bots::INBOX_KEY)?;
         let runs = crate::automation_runs::load(&guard)?;
         tasks
             .iter()
             .filter(|task| task.reply_failures < MAX_REPLY_FAILURES)
-            // Only the computer running the Discord bot answers for it.
-            .filter(|task| {
-                task.connector != ConnectorKind::Discord || crate::discord_lease::active()
-            })
+            // Only the lease-holding host posts replies for this profile and connector.
+            .filter(|task| crate::bot_lease::may_reply(profile_id, task.connector))
             .filter_map(|task| {
                 let origin = task.origin.clone()?;
                 let run = task
@@ -1561,7 +1658,8 @@ pub(crate) async fn notify_tick(
         // The answer is its own message; the status message changes in place.
         let answered = match &owed.answer {
             Some(answer) => Some(
-                reply(
+                reply_for_profile(
+                    profile_id,
                     endpoints,
                     creds,
                     owed.kind,
@@ -1588,7 +1686,8 @@ pub(crate) async fn notify_tick(
             )
             .await
             .map(|()| None),
-            None => reply(
+            None => reply_for_profile(
+                profile_id,
                 endpoints,
                 creds,
                 owed.kind,
@@ -1601,7 +1700,8 @@ pub(crate) async fn notify_tick(
             .map(Some),
         };
         let guard = db.lock().await;
-        let mut tasks: Vec<BotTask> = crate::bots::load_json(&guard, crate::bots::INBOX_KEY)?;
+        let mut tasks: Vec<BotTask> =
+            crate::bots::load_json_for_profile(&guard, profile_id, crate::bots::INBOX_KEY)?;
         let Some(task) = tasks.iter_mut().find(|task| task.id == owed.task_id) else {
             continue;
         };
@@ -1629,9 +1729,10 @@ pub(crate) async fn notify_tick(
                 } else {
                     task.bot_id.clone()
                 };
-                if let Err(error) = crate::bot_memory::append_note(
+                if let Err(error) = crate::bot_memory::append_note_for_profile(
                     &endpoints.home,
                     &guard,
+                    profile_id,
                     &bot_id,
                     &task.id,
                     &note,
@@ -1659,20 +1760,34 @@ pub(crate) async fn notify_tick(
                 "Could not reply in {}: {error}",
                 kind_label(owed.kind)
             ));
-            set_error(
+            set_error_for(
+                profile_id,
                 owed.kind,
                 &format!("Could not post a reply: {error}"),
                 "Check the bot's connection with Test, then the reply is retried automatically.",
             );
         }
-        crate::bots::save_json(&guard, crate::bots::INBOX_KEY, &tasks)?;
+        crate::bots::save_json_for_profile(&guard, profile_id, crate::bots::INBOX_KEY, &tasks)?;
     }
     Ok(())
 }
 
-/// Handles one inbound request end to end: intake, then an immediate refusal reply if refused.
+/// Handles one inbound request end to end in the default profile.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn receive(
     db: &Arc<Mutex<Database>>,
+    endpoints: &Endpoints,
+    creds: &Creds,
+    inbound: Inbound,
+    email: Option<&str>,
+) -> Result<Intake, String> {
+    receive_for_profile(db, DEFAULT_PROFILE_ID, endpoints, creds, inbound, email).await
+}
+
+/// Handles one inbound request end to end for `profile_id`: intake, then an immediate refusal reply if refused.
+pub(crate) async fn receive_for_profile(
+    db: &Arc<Mutex<Database>>,
+    profile_id: &str,
     endpoints: &Endpoints,
     creds: &Creds,
     inbound: Inbound,
@@ -1681,13 +1796,14 @@ pub(crate) async fn receive(
     let (outcome, name) = {
         let guard = db.lock().await;
         (
-            intake(&guard, &inbound, email)?,
-            refusal_name(&guard, &inbound),
+            intake_for_profile(&guard, profile_id, &inbound, email)?,
+            refusal_name(&guard, profile_id, &inbound),
         )
     };
     if let Intake::Refused(text) = &outcome
-        && refusal_allowed(&inbound)
-        && let Err(error) = reply(
+        && refusal_allowed_for(profile_id, &inbound)
+        && let Err(error) = reply_for_profile(
+            profile_id,
             endpoints,
             creds,
             inbound.kind,
@@ -1698,7 +1814,8 @@ pub(crate) async fn receive(
         )
         .await
     {
-        set_error(
+        set_error_for(
+            profile_id,
             inbound.kind,
             &format!("Could not post a reply: {error}"),
             "Check the bot's connection with Test.",
@@ -1707,11 +1824,15 @@ pub(crate) async fn receive(
     Ok(outcome)
 }
 
-/// At most one refusal per person per hour, so a refused sender cannot make the bot spam.
-fn refusal_allowed(inbound: &Inbound) -> bool {
+/// At most one refusal per person per hour per profile, so a refused sender cannot make the bot spam.
+fn refusal_allowed_for(profile_id: &str, inbound: &Inbound) -> bool {
     static LAST: LazyLock<StdMutex<HashMap<String, Instant>>> =
         LazyLock::new(|| StdMutex::new(HashMap::new()));
-    let key = format!("{}:{}", kind_name(inbound.kind), inbound.origin.user_id);
+    let key = format!(
+        "{profile_id}:{}:{}",
+        kind_name(inbound.kind),
+        inbound.origin.user_id
+    );
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
     if last
@@ -1727,8 +1848,9 @@ fn refusal_allowed(inbound: &Inbound) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Background service.
 
-pub(crate) async fn load_secret(name: &'static str) -> Option<String> {
-    tokio::task::spawn_blocking(move || noyce_platform::secrets::load_secret(name))
+async fn load_profile_secret_async(profile_id: &str, name: &'static str) -> Option<String> {
+    let pid = profile_id.to_owned();
+    tokio::task::spawn_blocking(move || crate::profiles::load_profile_secret(&pid, name))
         .await
         .ok()
         .and_then(Result::ok)
@@ -1736,30 +1858,33 @@ pub(crate) async fn load_secret(name: &'static str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-/// Loads every bot credential from the places the integrations already keep secrets.
-pub(crate) async fn load_creds(db: &Arc<Mutex<Database>>) -> Creds {
-    let slack_bot = match db.lock().await.get_slack_settings() {
+/// Loads bot credentials strictly scoped to `profile_id` (fail closed for non-default profiles).
+pub(crate) async fn load_creds_for_profile(db: &Arc<Mutex<Database>>, profile_id: &str) -> Creds {
+    let is_default = profile_id == DEFAULT_PROFILE_ID;
+    let slack_bot = match db.lock().await.get_slack_settings_for_profile(profile_id) {
         Ok(settings) if settings.mode == noyce_store::SlackMode::BotToken => {
-            load_secret(crate::slack::SLACK_SECRET_KEY).await
+            load_profile_secret_async(profile_id, crate::slack::SLACK_SECRET_KEY).await
         }
         _ => None,
     };
-    let github = match load_secret(GITHUB_TOKEN_KEY).await {
+    let github = match load_profile_secret_async(profile_id, GITHUB_TOKEN_KEY).await {
         Some(token) => Some(token),
-        None => crate::github_bot::gh_cli_token().await,
+        None if is_default => crate::github_bot::gh_cli_token().await,
+        None => None,
     };
-    let linear = match load_secret(LINEAR_KEY).await {
+    let linear = match load_profile_secret_async(profile_id, LINEAR_KEY).await {
         Some(key) => Some(key),
-        None => std::env::var("LINEAR_API_KEY")
+        None if is_default => std::env::var("LINEAR_API_KEY")
             .ok()
             .filter(|key| !key.trim().is_empty()),
+        None => None,
     };
     Creds {
         slack_bot,
-        slack_app: load_secret(SLACK_APP_TOKEN_KEY).await,
+        slack_app: load_profile_secret_async(profile_id, SLACK_APP_TOKEN_KEY).await,
         github,
         linear,
-        discord: load_secret(DISCORD_TOKEN_KEY).await,
+        discord: load_profile_secret_async(profile_id, DISCORD_TOKEN_KEY).await,
     }
 }
 
@@ -1773,248 +1898,379 @@ fn fingerprint(values: &[Option<&str>]) -> Vec<u8> {
     hash.finalize().to_vec()
 }
 
-/// Keeps the Slack and Discord connections open, polls GitHub and Linear, fires pull request triggers, and
-/// posts status replies.
+type SupervisorKey = (String, ConnectorKind);
+type SocketMap = HashMap<SupervisorKey, (Vec<u8>, tokio::task::JoinHandle<()>)>;
+
+fn lease_token(kind: ConnectorKind, creds: &Creds) -> Option<&str> {
+    match kind {
+        ConnectorKind::Slack => creds.slack_app.as_deref().or(creds.slack_bot.as_deref()),
+        ConnectorKind::Discord => creds.discord.as_deref(),
+        ConnectorKind::Github => creds.github.as_deref(),
+        ConnectorKind::Linear => creds.linear.as_deref(),
+    }
+}
+
+fn set_standby_status(profile_id: &str, kind: ConnectorKind) {
+    let lease = crate::bot_lease::snapshot(profile_id, kind);
+    set_status_for(profile_id, kind, |status| {
+        *status = ConnectorStatus {
+            state: "standby".into(),
+            detail: match lease["role"].as_str() {
+                Some("switching") => "Switching to this computer".into(),
+                Some("free") => {
+                    "Not running on any computer. Choose Take over bots on this machine.".into()
+                }
+                Some("standby") => format!(
+                    "Bots: Running on {} (Online)",
+                    lease["other"].as_str().unwrap_or("another computer")
+                ),
+                _ => "Checking which computer runs these bots".into(),
+            },
+            last_error: lease["message"].as_str().map(str::to_owned),
+            recovery: lease["recovery"].as_str().map(str::to_owned),
+            ..ConnectorStatus::default()
+        };
+    });
+}
+
+fn abort_socket(sockets: &mut SocketMap, key: &SupervisorKey) {
+    if let Some((_, handle)) = sockets.remove(key) {
+        handle.abort();
+    }
+}
+
+/// Keeps Slack and Discord connections open, polls GitHub and Linear, fires pull request triggers,
+/// and posts status replies concurrently across every unified profile.
 pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     let _ = LISTENING_SINCE.set(chrono::Utc::now());
     let endpoints = Endpoints::default();
-    let mut creds = Creds::default();
-    let mut creds_at: Option<Instant> = None;
-    let mut slack: Option<(Vec<u8>, tokio::task::JoinHandle<()>)> = None;
-    let mut discord: Option<(Vec<u8>, tokio::task::JoinHandle<()>)> = None;
-    let mut lease_at: Option<Instant> = None;
-    let mut next_poll: HashMap<&'static str, Instant> = HashMap::new();
+    let mut creds_by_profile: HashMap<String, Creds> = HashMap::new();
+    let mut creds_at: HashMap<String, Instant> = HashMap::new();
+    let mut sockets: SocketMap = HashMap::new();
+    let mut lease_at: HashMap<SupervisorKey, Instant> = HashMap::new();
+    let mut next_poll: HashMap<SupervisorKey, Instant> = HashMap::new();
+    let mut next_trigger_poll: HashMap<String, Instant> = HashMap::new();
     let mut ticker = tokio::time::interval(Duration::from_secs(2));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         ticker.tick().await;
-        let connectors: Vec<BotConnector> = {
-            let guard = db.lock().await;
-            crate::bots::load_json(&guard, crate::bots::CONNECTORS_KEY).unwrap_or_default()
-        };
-        let any_listening = connectors.iter().any(|c| c.enabled && c.intake);
-        let any_triggers = crate::repo_triggers::has_pr_triggers(&*db.lock().await);
-        if !any_listening && !any_triggers {
+        if crate::bots::take_config_changed() {
+            creds_at.clear();
+        }
+        let profile_ids = crate::bots::all_profile_ids(&*db.lock().await);
+        // Clean up supervisors/state for deleted profiles.
+        let stale: Vec<String> = creds_by_profile
+            .keys()
+            .filter(|pid| !profile_ids.contains(pid))
+            .cloned()
+            .collect();
+        for pid in stale {
+            creds_by_profile.remove(&pid);
+            creds_at.remove(&pid);
+            next_trigger_poll.remove(&pid);
             for kind in [
                 ConnectorKind::Slack,
                 ConnectorKind::Discord,
                 ConnectorKind::Github,
                 ConnectorKind::Linear,
             ] {
-                set_status(kind, |status| {
-                    *status = ConnectorStatus {
-                        state: "off".into(),
-                        ..ConnectorStatus::default()
-                    };
-                });
+                let key = (pid.clone(), kind);
+                abort_socket(&mut sockets, &key);
+                lease_at.remove(&key);
+                next_poll.remove(&key);
             }
-            for (_, handle) in [slack.take(), discord.take()].into_iter().flatten() {
-                handle.abort();
-            }
-            if !owes_replies(&*db.lock().await) {
+            crate::bot_lease::reset_profile(&pid);
+            clear_profile_status(&pid);
+        }
+
+        for profile_id in profile_ids {
+            let (connectors, any_triggers, owes): (Vec<BotConnector>, bool, bool) = {
+                let guard = db.lock().await;
+                let connectors = crate::bots::load_json_for_profile(
+                    &guard,
+                    &profile_id,
+                    crate::bots::CONNECTORS_KEY,
+                )
+                .unwrap_or_default();
+                let triggers =
+                    crate::repo_triggers::has_pr_triggers_for_profile(&guard, &profile_id);
+                let owes = owes_replies_for_profile(&guard, &profile_id);
+                (connectors, triggers, owes)
+            };
+            let any_listening = connectors.iter().any(|c| c.enabled && c.intake);
+            if !any_listening && !any_triggers && !owes {
+                for kind in [
+                    ConnectorKind::Slack,
+                    ConnectorKind::Discord,
+                    ConnectorKind::Github,
+                    ConnectorKind::Linear,
+                ] {
+                    set_status_for(&profile_id, kind, |status| {
+                        *status = ConnectorStatus {
+                            state: "off".into(),
+                            ..ConnectorStatus::default()
+                        };
+                    });
+                    let key = (profile_id.clone(), kind);
+                    abort_socket(&mut sockets, &key);
+                    lease_at.remove(&key);
+                    next_poll.remove(&key);
+                }
                 continue;
             }
-        }
-        if creds_at.is_none_or(|at| at.elapsed() > Duration::from_secs(30))
-            || crate::bots::take_config_changed()
-        {
-            creds = load_creds(&db).await;
-            creds_at = Some(Instant::now());
-        }
 
-        // Slack: one Socket Mode connection while the bot is listening.
-        let slack_on = connectors
-            .iter()
-            .any(|c| c.kind == ConnectorKind::Slack && c.enabled && c.intake);
-        if slack_on {
-            let print = fingerprint(&[creds.slack_app.as_deref(), creds.slack_bot.as_deref()]);
-            let restart = slack
-                .as_ref()
-                .is_none_or(|(old, handle)| *old != print || handle.is_finished());
-            if restart {
-                if let Some((_, handle)) = slack.take() {
-                    handle.abort();
-                }
-                match creds.slack_app.clone() {
-                    Some(app) => {
-                        let handle = tokio::spawn(crate::slack_socket::run(
-                            db.clone(),
-                            endpoints.clone(),
-                            app,
-                            creds.clone(),
-                        ));
-                        slack = Some((print, handle));
-                    }
-                    None => set_error(
-                        ConnectorKind::Slack,
-                        "No app-level token is saved, so Noyce cannot listen to Slack.",
-                        "Create an app-level token with the connections:write scope in your Slack app's Basic Information page, then paste it in Settings, Slack.",
-                    ),
-                }
+            if creds_at
+                .get(&profile_id)
+                .is_none_or(|at| at.elapsed() > Duration::from_secs(30))
+            {
+                let loaded = load_creds_for_profile(&db, &profile_id).await;
+                creds_by_profile.insert(profile_id.clone(), loaded);
+                creds_at.insert(profile_id.clone(), Instant::now());
             }
-        } else if let Some((_, handle)) = slack.take() {
-            handle.abort();
-            set_status(ConnectorKind::Slack, |status| {
-                *status = ConnectorStatus {
-                    state: "off".into(),
-                    ..ConnectorStatus::default()
-                }
-            });
-        }
+            let creds = creds_by_profile
+                .get(&profile_id)
+                .cloned()
+                .unwrap_or_default();
 
-        // Discord: one Gateway connection while a Discord bot is listening.
-        let discord_on = connectors
-            .iter()
-            .any(|c| c.kind == ConnectorKind::Discord && c.enabled && c.intake);
-        if discord_on
-            && let Some(token) = creds.discord.as_deref()
-            && (crate::discord_lease::takeover_pending()
-                || lease_at.is_none_or(|at| at.elapsed() >= crate::discord_lease::RENEW_EVERY))
-        {
-            lease_at = Some(Instant::now());
-            crate::discord_lease::tick(&http(), &endpoints.lease_api, &endpoints.home, token).await;
-        }
-        let elsewhere = discord_on && creds.discord.is_some() && !crate::discord_lease::active();
-        if elsewhere {
-            if let Some((_, handle)) = discord.take() {
-                handle.abort();
-            }
-            let lease = crate::discord_lease::snapshot();
-            set_status(ConnectorKind::Discord, |status| {
-                *status = ConnectorStatus {
-                    state: "standby".into(),
-                    detail: match lease["role"].as_str() {
-                        Some("switching") => "Switching to this computer".into(),
-                        Some("free") => "Not running on any computer. Choose Use on this machine in Settings, Discord.".into(),
-                        Some("standby") => format!(
-                            "Active on {}. This computer does not answer.",
-                            lease["other"].as_str().unwrap_or("another computer")
-                        ),
-                        _ => "Checking which computer runs this bot".into(),
-                    },
-                    last_error: lease["message"].as_str().map(str::to_owned),
-                    recovery: lease["recovery"].as_str().map(str::to_owned),
-                    ..ConnectorStatus::default()
-                };
-            });
-        } else if discord_on {
-            let print = fingerprint(&[creds.discord.as_deref()]);
-            let restart = discord
-                .as_ref()
-                .is_none_or(|(old, handle)| *old != print || handle.is_finished());
-            if restart {
-                if let Some((_, handle)) = discord.take() {
-                    handle.abort();
-                }
-                match creds.discord.clone() {
-                    Some(token) => {
-                        let handle = tokio::spawn(crate::discord_gateway::run(
-                            db.clone(),
-                            endpoints.clone(),
+            // Check/renew per-connector leases for listening connectors (and GitHub PR triggers).
+            let mut active_by_kind = [false; 4];
+            for (idx, kind) in [
+                ConnectorKind::Slack,
+                ConnectorKind::Discord,
+                ConnectorKind::Github,
+                ConnectorKind::Linear,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let listening = connectors
+                    .iter()
+                    .any(|c| c.kind == kind && c.enabled && c.intake);
+                let needs_lease = listening || (kind == ConnectorKind::Github && any_triggers);
+                let token = needs_lease.then(|| lease_token(kind, &creds)).flatten();
+                let key = (profile_id.clone(), kind);
+                if let Some(token) = token {
+                    if crate::bot_lease::takeover_pending(&profile_id, kind)
+                        || lease_at
+                            .get(&key)
+                            .is_none_or(|at| at.elapsed() >= crate::bot_lease::RENEW_EVERY)
+                    {
+                        lease_at.insert(key.clone(), Instant::now());
+                        crate::bot_lease::tick(
+                            Some(&db),
+                            &http(),
+                            &endpoints.lease_api,
+                            &endpoints.home,
+                            &profile_id,
+                            kind,
                             token,
-                            creds.clone(),
-                        ));
-                        discord = Some((print, handle));
+                        )
+                        .await;
                     }
-                    None => set_error(
-                        ConnectorKind::Discord,
-                        "No Discord bot token is saved, so Noyce cannot listen to Discord.",
-                        "Copy the bot token from the Bot page of your app in the Discord developer portal, then paste it in Settings, Discord.",
-                    ),
+                    active_by_kind[idx] = crate::bot_lease::active(&profile_id, kind);
+                } else {
+                    active_by_kind[idx] = true;
                 }
             }
-        } else if let Some((_, handle)) = discord.take() {
-            handle.abort();
-            set_status(ConnectorKind::Discord, |status| {
-                *status = ConnectorStatus {
-                    state: "off".into(),
-                    ..ConnectorStatus::default()
-                }
-            });
-        }
 
-        // GitHub and Linear: one check per source for all its bots, at the shortest interval.
-        for kind in [ConnectorKind::Github, ConnectorKind::Linear] {
-            let configs: Vec<&BotConnector> = connectors
+            // Slack: one Socket Mode connection per listening profile holding the Slack lease.
+            let slack_on = connectors
                 .iter()
-                .filter(|c| c.kind == kind && c.enabled && c.intake)
-                .collect();
-            let Some(poll_seconds) = configs.iter().map(|c| c.poll_seconds).min() else {
-                continue;
-            };
-            let name = kind_name(kind);
-            if next_poll.get(name).is_some_and(|at| Instant::now() < *at) {
-                continue;
-            }
-            next_poll.insert(name, Instant::now() + Duration::from_secs(poll_seconds));
-            let result = match kind {
-                ConnectorKind::Github => match creds.github.as_deref() {
-                    Some(token) => crate::github_bot::poll(&db, &endpoints, &creds, &configs, token).await,
-                    None => Err("Noyce has no GitHub sign-in.|Run gh auth login in a terminal, or paste a token in the bot's setup, then choose Test.".to_owned()),
-                },
-                ConnectorKind::Linear => match creds.linear.as_deref() {
-                    Some(key) => crate::linear_bot::poll(&db, &endpoints, &creds, &configs, key).await,
-                    None => Err("Noyce has no Linear API key.|Create a personal API key in Linear, Settings, Security and access, then paste it in the bot's setup.".to_owned()),
-                },
-                ConnectorKind::Slack | ConnectorKind::Discord => Ok(()),
-            };
-            match result {
-                Ok(()) => set_status(kind, |status| {
-                    status.state = "polling".into();
-                    status.poll_seconds = Some(poll_seconds);
-                    status.last_check_at = Some(now_rfc3339());
-                    status.last_error = None;
-                    status.recovery = None;
-                    status.detail =
-                        format!("Checking {} every {poll_seconds} seconds", kind_label(kind));
-                }),
-                Err(error) => {
-                    let (what, fix) = error.split_once('|').unwrap_or((
-                        error.as_str(),
-                        "Choose Test in the bot's setup to see what is wrong.",
-                    ));
-                    set_error(kind, what, fix);
-                    set_status(kind, |status| status.poll_seconds = Some(poll_seconds));
+                .any(|c| c.kind == ConnectorKind::Slack && c.enabled && c.intake);
+            let slack_key = (profile_id.clone(), ConnectorKind::Slack);
+            if slack_on && creds.slack_app.is_some() && !active_by_kind[0] {
+                abort_socket(&mut sockets, &slack_key);
+                set_standby_status(&profile_id, ConnectorKind::Slack);
+            } else if slack_on {
+                let print = fingerprint(&[creds.slack_app.as_deref(), creds.slack_bot.as_deref()]);
+                let restart = sockets
+                    .get(&slack_key)
+                    .is_none_or(|(old, handle)| *old != print || handle.is_finished());
+                if restart {
+                    abort_socket(&mut sockets, &slack_key);
+                    match creds.slack_app.clone() {
+                        Some(app) => {
+                            let handle = tokio::spawn(crate::slack_socket::run_for_profile(
+                                db.clone(),
+                                endpoints.clone(),
+                                profile_id.clone(),
+                                app,
+                                creds.clone(),
+                            ));
+                            sockets.insert(slack_key, (print, handle));
+                        }
+                        None => set_error_for(
+                            &profile_id,
+                            ConnectorKind::Slack,
+                            "No app-level token is saved, so Noyce cannot listen to Slack.",
+                            "Create an app-level token with the connections:write scope in your Slack app's Basic Information page, then paste it in Settings, Slack.",
+                        ),
+                    }
                 }
-            }
-        }
-        for kind in [ConnectorKind::Github, ConnectorKind::Linear] {
-            if !connectors
-                .iter()
-                .any(|c| c.kind == kind && c.enabled && c.intake)
-            {
-                set_status(kind, |status| {
+            } else {
+                abort_socket(&mut sockets, &slack_key);
+                set_status_for(&profile_id, ConnectorKind::Slack, |status| {
                     *status = ConnectorStatus {
                         state: "off".into(),
                         ..ConnectorStatus::default()
                     }
                 });
-                next_poll.remove(kind_name(kind));
             }
-        }
 
-        // Pull request triggers for scheduled tasks.
-        if any_triggers
-            && next_poll
-                .get("triggers")
-                .is_none_or(|at| Instant::now() >= *at)
-        {
-            next_poll.insert(
-                "triggers",
-                Instant::now() + Duration::from_secs(crate::github_bot::TRIGGER_POLL_SECS),
-            );
-            if let Some(token) = creds.github.as_deref()
-                && let Err(error) = crate::github_bot::poll_triggers(&db, &endpoints, token).await
+            // Discord: one Gateway connection per listening profile holding the Discord lease.
+            let discord_on = connectors
+                .iter()
+                .any(|c| c.kind == ConnectorKind::Discord && c.enabled && c.intake);
+            let discord_key = (profile_id.clone(), ConnectorKind::Discord);
+            if discord_on && creds.discord.is_some() && !active_by_kind[1] {
+                abort_socket(&mut sockets, &discord_key);
+                set_standby_status(&profile_id, ConnectorKind::Discord);
+            } else if discord_on {
+                let print = fingerprint(&[creds.discord.as_deref()]);
+                let restart = sockets
+                    .get(&discord_key)
+                    .is_none_or(|(old, handle)| *old != print || handle.is_finished());
+                if restart {
+                    abort_socket(&mut sockets, &discord_key);
+                    match creds.discord.clone() {
+                        Some(token) => {
+                            let handle = tokio::spawn(crate::discord_gateway::run_for_profile(
+                                db.clone(),
+                                endpoints.clone(),
+                                profile_id.clone(),
+                                token,
+                                creds.clone(),
+                            ));
+                            sockets.insert(discord_key, (print, handle));
+                        }
+                        None => set_error_for(
+                            &profile_id,
+                            ConnectorKind::Discord,
+                            "No Discord bot token is saved, so Noyce cannot listen to Discord.",
+                            "Copy the bot token from the Bot page of your app in the Discord developer portal, then paste it in Settings, Discord.",
+                        ),
+                    }
+                }
+            } else {
+                abort_socket(&mut sockets, &discord_key);
+                set_status_for(&profile_id, ConnectorKind::Discord, |status| {
+                    *status = ConnectorStatus {
+                        state: "off".into(),
+                        ..ConnectorStatus::default()
+                    }
+                });
+            }
+
+            // GitHub and Linear: poll per profile when holding the lease.
+            for (idx, kind) in [(2, ConnectorKind::Github), (3, ConnectorKind::Linear)] {
+                let configs: Vec<&BotConnector> = connectors
+                    .iter()
+                    .filter(|c| c.kind == kind && c.enabled && c.intake)
+                    .collect();
+                let key = (profile_id.clone(), kind);
+                let Some(poll_seconds) = configs.iter().map(|c| c.poll_seconds).min() else {
+                    set_status_for(&profile_id, kind, |status| {
+                        *status = ConnectorStatus {
+                            state: "off".into(),
+                            ..ConnectorStatus::default()
+                        }
+                    });
+                    next_poll.remove(&key);
+                    continue;
+                };
+                if !active_by_kind[idx] && lease_token(kind, &creds).is_some() {
+                    set_standby_status(&profile_id, kind);
+                    continue;
+                }
+                if next_poll.get(&key).is_some_and(|at| Instant::now() < *at) {
+                    continue;
+                }
+                next_poll.insert(key, Instant::now() + Duration::from_secs(poll_seconds));
+                let result = match kind {
+                    ConnectorKind::Github => match creds.github.as_deref() {
+                        Some(token) => {
+                            crate::github_bot::poll_for_profile(
+                                &db,
+                                &endpoints,
+                                &creds,
+                                &profile_id,
+                                &configs,
+                                token,
+                            )
+                            .await
+                        }
+                        None => Err("Noyce has no GitHub sign-in.|Run gh auth login in a terminal, or paste a token in the bot's setup, then choose Test.".to_owned()),
+                    },
+                    ConnectorKind::Linear => match creds.linear.as_deref() {
+                        Some(key) => {
+                            crate::linear_bot::poll_for_profile(
+                                &db,
+                                &endpoints,
+                                &creds,
+                                &profile_id,
+                                &configs,
+                                key,
+                            )
+                            .await
+                        }
+                        None => Err("Noyce has no Linear API key.|Create a personal API key in Linear, Settings, Security and access, then paste it in the bot's setup.".to_owned()),
+                    },
+                    ConnectorKind::Slack | ConnectorKind::Discord => Ok(()),
+                };
+                match result {
+                    Ok(()) => set_status_for(&profile_id, kind, |status| {
+                        status.state = "polling".into();
+                        status.poll_seconds = Some(poll_seconds);
+                        status.last_check_at = Some(now_rfc3339());
+                        status.last_error = None;
+                        status.recovery = None;
+                        status.detail =
+                            format!("Checking {} every {poll_seconds} seconds", kind_label(kind));
+                    }),
+                    Err(error) => {
+                        let (what, fix) = error.split_once('|').unwrap_or((
+                            error.as_str(),
+                            "Choose Test in the bot's setup to see what is wrong.",
+                        ));
+                        set_error_for(&profile_id, kind, what, fix);
+                        set_status_for(&profile_id, kind, |status| {
+                            status.poll_seconds = Some(poll_seconds)
+                        });
+                    }
+                }
+            }
+
+            // Pull request triggers for scheduled tasks scoped to this profile.
+            if any_triggers
+                && active_by_kind[2]
+                && next_trigger_poll
+                    .get(&profile_id)
+                    .is_none_or(|at| Instant::now() >= *at)
             {
-                tracing::warn!(
-                    "pull request trigger check failed: {}",
-                    noyce_core::redact::redact_chat_content(&error)
+                next_trigger_poll.insert(
+                    profile_id.clone(),
+                    Instant::now() + Duration::from_secs(crate::github_bot::TRIGGER_POLL_SECS),
                 );
+                if let Some(token) = creds.github.as_deref()
+                    && let Err(error) = crate::github_bot::poll_triggers_for_profile(
+                        &db,
+                        &endpoints,
+                        &profile_id,
+                        token,
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        "pull request trigger check failed: {}",
+                        noyce_core::redact::redact_chat_content(&error)
+                    );
+                }
             }
-        }
 
-        if let Err(error) = notify_tick(&db, &endpoints, &creds).await {
-            tracing::warn!("bot replies failed: {error}");
+            if let Err(error) = notify_tick_for_profile(&db, &profile_id, &endpoints, &creds).await
+            {
+                tracing::warn!("bot replies failed: {error}");
+            }
         }
     }
 }

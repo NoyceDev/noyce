@@ -5,10 +5,11 @@
 //! Reconnects resume the session where possible: Discord allows only about 1000 fresh logins
 //! (IDENTIFY) a day per bot, and a laptop that sleeps reconnects often.
 
-use crate::bot_inbound::{ConnectorStatus, Creds, Endpoints, set_error, set_status};
+use crate::bot_inbound::{ConnectorStatus, Creds, Endpoints, set_error_for, set_status_for};
 use crate::bots::ConnectorKind;
 use crate::discord::{DiscordError, bad_token, network};
 use futures_util::{SinkExt, StreamExt};
+use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::Database;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -118,6 +119,7 @@ fn close_code(frame: Option<&tokio_tungstenite::tungstenite::protocol::CloseFram
 async fn session(
     db: &Arc<Mutex<Database>>,
     endpoints: &Endpoints,
+    profile_id: &str,
     token: &str,
     creds: &Creds,
     resume: &mut Option<Resume>,
@@ -125,7 +127,7 @@ async fn session(
     let client = crate::bot_inbound::http();
     let api = endpoints.discord_api.as_str();
     let (bot_id, bot_name) = crate::discord::me(&client, api, token).await?;
-    let app_id = crate::discord::application(&client, api, token).await?;
+    let app_id = crate::discord::application_for_profile(&client, api, profile_id, token).await?;
     let url = match resume.as_ref() {
         Some(resume) if crate::discord::secure_gateway(api, &resume.url) => resume.url.clone(),
         _ => crate::discord::gateway_url(&client, api, token).await?,
@@ -159,7 +161,7 @@ async fn session(
                 }
                 acked = false;
                 if caught_up.load(std::sync::atomic::Ordering::SeqCst) {
-                    crate::discord_catchup::mark_listening(&*db.lock().await);
+                    crate::discord_catchup::mark_listening_for_profile(&*db.lock().await, profile_id);
                 }
                 let seq = resume.as_ref().and_then(|resume| resume.seq);
                 send(&mut socket, &json!({"op": 1, "d": seq})).await?;
@@ -206,16 +208,17 @@ async fn session(
                         });
                         // A fresh login missed whatever came while Noyce was away; a resumed
                         // session gets it replayed by Discord instead.
-                        tokio::spawn(crate::discord_catchup::catch_up(
+                        tokio::spawn(crate::discord_catchup::catch_up_for_profile(
                             db.clone(),
                             endpoints.clone(),
                             creds.clone(),
+                            profile_id.to_owned(),
                             token.to_owned(),
                             bot_id.clone(),
                             caught_up.clone(),
                         ));
                         let servers = data["guilds"].as_array().map_or(0, Vec::len);
-                        set_status(ConnectorKind::Discord, |status| {
+                        set_status_for(profile_id, ConnectorKind::Discord, |status| {
                             status.state = "connected".into();
                             status.detail = format!(
                                 "Connected as @{bot_name} in {servers} server{}",
@@ -228,7 +231,7 @@ async fn session(
                             });
                         });
                     }
-                    "RESUMED" => set_status(ConnectorKind::Discord, |status| {
+                    "RESUMED" => set_status_for(profile_id, ConnectorKind::Discord, |status| {
                         status.state = "connected".into();
                         status.last_error = None;
                         status.recovery = None;
@@ -236,11 +239,12 @@ async fn session(
                     "GUILD_CREATE" => {
                         crate::discord::learn_bot_roles(data, &bot_id);
                         let guild = data["id"].as_str().unwrap_or_default().to_owned();
-                        let (client, api, token, app_id) = (
+                        let (client, api, token, app_id, profile_id) = (
                             client.clone(),
                             api.to_owned(),
                             token.to_owned(),
                             app_id.clone(),
+                            profile_id.to_owned(),
                         );
                         tokio::spawn(async move {
                             if let Err(error) = crate::discord::register_commands(
@@ -248,7 +252,7 @@ async fn session(
                             )
                             .await
                             {
-                                set_status(ConnectorKind::Discord, |status| {
+                                set_status_for(&profile_id, ConnectorKind::Discord, |status| {
                                     status.note = Some(error.text());
                                 });
                             }
@@ -258,12 +262,13 @@ async fn session(
                         if let Some(mut inbound) =
                             crate::discord::parse_or_log(data, &bot_id, "live")
                         {
-                            let (db, endpoints, creds, client, token) = (
+                            let (db, endpoints, creds, client, token, profile_id) = (
                                 db.clone(),
                                 endpoints.clone(),
                                 creds.clone(),
                                 client.clone(),
                                 token.to_owned(),
+                                profile_id.to_owned(),
                             );
                             // Off the read loop, so heartbeats keep going while intake works.
                             tokio::spawn(async move {
@@ -274,8 +279,13 @@ async fn session(
                                     &mut inbound.origin,
                                 )
                                 .await;
-                                if let Err(error) = crate::bot_inbound::receive(
-                                    &db, &endpoints, &creds, inbound, None,
+                                if let Err(error) = crate::bot_inbound::receive_for_profile(
+                                    &db,
+                                    &profile_id,
+                                    &endpoints,
+                                    &creds,
+                                    inbound,
+                                    None,
                                 )
                                 .await
                                 {
@@ -285,10 +295,11 @@ async fn session(
                         }
                     }
                     "INTERACTION_CREATE" => {
-                        tokio::spawn(crate::discord::interaction(
+                        tokio::spawn(crate::discord::interaction_for_profile(
                             db.clone(),
                             endpoints.clone(),
                             creds.clone(),
+                            profile_id.to_owned(),
                             token.to_owned(),
                             data.clone(),
                         ));
@@ -322,16 +333,28 @@ async fn session(
 }
 
 /// Keeps a Gateway connection open, resuming after drops and backing off after failures.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn run(
     db: Arc<Mutex<Database>>,
     endpoints: Endpoints,
     token: String,
     creds: Creds,
 ) {
+    run_for_profile(db, endpoints, DEFAULT_PROFILE_ID.to_owned(), token, creds).await;
+}
+
+/// Profile-scoped Discord Gateway runner.
+pub(crate) async fn run_for_profile(
+    db: Arc<Mutex<Database>>,
+    endpoints: Endpoints,
+    profile_id: String,
+    token: String,
+    creds: Creds,
+) {
     let mut backoff = 1_u64;
     let mut resume: Option<Resume> = None;
     loop {
-        set_status(ConnectorKind::Discord, |status| {
+        set_status_for(&profile_id, ConnectorKind::Discord, |status| {
             if status.state != "error" && status.state != "connected" {
                 *status = ConnectorStatus {
                     state: "connecting".into(),
@@ -340,7 +363,7 @@ pub(crate) async fn run(
                 };
             }
         });
-        match session(&db, &endpoints, &token, &creds, &mut resume).await {
+        match session(&db, &endpoints, &profile_id, &token, &creds, &mut resume).await {
             Ok(End::Resume | End::Fresh) => {
                 backoff = 1;
                 // A short pause so a flapping connection cannot spin.
@@ -350,7 +373,12 @@ pub(crate) async fn run(
                 if error.fatal {
                     resume = None;
                 }
-                set_error(ConnectorKind::Discord, &error.message, &error.recovery);
+                set_error_for(
+                    &profile_id,
+                    ConnectorKind::Discord,
+                    &error.message,
+                    &error.recovery,
+                );
                 let cap = if error.fatal { 300 } else { 60 };
                 tokio::time::sleep(Duration::from_secs(backoff)).await;
                 backoff = (backoff * 2).min(cap);

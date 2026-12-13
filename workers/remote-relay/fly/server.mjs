@@ -11,7 +11,7 @@
  */
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
-import { applyLease, LEASE_PATH, MAX_BODY } from './lease.mjs';
+import { applyLease, EPOCH_RETENTION_MS, LEASE_PATH, MAX_BODY } from './lease.mjs';
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const MAX_FRAME_BYTES = 65536;
@@ -53,7 +53,9 @@ async function serveLease(req, res, key) {
   const { status, body, next } = applyLease(leases.get(key), request, now);
   if (next === null) leases.delete(key);
   else if (next) leases.set(key, next);
-  for (const [k, lease] of leases) if (lease.expires <= now) leases.delete(k);
+  for (const [k, lease] of leases) {
+    if ((lease.updatedAt ?? lease.expires) + EPOCH_RETENTION_MS <= now) leases.delete(k);
+  }
   return send(status, body);
 }
 

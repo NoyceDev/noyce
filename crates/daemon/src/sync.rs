@@ -166,6 +166,21 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, noyce_store::Error> {
             .collect();
         projects_by_timeline.insert(range.into(), json!(projects));
     }
+    let profiles: Vec<Value> = db
+        .list_profiles()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "color": p.color,
+                "is_default": p.is_default,
+                "primary_bot_host_id": p.primary_bot_host_id,
+                "bot_lease_epoch": p.bot_lease_epoch,
+            })
+        })
+        .collect();
     Ok(json!({
         "generated_at": Utc::now().to_rfc3339(),
         "timeline": today,
@@ -175,6 +190,7 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, noyce_store::Error> {
         "projects_by_timeline": projects_by_timeline,
         "sessions": sessions,
         "quota": crate::api::quota_views(synced_quota(db.get_latest_quota_snapshots()?)),
+        "profiles": profiles,
         "active_count": active_count,
         "ongoing_count": ongoing_count,
         "total_count": count,
@@ -1196,6 +1212,7 @@ mod tests {
                 "activity_heatmap",
                 "generated_at",
                 "ongoing_count",
+                "profiles",
                 "projects_by_timeline",
                 "quota",
                 "roi_by_timeline",
@@ -1269,6 +1286,24 @@ mod tests {
                 "used_pct",
                 "window",
                 "window_label"
+            ]
+        );
+        let mut profile_keys: Vec<_> = snapshot["profiles"][0]
+            .as_object()
+            .expect("profile object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        profile_keys.sort_unstable();
+        assert_eq!(
+            profile_keys,
+            [
+                "bot_lease_epoch",
+                "color",
+                "id",
+                "is_default",
+                "name",
+                "primary_bot_host_id"
             ]
         );
         assert!(!encoded.contains("/private/client"));

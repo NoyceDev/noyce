@@ -739,6 +739,8 @@ pub(crate) async fn save_unified_profile_op(
             folder_rules: req.folder_rules,
             agents,
             browser_partition: noyce_core::profiles::browser_partition_for(&id),
+            primary_bot_host_id: None,
+            bot_lease_epoch: 0,
             created_at: existing_created,
             updated_at: String::new(),
         };
@@ -793,6 +795,8 @@ pub(crate) async fn delete_unified_profile_op(
         })?
     };
     if deleted {
+        crate::bot_lease::reset_profile(id);
+        crate::bot_inbound::clear_profile_status(id);
         crate::claude_token::clear_profile_tokens(db, id).await;
         noyce_platform::remove_profile_files(id, delete_isolated_homes)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -1632,6 +1636,8 @@ mod tests {
             folder_rules: vec![],
             agents,
             browser_partition: noyce_core::profiles::browser_partition_for("work"),
+            primary_bot_host_id: None,
+            bot_lease_epoch: 0,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1737,6 +1743,8 @@ mod tests {
                 folder_rules: Vec::new(),
                 agents: BTreeMap::new(),
                 browser_partition: noyce_core::profiles::browser_partition_for("work"),
+                primary_bot_host_id: None,
+                bot_lease_epoch: 0,
                 created_at: String::new(),
                 updated_at: String::new(),
             };
@@ -1912,6 +1920,8 @@ mod tests {
                     folder_rules: Vec::new(),
                     agents: Default::default(),
                     browser_partition: noyce_core::profiles::browser_partition_for("work"),
+                    primary_bot_host_id: None,
+                    bot_lease_epoch: 0,
                     created_at: String::new(),
                     updated_at: String::new(),
                 })

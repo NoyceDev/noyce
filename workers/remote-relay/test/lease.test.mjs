@@ -46,3 +46,61 @@ test('the worker routes leases to a durable object and refuses other keys', asyn
   const bad = await worker.fetch(new Request('https://relay.example/lease/not-a-key', { method: 'POST', body: '{}' }), env);
   assert.equal(bad.status, 404);
 });
+
+test('monotonic lease epoch blocks stale-epoch reconnects even after TTL expires and preserves epoch on release', () => {
+  let lease;
+  const run = (request, now = 1000) => {
+    const out = applyLease(lease, request, now);
+    if (out.next === null) lease = undefined;
+    else if (out.next) lease = out.next;
+    return out;
+  };
+
+  // Host A claims epoch 1.
+  const first = run({ action: 'renew', holder: A, label: 'vm' }, 1000);
+  assert.equal(first.status, 200);
+  assert.equal(first.body.epoch, 1);
+
+  // Host B takes over -> epoch 2.
+  const take1 = run({ action: 'take', holder: B, label: 'laptop' }, 2000);
+  assert.equal(take1.status, 200);
+  assert.equal(take1.body.epoch, 2);
+  assert.equal(take1.body.previous, A);
+
+  // Host B takes again -> epoch 3.
+  const take2 = run({ action: 'take', holder: B, label: 'laptop' }, 3000);
+  assert.equal(take2.status, 200);
+  assert.equal(take2.body.epoch, 3);
+
+  // Stale epoch while lease is still active -> 409 stale_epoch and clears previous when matching holder.
+  const staleActive = run({ action: 'renew', holder: A, label: 'vm', epoch: 1 }, 4000);
+  assert.equal(staleActive.status, 409);
+  assert.equal(staleActive.body.stale_epoch, true);
+  assert.equal(staleActive.body.epoch, 3);
+  assert.equal(staleActive.body.previous, null);
+
+  // Even after TTL expires, stale epoch from A is rejected!
+  const staleExpired = run({ action: 'renew', holder: A, label: 'vm', epoch: 1 }, 4000 + TTL_MS + 100);
+  assert.equal(staleExpired.status, 409);
+  assert.equal(staleExpired.body.stale_epoch, true);
+  assert.equal(staleExpired.body.holder, null);
+  assert.equal(staleExpired.body.epoch, 3);
+
+  // Current epoch or fresh claim with matching epoch succeeds and advances cleanly.
+  const validRenew = run({ action: 'renew', holder: B, label: 'laptop', epoch: 3 }, 4000 + TTL_MS + 200);
+  assert.equal(validRenew.status, 200);
+  assert.equal(validRenew.body.epoch, 4);
+
+  // Release clears holder while retaining epoch in tombstone.
+  const rel = run({ action: 'release', holder: B }, 4000 + TTL_MS + 300);
+  assert.equal(rel.status, 200);
+  assert.equal(rel.body.holder, null);
+  assert.equal(rel.body.epoch, 4);
+  assert.equal(run({ action: 'read' }, 4000 + TTL_MS + 301).body.epoch, 4);
+
+  // Invalid epochs are rejected with 400 bad_epoch.
+  assert.equal(run({ action: 'renew', holder: A, epoch: -1 }).status, 400);
+  assert.equal(run({ action: 'renew', holder: A, epoch: 'abc' }).status, 400);
+  assert.equal(run({ action: 'renew', holder: A, epoch: 1.5 }).status, 400);
+  assert.equal(run({ action: 'renew', holder: A, epoch: -1 }).body.error, 'bad_epoch');
+});
