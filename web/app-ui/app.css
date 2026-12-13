@@ -594,6 +594,7 @@ a.btn { text-decoration: none; cursor: pointer; }
   );
 }
 .chat-composer > div { max-width: 780px; margin: 0 auto; }
+.chat-composer > .chat-toast { margin-bottom: var(--s2); }
 .chat-composer > .composer-notice:not(:empty) { margin-bottom: var(--s2); }
 .send.stop { background: var(--text); }
 .stop-square { width: 11px; height: 11px; border-radius: 2px; background: var(--panel); }

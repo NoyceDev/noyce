@@ -926,7 +926,6 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               <button type="button" className="btn" disabled={busy.busy('resume')} onClick={() => void act(() => source.command({ type: 'resume_on_reset', session_id: chat.id, enabled: true }, 'resume_on_reset_ack').then(() => setToast('Will continue when the limit resets.')), 'resume')}>{busy.busy('resume') ? 'Saving...' : 'Resume when it resets'}</button>
             </div>
           )}
-          {toast && <p className="notice transient-notice" data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
         </div>
       </div>
 
@@ -950,6 +949,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           });
         }} />}
       <div className="chat-composer">
+        {toast && <p className="notice transient-notice chat-toast" data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
         <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
         {/* A card above answers the agent here, so a banner sending you to its terminal would ask twice. */}
         {setup && !(approvals.length > 0 && (setup.blocker === 'permission' || setup.blocker === 'setup')) && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}

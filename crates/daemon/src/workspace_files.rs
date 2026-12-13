@@ -110,28 +110,81 @@ pub(crate) fn validate_relative_path(
     Ok(clean)
 }
 
+/// Strips at most two trailing `:<digits>` suffixes (line / column), never touching a leading Windows drive (`C:`).
+fn strip_line_suffix(mut text: &str) -> &str {
+    for _ in 0..2 {
+        let Some((head, tail)) = text.rsplit_once(':') else {
+            break;
+        };
+        if head.len() >= 2
+            && !head.ends_with(['/', '\\'])
+            && !tail.is_empty()
+            && tail.bytes().all(|b| b.is_ascii_digit())
+        {
+            text = head;
+        } else {
+            break;
+        }
+    }
+    text
+}
+
+/// Decodes a file reference or `file://` URL (stripping `#fragment`, `?query`, and trailing
+/// `:line[:col]`) and returns `(normalized_forward_slash_path, was_file_url)`.
+pub(crate) fn decode_file_link(raw: &str) -> Option<(String, bool)> {
+    let trimmed = raw.trim();
+    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
+    let without_query = without_fragment
+        .split('?')
+        .next()
+        .unwrap_or(without_fragment);
+    let is_url = without_query.len() > 5 && without_query[..5].eq_ignore_ascii_case("file:");
+    let mut target = if is_url {
+        let stripped = without_query[5..].trim_start_matches('/');
+        let mut decoded = percent_decode(stripped)?;
+        // `file:///C:/x` is a drive path; `file:///home/x` a POSIX one.
+        if !has_drive(&decoded) {
+            decoded.insert(0, '/');
+        }
+        decoded
+    } else {
+        without_query.to_owned()
+    };
+    target = strip_line_suffix(&target).replace('\\', "/");
+    Some((target, is_url))
+}
+
+/// Resolves an agent file path or `file://` URL against extra trusted read-only roots
+/// (such as Antigravity's `brain` directories). Relative paths and paths outside every
+/// canonical root return `None`.
+pub(crate) fn resolve_extra_roots(roots: &[PathBuf], raw: &str) -> Option<PathBuf> {
+    let (decoded, _) = decode_file_link(raw)?;
+    let candidate = crate::attachments::from_agent_path(&decoded);
+    if !candidate.is_absolute() {
+        return None;
+    }
+    let file = candidate.canonicalize().ok()?;
+    if !file.is_file() {
+        return None;
+    }
+    roots
+        .iter()
+        .any(|root| root.canonicalize().is_ok_and(|cr| file.starts_with(&cr)))
+        .then_some(file)
+}
+
 /// A link the agent wrote as a `file:` URL or an absolute path (Antigravity does), turned into a
-/// path inside the chat's folder. Relative paths pass through unchanged. Windows (`C:/...`),
-/// POSIX and WSL spellings (`/home/a/x` for a `\\wsl.localhost\<distro>` folder) are matched,
-/// separators and (on Windows) case ignored. Anything outside the folder is refused.
+/// path inside the chat's folder. Relative paths pass through unchanged (minus `#fragment` / `:line`).
+/// Windows (`C:/...`), POSIX and WSL spellings (`/home/a/x` for a `\\wsl.localhost\<distro>` folder)
+/// are matched, separators and (on Windows) case ignored. Anything outside the folder is refused.
 pub(crate) fn workspace_relative(root: &Path, raw: &str) -> Result<String, FileAccessError> {
     const OUTSIDE: FileAccessError =
         FileAccessError::BadPath("That file is outside this chat's folder, so it cannot open here");
-    let mut target = raw.trim().to_owned();
-    let is_url = target.len() > 5 && target[..5].eq_ignore_ascii_case("file:");
-    if is_url {
-        target = target[5..].trim_start_matches('/').to_owned();
-        target =
-            percent_decode(&target).ok_or(FileAccessError::BadPath("Invalid workspace path"))?;
-        // `file:///C:/x` is a drive path; `file:///home/x` a POSIX one.
-        if !has_drive(&target) {
-            target.insert(0, '/');
-        }
-    }
-    let target = target.replace('\\', "/");
-    // Relative paths (and paths rooted at the chat folder, as the app sends them) are unchanged.
+    let (target, is_url) =
+        decode_file_link(raw).ok_or(FileAccessError::BadPath("Invalid workspace path"))?;
+    // Relative paths (and paths rooted at the chat folder, as the app sends them) pass through.
     if !(is_url || has_drive(&target) || target.starts_with("//")) {
-        return Ok(raw.to_owned());
+        return Ok(target);
     }
     let root_text = root.to_string_lossy().replace('\\', "/");
     let mut roots = vec![root_text.clone()];
@@ -699,18 +752,22 @@ pub(crate) struct OpenRequest {
     pub file: PathBuf,
 }
 
-/// Resolves `rel_raw` to a file inside the workspace (or an attachment of this chat) and hands it
-/// to `launcher`. Paths outside both, and traversal, are refused before anything is launched.
-pub(crate) fn open_workspace_file(
+/// Resolves `rel_raw` to a file inside the workspace (or an attachment / trusted root)
+/// and hands it to `launcher`. Paths outside allowed roots and traversal are refused first.
+pub(crate) fn open_workspace_file_in_roots(
     workspace: &Path,
     attachments: &Path,
+    extra_roots: &[PathBuf],
     rel_raw: &str,
     kind: noyce_platform::editor::OpenKind,
     launcher: &mut dyn FnMut(&OpenRequest) -> std::io::Result<()>,
 ) -> Result<(), String> {
-    let file = match crate::attachments::resolve_reference(attachments, workspace, rel_raw) {
+    let file = match crate::attachments::resolve_reference(attachments, workspace, rel_raw)
+        .or_else(|| resolve_extra_roots(extra_roots, rel_raw))
+    {
         Some(file) => file,
-        None => validate_relative_path(rel_raw, false)
+        None => workspace_relative(workspace, rel_raw)
+            .and_then(|rel| validate_relative_path(&rel, false))
             .and_then(|rel| canonical_confined_path(workspace, &rel))
             .map(|(_, file)| file)
             .map_err(|e| e.message().to_owned())?,
@@ -727,6 +784,19 @@ pub(crate) fn open_workspace_file(
     launcher(&OpenRequest { file }).map_err(|_| {
         "No app on this computer could open the file. Install an app for this file type, or use Show in folder.".to_owned()
     })
+}
+
+/// Resolves `rel_raw` to a file inside the workspace (or an attachment of this chat) and hands it
+/// to `launcher`. Paths outside both, and traversal, are refused before anything is launched.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn open_workspace_file(
+    workspace: &Path,
+    attachments: &Path,
+    rel_raw: &str,
+    kind: noyce_platform::editor::OpenKind,
+    launcher: &mut dyn FnMut(&OpenRequest) -> std::io::Result<()>,
+) -> Result<(), String> {
+    open_workspace_file_in_roots(workspace, attachments, &[], rel_raw, kind, launcher)
 }
 
 /// Lists directory entries inside a workspace, confined to the workspace root.
@@ -801,14 +871,16 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         }
         "repo_file" => {
             let lookup_by_name = request["lookup_by_name"].as_bool() == Some(true);
+            let extra_roots = noyce_platform::antigravity_brain_roots();
             match tokio::task::spawn_blocking(move || {
-                // Attachments live in Noyce's data folder, outside the workspace.
+                // Attachments and Antigravity brain artifacts live outside the workspace folder.
                 if !lookup_by_name
                     && let Some(file) = crate::attachments::resolve_reference(
                         &noyce_platform::attachments_root(),
                         &workspace,
                         &rel_path,
                     )
+                    .or_else(|| resolve_extra_roots(&extra_roots, &rel_path))
                 {
                     return preview_attachment(&file, &rel_path);
                 }
@@ -933,10 +1005,12 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 noyce_platform::editor::OpenKind::Reveal
             };
             let path = rel_path.clone();
+            let extra_roots = noyce_platform::antigravity_brain_roots();
             let opened = tokio::task::spawn_blocking(move || {
-                open_workspace_file(
+                open_workspace_file_in_roots(
                     &workspace,
                     &noyce_platform::attachments_root(),
+                    &extra_roots,
                     &rel_path,
                     kind,
                     &mut |launch| noyce_platform::editor::open_path(kind, &launch.file),
@@ -957,7 +1031,10 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
 
 #[cfg(test)]
 mod workspace_relative_tests {
-    use super::workspace_relative;
+    use super::{
+        OpenRequest, open_workspace_file_in_roots, preview_attachment, resolve_extra_roots,
+        workspace_relative,
+    };
     use std::path::Path;
 
     #[test]
@@ -968,14 +1045,19 @@ mod workspace_relative_tests {
             Ok("src/main.rs")
         );
         assert_eq!(
-            workspace_relative(root, "file:///C:/Users/a/proj/load%20pipeline.py").as_deref(),
+            workspace_relative(root, "file:///C:/Users/a/proj/load%20pipeline.py#L10-L20")
+                .as_deref(),
             Ok("load pipeline.py")
         );
         assert_eq!(
-            workspace_relative(root, r"c:\users\A\proj\docs\x.md").as_deref(),
+            workspace_relative(root, "file:///C:/Users/a/proj/src/lib.rs?raw=1#L5").as_deref(),
+            Ok("src/lib.rs")
+        );
+        assert_eq!(
+            workspace_relative(root, r"c:\users\A\proj\docs\x.md:42:7").as_deref(),
             Ok("docs/x.md")
         );
-        assert!(workspace_relative(root, "file:///C:/Users/a/other/x.py").is_err());
+        assert!(workspace_relative(root, "file:///C:/Users/a/other/x.py#L10").is_err());
         assert!(workspace_relative(root, "C:/Users/a/project/x.py").is_err());
         let wsl = Path::new(r"\\wsl.localhost\Ubuntu\home\a\proj");
         assert_eq!(
@@ -983,6 +1065,91 @@ mod workspace_relative_tests {
             Ok("app.py")
         );
         assert!(workspace_relative(wsl, "file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn antigravity_brain_roots_allow_artifact_preview_and_open_but_block_escape_and_scripts() {
+        use noyce_platform::editor::OpenKind;
+        let root = tempfile::tempdir().expect("root");
+        let att = tempfile::tempdir().expect("att");
+        let outside = tempfile::tempdir().expect("outside");
+        let brain = tempfile::tempdir().expect("brain");
+        let artifact_dir = brain.path().join("conv-123").join("pr40-screenshots");
+        std::fs::create_dir_all(&artifact_dir).unwrap();
+        let shot = artifact_dir.join("normal-chat-1440-dark.png");
+        let notes = artifact_dir.join("plan.md");
+        let script = artifact_dir.join("evil.sh");
+        std::fs::write(&shot, [0x89, b'P', b'N', b'G']).unwrap();
+        std::fs::write(&notes, "# Plan\n").unwrap();
+        std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, "top-secret").unwrap();
+
+        let extra = vec![brain.path().to_path_buf()];
+        let shot_url = format!("file:///{}", shot.to_string_lossy().replace('\\', "/"));
+        let notes_url = format!(
+            "file:///{}#L1-L3",
+            notes.to_string_lossy().replace('\\', "/")
+        );
+        let script_url = format!("file:///{}", script.to_string_lossy().replace('\\', "/"));
+        let escape_url = format!(
+            "file:///{}/../../{}",
+            artifact_dir.to_string_lossy().replace('\\', "/"),
+            secret.file_name().unwrap().to_string_lossy()
+        );
+
+        let resolved_shot =
+            resolve_extra_roots(&extra, &shot_url).expect("brain PNG resolves via file:///");
+        let preview = preview_attachment(&resolved_shot, &shot_url).expect("preview_attachment");
+        assert_eq!(preview["kind"], "image");
+        assert_eq!(preview["attachment"], true);
+
+        let resolved_notes =
+            resolve_extra_roots(&extra, &notes_url).expect("brain markdown resolves with fragment");
+        let md_preview =
+            preview_attachment(&resolved_notes, &notes_url).expect("markdown preview_attachment");
+        assert_eq!(md_preview["kind"], "markdown");
+
+        assert!(resolve_extra_roots(&extra, &escape_url).is_none());
+        assert!(resolve_extra_roots(&extra, &secret.to_string_lossy()).is_none());
+
+        let seen = std::cell::RefCell::new(Vec::new());
+        let mut rec = |r: &OpenRequest| {
+            seen.borrow_mut().push(r.file.clone());
+            Ok(())
+        };
+        open_workspace_file_in_roots(
+            root.path(),
+            att.path(),
+            &extra,
+            &shot_url,
+            OpenKind::Open,
+            &mut rec,
+        )
+        .expect("brain image opens cleanly");
+        assert_eq!(seen.borrow().len(), 1);
+        assert!(
+            open_workspace_file_in_roots(
+                root.path(),
+                att.path(),
+                &extra,
+                &script_url,
+                OpenKind::Open,
+                &mut rec,
+            )
+            .is_err()
+        );
+        assert!(
+            open_workspace_file_in_roots(
+                root.path(),
+                att.path(),
+                &extra,
+                &secret.to_string_lossy(),
+                OpenKind::Open,
+                &mut rec,
+            )
+            .is_err()
+        );
     }
 }
 
