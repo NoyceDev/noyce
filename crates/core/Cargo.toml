@@ -19,6 +19,7 @@ hmac = { workspace = true }
 x25519-dalek = { workspace = true }
 aes-gcm = { workspace = true }
 zeroize = { workspace = true }
+qrcodegen = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]

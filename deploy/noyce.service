@@ -1,0 +1,18 @@
+[Unit]
+Description=Noyce Agentic Development Environment (Headless Daemon)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=NOYCE_HEADLESS=1
+ExecStart=/usr/local/bin/noyce daemon --headless
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+LimitNOFILE=65536
+
+[Install]
+WantedBy=default.target

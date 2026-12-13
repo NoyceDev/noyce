@@ -62,6 +62,9 @@ enum Commands {
         /// Output diagnostic report as JSON.
         #[arg(long)]
         json: bool,
+        /// Evaluate headless server readiness (>= 2 GB free disk, git, ssh, RAM, secret backend).
+        #[arg(long)]
+        headless: bool,
     },
     /// Start the noyce background daemon and local web console.
     Daemon {
@@ -71,6 +74,9 @@ enum Commands {
         /// Open the web console in the default browser.
         #[arg(long)]
         open: bool,
+        /// Run in headless server mode without GUI dependencies or opening a browser.
+        #[arg(long, conflicts_with = "open")]
+        headless: bool,
     },
     /// Convenience shortcut: start the daemon and open the local console in your browser.
     Console {
@@ -249,6 +255,16 @@ enum Commands {
         #[command(subcommand)]
         action: HostAction,
     },
+    /// Manage Remote web console pairing and QR links for this host.
+    Remote {
+        #[command(subcommand)]
+        action: RemoteAction,
+    },
+    /// Export or import passphrase-encrypted profile and secret bundles.
+    Profile {
+        #[command(subcommand)]
+        action: ProfileAction,
+    },
     /// Run the local MCP server for browser actions, session status, quota and handoff proposals.
     McpServer,
     /// Attach, list, or review proof evidence (screenshots, test output, logs, traces).
@@ -316,11 +332,19 @@ async fn main() -> Result<()> {
     match command {
         Commands::Status { limit } => cmd_status(&db_path, limit),
         Commands::Report { plan_usd, range } => cmd_report(&db_path, plan_usd, &range),
-        Commands::Doctor { network, json } => cmd_doctor(&db_path, network, json).await,
-        Commands::Daemon { port, open } => cmd_daemon(&db_path, port, open).await,
-        Commands::Console { port } => cmd_daemon(&db_path, port, true).await,
-        Commands::Open { port } => cmd_daemon(&db_path, port, true).await,
-        Commands::Dashboard { port } => cmd_daemon(&db_path, port, true).await,
+        Commands::Doctor {
+            network,
+            json,
+            headless,
+        } => cmd_doctor(&db_path, network, json, headless).await,
+        Commands::Daemon {
+            port,
+            open,
+            headless,
+        } => cmd_daemon(&db_path, port, open, headless).await,
+        Commands::Console { port } => cmd_daemon(&db_path, port, true, false).await,
+        Commands::Open { port } => cmd_daemon(&db_path, port, true, false).await,
+        Commands::Dashboard { port } => cmd_daemon(&db_path, port, true, false).await,
         Commands::Install => cmd_install(&db_path),
         Commands::Uninstall { purge } => cmd_uninstall(purge),
         Commands::Integrate {
@@ -371,6 +395,8 @@ async fn main() -> Result<()> {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Browser(args), opts).await)
         }
         Commands::Host { action } => cmd_host(action).await,
+        Commands::Remote { action } => cmd_remote(action).await,
+        Commands::Profile { action } => cmd_profile(&db_path, action),
         Commands::McpServer => {
             let db = noyce_store::Database::open(&db_path)?;
             let shared = std::sync::Arc::new(tokio::sync::Mutex::new(db));
@@ -1267,10 +1293,20 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
     Ok(())
 }
 
-async fn cmd_doctor(db_path: &std::path::Path, network: bool, json: bool) -> Result<()> {
+async fn cmd_doctor(
+    db_path: &std::path::Path,
+    network: bool,
+    json: bool,
+    headless: bool,
+) -> Result<()> {
     use noyce_daemon::doctor::CheckStatus;
 
-    let report = noyce_daemon::doctor::run_for_cli(db_path, std::env::current_dir().ok()).await;
+    let report = noyce_daemon::doctor::run_for_cli_with_options(
+        db_path,
+        std::env::current_dir().ok(),
+        headless,
+    )
+    .await;
     let destinations = network.then(|| noyce_daemon::doctor::network::for_cli(db_path));
     if json {
         let mut value = serde_json::to_value(&report)?;
@@ -1363,7 +1399,39 @@ fn truncate_str(s: &str, max_len: usize) -> String {
     out
 }
 
-async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<()> {
+async fn daemon_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        match term.as_mut() {
+            Some(sigterm) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
+                }
+            }
+            None => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+async fn cmd_daemon(
+    db_path: &std::path::Path,
+    port: u16,
+    open: bool,
+    headless: bool,
+) -> Result<()> {
+    let headless = headless || noyce_daemon::byovm::is_headless_mode();
+    if headless {
+        noyce_daemon::byovm::set_headless_mode(true);
+    }
     let (mut lock, info) = match noyce_daemon::DaemonLock::hold(port) {
         Ok(res) => res,
         Err(noyce_daemon::Error::AlreadyRunning) => {
@@ -1375,7 +1443,7 @@ async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<
                 let console_url =
                     noyce_core::env::var("CONSOLE_URL").unwrap_or_else(|_| local_url.clone());
                 println!("noyce is already active (PID {}).", existing.pid);
-                if open {
+                if open && !headless {
                     open_browser(&console_url);
                     println!("Opened the local console.");
                 }
@@ -1432,18 +1500,21 @@ async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<
     let console_url = noyce_core::env::var("CONSOLE_URL").unwrap_or_else(|_| local_url.clone());
     println!("=== NOYCE DAEMON STARTED ===");
     println!("Status: Running");
+    if headless {
+        println!("Mode: Headless (loopback only, no GUI)");
+    }
     println!("Loopback Port: {port}");
     println!("PID: {}", info.pid);
     println!("Local console is available on loopback.");
     println!("Press Ctrl+C to terminate the daemon.");
 
-    if open {
+    if open && !headless {
         open_browser(&console_url);
     }
 
     let served = tokio::select! {
         res = axum::serve(listener, router) => Some(res),
-        _ = tokio::signal::ctrl_c() => None,
+        _ = daemon_shutdown_signal() => None,
     };
     // Kill scrcpy servers, remove adb forwards, and close headless Chromium workers before exit.
     noyce_daemon::shutdown_device_streams().await;
@@ -1964,6 +2035,53 @@ enum HostAction {
     },
 }
 
+#[derive(Subcommand, Debug)]
+enum RemoteAction {
+    /// Print the Remote web console URL and a terminal QR code for pairing your phone or browser.
+    Pair {
+        /// Explicitly enable account-wide remote access on this host before printing the link.
+        #[arg(long)]
+        confirm: bool,
+        /// Render a pure ASCII QR code instead of Unicode block characters.
+        #[arg(long)]
+        ascii: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ProfileAction {
+    /// Export a unified profile, its preferences, and its secrets into an encrypted bundle file.
+    Export {
+        /// Profile ID to export (for example `work` or `default`).
+        #[arg(long)]
+        id: String,
+        /// Destination path for the encrypted `.noyce-profile` bundle file.
+        #[arg(long)]
+        out: PathBuf,
+        /// Passphrase used to encrypt the bundle (prefer `--passphrase-env` or stdin).
+        #[arg(long, env = "NOYCE_PROFILE_PASSPHRASE")]
+        passphrase: Option<String>,
+        /// Name of an environment variable containing the passphrase.
+        #[arg(long)]
+        passphrase_env: Option<String>,
+    },
+    /// Import a passphrase-encrypted profile bundle onto this host.
+    Import {
+        /// Path to the encrypted `.noyce-profile` bundle file.
+        #[arg(long)]
+        file: PathBuf,
+        /// Overwrite an existing profile with the same ID on this host.
+        #[arg(long)]
+        overwrite: bool,
+        /// Passphrase used to decrypt the bundle (prefer `--passphrase-env` or stdin).
+        #[arg(long, env = "NOYCE_PROFILE_PASSPHRASE")]
+        passphrase: Option<String>,
+        /// Name of an environment variable containing the passphrase.
+        #[arg(long)]
+        passphrase_env: Option<String>,
+    },
+}
+
 const HOST_UNREACHABLE: &str =
     "Could not reach the Noyce daemon. Open the Noyce app (or run `noyce daemon`), then retry.";
 
@@ -2072,6 +2190,142 @@ async fn cmd_host(action: HostAction) -> Result<()> {
     Ok(())
 }
 
+async fn cmd_remote(action: RemoteAction) -> Result<()> {
+    match action {
+        RemoteAction::Pair { confirm, ascii } => {
+            let endpoint = noyce_daemon::approvals::client::Endpoint::from_daemon_info()
+                .context(ctl::DAEMON_NOT_RUNNING)?;
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()?;
+            let base = format!("http://127.0.0.1:{}", endpoint.port);
+            if confirm {
+                let _ = daemon_reply(
+                    client
+                        .post(format!("{base}/api/v1/remote/devices"))
+                        .bearer_auth(&endpoint.token)
+                        .json(&serde_json::json!({
+                            "type": "enable_account_access",
+                            "remote_access_confirmed": true
+                        }))
+                        .send()
+                        .await
+                        .context(HOST_UNREACHABLE)?,
+                )
+                .await?;
+            }
+            let devices = daemon_reply(
+                client
+                    .get(format!("{base}/api/v1/remote/devices"))
+                    .bearer_auth(&endpoint.token)
+                    .send()
+                    .await
+                    .context(HOST_UNREACHABLE)?,
+            )
+            .await?;
+            let desktop_id = devices["desktop"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let url = match desktop_id {
+                Some(id) => format!("https://noyce.dev/remote?host={id}"),
+                None => "https://noyce.dev/remote".to_owned(),
+            };
+            let qr = noyce_core::byovm::render_qr_terminal(&url, ascii)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let account_access = devices["account_access"].as_bool().unwrap_or(false);
+            println!("=== NOYCE REMOTE PAIRING ===");
+            println!(
+                "Remote Access: {}",
+                if account_access {
+                    "ENABLED"
+                } else {
+                    "DISABLED"
+                }
+            );
+            println!("Remote URL:    {url}");
+            println!();
+            print!("{qr}");
+            println!();
+            if !account_access {
+                println!(
+                    "Remote access is currently disabled on this host. Re-run `noyce remote pair --confirm` after signing in to Noyce Account Sync."
+                );
+            } else {
+                println!(
+                    "Open the URL on your phone and sign in to your Noyce account to connect."
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resolve_bundle_passphrase(
+    passphrase: Option<String>,
+    passphrase_env: Option<String>,
+) -> Result<String> {
+    if let Some(var) = passphrase_env {
+        let val = std::env::var(&var)
+            .with_context(|| format!("Environment variable '{var}' for passphrase is not set."))?;
+        if !val.is_empty() {
+            return Ok(val);
+        }
+        anyhow::bail!("Environment variable '{var}' is empty.");
+    }
+    if let Some(p) = passphrase
+        && !p.is_empty()
+    {
+        return Ok(p);
+    }
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .context("Failed to read bundle passphrase from stdin")?;
+        let trimmed = line.trim_end_matches(['\r', '\n']).to_owned();
+        if !trimmed.is_empty() {
+            return Ok(trimmed);
+        }
+    }
+    anyhow::bail!(
+        "Missing bundle passphrase. Set NOYCE_PROFILE_PASSPHRASE, pass `--passphrase-env <VAR>`, or pipe it via stdin."
+    )
+}
+
+fn cmd_profile(db_path: &std::path::Path, action: ProfileAction) -> Result<()> {
+    match action {
+        ProfileAction::Export {
+            id,
+            out,
+            passphrase,
+            passphrase_env,
+        } => {
+            let pass = resolve_bundle_passphrase(passphrase, passphrase_env)?;
+            noyce_daemon::byovm::export_profile_bundle_file(db_path, &id, &out, &pass)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!(
+                "Exported encrypted profile bundle for '{}' to {}",
+                id,
+                out.display()
+            );
+        }
+        ProfileAction::Import {
+            file,
+            overwrite,
+            passphrase,
+            passphrase_env,
+        } => {
+            let pass = resolve_bundle_passphrase(passphrase, passphrase_env)?;
+            let profile =
+                noyce_daemon::byovm::import_profile_bundle_file(db_path, &file, &pass, overwrite)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("Imported profile '{}' ({}).", profile.name, profile.id);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod host_cli_tests {
     use super::*;
@@ -2113,6 +2367,82 @@ mod host_cli_tests {
             revoke.command,
             Some(Commands::Host {
                 action: HostAction::Revoke { device: Some(_) }
+            })
+        ));
+    }
+
+    #[test]
+    fn byovm_cli_commands_parse_cleanly() {
+        let daemon =
+            Cli::try_parse_from(["noyce", "daemon", "--headless"]).expect("daemon headless");
+        assert!(matches!(
+            daemon.command,
+            Some(Commands::Daemon {
+                headless: true,
+                open: false,
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(["noyce", "daemon", "--headless", "--open"]).is_err());
+
+        let doctor =
+            Cli::try_parse_from(["noyce", "doctor", "--headless", "--json"]).expect("doctor");
+        assert!(matches!(
+            doctor.command,
+            Some(Commands::Doctor {
+                headless: true,
+                json: true,
+                ..
+            })
+        ));
+
+        let pair = Cli::try_parse_from(["noyce", "remote", "pair", "--confirm", "--ascii"])
+            .expect("remote pair");
+        assert!(matches!(
+            pair.command,
+            Some(Commands::Remote {
+                action: RemoteAction::Pair {
+                    confirm: true,
+                    ascii: true
+                }
+            })
+        ));
+
+        let export = Cli::try_parse_from([
+            "noyce",
+            "profile",
+            "export",
+            "--id",
+            "work",
+            "--out",
+            "work.noyce-profile",
+            "--passphrase-env",
+            "MY_PASS",
+        ])
+        .expect("export");
+        assert!(matches!(
+            export.command,
+            Some(Commands::Profile {
+                action: ProfileAction::Export { .. }
+            })
+        ));
+
+        let import = Cli::try_parse_from([
+            "noyce",
+            "profile",
+            "import",
+            "--file",
+            "work.noyce-profile",
+            "--overwrite",
+        ])
+        .expect("import");
+        assert!(matches!(
+            import.command,
+            Some(Commands::Profile {
+                action: ProfileAction::Import {
+                    overwrite: true,
+                    ..
+                }
             })
         ));
     }

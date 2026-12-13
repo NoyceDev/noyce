@@ -40,9 +40,9 @@ pub(crate) fn enabled() -> bool {
     std::env::var("NOYCE_HEADLESS_BROWSER").ok().as_deref() != Some("0")
 }
 
-/// Returns `true` when `NOYCE_HEADLESS=1` forces headless execution immediately.
+/// Returns `true` when `NOYCE_HEADLESS=1` or headless daemon mode forces headless execution immediately.
 pub(crate) fn force_headless_env() -> bool {
-    std::env::var("NOYCE_HEADLESS").ok().as_deref() == Some("1")
+    crate::byovm::is_headless_mode() || std::env::var("NOYCE_HEADLESS").ok().as_deref() == Some("1")
 }
 
 /// Gracefully shuts down any active headless worker and its Chromium contexts.

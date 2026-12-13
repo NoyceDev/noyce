@@ -84,6 +84,24 @@ pub struct AgentCliStatus {
     pub error: Option<String>,
 }
 
+/// Headless/BYOVM tool and system probes collected for `noyce doctor --headless`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HeadlessProbes {
+    /// Whether `git` executed cleanly.
+    pub git_ok: bool,
+    /// First version line printed by `git --version`, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_version: Option<String>,
+    /// Whether an `ssh` client executable is available on PATH.
+    pub ssh_ok: bool,
+    /// Total system RAM in bytes.
+    pub memory_total_bytes: u64,
+    /// Available system RAM in bytes.
+    pub memory_available_bytes: u64,
+    /// Active secret-storage backend label.
+    pub secret_backend: String,
+}
+
 /// Inputs for deterministic evaluation in tests and live execution.
 pub struct DoctorInputs<'a> {
     /// Resolved `NOYCE_HOME` directory.
@@ -114,12 +132,20 @@ pub struct DoctorInputs<'a> {
     pub agent_clis: Vec<AgentCliStatus>,
     /// In-memory provider limit issues (e.g. from `vendor_limits::issue`).
     pub provider_issues: Vec<(String, String)>,
+    /// Whether headless BYOVM diagnostics (`>= 2 GiB` disk + git/ssh/RAM/secret backend) are active.
+    pub headless: bool,
+    /// Headless probes collected when `headless` is true.
+    pub headless_probes: Option<HeadlessProbes>,
 }
 
 /// Classifies free disk bytes (`fail` < 100 MiB, `warn` < 5 GiB, `ok` >= 5 GiB).
 #[must_use]
 pub fn classify_disk_bytes(bytes: u64) -> CheckStatus {
-    if bytes < HUNDRED_MIB {
+    classify_disk_bytes_with(bytes, HUNDRED_MIB)
+}
+
+fn classify_disk_bytes_with(bytes: u64, fail_below: u64) -> CheckStatus {
+    if bytes < fail_below {
         CheckStatus::Fail
     } else if bytes < FIVE_GIB {
         CheckStatus::Warn
@@ -131,19 +157,29 @@ pub fn classify_disk_bytes(bytes: u64) -> CheckStatus {
 /// Evaluates all doctor checks from `inputs`.
 #[must_use]
 pub fn evaluate(inputs: &DoctorInputs<'_>) -> DoctorReport {
+    let fail_below = if inputs.headless {
+        noyce_core::byovm::MIN_FREE_DISK_BYTES
+    } else {
+        HUNDRED_MIB
+    };
     let mut checks = vec![
         check_agent_clis(&inputs.agent_clis),
         check_claude_signin(&inputs.claude_config_dir, inputs.now),
         check_limit_sources(inputs),
         check_claude_integration(&inputs.claude_config_dir),
         check_daemon(inputs),
-        check_disk_space(&inputs.noyce_home, inputs.repo_dir.as_deref()),
+        check_disk_space_with(&inputs.noyce_home, inputs.repo_dir.as_deref(), fail_below),
         check_keep_awake(
             inputs.keep_awake_enabled,
             inputs.keep_awake_supported,
             inputs.keep_awake_holds,
         ),
     ];
+    if inputs.headless
+        && let Some(probes) = &inputs.headless_probes
+    {
+        checks.extend(check_headless_probes(probes));
+    }
     checks.extend(check_legacy_data_folder(&inputs.noyce_home));
     let status = checks
         .iter()
@@ -651,7 +687,11 @@ fn check_daemon(inputs: &DoctorInputs<'_>) -> DoctorCheck {
     }
 }
 
-fn check_disk_space(noyce_home: &Path, repo_dir: Option<&Path>) -> DoctorCheck {
+fn check_disk_space_with(
+    noyce_home: &Path,
+    repo_dir: Option<&Path>,
+    fail_below: u64,
+) -> DoctorCheck {
     let mut targets = vec![("noyce_home", noyce_home.to_path_buf())];
     if let Some(repo) = repo_dir {
         targets.push(("repo", repo.to_path_buf()));
@@ -664,7 +704,7 @@ fn check_disk_space(noyce_home: &Path, repo_dir: Option<&Path>) -> DoctorCheck {
         let free = noyce_platform::disk_free_bytes(&path);
         match free {
             Some(bytes) => {
-                let status = classify_disk_bytes(bytes);
+                let status = classify_disk_bytes_with(bytes, fail_below);
                 if status > worst {
                     worst = status;
                 }
@@ -694,9 +734,10 @@ fn check_disk_space(noyce_home: &Path, repo_dir: Option<&Path>) -> DoctorCheck {
     let fix = match worst {
         CheckStatus::Ok => None,
         CheckStatus::Warn => Some("Free up disk space so at least 5 GB remains available.".into()),
-        CheckStatus::Fail => {
-            Some("Free up disk space immediately (under 100 MB remaining).".into())
-        }
+        CheckStatus::Fail => Some(format!(
+            "Free up disk space immediately (under {} remaining).",
+            format_bytes(fail_below)
+        )),
     };
     DoctorCheck {
         id: "disk_space".into(),
@@ -706,6 +747,92 @@ fn check_disk_space(noyce_home: &Path, repo_dir: Option<&Path>) -> DoctorCheck {
         fix,
         details: Some(serde_json::json!({ "targets": details_rows })),
     }
+}
+
+fn check_headless_probes(probes: &HeadlessProbes) -> Vec<DoctorCheck> {
+    const LOW_MEM_BYTES: u64 = 512 * 1024 * 1024;
+    let git_check = if probes.git_ok {
+        DoctorCheck {
+            id: "git_cli".into(),
+            label: "Git CLI".into(),
+            status: CheckStatus::Ok,
+            summary: probes
+                .git_version
+                .clone()
+                .unwrap_or_else(|| "git detected".to_owned()),
+            fix: None,
+            details: None,
+        }
+    } else {
+        DoctorCheck {
+            id: "git_cli".into(),
+            label: "Git CLI".into(),
+            status: CheckStatus::Fail,
+            summary: "git executable not found on PATH".into(),
+            fix: Some("Install git so repositories and worktrees can run cleanly.".into()),
+            details: None,
+        }
+    };
+    let ssh_check = if probes.ssh_ok {
+        DoctorCheck {
+            id: "ssh_cli".into(),
+            label: "SSH client".into(),
+            status: CheckStatus::Ok,
+            summary: "ssh detected on PATH".into(),
+            fix: None,
+            details: None,
+        }
+    } else {
+        DoctorCheck {
+            id: "ssh_cli".into(),
+            label: "SSH client".into(),
+            status: CheckStatus::Warn,
+            summary: "ssh executable not found on PATH".into(),
+            fix: Some("Install openssh-client if cloning SSH remotes.".into()),
+            details: None,
+        }
+    };
+    let secret_check = DoctorCheck {
+        id: "secret_store".into(),
+        label: "Secret storage".into(),
+        status: CheckStatus::Ok,
+        summary: format!("Using {}", probes.secret_backend),
+        fix: None,
+        details: Some(serde_json::json!({ "backend": probes.secret_backend })),
+    };
+    let mem_check = if probes.memory_total_bytes == 0 {
+        DoctorCheck {
+            id: "system_memory".into(),
+            label: "System memory".into(),
+            status: CheckStatus::Warn,
+            summary: "Available RAM unknown".into(),
+            fix: None,
+            details: None,
+        }
+    } else {
+        let low = probes.memory_available_bytes < LOW_MEM_BYTES;
+        DoctorCheck {
+            id: "system_memory".into(),
+            label: "System memory".into(),
+            status: if low {
+                CheckStatus::Warn
+            } else {
+                CheckStatus::Ok
+            },
+            summary: format!(
+                "{} available of {}",
+                format_bytes(probes.memory_available_bytes),
+                format_bytes(probes.memory_total_bytes)
+            ),
+            fix: low
+                .then(|| "At least 512 MB available RAM is recommended for agent sessions.".into()),
+            details: Some(serde_json::json!({
+                "total_bytes": probes.memory_total_bytes,
+                "available_bytes": probes.memory_available_bytes,
+            })),
+        }
+    };
+    vec![git_check, ssh_check, secret_check, mem_check]
 }
 
 /// Warns while data still lives in the pre-rename `.gnomcode` folder (the move failed or is pending).
@@ -953,13 +1080,63 @@ async fn append_device_check(report: &mut DoctorReport) {
     });
 }
 
+async fn probe_headless_tools() -> HeadlessProbes {
+    let git_out = tokio::time::timeout(
+        CLI_PROBE_TIMEOUT,
+        tokio::process::Command::from(noyce_platform::executables::background_command("git"))
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+    let (git_ok, git_version) = match git_out {
+        Ok(Ok(out)) if out.status.success() => (
+            true,
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(|l| l.chars().take(80).collect()),
+        ),
+        _ => (false, None),
+    };
+    let ssh_ok = noyce_platform::executables::executable_available("ssh");
+    let (memory_total_bytes, memory_available_bytes) = noyce_platform::memory_stats_bytes();
+    HeadlessProbes {
+        git_ok,
+        git_version,
+        ssh_ok,
+        memory_total_bytes,
+        memory_available_bytes,
+        secret_backend: noyce_platform::secrets::secret_backend_label().to_owned(),
+    }
+}
+
 /// Runs diagnostics from inside the daemon process.
 pub async fn run_for_daemon(
     db: &std::sync::Arc<tokio::sync::Mutex<Database>>,
     db_path: &Path,
     repo_dir: Option<PathBuf>,
 ) -> DoctorReport {
+    run_for_daemon_with_options(db, db_path, repo_dir, crate::byovm::is_headless_mode()).await
+}
+
+/// Runs diagnostics from inside the daemon process with explicit `headless` mode.
+pub async fn run_for_daemon_with_options(
+    db: &std::sync::Arc<tokio::sync::Mutex<Database>>,
+    db_path: &Path,
+    repo_dir: Option<PathBuf>,
+    headless: bool,
+) -> DoctorReport {
     let agent_clis = probe_agent_clis().await;
+    let headless_probes = if headless {
+        Some(probe_headless_tools().await)
+    } else {
+        None
+    };
     let provider_issues = crate::vendor_limits::PROVIDERS
         .iter()
         .filter_map(|p| crate::vendor_limits::issue(p).map(|msg| ((*p).to_owned(), msg)))
@@ -982,16 +1159,21 @@ pub async fn run_for_daemon(
             keep_awake_holds,
             agent_clis,
             provider_issues,
+            headless,
+            headless_probes,
         };
         evaluate(&inputs)
     };
-    append_device_check(&mut report).await;
+    if !headless {
+        append_device_check(&mut report).await;
+    }
     report
 }
 
 async fn query_running_daemon(
     home: &Path,
     repo_dir: Option<&Path>,
+    headless: bool,
 ) -> (Option<DoctorReport>, Option<Result<String, String>>) {
     let info_path = home.join("daemon.json");
     if !info_path.exists() {
@@ -1023,13 +1205,17 @@ async fn query_running_daemon(
         );
     };
     let base = format!("http://127.0.0.1:{}/api/v1/doctor", info.port);
-    let url = match repo_dir {
-        Some(repo) => {
-            let repo_str = repo.to_string_lossy();
-            reqwest::Url::parse_with_params(&base, &[("repo", repo_str.as_ref())])
-                .map_or(base, |u| u.into())
-        }
-        None => base,
+    let mut query_pairs: Vec<(&str, String)> = Vec::new();
+    if let Some(repo) = repo_dir {
+        query_pairs.push(("repo", repo.to_string_lossy().into_owned()));
+    }
+    if headless {
+        query_pairs.push(("headless", "true".to_owned()));
+    }
+    let url = if query_pairs.is_empty() {
+        base
+    } else {
+        reqwest::Url::parse_with_params(&base, &query_pairs).map_or(base, Into::into)
     };
     let request = client
         .get(&url)
@@ -1066,14 +1252,28 @@ async fn query_running_daemon(
 
 /// Runs diagnostics for the CLI, querying the running daemon when reachable.
 pub async fn run_for_cli(db_path: &Path, repo_dir: Option<PathBuf>) -> DoctorReport {
+    run_for_cli_with_options(db_path, repo_dir, false).await
+}
+
+/// Runs diagnostics for the CLI with explicit `headless` mode.
+pub async fn run_for_cli_with_options(
+    db_path: &Path,
+    repo_dir: Option<PathBuf>,
+    headless: bool,
+) -> DoctorReport {
     let home = noyce_platform::noyce_home();
     let effective_repo = repo_dir.or_else(|| std::env::current_dir().ok());
     let (live_report, daemon_reachable) =
-        query_running_daemon(&home, effective_repo.as_deref()).await;
+        query_running_daemon(&home, effective_repo.as_deref(), headless).await;
     if let Some(report) = live_report {
         return report;
     }
     let agent_clis = probe_agent_clis().await;
+    let headless_probes = if headless {
+        Some(probe_headless_tools().await)
+    } else {
+        None
+    };
     let (db_handle, db_error) = if db_path.exists() {
         match Database::open(db_path) {
             Ok(db) => (Some(db), None),
@@ -1097,10 +1297,14 @@ pub async fn run_for_cli(db_path: &Path, repo_dir: Option<PathBuf>) -> DoctorRep
         keep_awake_holds: None,
         agent_clis,
         provider_issues: Vec::new(),
+        headless,
+        headless_probes,
     };
     let mut report = evaluate(&inputs);
     drop(db_handle);
-    append_device_check(&mut report).await;
+    if !headless {
+        append_device_check(&mut report).await;
+    }
     report
 }
 
@@ -1131,6 +1335,8 @@ mod tests {
                 error: None,
             }],
             provider_issues: Vec::new(),
+            headless: false,
+            headless_probes: None,
         }
     }
 
@@ -1366,6 +1572,44 @@ mod tests {
         assert_eq!(check(&report, "daemon").status, CheckStatus::Fail);
         assert_eq!(check(&report, "keep_awake").status, CheckStatus::Warn);
         assert_eq!(check(&report, "agent_clis").status, CheckStatus::Warn);
+        assert!(!report.ok);
+    }
+
+    #[test]
+    fn headless_doctor_checks_git_ssh_secrets_memory_and_2gb_threshold() {
+        assert_eq!(
+            classify_disk_bytes_with(
+                noyce_core::byovm::MIN_FREE_DISK_BYTES - 1,
+                noyce_core::byovm::MIN_FREE_DISK_BYTES
+            ),
+            CheckStatus::Fail
+        );
+        assert_eq!(
+            classify_disk_bytes_with(
+                noyce_core::byovm::MIN_FREE_DISK_BYTES,
+                noyce_core::byovm::MIN_FREE_DISK_BYTES
+            ),
+            CheckStatus::Warn
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let claude = dir.path().join("claude");
+        std::fs::create_dir_all(&claude).expect("mkdir");
+        let mut inputs = base_inputs(dir.path(), &claude, None);
+        inputs.headless = true;
+        inputs.headless_probes = Some(HeadlessProbes {
+            git_ok: false,
+            git_version: None,
+            ssh_ok: false,
+            memory_total_bytes: 1024 * 1024 * 1024,
+            memory_available_bytes: 256 * 1024 * 1024,
+            secret_backend: "Headless file store (0600)".into(),
+        });
+        let report = evaluate(&inputs);
+        assert_eq!(check(&report, "git_cli").status, CheckStatus::Fail);
+        assert_eq!(check(&report, "ssh_cli").status, CheckStatus::Warn);
+        assert_eq!(check(&report, "secret_store").status, CheckStatus::Ok);
+        assert_eq!(check(&report, "system_memory").status, CheckStatus::Warn);
         assert!(!report.ok);
     }
 }

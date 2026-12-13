@@ -510,6 +510,7 @@ async fn run_room(
     mut canceled: watch::Receiver<bool>,
 ) {
     let _connection = ConnectionGuard(room.clone());
+    let mut backoff_secs = 1u64;
     loop {
         while outgoing.try_recv().is_ok() {}
         while bulk.try_recv().is_ok() {}
@@ -517,7 +518,11 @@ async fn run_room(
         room.local_confirmed.store(false, Ordering::Release);
         room.phone_confirmed.store(false, Ordering::Release);
         room.connected.store(true, Ordering::Release);
+        let connected_at = tokio::time::Instant::now();
         run_connection(&room, &db, socket, &mut outgoing, &mut bulk, &mut canceled).await;
+        if connected_at.elapsed() >= std::time::Duration::from_secs(10) {
+            backoff_secs = 1;
+        }
         room.connected.store(false, Ordering::Release);
         room.discovery_changed.notify_one();
         if *canceled.borrow()
@@ -531,7 +536,10 @@ async fn run_room(
             break;
         }
         loop {
-            tokio::select! {_=canceled.changed()=>return,_=tokio::time::sleep(std::time::Duration::from_secs(1))=>{}}
+            tokio::select! {
+                _=canceled.changed()=>return,
+                _=tokio::time::sleep(std::time::Duration::from_secs(backoff_secs))=>{}
+            }
             let url = format!("{}/{}?role=desktop", room.relay_url, room.id);
             if let Ok(Ok((next, _))) = tokio::time::timeout(
                 std::time::Duration::from_secs(10),
@@ -542,6 +550,7 @@ async fn run_room(
                 socket = next;
                 break;
             }
+            backoff_secs = (backoff_secs * 2).min(30);
             if !room
                 .trusted
                 .lock()
@@ -662,6 +671,7 @@ async fn run_connection(
     let mut terminal_subs = crate::remote_terminal::TerminalSubscriptions::new();
     let (prepared_tx, mut prepared_rx) = mpsc::unbounded_channel();
     let mut streak = 0u32;
+    let mut heartbeat_ticks = 0u8;
     loop {
         tokio::select! {
             _ = canceled.changed() => break,
@@ -698,6 +708,12 @@ async fn run_connection(
             }
             _ = timer.tick() => {
                 if upload_started.is_some_and(|start| start.elapsed().as_secs() > 90) { break; }
+                heartbeat_ticks = heartbeat_ticks.wrapping_add(1);
+                if heartbeat_ticks.is_multiple_of(3)
+                    && writer.send(Message::Ping(Vec::new().into())).await.is_err()
+                {
+                    return;
+                }
                 let trusted=room.trusted.lock().await;
                 if trusted.as_ref().is_some_and(|trust|!trust.valid(chrono::Utc::now().timestamp())) {break;}
                 if trusted.is_none() && chrono::Utc::now() > room.expires_at
@@ -808,7 +824,7 @@ async fn run_connection(
                 // told apart only by arrival order, which the concurrent reads below do not keep.
                 let request_id = value.get("request_id").filter(|id| id.is_string()).cloned();
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"terminal_subscribe"|"terminal_unsubscribe"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now" | "send_all"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"unified_profiles"|"unified_profile_save"|"unified_profile_delete"|"unified_profile_activate"|"unified_profile_resolve"|"unified_profile_agent_enabled"|"unified_profile_agent_unlink"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_defaults_save"|"bot_ingest_event"|"bot_task_action"|"bot_lease_status"|"bot_take_over"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"terminal_subscribe"|"terminal_unsubscribe"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now" | "send_all"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"unified_profiles"|"unified_profile_save"|"unified_profile_delete"|"unified_profile_activate"|"unified_profile_resolve"|"unified_profile_agent_enabled"|"unified_profile_agent_unlink"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"host_readiness"|"set_profile_secret"|"host_repo_map_get"|"host_repo_map_set"|"host_affinity_get"|"host_affinity_set"|"byovm_auto_clone_set"|"preflight_agent"|"resolve_or_clone_repo"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_defaults_save"|"bot_ingest_event"|"bot_task_action"|"bot_lease_status"|"bot_take_over"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 // The subscribe and unsubscribe handlers below own connection state and answer at once.
                 // Every other request goes to the lane: it runs on its own task, so nothing here
@@ -2137,27 +2153,18 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
         Some(
             "desktop_qa_windows" | "desktop_qa_authorize" | "desktop_qa_action" | "desktop_qa_stop",
         ) => crate::desktop_control::remote_command(&request).await,
-        Some("host_capabilities") => json!({
-            "type": "host_capabilities",
-            "version": env!("CARGO_PKG_VERSION"),
-            "platform": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "loopback_only": true,
-            "headless_ready": true,
-            "features": {
-                "files": true,
-                "diffs": true,
-                "approvals": true,
-                "terminal": true,
-                "terminal_push": true,
-                // A prompt request can carry `shell: true` (see shell_aware_text).
-                "shell_mode": true,
-                "worktrees": true,
-                "desktop_qa": true,
-                "ios_simulators": cfg!(target_os = "macos"),
-                "android_adb": true,
-            }
-        }),
+        Some("host_capabilities") => crate::byovm::host_capabilities(),
+        Some(
+            "host_readiness"
+            | "set_profile_secret"
+            | "host_repo_map_get"
+            | "host_repo_map_set"
+            | "host_affinity_get"
+            | "host_affinity_set"
+            | "byovm_auto_clone_set"
+            | "preflight_agent"
+            | "resolve_or_clone_repo",
+        ) => crate::byovm::remote_command(db, &request).await,
         Some(
             "ssh_targets"
             | "ssh_target_save"

@@ -5,6 +5,7 @@ use super::*;
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct DoctorQueryParams {
     repo: Option<String>,
+    headless: Option<bool>,
 }
 
 pub(super) async fn doctor_handler(
@@ -18,7 +19,9 @@ pub(super) async fn doctor_handler(
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_dir());
     let db_path = noyce_platform::default_db_path();
-    let report = crate::doctor::run_for_daemon(&state.db, &db_path, repo).await;
+    let headless = params.headless.unwrap_or(false) || crate::byovm::is_headless_mode();
+    let report =
+        crate::doctor::run_for_daemon_with_options(&state.db, &db_path, repo, headless).await;
     Ok(Json(report))
 }
 

@@ -228,6 +228,73 @@ fn integrate_keeps_a_custom_status_line_and_removes_only_its_own() {
 }
 
 #[test]
+fn doctor_headless_and_profile_bundle_export_import_smoke() {
+    let root = tempfile::tempdir().expect("root");
+    let src_db = root.path().join("src.db");
+    let dst_db = root.path().join("dst.db");
+    let bundle = root.path().join("default.noyce-profile");
+
+    let doctor = Command::new(env!("CARGO_BIN_EXE_noyce"))
+        .args(["doctor", "--headless", "--json"])
+        .env("NOYCE_HOME", root.path())
+        .env("NOYCE_HEADLESS", "1")
+        .output()
+        .expect("doctor headless");
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&doctor.stdout).expect("doctor json output");
+    let checks = parsed["checks"].as_array().expect("checks array");
+    assert!(checks.iter().any(|c| c["id"] == "git_cli"));
+    assert!(checks.iter().any(|c| c["id"] == "secret_store"));
+    assert!(checks.iter().any(|c| c["id"] == "system_memory"));
+
+    let exported = Command::new(env!("CARGO_BIN_EXE_noyce"))
+        .args([
+            "--db",
+            &src_db.to_string_lossy(),
+            "profile",
+            "export",
+            "--id",
+            "default",
+            "--out",
+            &bundle.to_string_lossy(),
+            "--passphrase",
+            "cli-smoke-passphrase",
+        ])
+        .env("NOYCE_HEADLESS", "1")
+        .env("NOYCE_HOME", root.path())
+        .output()
+        .expect("profile export");
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    assert!(bundle.is_file());
+
+    let imported = Command::new(env!("CARGO_BIN_EXE_noyce"))
+        .args([
+            "--db",
+            &dst_db.to_string_lossy(),
+            "profile",
+            "import",
+            "--file",
+            &bundle.to_string_lossy(),
+            "--overwrite",
+            "--passphrase",
+            "cli-smoke-passphrase",
+        ])
+        .env("NOYCE_HEADLESS", "1")
+        .env("NOYCE_HOME", root.path())
+        .output()
+        .expect("profile import");
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+}
+
+#[test]
 fn integrate_tags_a_wsl_distro_and_keeps_the_first_backup() {
     let config = tempfile::tempdir().expect("config");
     let settings = config.path().join("settings.json");

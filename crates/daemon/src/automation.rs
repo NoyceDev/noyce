@@ -697,8 +697,13 @@ async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
     let lost = noyce_pty::take_lost_sessions()
         .into_iter()
         .filter(|lost| lost.agent != "terminal");
+    let headless = crate::byovm::is_headless_mode();
     for (index, lost) in lost.enumerate() {
-        auto_resume_lost(db, &lost.session_id, index < AUTO_RESUME_PER_SWEEP).await;
+        if headless {
+            record_interrupted_headless_host(db, &lost).await;
+        } else {
+            auto_resume_lost(db, &lost.session_id, index < AUTO_RESUME_PER_SWEEP).await;
+        }
     }
     let Ok(records) = noyce_pty::try_list_active_sessions() else {
         return;
@@ -776,6 +781,50 @@ fn note_auto_resume(
     if let Ok(bytes) = serde_json::to_vec(&log) {
         let _ = noyce_platform::write_private_file(path, &bytes);
     }
+}
+
+async fn record_interrupted_headless_host_with(
+    db: &Arc<Mutex<Database>>,
+    session_id: &str,
+    agent: &str,
+    write_exit: impl FnOnce(&str, &noyce_pty::ExitInfo),
+) {
+    let info = noyce_pty::ExitInfo {
+        exit_code: None,
+        reason: noyce_pty::ExitReason::HostLost,
+        at: chrono::Utc::now().to_rfc3339(),
+        resumed: false,
+        resume_error: Some("Interrupted by host restart. Use Resume to continue safely.".into()),
+    };
+    let sid = session_id.to_owned();
+    let ag = noyce_core::canonical_agent(agent).to_owned();
+    let _ = store(db, move |db| {
+        let conversation = db.conversation_id(&sid).unwrap_or_else(|_| sid.clone());
+        let payload = noyce_core::notifications::RedactedNotificationPayload {
+            event: noyce_core::notifications::NotificationEventKind::NeedsAttention,
+            agent: ag,
+            session_title: String::new(),
+        };
+        let _ = db.automation_notice_with_push(
+            &format!("interrupted:{sid}"),
+            &conversation,
+            "Interrupted by host restart; use Resume to continue safely.",
+            &payload,
+        )?;
+        Ok(())
+    })
+    .await;
+    write_exit(session_id, &info);
+}
+
+async fn record_interrupted_headless_host(
+    db: &Arc<Mutex<Database>>,
+    lost: &noyce_pty::SessionRecord,
+) {
+    record_interrupted_headless_host_with(db, &lost.session_id, &lost.agent, |id, info| {
+        noyce_pty::write_exit_info(id, info);
+    })
+    .await;
 }
 
 /// Restarts the conversation whose host vanished (app or daemon restart, host crash) through the
@@ -2694,6 +2743,37 @@ mod tests {
                 .has_automation_notice(&format!("route:{rate_event_id}"))
                 .expect("notice"),
             "route_limited must process rate_limited event under Automatic policy"
+        );
+    }
+
+    #[tokio::test]
+    async fn headless_reboot_records_interrupted_notice_without_auto_resuming() {
+        let database = Database::open_in_memory().expect("db");
+        database
+            .save_conversation_launch("headless-host-1", "codex", "/srv/app", None)
+            .expect("launch");
+        database
+            .bind_conversation_host("headless-host-1", "codex:sess-1")
+            .expect("bind");
+        let db = Arc::new(Mutex::new(database));
+        let recorded = Arc::new(std::sync::Mutex::new(None::<noyce_pty::ExitInfo>));
+        let recorded_clone = Arc::clone(&recorded);
+        record_interrupted_headless_host_with(&db, "headless-host-1", "codex", move |_, info| {
+            *recorded_clone.lock().expect("lock") = Some(info.clone());
+        })
+        .await;
+        let info = recorded.lock().expect("lock").clone().expect("exit info");
+        assert!(!info.resumed);
+        assert!(
+            info.resume_error
+                .as_deref()
+                .is_some_and(|m| m.contains("Interrupted by host restart"))
+        );
+        let guard = db.lock().await;
+        assert!(
+            guard
+                .has_automation_notice("interrupted:headless-host-1")
+                .expect("notice")
         );
     }
 }

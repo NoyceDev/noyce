@@ -69,6 +69,8 @@ pub(crate) enum WorktreeError {
     PullRequest(String),
     #[error("Worktree files could not be read or written: {0}")]
     Io(String),
+    #[error("{0}")]
+    LowDiskSpace(String),
     /// The SSH target of a remote chat could not run the command: why, and the fix.
     #[error("{0}")]
     Remote(String),
@@ -97,6 +99,7 @@ impl WorktreeError {
             | Self::PullRequest(_)
             | Self::Io(_)
             | Self::Remote(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::LowDiskSpace(_) => StatusCode::INSUFFICIENT_STORAGE,
         }
     }
 }
@@ -392,6 +395,13 @@ pub(crate) async fn create(
     .await?
     {
         return Err(WorktreeError::BranchExists(branch));
+    }
+    if std::env::var_os("NOYCE_SKIP_DISK_GUARD").is_none() {
+        noyce_core::byovm::check_min_disk_space(
+            noyce_platform::disk_free_bytes(root),
+            "create worktree",
+        )
+        .map_err(WorktreeError::LowDiskSpace)?;
     }
     let name = top
         .file_name()
