@@ -743,11 +743,22 @@ fn add_entry(
 // This process's launches
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Default)]
 struct State {
+    profile_id: String,
     servers: Option<Vec<McpServer>>,
     values: Option<Values>,
     acp: Vec<Value>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            profile_id: noyce_core::profiles::DEFAULT_PROFILE_ID.to_owned(),
+            servers: None,
+            values: None,
+            acp: Vec::new(),
+        }
+    }
 }
 
 fn state() -> &'static Mutex<State> {
@@ -755,13 +766,22 @@ fn state() -> &'static Mutex<State> {
     STATE.get_or_init(|| Mutex::new(State::default()))
 }
 
-/// Records the saved servers for launches from this process. The session host sets it when it
-/// could read the setting; until then nothing is attached.
+/// Records the saved servers for launches from this process under the default profile.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn set_configured(servers: Vec<McpServer>) {
-    state()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .servers = Some(servers);
+    set_configured_for_profile(noyce_core::profiles::DEFAULT_PROFILE_ID.to_owned(), servers);
+}
+
+/// Records the saved servers and active profile id for launches from this process.
+pub fn set_configured_for_profile(profile_id: String, servers: Vec<McpServer>) {
+    let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+    guard.profile_id = if profile_id.trim().is_empty() {
+        noyce_core::profiles::DEFAULT_PROFILE_ID.to_owned()
+    } else {
+        profile_id
+    };
+    guard.servers = Some(servers);
+    guard.values = None;
 }
 
 /// Reads the values from the secret store once per process, only when a server needs them.
@@ -773,7 +793,20 @@ fn values_for(servers: &[&McpServer]) -> Values {
     if let Some(values) = &guard.values {
         return values.clone();
     }
-    let values = match noyce_platform::secrets::load_secret(SECRET_NAME) {
+    let pid = if guard.profile_id.trim().is_empty() {
+        noyce_core::profiles::DEFAULT_PROFILE_ID.to_owned()
+    } else {
+        guard.profile_id.clone()
+    };
+    let scoped = noyce_core::profiles::secret_key(&pid, SECRET_NAME);
+    let loaded = match noyce_platform::secrets::load_secret(&scoped) {
+        Ok(Some(text)) => Ok(Some(text)),
+        Ok(None) if pid == noyce_core::profiles::DEFAULT_PROFILE_ID => {
+            noyce_platform::secrets::load_secret(SECRET_NAME)
+        }
+        other => other,
+    };
+    let values = match loaded {
         Ok(Some(text)) => serde_json::from_str(&text).unwrap_or_else(|_| {
             tracing::warn!("MCP server values could not be read: the stored entry is damaged");
             Values::new()

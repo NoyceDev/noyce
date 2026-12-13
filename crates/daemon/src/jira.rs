@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::{Path as StdPath, PathBuf};
+use std::path::Path as StdPath;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
@@ -253,6 +253,18 @@ impl JiraError {
         }
     }
 
+    fn not_configured_for(profile_id: &str, profile_name: &str) -> Self {
+        if profile_id == noyce_core::profiles::DEFAULT_PROFILE_ID {
+            Self::not_configured()
+        } else {
+            Self {
+                code: "jira_not_configured",
+                status: StatusCode::BAD_REQUEST,
+                message: noyce_core::profiles::fail_closed_error("Jira", profile_name),
+            }
+        }
+    }
+
     fn storage(detail: &str) -> Self {
         Self {
             code: "jira_storage_error",
@@ -369,16 +381,33 @@ fn check_site_change(
 
 /// Removes a session's Jira link (called when the session is deleted).
 pub(crate) fn forget_session_link(db: &Database, session_id: &str) {
-    if let Ok(mut links) = load_session_links(db)
+    let profile_id = db
+        .resolved_conversation_profile_id(session_id)
+        .unwrap_or_else(|_| noyce_core::profiles::DEFAULT_PROFILE_ID.to_owned());
+    if let Ok(mut links) = load_session_links_for_profile(db, &profile_id)
         && links.remove(session_id).is_some()
     {
-        let _ = save_session_links(db, &links);
+        let _ = save_session_links_for_profile(db, &profile_id, &links);
+    }
+    if profile_id != noyce_core::profiles::DEFAULT_PROFILE_ID
+        && let Ok(mut links) =
+            load_session_links_for_profile(db, noyce_core::profiles::DEFAULT_PROFILE_ID)
+        && links.remove(session_id).is_some()
+    {
+        let _ =
+            save_session_links_for_profile(db, noyce_core::profiles::DEFAULT_PROFILE_ID, &links);
     }
 }
 
-/// Removes every session's Jira link (called when Jira is disconnected).
+/// Removes every session's Jira link for `profile_id` (called when Jira is disconnected).
+fn forget_all_session_links_for_profile(db: &Database, profile_id: &str) {
+    let _ = save_session_links_for_profile(db, profile_id, &BTreeMap::new());
+}
+
+/// Removes every session's Jira link in the default profile.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn forget_all_session_links(db: &Database) {
-    let _ = save_session_links(db, &BTreeMap::new());
+    forget_all_session_links_for_profile(db, noyce_core::profiles::DEFAULT_PROFILE_ID);
 }
 
 /// Builds the initial agent prompt from a Jira issue's key, summary, and description.
@@ -456,10 +485,6 @@ pub fn build_adf_comment(text: &str) -> Value {
     })
 }
 
-fn default_credentials_path() -> PathBuf {
-    noyce_platform::noyce_home().join(CREDENTIALS_FILE)
-}
-
 fn read_secret_at(path: &StdPath) -> Result<Option<String>, JiraError> {
     match std::fs::read(path) {
         Ok(bytes) => {
@@ -477,6 +502,7 @@ fn read_secret_at(path: &StdPath) -> Result<Option<String>, JiraError> {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn write_secret_at(path: &StdPath, token: &str) -> Result<(), JiraError> {
     let payload = JiraSecret {
         api_token: token.trim().to_owned(),
@@ -486,17 +512,32 @@ fn write_secret_at(path: &StdPath, token: &str) -> Result<(), JiraError> {
         .map_err(|err| JiraError::storage(&err.to_string()))
 }
 
-fn remove_secret_at(path: &StdPath) -> Result<(), JiraError> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(JiraError::storage(&err.to_string())),
-    }
+fn read_secret_for_profile(profile_id: &str) -> Result<Option<String>, JiraError> {
+    let Some(path) =
+        crate::profiles::resolve_profile_secret_file_for_read(profile_id, CREDENTIALS_FILE)
+    else {
+        return Ok(None);
+    };
+    read_secret_at(&path)
 }
 
-fn load_config(db: &Database) -> Result<JiraConfig, JiraError> {
+fn write_secret_for_profile(profile_id: &str, token: &str) -> Result<(), JiraError> {
+    let payload = JiraSecret {
+        api_token: token.trim().to_owned(),
+    };
+    let bytes = serde_json::to_vec(&payload).map_err(|err| JiraError::storage(&err.to_string()))?;
+    crate::profiles::write_profile_secret_file(profile_id, CREDENTIALS_FILE, &bytes)
+        .map_err(|err| JiraError::storage(&err))
+}
+
+fn remove_secret_for_profile(profile_id: &str) -> Result<(), JiraError> {
+    crate::profiles::remove_profile_secret_file(profile_id, CREDENTIALS_FILE)
+        .map_err(|err| JiraError::storage(&err))
+}
+
+fn load_config_for_profile(db: &Database, profile_id: &str) -> Result<JiraConfig, JiraError> {
     match db
-        .conn_query_pref(CONFIG_PREF_KEY)
+        .get_profile_pref(profile_id, CONFIG_PREF_KEY)
         .map_err(|err| JiraError::storage(&err.to_string()))?
     {
         Some(raw) if !raw.trim().is_empty() => {
@@ -506,15 +547,32 @@ fn load_config(db: &Database) -> Result<JiraConfig, JiraError> {
     }
 }
 
-fn save_config(db: &Database, cfg: &JiraConfig) -> Result<(), JiraError> {
+#[cfg_attr(not(test), allow(dead_code))]
+fn load_config(db: &Database) -> Result<JiraConfig, JiraError> {
+    load_config_for_profile(db, noyce_core::profiles::DEFAULT_PROFILE_ID)
+}
+
+fn save_config_for_profile(
+    db: &Database,
+    profile_id: &str,
+    cfg: &JiraConfig,
+) -> Result<(), JiraError> {
     let raw = serde_json::to_string(cfg).map_err(|err| JiraError::storage(&err.to_string()))?;
-    db.conn_execute_pref(CONFIG_PREF_KEY, &raw)
+    db.set_profile_pref(profile_id, CONFIG_PREF_KEY, &raw)
         .map_err(|err| JiraError::storage(&err.to_string()))
 }
 
-fn load_session_links(db: &Database) -> Result<BTreeMap<String, JiraSessionLink>, JiraError> {
+#[cfg_attr(not(test), allow(dead_code))]
+fn save_config(db: &Database, cfg: &JiraConfig) -> Result<(), JiraError> {
+    save_config_for_profile(db, noyce_core::profiles::DEFAULT_PROFILE_ID, cfg)
+}
+
+fn load_session_links_for_profile(
+    db: &Database,
+    profile_id: &str,
+) -> Result<BTreeMap<String, JiraSessionLink>, JiraError> {
     match db
-        .conn_query_pref(SESSION_LINKS_PREF_KEY)
+        .get_profile_pref(profile_id, SESSION_LINKS_PREF_KEY)
         .map_err(|err| JiraError::storage(&err.to_string()))?
     {
         Some(raw) if !raw.trim().is_empty() => {
@@ -524,13 +582,27 @@ fn load_session_links(db: &Database) -> Result<BTreeMap<String, JiraSessionLink>
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+fn load_session_links(db: &Database) -> Result<BTreeMap<String, JiraSessionLink>, JiraError> {
+    load_session_links_for_profile(db, noyce_core::profiles::DEFAULT_PROFILE_ID)
+}
+
+fn save_session_links_for_profile(
+    db: &Database,
+    profile_id: &str,
+    links: &BTreeMap<String, JiraSessionLink>,
+) -> Result<(), JiraError> {
+    let raw = serde_json::to_string(links).map_err(|err| JiraError::storage(&err.to_string()))?;
+    db.set_profile_pref(profile_id, SESSION_LINKS_PREF_KEY, &raw)
+        .map_err(|err| JiraError::storage(&err.to_string()))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn save_session_links(
     db: &Database,
     links: &BTreeMap<String, JiraSessionLink>,
 ) -> Result<(), JiraError> {
-    let raw = serde_json::to_string(links).map_err(|err| JiraError::storage(&err.to_string()))?;
-    db.conn_execute_pref(SESSION_LINKS_PREF_KEY, &raw)
-        .map_err(|err| JiraError::storage(&err.to_string()))
+    save_session_links_for_profile(db, noyce_core::profiles::DEFAULT_PROFILE_ID, links)
 }
 
 /// HTTP client for Jira Cloud REST API v3.
@@ -575,11 +647,27 @@ impl JiraClient {
         })
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn from_saved(db: &Database, secret_path: &StdPath) -> Result<(Self, JiraConfig), JiraError> {
         let cfg = load_config(db)?;
         let token = read_secret_at(secret_path)?.ok_or_else(JiraError::not_configured)?;
         if cfg.site_url.trim().is_empty() || cfg.email.trim().is_empty() {
             return Err(JiraError::not_configured());
+        }
+        let client = Self::new(&cfg.site_url, &cfg.email, &token)?;
+        Ok((client, cfg))
+    }
+
+    fn from_saved_for_profile(
+        db: &Database,
+        profile_id: &str,
+        profile_name: &str,
+    ) -> Result<(Self, JiraConfig), JiraError> {
+        let cfg = load_config_for_profile(db, profile_id)?;
+        let token = read_secret_for_profile(profile_id)?
+            .ok_or_else(|| JiraError::not_configured_for(profile_id, profile_name))?;
+        if cfg.site_url.trim().is_empty() || cfg.email.trim().is_empty() {
+            return Err(JiraError::not_configured_for(profile_id, profile_name));
         }
         let client = Self::new(&cfg.site_url, &cfg.email, &token)?;
         Ok((client, cfg))
@@ -880,17 +968,29 @@ pub(crate) async fn notify_pr_event(
     branch: &str,
     pr_url: Option<&str>,
 ) -> Option<String> {
-    notify_pr_event_at(
-        db,
-        &default_credentials_path(),
-        session_id,
-        event,
-        branch,
-        pr_url,
-    )
-    .await
+    let (client, cfg, link) = {
+        let guard = db.lock().await;
+        let (profile_id, profile_name) = resolve_profile_for_session(&guard, session_id);
+        let mut links = load_session_links_for_profile(&guard, &profile_id).ok()?;
+        let link = links.get_mut(session_id)?;
+        if let Some(url) = pr_url {
+            link.pr_url = Some(url.to_owned());
+            let snapshot = link.clone();
+            let _ = save_session_links_for_profile(&guard, &profile_id, &links);
+            let (client, cfg) =
+                JiraClient::from_saved_for_profile(&guard, &profile_id, &profile_name).ok()?;
+            (client, cfg, snapshot)
+        } else {
+            let snapshot = link.clone();
+            let (client, cfg) =
+                JiraClient::from_saved_for_profile(&guard, &profile_id, &profile_name).ok()?;
+            (client, cfg, snapshot)
+        }
+    };
+    deliver_pr_event(&client, &cfg, &link, event, branch, pr_url).await
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn notify_pr_event_at(
     db: &Mutex<Database>,
     secret_path: &StdPath,
@@ -915,7 +1015,17 @@ async fn notify_pr_event_at(
             (client, cfg, snapshot)
         }
     };
+    deliver_pr_event(&client, &cfg, &link, event, branch, pr_url).await
+}
 
+async fn deliver_pr_event(
+    client: &JiraClient,
+    cfg: &JiraConfig,
+    link: &JiraSessionLink,
+    event: PrEvent,
+    branch: &str,
+    pr_url: Option<&str>,
+) -> Option<String> {
     let comment = match (event, pr_url) {
         (PrEvent::Opened, Some(url)) => {
             format!("Pull request opened from Noyce (branch {branch}): {url}")
@@ -963,7 +1073,30 @@ async fn notify_pr_event_at(
 // --- HTTP Handlers ---
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct ProfileQuery {
+    #[serde(default)]
+    profile_id: Option<String>,
+}
+
+fn resolve_requested_profile(
+    db: &Database,
+    requested: Option<&str>,
+) -> Result<(String, String), JiraError> {
+    let pid = crate::profiles::effective_profile_id(db, requested)
+        .map_err(|e| JiraError::invalid_request(&e))?;
+    let name = crate::profiles::profile_display_name(db, &pid);
+    Ok((pid, name))
+}
+
+fn resolve_profile_for_session(db: &Database, session_id: &str) -> (String, String) {
+    let ws = crate::workspace_files::resolve_session_workspace(db, session_id).ok();
+    crate::profiles::session_or_workspace_profile(db, Some(session_id), ws.as_deref())
+}
+
+#[derive(Debug, Deserialize)]
 pub(crate) struct SaveJiraConfigRequest {
+    #[serde(default)]
+    profile_id: Option<String>,
     #[serde(default)]
     site_url: String,
     #[serde(default)]
@@ -979,6 +1112,8 @@ pub(crate) struct SaveJiraConfigRequest {
 #[derive(Debug, Deserialize)]
 pub(crate) struct TestJiraRequest {
     #[serde(default)]
+    profile_id: Option<String>,
+    #[serde(default)]
     site_url: Option<String>,
     #[serde(default)]
     email: Option<String>,
@@ -988,6 +1123,8 @@ pub(crate) struct TestJiraRequest {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct SearchIssuesQuery {
+    #[serde(default)]
+    profile_id: Option<String>,
     #[serde(default)]
     jql: Option<String>,
     #[serde(default)]
@@ -1012,16 +1149,21 @@ pub(crate) struct TransitionRequest {
 pub(crate) async fn get_config_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<ProfileQuery>,
 ) -> impl IntoResponse {
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
     let db = state.db.lock().await;
-    let cfg = match load_config(&db) {
+    let (profile_id, _) = match resolve_requested_profile(&db, query.profile_id.as_deref()) {
+        Ok(p) => p,
+        Err(err) => return err.into_response(),
+    };
+    let cfg = match load_config_for_profile(&db, &profile_id) {
         Ok(c) => c,
         Err(err) => return err.into_response(),
     };
-    let has_token = read_secret_at(&default_credentials_path())
+    let has_token = read_secret_for_profile(&profile_id)
         .ok()
         .flatten()
         .is_some();
@@ -1043,17 +1185,20 @@ pub(crate) async fn put_config_handler(
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
-    let secret_path = default_credentials_path();
     let db = state.db.lock().await;
+    let (profile_id, _) = match resolve_requested_profile(&db, req.profile_id.as_deref()) {
+        Ok(p) => p,
+        Err(err) => return err.into_response(),
+    };
     if req.clear {
-        if let Err(err) = remove_secret_at(&secret_path) {
+        if let Err(err) = remove_secret_for_profile(&profile_id) {
             return err.into_response();
         }
         let empty = JiraConfig::default();
-        if let Err(err) = save_config(&db, &empty) {
+        if let Err(err) = save_config_for_profile(&db, &profile_id, &empty) {
             return err.into_response();
         }
-        forget_all_session_links(&db);
+        forget_all_session_links_for_profile(&db, &profile_id);
         return Json(JiraConfigPublic {
             site_url: String::new(),
             email: String::new(),
@@ -1072,13 +1217,16 @@ pub(crate) async fn put_config_handler(
         return JiraError::invalid_request("account email is required").into_response();
     }
 
-    let existing = load_config(&db).unwrap_or_default();
+    let existing = load_config_for_profile(&db, &profile_id).unwrap_or_default();
     let new_token = req
         .api_token
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty());
-    let has_saved_token = read_secret_at(&secret_path).ok().flatten().is_some();
+    let has_saved_token = read_secret_for_profile(&profile_id)
+        .ok()
+        .flatten()
+        .is_some();
     if let Err(err) = check_site_change(
         &existing.site_url,
         &normalized_url,
@@ -1089,7 +1237,7 @@ pub(crate) async fn put_config_handler(
     }
 
     if let Some(token) = new_token
-        && let Err(err) = write_secret_at(&secret_path, token)
+        && let Err(err) = write_secret_for_profile(&profile_id, token)
     {
         return err.into_response();
     }
@@ -1109,10 +1257,13 @@ pub(crate) async fn put_config_handler(
         email,
         project_transitions,
     };
-    if let Err(err) = save_config(&db, &next) {
+    if let Err(err) = save_config_for_profile(&db, &profile_id, &next) {
         return err.into_response();
     }
-    let has_token = read_secret_at(&secret_path).ok().flatten().is_some();
+    let has_token = read_secret_for_profile(&profile_id)
+        .ok()
+        .flatten()
+        .is_some();
     Json(JiraConfigPublic {
         site_url: next.site_url,
         email: next.email,
@@ -1131,10 +1282,14 @@ pub(crate) async fn test_connection_handler(
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
-    let secret_path = default_credentials_path();
     let (site_url, email, token) = {
         let db = state.db.lock().await;
-        let saved = load_config(&db).unwrap_or_default();
+        let (profile_id, profile_name) =
+            match resolve_requested_profile(&db, req.profile_id.as_deref()) {
+                Ok(p) => p,
+                Err(err) => return err.into_response(),
+            };
+        let saved = load_config_for_profile(&db, &profile_id).unwrap_or_default();
         let site_url = req
             .site_url
             .filter(|s| !s.trim().is_empty())
@@ -1155,9 +1310,12 @@ pub(crate) async fn test_connection_handler(
             .unwrap_or(saved.email);
         let token = match req.api_token.filter(|s| !s.trim().is_empty()) {
             Some(t) => t,
-            None => match read_secret_at(&secret_path) {
+            None => match read_secret_for_profile(&profile_id) {
                 Ok(Some(t)) => t,
-                Ok(None) => return JiraError::not_configured().into_response(),
+                Ok(None) => {
+                    return JiraError::not_configured_for(&profile_id, &profile_name)
+                        .into_response();
+                }
                 Err(err) => return err.into_response(),
             },
         };
@@ -1191,7 +1349,12 @@ pub(crate) async fn search_issues_handler(
     }
     let client = {
         let db = state.db.lock().await;
-        match JiraClient::from_saved(&db, &default_credentials_path()) {
+        let (profile_id, profile_name) =
+            match resolve_requested_profile(&db, query.profile_id.as_deref()) {
+                Ok(p) => p,
+                Err(err) => return err.into_response(),
+            };
+        match JiraClient::from_saved_for_profile(&db, &profile_id, &profile_name) {
             Ok((c, _)) => c,
             Err(err) => return err.into_response(),
         }
@@ -1234,13 +1397,19 @@ pub(crate) async fn list_transitions_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
     Path(key): Path<String>,
+    Query(query): Query<ProfileQuery>,
 ) -> impl IntoResponse {
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
     let client = {
         let db = state.db.lock().await;
-        match JiraClient::from_saved(&db, &default_credentials_path()) {
+        let (profile_id, profile_name) =
+            match resolve_requested_profile(&db, query.profile_id.as_deref()) {
+                Ok(p) => p,
+                Err(err) => return err.into_response(),
+            };
+        match JiraClient::from_saved_for_profile(&db, &profile_id, &profile_name) {
             Ok((c, _)) => c,
             Err(err) => return err.into_response(),
         }
@@ -1260,18 +1429,19 @@ pub(crate) async fn get_session_link_handler(
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
-    let (link, client) = {
+    let (profile_id, link, client) = {
         let db = state.db.lock().await;
-        let links = match load_session_links(&db) {
+        let (profile_id, profile_name) = resolve_profile_for_session(&db, &id);
+        let links = match load_session_links_for_profile(&db, &profile_id) {
             Ok(l) => l,
             Err(err) => return err.into_response(),
         };
         let link = links.get(&id).cloned();
         let client = link
             .as_ref()
-            .and_then(|_| JiraClient::from_saved(&db, &default_credentials_path()).ok())
+            .and_then(|_| JiraClient::from_saved_for_profile(&db, &profile_id, &profile_name).ok())
             .map(|(client, _)| client);
-        (link, client)
+        (profile_id, link, client)
     };
     let Some(mut link) = link else {
         return Json(json!({ "issue": null })).into_response();
@@ -1279,8 +1449,6 @@ pub(crate) async fn get_session_link_handler(
     let Some(client) = client else {
         return Json(json!({ "issue": link })).into_response();
     };
-    // Refresh the status so the header never shows a stale "To Do" after a transition.
-    // Best effort and short: a slow or unreachable Jira keeps the last known status.
     let jql = format!("key = \"{}\"", link.key);
     let lookup = client.search_issues(&jql, 1);
     if let Ok(Ok(found)) = tokio::time::timeout(std::time::Duration::from_secs(4), lookup).await
@@ -1289,11 +1457,11 @@ pub(crate) async fn get_session_link_handler(
     {
         link.status = issue.status;
         let db = state.db.lock().await;
-        if let Ok(mut links) = load_session_links(&db)
+        if let Ok(mut links) = load_session_links_for_profile(&db, &profile_id)
             && let Some(slot) = links.get_mut(&id)
         {
             slot.status.clone_from(&link.status);
-            let _ = save_session_links(&db, &links);
+            let _ = save_session_links_for_profile(&db, &profile_id, &links);
         }
     }
     Json(json!({ "issue": link })).into_response()
@@ -1314,18 +1482,19 @@ pub(crate) async fn put_session_link_handler(
         Err(err) => return err.into_response(),
     };
     let db = state.db.lock().await;
-    let site_url = match load_config(&db) {
+    let (profile_id, profile_name) = resolve_profile_for_session(&db, &id);
+    let site_url = match load_config_for_profile(&db, &profile_id) {
         Ok(cfg) if !cfg.site_url.is_empty() => cfg.site_url,
-        Ok(_) => return JiraError::not_configured().into_response(),
+        Ok(_) => return JiraError::not_configured_for(&profile_id, &profile_name).into_response(),
         Err(err) => return err.into_response(),
     };
     let link = trusted_link(&site_url, link);
-    let mut links = match load_session_links(&db) {
+    let mut links = match load_session_links_for_profile(&db, &profile_id) {
         Ok(l) => l,
         Err(err) => return err.into_response(),
     };
     links.insert(id, link.clone());
-    if let Err(err) = save_session_links(&db, &links) {
+    if let Err(err) = save_session_links_for_profile(&db, &profile_id, &links) {
         return err.into_response();
     }
     Json(json!({ "issue": link })).into_response()
@@ -1341,12 +1510,13 @@ pub(crate) async fn delete_session_link_handler(
         return status.into_response();
     }
     let db = state.db.lock().await;
-    let mut links = match load_session_links(&db) {
+    let (profile_id, _) = resolve_profile_for_session(&db, &id);
+    let mut links = match load_session_links_for_profile(&db, &profile_id) {
         Ok(l) => l,
         Err(err) => return err.into_response(),
     };
     links.remove(&id);
-    if let Err(err) = save_session_links(&db, &links) {
+    if let Err(err) = save_session_links_for_profile(&db, &profile_id, &links) {
         return err.into_response();
     }
     Json(json!({ "issue": null })).into_response()
@@ -1364,14 +1534,16 @@ pub(crate) async fn post_session_comment_handler(
     }
     let (client, link) = {
         let db = state.db.lock().await;
-        let links = match load_session_links(&db) {
+        let (profile_id, profile_name) = resolve_profile_for_session(&db, &id);
+        let links = match load_session_links_for_profile(&db, &profile_id) {
             Ok(l) => l,
             Err(err) => return err.into_response(),
         };
         let Some(link) = links.get(&id).cloned() else {
             return JiraError::not_found().into_response();
         };
-        let (client, _) = match JiraClient::from_saved(&db, &default_credentials_path()) {
+        let (client, _) = match JiraClient::from_saved_for_profile(&db, &profile_id, &profile_name)
+        {
             Ok(c) => c,
             Err(err) => return err.into_response(),
         };
@@ -1395,14 +1567,16 @@ pub(crate) async fn post_session_transition_handler(
     }
     let (client, link) = {
         let db = state.db.lock().await;
-        let links = match load_session_links(&db) {
+        let (profile_id, profile_name) = resolve_profile_for_session(&db, &id);
+        let links = match load_session_links_for_profile(&db, &profile_id) {
             Ok(l) => l,
             Err(err) => return err.into_response(),
         };
         let Some(link) = links.get(&id).cloned() else {
             return JiraError::not_found().into_response();
         };
-        let (client, _) = match JiraClient::from_saved(&db, &default_credentials_path()) {
+        let (client, _) = match JiraClient::from_saved_for_profile(&db, &profile_id, &profile_name)
+        {
             Ok(c) => c,
             Err(err) => return err.into_response(),
         };

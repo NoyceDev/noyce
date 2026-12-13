@@ -38,7 +38,7 @@ pub(crate) async fn publish_tick(db: &Arc<Mutex<Database>>) -> Result<(), String
     let Ok(_one) = PUBLISHING.try_lock() else {
         return Ok(());
     };
-    let due: Vec<(String, BotTask, String, String)> = {
+    let due: Vec<(String, BotTask, String, String, String, String)> = {
         let guard = db.lock().await;
         let tasks: Vec<BotTask> = crate::bots::load_json(&guard, crate::bots::INBOX_KEY)?;
         let runs = crate::automation_runs::load(&guard)?;
@@ -50,19 +50,29 @@ pub(crate) async fn publish_tick(db: &Arc<Mutex<Database>>) -> Result<(), String
                     .find(|run| Some(run.id.as_str()) == task.run_id.as_deref())?;
                 due(task, run).then(|| {
                     let summary = crate::bot_inbound::run_answer(&guard, run).unwrap_or_default();
+                    let (pid, pname) = crate::profiles::session_or_workspace_profile(
+                        &guard,
+                        run.launched.then_some(run.session_id.as_str()),
+                        Some(Path::new(&run.request.repo)),
+                    );
                     (
                         task.id.clone(),
                         task.clone(),
                         crate::automation_runs::worktree_key(&runs, run),
                         summary,
+                        pid,
+                        pname,
                     )
                 })
             })
             .collect()
     };
-    for (id, task, key, summary) in due {
+    for (id, task, key, summary, profile_id, profile_name) in due {
         let published = match wt::load_record(&wt::managed_root(), &key) {
-            Some(record) => publish(&record, &task, &summary, "gh").await,
+            Some(record) => {
+                publish_for_profile(&record, &task, &summary, "gh", &profile_id, &profile_name)
+                    .await
+            }
             None => Published {
                 outcome: task.wants_pr.then(|| {
                     "Could not open a pull request: the project folder is not a Git repository, so the run had no branch of its own.".to_owned()
@@ -87,11 +97,32 @@ pub(crate) async fn publish_tick(db: &Arc<Mutex<Database>>) -> Result<(), String
 
 /// Lists the run's changes and, when wanted, commits, pushes and opens or updates the PR.
 /// `gh` is the GitHub CLI to use; tests pass one that does not exist.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn publish(
     record: &wt::WorktreeRecord,
     task: &BotTask,
     summary: &str,
     gh: &str,
+) -> Published {
+    publish_for_profile(
+        record,
+        task,
+        summary,
+        gh,
+        noyce_core::profiles::DEFAULT_PROFILE_ID,
+        noyce_core::profiles::DEFAULT_PROFILE_NAME,
+    )
+    .await
+}
+
+/// [`publish`] scoped strictly to `profile_id` (fail closed).
+pub(crate) async fn publish_for_profile(
+    record: &wt::WorktreeRecord,
+    task: &BotTask,
+    summary: &str,
+    gh: &str,
+    profile_id: &str,
+    profile_name: &str,
 ) -> Published {
     let files = match changed_files(record).await {
         Ok(files) => files,
@@ -120,7 +151,7 @@ pub(crate) async fn publish(
             pr_url: None,
         };
     }
-    match push_and_open(record, task, summary, gh).await {
+    match push_and_open_for_profile(record, task, summary, gh, profile_id, profile_name).await {
         Ok(url) => {
             let said = if task.pr_url.as_deref() == Some(url.as_str()) {
                 "Updated the pull request:"
@@ -250,11 +281,13 @@ pub(crate) fn body(task: &BotTask, summary: &str, on_github: bool) -> String {
     }
 }
 
-async fn push_and_open(
+async fn push_and_open_for_profile(
     record: &wt::WorktreeRecord,
     task: &BotTask,
     summary: &str,
     gh: &str,
+    profile_id: &str,
+    profile_name: &str,
 ) -> Result<String, String> {
     let dir = Path::new(&record.path);
     let head = git_lines(dir, &["symbolic-ref", "--short", "-q", "HEAD"])
@@ -277,13 +310,15 @@ async fn push_and_open(
         .unwrap_or_default()
         .iter()
         .any(|url| url.to_lowercase().contains("github.com"));
-    wt::git_open_pr_as(
+    wt::git_open_pr_as_for_profile(
         dir,
         gh,
         Some(&title(task)),
         Some(&body(task, summary, on_github)),
         Some(&record.base_branch),
         true,
+        profile_id,
+        profile_name,
     )
     .await
     .map_err(|error| error.to_string())

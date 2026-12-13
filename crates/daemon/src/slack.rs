@@ -726,22 +726,27 @@ pub(crate) async fn session_project(
 /// logged without secrets and never affect the caller.
 pub(crate) fn dispatch(db: std::sync::Arc<Mutex<noyce_store::Database>>, event: SlackEvent) {
     static NOTIFIER: std::sync::OnceLock<SlackNotifier> = std::sync::OnceLock::new();
-    // The same metadata-only events go to Discord when it is set up there.
-    crate::discord_notify::dispatch(db.clone(), event.clone());
     tokio::spawn(async move {
-        let settings = match db.lock().await.get_slack_settings() {
-            Ok(settings) => settings,
-            Err(_) => return,
+        let (profile_id, settings) = {
+            let guard = db.lock().await;
+            let ws = event.project_key.as_deref().map(std::path::Path::new);
+            let (profile_id, _) = crate::profiles::session_or_workspace_profile(&guard, None, ws);
+            let Ok(settings) = guard.get_slack_settings_for_profile(&profile_id) else {
+                return;
+            };
+            (profile_id, settings)
         };
+        crate::discord_notify::dispatch_for_profile(db.clone(), profile_id.clone(), event.clone());
         if !settings.enabled || !event.kind.is_enabled(&settings) {
             return;
         }
-        let secret =
-            tokio::task::spawn_blocking(|| noyce_platform::secrets::load_secret(SLACK_SECRET_KEY))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten();
+        let secret = tokio::task::spawn_blocking(move || {
+            crate::profiles::load_profile_secret(&profile_id, SLACK_SECRET_KEY)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
         let Some(secret) = secret else { return };
         let notifier = NOTIFIER.get_or_init(SlackNotifier::default);
         if let Err(err) = notifier.notify(&settings, &secret, &event).await {

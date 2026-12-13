@@ -21,6 +21,7 @@ pub mod integration;
 pub mod notifications;
 pub mod presence;
 pub mod pricing;
+pub mod profiles;
 mod project_path;
 pub mod question;
 pub mod quota;

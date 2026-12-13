@@ -508,6 +508,7 @@ impl Database {
         self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_quota_latest ON quota_snapshot(provider, limit_id, window, origin, observed_at);",
         )?;
+        crate::profiles::migrate_v19(&mut self.conn)?;
         Ok(())
     }
 }

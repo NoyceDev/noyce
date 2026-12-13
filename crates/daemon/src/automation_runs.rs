@@ -19,6 +19,8 @@ pub(crate) struct RunRequest {
     pub agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
     pub prompt: String,
     pub budget_usd: Option<f64>,
     /// A bot follow-up: the earlier run whose chat and worktree this run continues.
@@ -350,7 +352,18 @@ async fn start_agent(
     run: &AutomationRun,
     cwd: &Path,
 ) -> Result<(), String> {
-    let env = unattended_env(run);
+    let (bound_profile_id, env) = {
+        let guard = db.lock().await;
+        let (bound, profile_env) = crate::profiles::resolve_profile_env(
+            &guard,
+            &run.request.agent,
+            Path::new(&run.request.repo),
+            run.request.profile_id.as_deref(),
+        )?;
+        let mut combined = unattended_env(run);
+        combined.extend(profile_env);
+        (bound, combined)
+    };
     let (model, effort) = if run.request.source == "bot" {
         crate::bots::run_model_checked(db, run).await
     } else {
@@ -376,6 +389,12 @@ async fn start_agent(
                 record.model.as_deref(),
             )
             .and_then(|()| guard.rename_chat(&record.session_id, &run.request.name))
+            .and_then(|()| {
+                if let Some(pid) = bound_profile_id.as_deref() {
+                    guard.save_conversation_profile(&record.session_id, pid)?;
+                }
+                Ok(())
+            })
     };
     if let Err(error) = saved {
         let _ = noyce_pty::stop_session(&record.session_id).await;
@@ -1151,6 +1170,7 @@ mod tests {
             repo: "/fixture".into(),
             agent: "codex".into(),
             model: None,
+            profile_id: None,
             prompt: "Run project checks".into(),
             budget_usd: None,
             continues: None,

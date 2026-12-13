@@ -1084,6 +1084,7 @@ pub(crate) fn stage_worker_with(
                 .get(task.attempt)
                 .map_or_else(|| config.agent.clone(), |choice| choice.agent.clone()),
             model: None,
+            profile_id: None,
             prompt,
             budget_usd: Some(config.budget_usd),
             continues: task.continues.clone(),

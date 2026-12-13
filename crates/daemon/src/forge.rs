@@ -9,7 +9,7 @@ use crate::worktree_session::{PrCheckItem, PrReviewItem, PrSummary};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -208,12 +208,45 @@ pub(crate) enum ForgeError {
         "Could not save GitLab credentials locally. Check file permissions for your Noyce home directory and try again."
     )]
     GitlabPersistence,
+
+    #[error("{}", noyce_core::profiles::fail_closed_error(.integration, .profile_name))]
+    ProfileNotConfigured {
+        integration: String,
+        profile_name: String,
+    },
 }
 
-/// Path to the owner-private Bitbucket credential file.
+const BITBUCKET_SECRET_FILE: &str = "bitbucket-forge.json";
+const GITLAB_SECRET_FILE: &str = "gitlab-forge.json";
+
+/// Returns a fail-closed missing-credential error for GitLab scoped to a non-default profile.
 #[must_use]
-pub(crate) fn bitbucket_config_path() -> PathBuf {
-    noyce_platform::noyce_home().join("bitbucket-forge.json")
+pub(crate) fn missing_gitlab_error(
+    host: String,
+    profile_id: &str,
+    profile_name: &str,
+) -> ForgeError {
+    if profile_id == noyce_core::profiles::DEFAULT_PROFILE_ID {
+        ForgeError::GitlabMissingToken { host }
+    } else {
+        ForgeError::ProfileNotConfigured {
+            integration: "GitLab".to_owned(),
+            profile_name: profile_name.to_owned(),
+        }
+    }
+}
+
+/// Returns a fail-closed missing-credential error for Bitbucket scoped to a non-default profile.
+#[must_use]
+pub(crate) fn missing_bitbucket_error(profile_id: &str, profile_name: &str) -> ForgeError {
+    if profile_id == noyce_core::profiles::DEFAULT_PROFILE_ID {
+        ForgeError::BitbucketMissingCredentials
+    } else {
+        ForgeError::ProfileNotConfigured {
+            integration: "Bitbucket".to_owned(),
+            profile_name: profile_name.to_owned(),
+        }
+    }
 }
 
 /// Loads saved Bitbucket credentials from `path`, returning `None` if absent or incomplete.
@@ -233,14 +266,32 @@ pub(crate) fn load_bitbucket_config_from(path: &Path) -> Option<BitbucketConfig>
     })
 }
 
-/// Loads saved Bitbucket credentials from the default owner-private path.
+/// Loads saved Bitbucket credentials for `profile_id` (fail closed for non-default profiles).
 #[must_use]
-pub(crate) fn load_bitbucket_config() -> Option<BitbucketConfig> {
-    load_bitbucket_config_from(&bitbucket_config_path())
+pub(crate) fn load_bitbucket_config_for_profile(profile_id: &str) -> Option<BitbucketConfig> {
+    let path =
+        crate::profiles::resolve_profile_secret_file_for_read(profile_id, BITBUCKET_SECRET_FILE)?;
+    load_bitbucket_config_from(&path)
 }
 
-/// Returns non-secret Bitbucket configuration status for the UI.
+/// Returns non-secret Bitbucket configuration status for `profile_id`.
 #[must_use]
+pub(crate) fn bitbucket_config_status_for_profile(profile_id: &str) -> BitbucketConfigStatus {
+    match load_bitbucket_config_for_profile(profile_id) {
+        Some(cfg) => BitbucketConfigStatus {
+            configured: true,
+            workspace: cfg.workspace,
+            username: cfg.username,
+        },
+        None => BitbucketConfigStatus {
+            configured: false,
+            workspace: String::new(),
+            username: String::new(),
+        },
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn bitbucket_config_status_from(path: &Path) -> BitbucketConfigStatus {
     match load_bitbucket_config_from(path) {
         Some(cfg) => BitbucketConfigStatus {
@@ -256,7 +307,7 @@ pub(crate) fn bitbucket_config_status_from(path: &Path) -> BitbucketConfigStatus
     }
 }
 
-/// Saves Bitbucket workspace, username, and API token atomically with owner-only permissions.
+#[cfg(test)]
 pub(crate) fn save_bitbucket_config_at(
     path: &Path,
     workspace: &str,
@@ -298,7 +349,61 @@ pub(crate) fn save_bitbucket_config_at(
     })
 }
 
-/// Removes saved Bitbucket credentials if present.
+/// Saves Bitbucket credentials atomically for `profile_id` with owner-only permissions.
+pub(crate) fn save_bitbucket_config_for_profile(
+    profile_id: &str,
+    workspace: &str,
+    username: &str,
+    token: &str,
+) -> Result<BitbucketConfigStatus, ForgeError> {
+    let trimmed_workspace = workspace.trim().to_owned();
+    let saved = load_bitbucket_config_for_profile(profile_id);
+    let trimmed_username = match username.trim() {
+        "" => saved
+            .as_ref()
+            .map(|c| c.username.clone())
+            .unwrap_or_default(),
+        typed => typed.to_owned(),
+    };
+    let trimmed_token = match token.trim() {
+        "" => saved
+            .filter(|c| c.username.eq_ignore_ascii_case(&trimmed_username))
+            .map(|c| c.token)
+            .unwrap_or_default(),
+        typed => typed.to_owned(),
+    };
+    if trimmed_username.is_empty() || trimmed_token.is_empty() {
+        return Err(ForgeError::BitbucketMissingCredentials);
+    }
+    let cfg = BitbucketConfig {
+        workspace: trimmed_workspace.clone(),
+        username: trimmed_username.clone(),
+        token: trimmed_token,
+    };
+    let bytes = serde_json::to_vec(&cfg).map_err(|_| ForgeError::Persistence)?;
+    crate::profiles::write_profile_secret_file(profile_id, BITBUCKET_SECRET_FILE, &bytes)
+        .map_err(|_| ForgeError::Persistence)?;
+    Ok(BitbucketConfigStatus {
+        configured: true,
+        workspace: trimmed_workspace,
+        username: trimmed_username,
+    })
+}
+
+/// Removes saved Bitbucket credentials for `profile_id` if present.
+pub(crate) fn clear_bitbucket_config_for_profile(
+    profile_id: &str,
+) -> Result<BitbucketConfigStatus, ForgeError> {
+    crate::profiles::remove_profile_secret_file(profile_id, BITBUCKET_SECRET_FILE)
+        .map_err(|_| ForgeError::Persistence)?;
+    Ok(BitbucketConfigStatus {
+        configured: false,
+        workspace: String::new(),
+        username: String::new(),
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn clear_bitbucket_config_at(path: &Path) -> Result<BitbucketConfigStatus, ForgeError> {
     if path.exists() {
         std::fs::remove_file(path).map_err(|_| ForgeError::Persistence)?;
@@ -1474,12 +1579,6 @@ pub(crate) struct GitLabTestResult {
     pub(crate) message: String,
 }
 
-/// Path to the owner-private GitLab credential file.
-#[must_use]
-pub(crate) fn config_path() -> PathBuf {
-    noyce_platform::noyce_home().join("gitlab-forge.json")
-}
-
 /// Normalizes a user-supplied GitLab host (strips trailing slashes; defaults to `gitlab.com`).
 #[must_use]
 pub(crate) fn normalize_host(raw: &str) -> String {
@@ -1550,14 +1649,30 @@ pub(crate) fn load_gitlab_config_from(path: &Path) -> Option<GitLabConfig> {
     })
 }
 
-/// Loads saved GitLab credentials from the default owner-private path.
+/// Loads saved GitLab credentials for `profile_id` (fail closed for non-default profiles).
 #[must_use]
-pub(crate) fn load_gitlab_config() -> Option<GitLabConfig> {
-    load_gitlab_config_from(&config_path())
+pub(crate) fn load_gitlab_config_for_profile(profile_id: &str) -> Option<GitLabConfig> {
+    let path =
+        crate::profiles::resolve_profile_secret_file_for_read(profile_id, GITLAB_SECRET_FILE)?;
+    load_gitlab_config_from(&path)
 }
 
-/// Returns non-secret GitLab configuration status for the UI.
+/// Returns non-secret GitLab configuration status for `profile_id`.
 #[must_use]
+pub(crate) fn gitlab_config_status_for_profile(profile_id: &str) -> GitLabConfigStatus {
+    match load_gitlab_config_for_profile(profile_id) {
+        Some(cfg) => GitLabConfigStatus {
+            configured: true,
+            host: cfg.host,
+        },
+        None => GitLabConfigStatus {
+            configured: false,
+            host: DEFAULT_GITLAB_HOST.to_owned(),
+        },
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn gitlab_config_status_from(path: &Path) -> GitLabConfigStatus {
     match load_gitlab_config_from(path) {
         Some(cfg) => GitLabConfigStatus {
@@ -1571,7 +1686,7 @@ pub(crate) fn gitlab_config_status_from(path: &Path) -> GitLabConfigStatus {
     }
 }
 
-/// Saves GitLab host and PAT atomically with owner-only file permissions.
+#[cfg(test)]
 pub(crate) fn save_gitlab_config_at(
     path: &Path,
     host: &str,
@@ -1617,7 +1732,58 @@ pub(crate) fn same_gitlab_server(a: &str, b: &str) -> bool {
     api_base_for_host(a).eq_ignore_ascii_case(&api_base_for_host(b))
 }
 
-/// Removes saved GitLab credentials if present.
+/// Saves GitLab host and PAT atomically for `profile_id` with owner-only file permissions.
+pub(crate) fn save_gitlab_config_for_profile(
+    profile_id: &str,
+    host: &str,
+    token: &str,
+) -> Result<GitLabConfigStatus, ForgeError> {
+    let normalized_host = normalize_host(host);
+    let trimmed_token = token.trim();
+    let token_to_save = if trimmed_token.is_empty() {
+        match load_gitlab_config_for_profile(profile_id) {
+            Some(saved) if !same_gitlab_server(&saved.host, &normalized_host) => {
+                return Err(ForgeError::GitlabHostChangedNeedsToken {
+                    saved: saved.host,
+                    requested: normalized_host,
+                });
+            }
+            saved => saved.map(|c| c.token),
+        }
+    } else {
+        Some(trimmed_token.to_owned())
+    };
+    let Some(token_to_save) = token_to_save else {
+        return Err(ForgeError::GitlabMissingToken {
+            host: normalized_host,
+        });
+    };
+    let cfg = GitLabConfig {
+        host: normalized_host.clone(),
+        token: token_to_save,
+    };
+    let bytes = serde_json::to_vec(&cfg).map_err(|_| ForgeError::GitlabPersistence)?;
+    crate::profiles::write_profile_secret_file(profile_id, GITLAB_SECRET_FILE, &bytes)
+        .map_err(|_| ForgeError::GitlabPersistence)?;
+    Ok(GitLabConfigStatus {
+        configured: true,
+        host: normalized_host,
+    })
+}
+
+/// Removes saved GitLab credentials for `profile_id` if present.
+pub(crate) fn clear_gitlab_config_for_profile(
+    profile_id: &str,
+) -> Result<GitLabConfigStatus, ForgeError> {
+    crate::profiles::remove_profile_secret_file(profile_id, GITLAB_SECRET_FILE)
+        .map_err(|_| ForgeError::GitlabPersistence)?;
+    Ok(GitLabConfigStatus {
+        configured: false,
+        host: DEFAULT_GITLAB_HOST.to_owned(),
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn clear_gitlab_config_at(path: &Path) -> Result<GitLabConfigStatus, ForgeError> {
     if path.exists() {
         std::fs::remove_file(path).map_err(|_| ForgeError::GitlabPersistence)?;

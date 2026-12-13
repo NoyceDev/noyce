@@ -403,7 +403,11 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         | "plugin_rollback" | "plugin_update" | "plugin_stage" | "plugin_cancel" => PLUGINS,
         "ssh_target_save" | "ssh_target_delete" | "ssh_worktree_remove" => SSH,
         "ssh_launch" | "ssh_end" | "ssh_reattach" => SSH_CHATS,
-        "save_profile" | "delete_profile" => PROFILES,
+        "save_profile"
+        | "delete_profile"
+        | "unified_profile_save"
+        | "unified_profile_delete"
+        | "unified_profile_activate" => PROFILES,
         "cloud_env_provision" | "cloud_env_teardown" | "cloud_env_reconcile" => CLOUD,
         "dictation_configure" | "playwright_configure" | "notification_settings" => SETTINGS,
         "remove_device" => DEVICES,
@@ -498,6 +502,8 @@ pub(crate) fn http_topics(method: &Method, path: &str) -> &'static [&'static str
         ["bots", ..] => BOTS,
         ["automation"] => AUTOMATIONS,
         ["remote", "devices" | "revoke"] => DEVICES,
+        ["profiles", "resolve"] => NOTHING,
+        ["profiles", ..] => PROFILES,
         _ => NOTHING,
     }
 }

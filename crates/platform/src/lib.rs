@@ -1847,6 +1847,166 @@ pub fn probe_profile_sign_in(agent: &str, config_root: &str) -> noyce_core::Prof
     }
 }
 
+/// Returns the isolated storage directory for unified `profile_id` under `base`.
+///
+/// # Errors
+/// Returns an error if `profile_id` is invalid.
+pub fn profile_dir_in(base: &Path, profile_id: &str) -> Result<PathBuf, String> {
+    noyce_core::profiles::validate_profile_id(profile_id)?;
+    Ok(base.join("profiles").join(profile_id))
+}
+
+/// Returns the isolated storage directory for unified `profile_id` under [`noyce_home`].
+///
+/// # Errors
+/// Returns an error if `profile_id` is invalid.
+pub fn profile_dir(profile_id: &str) -> Result<PathBuf, String> {
+    profile_dir_in(&noyce_home(), profile_id)
+}
+
+/// Returns the isolated CLI home directory for `(profile_id, agent)` under `base`.
+///
+/// # Errors
+/// Returns an error if `profile_id` is invalid or `agent` does not support profiles.
+pub fn profile_agent_home_in(
+    base: &Path,
+    profile_id: &str,
+    agent: &str,
+) -> Result<PathBuf, String> {
+    let dir = profile_dir_in(base, profile_id)?;
+    let canonical = noyce_core::canonical_profile_agent(agent)
+        .ok_or_else(|| format!("Unsupported agent for profiles: {agent}"))?;
+    Ok(dir.join("agents").join(canonical))
+}
+
+/// Returns the isolated CLI home directory for `(profile_id, agent)` under [`noyce_home`].
+///
+/// # Errors
+/// Returns an error if `profile_id` is invalid or `agent` does not support profiles.
+pub fn profile_agent_home(profile_id: &str, agent: &str) -> Result<PathBuf, String> {
+    profile_agent_home_in(&noyce_home(), profile_id, agent)
+}
+
+/// Creates (with owner-only permissions on Unix) and returns the isolated CLI home
+/// directory for `(profile_id, agent)` under `base`.
+///
+/// # Errors
+/// Returns an error if validation, directory creation, or permission hardening fails.
+pub fn ensure_profile_agent_home_in(
+    base: &Path,
+    profile_id: &str,
+    agent: &str,
+) -> Result<PathBuf, String> {
+    let dir = profile_dir_in(base, profile_id)?;
+    let home = profile_agent_home_in(base, profile_id, agent)?;
+    fs::create_dir_all(&home)
+        .map_err(|e| format!("Could not create isolated agent home directory: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for target in [&dir, &home] {
+            if let Ok(meta) = fs::symlink_metadata(target)
+                && !meta.file_type().is_symlink()
+            {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o700);
+                fs::set_permissions(target, perms).map_err(|e| {
+                    format!("Could not restrict isolated directory permissions: {e}")
+                })?;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(home)
+}
+
+/// Creates (with owner-only permissions on Unix) and returns the isolated CLI home
+/// directory for `(profile_id, agent)` under [`noyce_home`].
+///
+/// # Errors
+/// Returns an error if validation, directory creation, or permission hardening fails.
+pub fn ensure_profile_agent_home(profile_id: &str, agent: &str) -> Result<PathBuf, String> {
+    ensure_profile_agent_home_in(&noyce_home(), profile_id, agent)
+}
+
+/// Resolves a profile-scoped owner-private credential filename under `base`.
+///
+/// # Errors
+/// Returns an error if `profile_id` is invalid or `file_name` contains path separators or traversal.
+pub fn profile_secret_file_in(
+    base: &Path,
+    profile_id: &str,
+    file_name: &str,
+) -> Result<PathBuf, String> {
+    let trimmed = file_name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(['/', '\\', '\0'])
+    {
+        return Err("Profile credential file name is invalid.".to_owned());
+    }
+    Ok(profile_dir_in(base, profile_id)?.join(trimmed))
+}
+
+/// Resolves a profile-scoped owner-private credential filename under [`noyce_home`].
+///
+/// # Errors
+/// Returns an error if `profile_id` is invalid or `file_name` contains path separators or traversal.
+pub fn profile_secret_file(profile_id: &str, file_name: &str) -> Result<PathBuf, String> {
+    profile_secret_file_in(&noyce_home(), profile_id, file_name)
+}
+
+/// Removes profile-scoped credential files under `base`, preserving isolated agent home
+/// directories unless `delete_isolated_homes` is `true`.
+///
+/// # Errors
+/// Returns an error if `profile_id` is invalid, the directory is a symlink, or deletion fails.
+pub fn remove_profile_files_in(
+    base: &Path,
+    profile_id: &str,
+    delete_isolated_homes: bool,
+) -> Result<(), String> {
+    let dir = profile_dir_in(base, profile_id)?;
+    let meta = match fs::symlink_metadata(&dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("Could not inspect profile directory: {err}")),
+    };
+    if meta.file_type().is_symlink() {
+        return Err("Refusing to remove symlinked profile directory.".to_owned());
+    }
+    for file_name in noyce_core::profiles::PROFILE_ALL_SECRET_FILES {
+        let path = dir.join(file_name);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(format!("Could not remove profile credential file: {err}"));
+            }
+        }
+    }
+    if delete_isolated_homes {
+        fs::remove_dir_all(&dir).map_err(|e| format!("Could not remove profile directory: {e}"))?;
+    } else if fs::read_dir(&dir)
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_dir(&dir);
+    }
+    Ok(())
+}
+
+/// Removes profile-scoped credential files under [`noyce_home`], preserving isolated agent
+/// home directories unless `delete_isolated_homes` is `true`.
+///
+/// # Errors
+/// Returns an error if `profile_id` is invalid, the directory is a symlink, or deletion fails.
+pub fn remove_profile_files(profile_id: &str, delete_isolated_homes: bool) -> Result<(), String> {
+    remove_profile_files_in(&noyce_home(), profile_id, delete_isolated_homes)
+}
+
 #[cfg(test)]
 mod profile_tests {
     use super::*;
@@ -1984,5 +2144,44 @@ mod profile_tests {
             Some(Path::new("/repo/target/release/deps/noyce_pty-123")),
             false
         ));
+    }
+
+    #[test]
+    fn manages_profile_isolated_homes_and_preserves_them_on_soft_delete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let agent_home =
+            super::ensure_profile_agent_home_in(dir.path(), "work", "claude").expect("ensure");
+        assert!(agent_home.is_dir());
+        assert!(
+            agent_home.ends_with(
+                Path::new("profiles")
+                    .join("work")
+                    .join("agents")
+                    .join("claude-code")
+            )
+        );
+
+        let cred_marker = agent_home.join(".credentials.json");
+        std::fs::write(&cred_marker, "{}").expect("marker");
+
+        let gitlab = super::profile_secret_file_in(dir.path(), "work", "gitlab-forge.json")
+            .expect("secret path");
+        std::fs::write(&gitlab, "{}").expect("secret");
+
+        assert!(super::profile_secret_file_in(dir.path(), "work", "../escape").is_err());
+        assert!(super::profile_dir_in(dir.path(), "bad__id").is_err());
+
+        // Soft delete removes profile secret files while preserving isolated CLI homes.
+        super::remove_profile_files_in(dir.path(), "work", false).expect("soft delete");
+        assert!(!gitlab.exists());
+        assert!(cred_marker.exists());
+
+        // Hard delete removes the isolated agent homes as well.
+        super::remove_profile_files_in(dir.path(), "work", true).expect("hard delete");
+        assert!(
+            !super::profile_dir_in(dir.path(), "work")
+                .expect("dir")
+                .exists()
+        );
     }
 }

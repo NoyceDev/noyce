@@ -191,7 +191,15 @@ async fn perform_locked(
             }
         }
         Action::OpenPr => {
-            let url = wt::open_pr(&record, gh).await?;
+            let (profile_id, profile_name) = {
+                let guard = db.lock().await;
+                crate::profiles::session_or_workspace_profile(
+                    &guard,
+                    Some(id),
+                    Some(Path::new(&record.repo)),
+                )
+            };
+            let url = wt::open_pr_for_profile(&record, gh, &profile_id, &profile_name).await?;
             pending = Some(JiraPending {
                 event: crate::jira::PrEvent::Opened,
                 branch: record.branch.clone(),
@@ -657,10 +665,14 @@ async fn git_remote_command(
     kind: &str,
     id: &str,
 ) -> Value {
-    let workspace = {
+    let (workspace, (profile_id, profile_name)) = {
         let guard = db.lock().await;
         match crate::workspace_files::resolve_session_workspace(&guard, id) {
-            Ok(path) => path,
+            Ok(path) => {
+                let prof =
+                    crate::profiles::session_or_workspace_profile(&guard, Some(id), Some(&path));
+                (path, prof)
+            }
             Err(message) => return json!({"type": "error", "message": message}),
         }
     };
@@ -696,7 +708,9 @@ async fn git_remote_command(
         };
     }
     if kind == "git_pr_status" {
-        return match wt::git_pr_status(&workspace, "gh").await {
+        return match wt::git_pr_status_for_profile(&workspace, "gh", &profile_id, &profile_name)
+            .await
+        {
             Ok(pr) => json!({"type": "git_pr_status", "session_id": id, "pr": pr}),
             Err(error) => json!({"type": "error", "message": error.to_string()}),
         };
@@ -791,7 +805,18 @@ async fn git_remote_command(
                 .get("draft")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            match wt::git_open_pr_as(&workspace, "gh", title, body, base, as_draft).await {
+            match wt::git_open_pr_as_for_profile(
+                &workspace,
+                "gh",
+                title,
+                body,
+                base,
+                as_draft,
+                &profile_id,
+                &profile_name,
+            )
+            .await
+            {
                 Ok(url) => {
                     notify_pr_opened(
                         db,
@@ -812,9 +837,16 @@ async fn git_remote_command(
         }
         "git_approve_pr" | "git_unapprove_pr" => {
             let pr_number = request.get("pr_number").and_then(Value::as_u64);
-            wt::git_approve_pr(&workspace, "gh", pr_number, kind == "git_unapprove_pr")
-                .await
-                .map(|msg| (msg, None))
+            wt::git_approve_pr_for_profile(
+                &workspace,
+                "gh",
+                pr_number,
+                kind == "git_unapprove_pr",
+                &profile_id,
+                &profile_name,
+            )
+            .await
+            .map(|msg| (msg, None))
         }
         "git_ready_pr" => {
             let pr_number = request.get("pr_number").and_then(Value::as_u64);
@@ -822,16 +854,30 @@ async fn git_remote_command(
                 .get("draft")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            wt::git_ready_pr(&workspace, "gh", pr_number, draft)
-                .await
-                .map(|msg| (msg, None))
+            wt::git_ready_pr_for_profile(
+                &workspace,
+                "gh",
+                pr_number,
+                draft,
+                &profile_id,
+                &profile_name,
+            )
+            .await
+            .map(|msg| (msg, None))
         }
         "git_merge_pr" => {
             let pr_number = request.get("pr_number").and_then(Value::as_u64);
             let message = request.get("message").and_then(Value::as_str);
-            wt::git_merge_pr(&workspace, "gh", pr_number, message)
-                .await
-                .map(|msg| (msg, None))
+            wt::git_merge_pr_for_profile(
+                &workspace,
+                "gh",
+                pr_number,
+                message,
+                &profile_id,
+                &profile_name,
+            )
+            .await
+            .map(|msg| (msg, None))
         }
         "worktree_move" => {
             let branch = request.get("branch").and_then(Value::as_str);

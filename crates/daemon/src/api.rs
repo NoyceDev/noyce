@@ -192,6 +192,25 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/generic-cli/profiles",
             get(generic_cli::get_profiles).post(generic_cli::save_profile),
         )
+        .route(
+            "/api/v1/profiles",
+            get(crate::profiles::list_unified_handler)
+                .post(crate::profiles::create_unified_handler),
+        )
+        .route(
+            "/api/v1/profiles/resolve",
+            post(crate::profiles::resolve_unified_handler),
+        )
+        .route(
+            "/api/v1/profiles/{id}",
+            get(crate::profiles::get_unified_handler)
+                .put(crate::profiles::update_unified_handler)
+                .delete(crate::profiles::delete_unified_handler),
+        )
+        .route(
+            "/api/v1/profiles/{id}/activate",
+            post(crate::profiles::activate_unified_handler),
+        )
         .route("/api/v1/wsl/distros", get(wsl_distros_handler))
         .route("/api/v1/host", get(host_handler))
         .route("/api/v1/wsl/integrate", post(wsl_integrate_handler))

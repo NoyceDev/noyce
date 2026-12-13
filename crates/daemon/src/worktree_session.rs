@@ -1587,8 +1587,25 @@ fn parse_pr_view(raw: &str) -> Option<(PrSummary, Vec<PrCheckItem>, Vec<PrReview
     ))
 }
 
-/// Inspects active branch, origin remote, existing PR, CI checks, and reviews.
+/// Inspects active branch, origin remote, existing PR, CI checks, and reviews under the default profile.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus, WorktreeError> {
+    git_pr_status_for_profile(
+        workspace,
+        gh,
+        noyce_core::profiles::DEFAULT_PROFILE_ID,
+        noyce_core::profiles::DEFAULT_PROFILE_NAME,
+    )
+    .await
+}
+
+/// Inspects active branch, origin remote, existing PR, CI checks, and reviews scoped to `profile_id` (fail closed).
+pub(crate) async fn git_pr_status_for_profile(
+    workspace: &Path,
+    gh: &str,
+    profile_id: &str,
+    profile_name: &str,
+) -> Result<PrStatus, WorktreeError> {
     let top = git(workspace, &["rev-parse", "--show-toplevel"])
         .await
         .map_err(|e| match e {
@@ -1608,7 +1625,7 @@ pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus
     let mut reviews = Vec::new();
     let mut gh_error = None;
 
-    let gitlab_cfg = crate::forge::load_gitlab_config();
+    let gitlab_cfg = crate::forge::load_gitlab_config_for_profile(profile_id);
     let configured_host = gitlab_cfg.as_ref().map(|c| c.host.as_str());
     let detected = remote
         .as_deref()
@@ -1625,7 +1642,7 @@ pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus
     } else if let Some(ref detected_forge) = detected
         && detected_forge.kind == crate::forge::ForgeKind::Bitbucket
     {
-        match crate::forge::load_bitbucket_config() {
+        match crate::forge::load_bitbucket_config_for_profile(profile_id) {
             Some(cfg) => {
                 match crate::forge::bitbucket_pr_status(
                     &detected_forge.api_base,
@@ -1648,7 +1665,9 @@ pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus
                 }
             }
             None => {
-                gh_error = Some(crate::forge::ForgeError::BitbucketMissingCredentials.to_string());
+                gh_error = Some(
+                    crate::forge::missing_bitbucket_error(profile_id, profile_name).to_string(),
+                );
             }
         }
     } else if let Some(ref detected_forge) = detected
@@ -1677,9 +1696,11 @@ pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus
             }
             None => {
                 gh_error = Some(
-                    crate::forge::ForgeError::GitlabMissingToken {
-                        host: detected_forge.host.clone(),
-                    }
+                    crate::forge::missing_gitlab_error(
+                        detected_forge.host.clone(),
+                        profile_id,
+                        profile_name,
+                    )
                     .to_string(),
                 );
             }
@@ -1762,6 +1783,7 @@ pub(crate) async fn git_open_pr_with_draft(
 
 /// [`git_open_pr_with_draft`], opening the pull request as a draft when `as_draft` is set
 /// (GitHub `--draft`, a `Draft:` title on GitLab, Bitbucket's draft flag).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn git_open_pr_as(
     workspace: &Path,
     gh: &str,
@@ -1770,7 +1792,32 @@ pub(crate) async fn git_open_pr_as(
     base: Option<&str>,
     as_draft: bool,
 ) -> Result<String, WorktreeError> {
-    let status = git_pr_status(workspace, gh).await?;
+    git_open_pr_as_for_profile(
+        workspace,
+        gh,
+        title,
+        body,
+        base,
+        as_draft,
+        noyce_core::profiles::DEFAULT_PROFILE_ID,
+        noyce_core::profiles::DEFAULT_PROFILE_NAME,
+    )
+    .await
+}
+
+/// [`git_open_pr_as`] scoped strictly to `profile_id` (fail closed).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn git_open_pr_as_for_profile(
+    workspace: &Path,
+    gh: &str,
+    title: Option<&str>,
+    body: Option<&str>,
+    base: Option<&str>,
+    as_draft: bool,
+    profile_id: &str,
+    profile_name: &str,
+) -> Result<String, WorktreeError> {
+    let status = git_pr_status_for_profile(workspace, gh, profile_id, profile_name).await?;
     if let Some(existing) = status.existing_pr
         && existing.state == "OPEN"
     {
@@ -1778,7 +1825,7 @@ pub(crate) async fn git_open_pr_as(
     }
     if status.forge == crate::forge::ForgeKind::Unknown
         && let Some(err) = status.remote.as_deref().and_then(|url| {
-            let saved = crate::forge::load_gitlab_config();
+            let saved = crate::forge::load_gitlab_config_for_profile(profile_id);
             crate::forge::gitlab_host_mismatch(url, saved.as_ref().map(|c| c.host.as_str()))
         })
     {
@@ -1800,19 +1847,19 @@ pub(crate) async fn git_open_pr_as(
 
     if status.forge == crate::forge::ForgeKind::Gitlab {
         let remote_url = status.remote.as_deref().unwrap_or("");
-        let gitlab_cfg = crate::forge::load_gitlab_config().ok_or_else(|| {
-            let host = crate::forge::detect_forge(remote_url, None).host;
-            WorktreeError::PullRequest(
-                crate::forge::ForgeError::GitlabMissingToken {
-                    host: if host.is_empty() {
-                        crate::forge::DEFAULT_GITLAB_HOST.to_owned()
-                    } else {
-                        host
-                    },
-                }
-                .to_string(),
-            )
-        })?;
+        let gitlab_cfg =
+            crate::forge::load_gitlab_config_for_profile(profile_id).ok_or_else(|| {
+                let host = crate::forge::detect_forge(remote_url, None).host;
+                let host_name = if host.is_empty() {
+                    crate::forge::DEFAULT_GITLAB_HOST.to_owned()
+                } else {
+                    host
+                };
+                WorktreeError::PullRequest(
+                    crate::forge::missing_gitlab_error(host_name, profile_id, profile_name)
+                        .to_string(),
+                )
+            })?;
         let detected = crate::forge::detect_forge(remote_url, Some(&gitlab_cfg.host));
         let target = base_trimmed.unwrap_or("main");
         let gitlab_title = title_trimmed.unwrap_or(&branch);
@@ -1839,9 +1886,9 @@ pub(crate) async fn git_open_pr_as(
     }
 
     if status.forge == crate::forge::ForgeKind::Bitbucket {
-        let cfg = crate::forge::load_bitbucket_config().ok_or_else(|| {
+        let cfg = crate::forge::load_bitbucket_config_for_profile(profile_id).ok_or_else(|| {
             WorktreeError::PullRequest(
-                crate::forge::ForgeError::BitbucketMissingCredentials.to_string(),
+                crate::forge::missing_bitbucket_error(profile_id, profile_name).to_string(),
             )
         })?;
         let remote_url = status.remote.as_deref().unwrap_or("");
@@ -1918,14 +1965,16 @@ fn first_url(text: &str) -> Option<String> {
         .map(|word| word.trim_end_matches(['.', ',', ')']).to_owned())
 }
 
-/// Merges an open Pull Request for the current branch on Bitbucket Cloud or GitHub.
-pub(crate) async fn git_merge_pr(
+/// Merges an open Pull Request for the current branch on Bitbucket Cloud or GitHub scoped to `profile_id`.
+pub(crate) async fn git_merge_pr_for_profile(
     workspace: &Path,
     gh: &str,
     pr_number: Option<u64>,
     message: Option<&str>,
+    profile_id: &str,
+    profile_name: &str,
 ) -> Result<String, WorktreeError> {
-    let status = git_pr_status(workspace, gh).await?;
+    let status = git_pr_status_for_profile(workspace, gh, profile_id, profile_name).await?;
     let pr_id = pr_number
         .or_else(|| status.existing_pr.as_ref().map(|p| p.number))
         .ok_or_else(|| {
@@ -1935,9 +1984,9 @@ pub(crate) async fn git_merge_pr(
         })?;
 
     if status.forge == crate::forge::ForgeKind::Bitbucket {
-        let cfg = crate::forge::load_bitbucket_config().ok_or_else(|| {
+        let cfg = crate::forge::load_bitbucket_config_for_profile(profile_id).ok_or_else(|| {
             WorktreeError::PullRequest(
-                crate::forge::ForgeError::BitbucketMissingCredentials.to_string(),
+                crate::forge::missing_bitbucket_error(profile_id, profile_name).to_string(),
             )
         })?;
         let remote_url = status.remote.as_deref().unwrap_or("");
@@ -1982,15 +2031,17 @@ pub(crate) async fn git_merge_pr(
     }
 }
 
-/// Marks the open pull request ready for review, or back to draft when `draft` is set.
-pub(crate) async fn git_ready_pr(
+/// Marks the open pull request ready for review, or back to draft when `draft` is set, scoped to `profile_id`.
+pub(crate) async fn git_ready_pr_for_profile(
     workspace: &Path,
     gh: &str,
     pr_number: Option<u64>,
     draft: bool,
+    profile_id: &str,
+    profile_name: &str,
 ) -> Result<String, WorktreeError> {
     use crate::forge::{ForgeError, ForgeKind};
-    let status = git_pr_status(workspace, gh).await?;
+    let status = git_pr_status_for_profile(workspace, gh, profile_id, profile_name).await?;
     let pr = status
         .existing_pr
         .as_ref()
@@ -2010,8 +2061,13 @@ pub(crate) async fn git_ready_pr(
     };
     match status.forge {
         ForgeKind::Bitbucket => {
-            let cfg = crate::forge::load_bitbucket_config()
-                .ok_or_else(|| fail(ForgeError::BitbucketMissingCredentials))?;
+            let cfg =
+                crate::forge::load_bitbucket_config_for_profile(profile_id).ok_or_else(|| {
+                    fail(crate::forge::missing_bitbucket_error(
+                        profile_id,
+                        profile_name,
+                    ))
+                })?;
             let detected = crate::forge::detect_forge(remote_url, None);
             crate::forge::bitbucket_set_draft(
                 &detected.api_base,
@@ -2025,11 +2081,14 @@ pub(crate) async fn git_ready_pr(
             .map_err(fail)?;
         }
         ForgeKind::Gitlab => {
-            let cfg = crate::forge::load_gitlab_config().ok_or_else(|| {
-                fail(ForgeError::GitlabMissingToken {
-                    host: crate::forge::detect_forge(remote_url, None).host,
-                })
-            })?;
+            let cfg =
+                crate::forge::load_gitlab_config_for_profile(profile_id).ok_or_else(|| {
+                    fail(crate::forge::missing_gitlab_error(
+                        crate::forge::detect_forge(remote_url, None).host,
+                        profile_id,
+                        profile_name,
+                    ))
+                })?;
             let detected = crate::forge::detect_forge(remote_url, Some(&cfg.host));
             crate::forge::gitlab_set_draft(
                 &detected.api_base,
@@ -2062,15 +2121,17 @@ pub(crate) async fn git_ready_pr(
     Ok(format!("{done}: #{id}."))
 }
 
-/// Approves, or with `revoke` withdraws approval of, the open pull request for the current branch.
-pub(crate) async fn git_approve_pr(
+/// Approves, or with `revoke` withdraws approval of, the open pull request for the current branch scoped to `profile_id`.
+pub(crate) async fn git_approve_pr_for_profile(
     workspace: &Path,
     gh: &str,
     pr_number: Option<u64>,
     revoke: bool,
+    profile_id: &str,
+    profile_name: &str,
 ) -> Result<String, WorktreeError> {
     use crate::forge::{ForgeError, ForgeKind};
-    let status = git_pr_status(workspace, gh).await?;
+    let status = git_pr_status_for_profile(workspace, gh, profile_id, profile_name).await?;
     let pr = status
         .existing_pr
         .as_ref()
@@ -2095,8 +2156,13 @@ pub(crate) async fn git_approve_pr(
     };
     match status.forge {
         ForgeKind::Bitbucket => {
-            let cfg = crate::forge::load_bitbucket_config()
-                .ok_or_else(|| fail(ForgeError::BitbucketMissingCredentials))?;
+            let cfg =
+                crate::forge::load_bitbucket_config_for_profile(profile_id).ok_or_else(|| {
+                    fail(crate::forge::missing_bitbucket_error(
+                        profile_id,
+                        profile_name,
+                    ))
+                })?;
             let detected = crate::forge::detect_forge(remote_url, None);
             crate::forge::bitbucket_approve_pr(
                 &detected.api_base,
@@ -2111,11 +2177,14 @@ pub(crate) async fn git_approve_pr(
             Ok(format!("{verb} Bitbucket pull request #{id}."))
         }
         ForgeKind::Gitlab => {
-            let cfg = crate::forge::load_gitlab_config().ok_or_else(|| {
-                fail(ForgeError::GitlabMissingToken {
-                    host: crate::forge::detect_forge(remote_url, None).host,
-                })
-            })?;
+            let cfg =
+                crate::forge::load_gitlab_config_for_profile(profile_id).ok_or_else(|| {
+                    fail(crate::forge::missing_gitlab_error(
+                        crate::forge::detect_forge(remote_url, None).host,
+                        profile_id,
+                        profile_name,
+                    ))
+                })?;
             let detected = crate::forge::detect_forge(remote_url, Some(&cfg.host));
             crate::forge::gitlab_approve_mr(
                 &detected.api_base,
@@ -2149,15 +2218,57 @@ pub(crate) async fn git_approve_pr(
 
 /// Pushes the session branch (never forced) and opens a pull request with `gh` or Bitbucket API.
 /// Returns the pull request URL. The worktree stays in place.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn open_pr(record: &WorktreeRecord, gh: &str) -> Result<String, WorktreeError> {
-    open_pr_using(record, gh, crate::forge::load_gitlab_config().as_ref()).await
+    open_pr_for_profile(
+        record,
+        gh,
+        noyce_core::profiles::DEFAULT_PROFILE_ID,
+        noyce_core::profiles::DEFAULT_PROFILE_NAME,
+    )
+    .await
+}
+
+/// [`open_pr`] scoped strictly to `profile_id` (fail closed).
+pub(crate) async fn open_pr_for_profile(
+    record: &WorktreeRecord,
+    gh: &str,
+    profile_id: &str,
+    profile_name: &str,
+) -> Result<String, WorktreeError> {
+    open_pr_using_in_profile(
+        record,
+        gh,
+        crate::forge::load_gitlab_config_for_profile(profile_id).as_ref(),
+        profile_id,
+        profile_name,
+    )
+    .await
 }
 
 /// [`open_pr`] with the saved GitLab settings passed in, so tests never read the real file.
+#[cfg_attr(not(test), allow(dead_code))]
 async fn open_pr_using(
     record: &WorktreeRecord,
     gh: &str,
     gitlab: Option<&crate::forge::GitLabConfig>,
+) -> Result<String, WorktreeError> {
+    open_pr_using_in_profile(
+        record,
+        gh,
+        gitlab,
+        noyce_core::profiles::DEFAULT_PROFILE_ID,
+        noyce_core::profiles::DEFAULT_PROFILE_NAME,
+    )
+    .await
+}
+
+async fn open_pr_using_in_profile(
+    record: &WorktreeRecord,
+    gh: &str,
+    gitlab: Option<&crate::forge::GitLabConfig>,
+    profile_id: &str,
+    profile_name: &str,
 ) -> Result<String, WorktreeError> {
     let path = Path::new(&record.path);
     let remote = git(path, &["remote", "get-url", "origin"]).await.ok();
@@ -2170,9 +2281,11 @@ async fn open_pr_using(
         if detected.kind == crate::forge::ForgeKind::Gitlab {
             let cfg = gitlab.ok_or_else(|| {
                 WorktreeError::PullRequest(
-                    crate::forge::ForgeError::GitlabMissingToken {
-                        host: detected.host.clone(),
-                    }
+                    crate::forge::missing_gitlab_error(
+                        detected.host.clone(),
+                        profile_id,
+                        profile_name,
+                    )
                     .to_string(),
                 )
             })?;
@@ -2201,11 +2314,12 @@ async fn open_pr_using(
             });
         }
         if detected.kind == crate::forge::ForgeKind::Bitbucket {
-            let cfg = crate::forge::load_bitbucket_config().ok_or_else(|| {
-                WorktreeError::PullRequest(
-                    crate::forge::ForgeError::BitbucketMissingCredentials.to_string(),
-                )
-            })?;
+            let cfg =
+                crate::forge::load_bitbucket_config_for_profile(profile_id).ok_or_else(|| {
+                    WorktreeError::PullRequest(
+                        crate::forge::missing_bitbucket_error(profile_id, profile_name).to_string(),
+                    )
+                })?;
             commit_all(record).await?;
             if commits_ahead(record).await? == 0 {
                 return Err(WorktreeError::PullRequest(

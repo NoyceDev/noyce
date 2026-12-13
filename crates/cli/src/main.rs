@@ -1892,10 +1892,17 @@ async fn cmd_pty_host(
     }
     noyce_pty::set_web_enabled(noyce_pty::web_allowed(web, &env_pairs));
     // MCP servers Noyce manages (Settings > MCP servers); unreadable means none are attached.
+    let profile_id = env_pairs
+        .iter()
+        .find(|(k, _)| k == noyce_core::profiles::PROFILE_ENV_VAR)
+        .map(|(_, v)| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| noyce_core::profiles::DEFAULT_PROFILE_ID.to_owned());
     match Database::open(db_path)
-        .and_then(|db| db.conn_query_pref(noyce_pty::mcp_servers::PREF_KEY))
+        .and_then(|db| db.get_profile_pref(&profile_id, noyce_pty::mcp_servers::PREF_KEY))
     {
-        Ok(saved) => noyce_pty::mcp_servers::set_configured(
+        Ok(saved) => noyce_pty::mcp_servers::set_configured_for_profile(
+            profile_id,
             saved
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_default(),

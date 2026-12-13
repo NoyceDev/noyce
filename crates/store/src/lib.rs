@@ -30,6 +30,7 @@ pub use chat::{ChatSearchFilters, ChatSearchHit, ChatSearchPage, QueuedMessage, 
 pub use graph::{ConversationMemberRow, GraphMark};
 mod ingest;
 mod pricing;
+mod profiles;
 mod projects;
 mod proof;
 mod quota;
@@ -78,6 +79,9 @@ pub enum Error {
     /// Invalid stored rule or queue payload.
     #[error("invalid stored JSON: {0}")]
     Json(#[from] serde_json::Error),
+    /// Caller supplied invalid profile input or violated a profile invariant.
+    #[error("{0}")]
+    InvalidInput(String),
 }
 
 fn event_marker(id: &str) -> Vec<u8> {
