@@ -82,6 +82,7 @@ pub const PROFILE_ALL_PREF_SCOPES: &[&str] = &[
     "bot_linear_cursor",
     "bot_slack_listening_until",
     "bot_discord_listening_until",
+    "claude_token",
 ];
 
 /// All profile-scoped OS secret-store keys.
@@ -92,6 +93,7 @@ pub const PROFILE_ALL_SECRET_KEYS: &[&str] = &[
     "github_bot_token",
     "linear_api_key",
     "mcp_server_values",
+    "claude-oauth-token",
 ];
 
 /// All profile-scoped owner-private JSON credential files.

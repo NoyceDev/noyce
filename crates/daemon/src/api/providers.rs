@@ -49,6 +49,11 @@ pub(crate) struct ProviderOverview {
     /// client can pick the card matching a conversation's origin.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     origins: Vec<String>,
+    /// Non-transient subscription or credential failure (`expired` or `auth_required`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth_state: Option<noyce_core::quota::ProviderAuthState>,
+    /// Whether this provider is enabled in the selected/active profile.
+    enabled: bool,
 }
 
 fn wsl_root_has_logs(root: &std::path::Path) -> bool {
@@ -202,6 +207,22 @@ fn claude_statusline_enabled() -> bool {
         })
 }
 
+fn resolve_live_auth(
+    slug: &str,
+    origins: &[String],
+) -> Option<(noyce_core::quota::ProviderAuthState, String)> {
+    for origin in origins {
+        if let Some(st) = crate::vendor_limits::auth_state(slug, origin) {
+            let reason = crate::vendor_limits::origin_issue(slug, origin).unwrap_or_default();
+            return Some((st, reason));
+        }
+    }
+    if origins.is_empty() {
+        return crate::vendor_limits::any_auth_issue(slug);
+    }
+    None
+}
+
 /// Builds overviews from already-derived quota views: one card per provider, or one per signed-in
 /// account when a provider has readings from several accounts.
 pub(super) fn provider_overviews(
@@ -211,13 +232,14 @@ pub(super) fn provider_overviews(
     claude_statusline: bool,
     antigravity_api: bool,
 ) -> Vec<ProviderOverview> {
-    provider_overviews_with(
+    provider_overviews_with_resolvers(
         views,
         costs,
         claude_api,
         claude_statusline,
         antigravity_api,
         &crate::accounts::account_for,
+        &resolve_live_auth,
     )
 }
 
@@ -279,13 +301,39 @@ fn account_groups(
 }
 
 /// [`provider_overviews`] with an injectable account resolver `(provider, origin)`.
+#[cfg(test)]
 pub(super) fn provider_overviews_with(
+    views: Vec<QuotaPoolView>,
+    costs: std::collections::HashMap<String, ProviderCost>,
+    claude_api: bool,
+    claude_statusline: bool,
+    antigravity_api: bool,
+    resolve: &dyn Fn(&str, &str) -> crate::accounts::Account,
+) -> Vec<ProviderOverview> {
+    provider_overviews_with_resolvers(
+        views,
+        costs,
+        claude_api,
+        claude_statusline,
+        antigravity_api,
+        resolve,
+        &|_, _| None,
+    )
+}
+
+pub(super) type AuthIssueResolver<'a> =
+    &'a dyn Fn(&str, &[String]) -> Option<(noyce_core::quota::ProviderAuthState, String)>;
+
+/// [`provider_overviews`] with injectable account and auth-issue resolvers so unit tests run
+/// deterministically without sharing process-wide auth state.
+pub(super) fn provider_overviews_with_resolvers(
     views: Vec<QuotaPoolView>,
     mut costs: std::collections::HashMap<String, ProviderCost>,
     claude_api: bool,
     claude_statusline: bool,
     antigravity_api: bool,
     resolve: &dyn Fn(&str, &str) -> crate::accounts::Account,
+    resolve_auth: AuthIssueResolver<'_>,
 ) -> Vec<ProviderOverview> {
     use noyce_core::TrustLevel;
     let mut by_provider: std::collections::BTreeMap<String, Vec<QuotaPoolView>> =
@@ -334,20 +382,69 @@ pub(super) fn provider_overviews_with(
                 "antigravity" => "Off",
                 _ => "Local logs",
             };
-            let (display_name, enable_hint, enable_command) = if windows.is_empty() {
-                let (name, hint, command) =
-                    provider_empty_state(&slug, claude_api, claude_statusline, antigravity_api);
-                (name, Some(hint), command)
+            let auth_info = resolve_auth(&slug, &origins);
+            let (
+                headline_window,
+                state,
+                source_issue,
+                auth_state,
+                display_name,
+                enable_hint,
+                enable_command,
+                windows,
+            ) = if let Some((auth, auth_msg)) = auth_info {
+                windows.clear();
+                let hint = match auth {
+                    noyce_core::quota::ProviderAuthState::Expired => {
+                        "Subscription or sign-in expired.".to_owned()
+                    }
+                    noyce_core::quota::ProviderAuthState::AuthRequired => {
+                        "Sign in required.".to_owned()
+                    }
+                };
+                let issue_msg = if auth_msg.is_empty() {
+                    crate::vendor_limits::issue(&slug)
+                } else {
+                    Some(auth_msg)
+                };
+                (
+                    None,
+                    noyce_core::quota::QuotaState::Expired,
+                    issue_msg,
+                    Some(auth),
+                    provider_display_name(&slug),
+                    Some(hint),
+                    None,
+                    windows,
+                )
             } else {
-                (provider_display_name(&slug), None, None)
+                let (display_name, enable_hint, enable_command) = if windows.is_empty() {
+                    let (name, hint, command) =
+                        provider_empty_state(&slug, claude_api, claude_statusline, antigravity_api);
+                    (name, Some(hint), command)
+                } else {
+                    (provider_display_name(&slug), None, None)
+                };
+                (
+                    headline_window(&windows),
+                    provider_state(&windows),
+                    crate::vendor_limits::issue(&slug),
+                    None,
+                    display_name,
+                    enable_hint,
+                    enable_command,
+                    windows,
+                )
             };
             ProviderOverview {
-                headline_window: headline_window(&windows),
+                headline_window,
                 plan: windows.iter().find_map(|w| w.snapshot.plan.clone()),
-                state: provider_state(&windows),
+                state,
                 updated_at: windows.iter().map(|w| w.snapshot.observed_at).max(),
                 cost: costs.remove(&slug),
-                source_issue: crate::vendor_limits::issue(&slug),
+                source_issue,
+                auth_state,
+                enabled: true,
                 wsl_sources: wsl_sources(&slug),
                 provider: slug,
                 display_name,
@@ -439,57 +536,116 @@ pub(super) fn window_rank(window: noyce_core::QuotaWindow) -> u8 {
     }
 }
 
-/// Provider usage for every configured provider, exactly as `/api/v1/providers/overview` returns
-/// it. Remote clients have no local API, so the Workspace limits sheet reads this over the
-/// protocol instead of showing only the open conversation's provider.
+fn apply_profile_filter(
+    overviews: &mut Vec<ProviderOverview>,
+    profile: Option<&noyce_core::profiles::Profile>,
+    include_disabled: bool,
+) {
+    if let Some(profile) = profile {
+        for card in overviews.iter_mut() {
+            card.enabled = profile.agent_config(&card.provider).enabled;
+        }
+        if !include_disabled {
+            overviews.retain(|card| card.enabled);
+        }
+    }
+}
+
+/// Provider usage scoped to `profile_id` (or the active UI profile when `None`).
 ///
 /// # Errors
-/// Returns an error when the usage tables cannot be read.
-pub(crate) fn provider_usage_overviews(
+/// Returns an error if `profile_id` is missing or DB queries fail.
+pub(crate) fn provider_usage_overviews_for_profile(
     db: &noyce_store::Database,
     now: chrono::DateTime<chrono::Utc>,
-) -> Result<Vec<ProviderOverview>, noyce_store::Error> {
-    let quota = db.get_latest_quota_snapshots()?;
-    let today = db.usage_report_providers("today", None, None)?;
-    let last_30_days = db.usage_report_providers("30d", None, None)?;
-    Ok(provider_overviews(
-        super::quota::quota_views_from_db(db, quota, now)?,
+    profile_id: Option<&str>,
+    include_disabled: bool,
+) -> Result<Vec<ProviderOverview>, String> {
+    let effective_pid = crate::profiles::effective_profile_id(db, profile_id)?;
+    let profile = db.get_profile(&effective_pid).map_err(|e| e.to_string())?;
+    let quota = db.get_latest_quota_snapshots().map_err(|e| e.to_string())?;
+    let today = db
+        .usage_report_providers("today", None, None)
+        .map_err(|e| e.to_string())?;
+    let last_30_days = db
+        .usage_report_providers("30d", None, None)
+        .map_err(|e| e.to_string())?;
+    let mut overviews = provider_overviews(
+        super::quota::quota_views_from_db(db, quota, now).map_err(|e| e.to_string())?,
         provider_costs(&today, &last_30_days),
         crate::vendor_limits::enabled("claude"),
         claude_statusline_enabled(),
         crate::vendor_limits::enabled("antigravity"),
-    ))
+    );
+    apply_profile_filter(&mut overviews, profile.as_ref(), include_disabled);
+    Ok(overviews)
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct ProvidersOverviewQuery {
+    #[serde(default)]
+    profile_id: Option<String>,
+    #[serde(default)]
+    include_disabled: Option<bool>,
 }
 
 pub(super) async fn providers_overview_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<ProvidersOverviewQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    let requested = query
+        .profile_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let include_disabled = query.include_disabled.unwrap_or(false);
     // A read connection of its own: the cards never wait behind the shared database lock.
-    let (views, today, last_30_days) = crate::reads::read(&state.db, |db| {
-        Ok::<_, noyce_store::Error>((
-            super::quota::quota_views_from_db(
-                db,
-                db.get_latest_quota_snapshots()?,
-                chrono::Utc::now(),
-            )?,
-            db.usage_report_providers("today", None, None)?,
-            db.usage_report_providers("30d", None, None)?,
-        ))
-    })
-    .await
-    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let (views, today, last_30_days, profile, missing_requested) =
+        crate::reads::read(&state.db, move |db| {
+            let (profile, missing) = if let Some(pid) = requested.as_deref() {
+                match db.get_profile(pid)? {
+                    Some(p) => (Some(p), false),
+                    None => (None, true),
+                }
+            } else {
+                let active = db
+                    .active_profile_id()
+                    .ok()
+                    .and_then(|id| db.get_profile(&id).ok().flatten());
+                (active, false)
+            };
+            Ok::<_, noyce_store::Error>((
+                super::quota::quota_views_from_db(
+                    db,
+                    db.get_latest_quota_snapshots()?,
+                    chrono::Utc::now(),
+                )?,
+                db.usage_report_providers("today", None, None)?,
+                db.usage_report_providers("30d", None, None)?,
+                profile,
+                missing,
+            ))
+        })
+        .await
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if missing_requested {
+        return Err(StatusCode::NOT_FOUND);
+    }
     // Account lookup reads files, so keep it off the async worker threads.
     let overviews = tokio::task::spawn_blocking(move || {
-        provider_overviews(
+        let mut overviews = provider_overviews(
             views,
             provider_costs(&today, &last_30_days),
             crate::vendor_limits::enabled("claude"),
             claude_statusline_enabled(),
             crate::vendor_limits::enabled("antigravity"),
-        )
+        );
+        apply_profile_filter(&mut overviews, profile.as_ref(), include_disabled);
+        overviews
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -513,12 +669,14 @@ mod tests {
         claude_api: bool,
         antigravity_api: bool,
     ) -> Vec<super::ProviderOverview> {
-        super::provider_overviews(
+        super::provider_overviews_with_resolvers(
             super::quota_views_at(snapshots, now),
             std::collections::HashMap::new(),
             claude_api,
             false,
             antigravity_api,
+            &crate::accounts::account_for,
+            &|_, _| None,
         )
     }
 
@@ -1042,7 +1200,15 @@ mod tests {
         assert_eq!(codex.today_usd, 0.0);
         assert_eq!(codex.basis, noyce_core::TrustLevel::Unknown);
         assert!(!costs.contains_key("antigravity"), "no spend means no cost");
-        let list = super::provider_overviews(Vec::new(), costs, false, false, false);
+        let list = super::provider_overviews_with_resolvers(
+            Vec::new(),
+            costs,
+            false,
+            false,
+            false,
+            &crate::accounts::account_for,
+            &|_, _| None,
+        );
         assert!(list[0].cost.is_some() && list[1].cost.is_some() && list[2].cost.is_none());
     }
 
@@ -1092,8 +1258,15 @@ mod tests {
             make_pool("Claude Models", 100.0),
             make_pool("Gemini Models", 87.0),
         ];
-        let mixed_cards =
-            super::provider_overviews(mixed, std::collections::HashMap::new(), false, false, true);
+        let mixed_cards = super::provider_overviews_with_resolvers(
+            mixed,
+            std::collections::HashMap::new(),
+            false,
+            false,
+            true,
+            &crate::accounts::account_for,
+            &|_, _| None,
+        );
         let ag_mixed = mixed_cards
             .iter()
             .find(|c| c.provider == "antigravity")
@@ -1105,12 +1278,14 @@ mod tests {
             make_pool("Claude Models", 100.0),
             make_pool("Gemini Models", 100.0),
         ];
-        let all_out_cards = super::provider_overviews(
+        let all_out_cards = super::provider_overviews_with_resolvers(
             all_out,
             std::collections::HashMap::new(),
             false,
             false,
             true,
+            &crate::accounts::account_for,
+            &|_, _| None,
         );
         let ag_out = all_out_cards
             .iter()
@@ -1121,12 +1296,14 @@ mod tests {
 
     #[test]
     fn claude_statusline_reports_active_source_without_exact_windows() {
-        let cards = super::provider_overviews(
+        let cards = super::provider_overviews_with_resolvers(
             Vec::new(),
             std::collections::HashMap::new(),
             false,
             true,
             false,
+            &crate::accounts::account_for,
+            &|_, _| None,
         );
         let claude = cards
             .iter()
@@ -1138,5 +1315,149 @@ mod tests {
             Some("Waiting for the first Claude reading.")
         );
         assert!(claude.enable_command.is_none());
+    }
+
+    #[test]
+    fn expired_auth_state_clears_stale_windows_and_surfaces_expired() {
+        use noyce_core::{QuotaSnapshot, QuotaWindow, TrustLevel};
+        let now = chrono::Utc::now();
+        let snap = QuotaSnapshot {
+            provider: "claude-code".into(),
+            limit_id: "claude".into(),
+            window: QuotaWindow::Weekly,
+            used_pct: 71.0,
+            resets_at: Some(now + chrono::Duration::days(2)),
+            observed_at: now,
+            basis: TrustLevel::Api,
+            plan: None,
+            origin: String::new(),
+        };
+        let cards = super::provider_overviews_with_resolvers(
+            super::quota_views_at(vec![snap], now),
+            std::collections::HashMap::new(),
+            true,
+            false,
+            false,
+            &crate::accounts::account_for,
+            &|slug, _| {
+                (slug == "claude-code").then(|| {
+                    (
+                        noyce_core::quota::ProviderAuthState::Expired,
+                        "Claude subscription or sign-in expired.".to_owned(),
+                    )
+                })
+            },
+        );
+
+        let claude = cards
+            .iter()
+            .find(|c| c.provider == "claude-code")
+            .expect("claude-code");
+        assert!(
+            claude.windows.is_empty(),
+            "stale windows must be cleared when expired"
+        );
+        assert_eq!(claude.headline_window, None);
+        assert_eq!(claude.state, noyce_core::quota::QuotaState::Expired);
+        assert_eq!(
+            claude.auth_state,
+            Some(noyce_core::quota::ProviderAuthState::Expired)
+        );
+        assert_eq!(
+            claude.source_issue.as_deref(),
+            Some("Claude subscription or sign-in expired.")
+        );
+    }
+
+    #[tokio::test]
+    async fn providers_overview_filters_disabled_agents_by_profile() {
+        let db = Database::open_in_memory().expect("db");
+        let mut agents = std::collections::BTreeMap::new();
+        agents.insert(
+            "codex".to_owned(),
+            noyce_core::profiles::AgentAccountConfig {
+                enabled: false,
+                account_mode: noyce_core::profiles::AccountMode::Shared,
+                default_model: None,
+            },
+        );
+        db.save_profile(&noyce_core::profiles::Profile {
+            id: "work".into(),
+            name: "Work".into(),
+            color: "#10b981".into(),
+            is_default: false,
+            repo_rules: Vec::new(),
+            folder_rules: Vec::new(),
+            agents,
+            browser_partition: noyce_core::profiles::browser_partition_for("work"),
+            created_at: String::new(),
+            updated_at: String::new(),
+        })
+        .expect("save work");
+
+        let app = build_router(AppState {
+            db: Arc::new(Mutex::new(db)),
+            bearer_token: "tok".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/providers/overview?profile_id=work")
+                    .header("Host", "127.0.0.1:41738")
+                    .header("Authorization", "Bearer tok")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("res");
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let cards: Vec<serde_json::Value> = serde_json::from_slice(&bytes).expect("json");
+        assert!(
+            cards.iter().all(|c| c["provider"] != "codex"),
+            "disabled agent must be hidden by default"
+        );
+
+        let res_all = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/providers/overview?profile_id=work&include_disabled=true")
+                    .header("Host", "127.0.0.1:41738")
+                    .header("Authorization", "Bearer tok")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("res_all");
+        assert_eq!(res_all.status(), StatusCode::OK);
+        let bytes_all = axum::body::to_bytes(res_all.into_body(), usize::MAX)
+            .await
+            .expect("body_all");
+        let all_cards: Vec<serde_json::Value> = serde_json::from_slice(&bytes_all).expect("json");
+        let codex = all_cards
+            .iter()
+            .find(|c| c["provider"] == "codex")
+            .expect("codex present when include_disabled=true");
+        assert_eq!(codex["enabled"], false);
+
+        let missing = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/providers/overview?profile_id=nonexistent")
+                    .header("Host", "127.0.0.1:41738")
+                    .header("Authorization", "Bearer tok")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("missing");
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     }
 }

@@ -38,8 +38,11 @@ static TOKEN: RwLock<Option<String>> = RwLock::new(None);
 /// Each WSL distro's own long-lived token, by distro name. A distro keeps its own sign-in:
 /// it never gets this computer's token, and this computer never gets a distro's.
 static DISTRO_TOKENS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
+/// Per-profile `(profile_id, distro)` long-lived tokens for non-default unified profiles.
+type ProfileTokenMap = HashMap<(String, Option<String>), String>;
+static PROFILE_TOKENS: RwLock<Option<ProfileTokenMap>> = RwLock::new(None);
 static SKIP: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-type LaunchRecord = (Instant, Option<String>);
+type LaunchRecord = (Instant, Option<String>, String);
 static USED: Mutex<Option<HashMap<String, LaunchRecord>>> = Mutex::new(None);
 
 /// Whether `agent` is Claude Code.
@@ -65,6 +68,64 @@ pub fn set_distro(distro: &str, token: Option<String>) {
             Some(token) => map.insert(distro.to_owned(), token),
             None => map.remove(distro),
         };
+    }
+}
+
+/// Sets the token handed to Claude launches for `(profile_id, distro)`, or `None` to clear.
+///
+/// The built-in `"default"` profile delegates to the legacy host and distro slots; non-default
+/// profiles remain strictly isolated and never fall back to `"default"`.
+pub fn set_for_profile(profile_id: &str, distro: Option<&str>, token: Option<String>) {
+    if profile_id == noyce_core::profiles::DEFAULT_PROFILE_ID {
+        match distro {
+            Some(d) => set_distro(d, token),
+            None => set(token),
+        }
+        return;
+    }
+    let clean = token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+    if let Ok(mut slot) = PROFILE_TOKENS.write() {
+        let map = slot.get_or_insert_with(HashMap::new);
+        let key = (profile_id.to_owned(), distro.map(str::to_owned));
+        match clean {
+            Some(tok) => map.insert(key, tok),
+            None => map.remove(&key),
+        };
+    }
+}
+
+/// Returns the long-lived token configured for `(profile_id, distro)` if set and active.
+///
+/// Never falls back from a non-default profile to `"default"`, or from WSL to the host.
+#[must_use]
+pub fn profile_token(profile_id: &str, distro: Option<&str>) -> Option<String> {
+    if profile_id == noyce_core::profiles::DEFAULT_PROFILE_ID {
+        return match distro {
+            Some(d) => distro_token(d),
+            None => TOKEN.read().ok().and_then(|slot| slot.clone()),
+        };
+    }
+    PROFILE_TOKENS.read().ok().and_then(|slot| {
+        slot.as_ref().and_then(|map| {
+            map.get(&(profile_id.to_owned(), distro.map(str::to_owned)))
+                .cloned()
+        })
+    })
+}
+
+/// Clears all in-memory host and WSL tokens held for `profile_id`.
+pub fn clear_profile(profile_id: &str) {
+    if profile_id == noyce_core::profiles::DEFAULT_PROFILE_ID {
+        set(None);
+        if let Ok(mut slot) = DISTRO_TOKENS.write() {
+            *slot = None;
+        }
+        return;
+    }
+    if let Ok(mut slot) = PROFILE_TOKENS.write()
+        && let Some(map) = slot.as_mut()
+    {
+        map.retain(|(pid, _), _| pid != profile_id);
     }
 }
 
@@ -130,7 +191,32 @@ pub fn for_launch(
         forget(session_id);
         return None;
     }
-    let (distro_scope, chosen) = if let Some(distro) = distro {
+    let launch_profile = env_overrides
+        .iter()
+        .find(|(k, _)| k == noyce_core::profiles::PROFILE_ENV_VAR)
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(noyce_core::profiles::DEFAULT_PROFILE_ID);
+    let (distro_scope, chosen) = if launch_profile != noyce_core::profiles::DEFAULT_PROFILE_ID {
+        let tok = profile_token(launch_profile, distro);
+        let inherited = if distro.is_none() {
+            std::env::var(ENV).ok()
+        } else {
+            None
+        };
+        let blocked_by_inherited = inherited.as_deref().is_some_and(|v| !v.is_empty());
+        // Non-default profiles frequently set CLAUDE_CONFIG_DIR via Isolated/CustomPath, so
+        // only block if another explicit credential override (API key, Bedrock, Vertex, etc.) is set.
+        let blocked_by_own = env_overrides
+            .iter()
+            .any(|(key, _)| key != "CLAUDE_CONFIG_DIR" && OWN_CREDENTIALS.contains(&key.as_str()));
+        let selected = if blocked_by_inherited || blocked_by_own {
+            None
+        } else {
+            tok
+        };
+        (distro.map(str::to_owned), selected)
+    } else if let Some(distro) = distro {
         (
             Some(distro.to_owned()),
             token_for(agent, env_overrides, None, distro_token(distro).as_deref()),
@@ -145,8 +231,10 @@ pub fn for_launch(
     };
     if chosen.is_some() {
         if let Ok(mut used) = USED.lock() {
-            used.get_or_insert_with(HashMap::new)
-                .insert(session_id.to_owned(), (Instant::now(), distro_scope));
+            used.get_or_insert_with(HashMap::new).insert(
+                session_id.to_owned(),
+                (Instant::now(), distro_scope, launch_profile.to_owned()),
+            );
         }
     } else {
         forget(session_id);
@@ -184,7 +272,7 @@ pub fn launched_with(session_id: &str) -> bool {
     USED.lock().is_ok_and(|used| {
         used.as_ref()
             .and_then(|map| map.get(session_id))
-            .is_some_and(|(at, _)| at.elapsed() < START_WINDOW)
+            .is_some_and(|(at, _, _)| at.elapsed() < START_WINDOW)
     })
 }
 
@@ -194,8 +282,19 @@ pub fn launched_distro(session_id: &str) -> Option<String> {
     USED.lock().ok().and_then(|used| {
         used.as_ref()
             .and_then(|map| map.get(session_id))
-            .filter(|(at, _)| at.elapsed() < START_WINDOW)
-            .and_then(|(_, distro)| distro.clone())
+            .filter(|(at, _, _)| at.elapsed() < START_WINDOW)
+            .and_then(|(_, distro, _)| distro.clone())
+    })
+}
+
+/// The unified profile whose token started `session_id`, if within the start window.
+#[must_use]
+pub fn launched_profile(session_id: &str) -> Option<String> {
+    USED.lock().ok().and_then(|used| {
+        used.as_ref()
+            .and_then(|map| map.get(session_id))
+            .filter(|(at, _, _)| at.elapsed() < START_WINDOW)
+            .map(|(_, _, profile_id)| profile_id.clone())
     })
 }
 
@@ -206,7 +305,7 @@ pub fn recent_launches() -> Vec<String> {
         return Vec::new();
     };
     let map = used.get_or_insert_with(HashMap::new);
-    map.retain(|_, (at, _)| at.elapsed() < START_WINDOW);
+    map.retain(|_, (at, _, _)| at.elapsed() < START_WINDOW);
     map.keys().cloned().collect()
 }
 
@@ -380,5 +479,66 @@ mod tests {
         set(None);
         assert!(!active());
         assert_eq!(for_launch("tok-c", "claude-code", &[], None), None);
+
+        // Per-profile isolation: work profile never sees default tokens, allows CLAUDE_CONFIG_DIR,
+        // and records launched_profile.
+        let work_tok = ["fake", "work", "token", "1111"].join("-");
+        let work_wsl = ["fake", "work", "wsl", "2222"].join("-");
+        set(Some(token.clone()));
+        set_for_profile("work", None, Some(work_tok.clone()));
+        set_for_profile("work", Some("Ubuntu"), Some(work_wsl.clone()));
+        assert_eq!(profile_token("other", None), None);
+        assert_eq!(profile_token("work", Some("Debian")), None);
+        assert_eq!(
+            profile_token("work", None).as_deref(),
+            Some(work_tok.as_str())
+        );
+        assert_eq!(
+            profile_token("work", Some("Ubuntu")).as_deref(),
+            Some(work_wsl.as_str())
+        );
+
+        let work_env = env(&[
+            (noyce_core::profiles::PROFILE_ENV_VAR, "work"),
+            ("CLAUDE_CONFIG_DIR", "/tmp/work-claude"),
+        ]);
+        if std::env::var(ENV).is_err() {
+            assert_eq!(
+                for_launch("work-host", "claude-code", &work_env, None).as_deref(),
+                Some(work_tok.as_str())
+            );
+            assert_eq!(launched_profile("work-host").as_deref(), Some("work"));
+            assert_eq!(launched_distro("work-host"), None);
+            forget("work-host");
+        }
+        assert_eq!(
+            for_launch("work-wsl", "claude-code", &work_env, Some("Ubuntu")).as_deref(),
+            Some(work_wsl.as_str())
+        );
+        assert_eq!(launched_profile("work-wsl").as_deref(), Some("work"));
+        assert_eq!(launched_distro("work-wsl").as_deref(), Some("Ubuntu"));
+        forget("work-wsl");
+
+        // Explicit API key override still blocks injecting long-lived token even for work profile.
+        let work_api_env = env(&[
+            (noyce_core::profiles::PROFILE_ENV_VAR, "work"),
+            ("ANTHROPIC_API_KEY", "sk-override"),
+        ]);
+        assert_eq!(
+            for_launch("work-api", "claude-code", &work_api_env, None),
+            None
+        );
+
+        // Other non-default profile never falls back to default host token.
+        let other_env = env(&[(noyce_core::profiles::PROFILE_ENV_VAR, "client")]);
+        assert_eq!(
+            for_launch("other-host", "claude-code", &other_env, None),
+            None
+        );
+
+        clear_profile("work");
+        assert_eq!(profile_token("work", None), None);
+        assert_eq!(profile_token("work", Some("Ubuntu")), None);
+        set(None);
     }
 }

@@ -150,6 +150,12 @@ export interface ProviderLimits {
   account?: string;
   /** Quota origins this card covers: "" for this computer, "wsl:<distro>" for a distro. */
   origins?: string[];
+  /** Non-transient subscription expiration or revoked auth status. */
+  authState?: 'expired' | 'auth_required' | null;
+  /** User-facing explanation when live quota refresh is failing. */
+  sourceIssue?: string | null;
+  /** Whether this agent is enabled in the selected profile. */
+  enabled?: boolean;
 }
 
 export interface Today {

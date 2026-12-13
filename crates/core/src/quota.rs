@@ -3,7 +3,7 @@
 //! Pure: `now` is always a parameter, so results are deterministic and testable.
 
 use chrono::{DateTime, Duration, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{QuotaSnapshot, QuotaWindow, TrustLevel};
 
@@ -16,6 +16,16 @@ const MIN_PACE_ELAPSED: f64 = 0.05;
 /// Usage within this many percentage points of even pace counts as on pace.
 const ON_PACE_BAND_PCT: f64 = 5.0;
 
+/// Why a provider's live quota source is unavailable due to expired subscription or revoked sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderAuthState {
+    /// Subscription, billing plan, or OAuth session expired.
+    Expired,
+    /// User sign-in was revoked or is missing and needs interactive re-authentication.
+    AuthRequired,
+}
+
 /// Display state of one quota window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +36,8 @@ pub enum QuotaState {
     Low,
     /// Nothing left until the window resets.
     Exhausted,
+    /// Provider subscription or credential has expired or been revoked.
+    Expired,
     /// The recorded reset time has passed and no newer reading exists yet.
     ResetUnconfirmed,
     /// The reading cannot describe capacity.
@@ -33,13 +45,13 @@ pub enum QuotaState {
 }
 
 impl QuotaState {
-    /// Ordering used to pick the worst window: `Exhausted > Low > Unknown > ResetUnconfirmed > Ok`.
+    /// Ordering used to pick the worst window: `Exhausted > Low > Unknown = Expired > ResetUnconfirmed > Ok`.
     #[must_use]
     pub const fn severity(self) -> u8 {
         match self {
             Self::Exhausted => 4,
             Self::Low => 3,
-            Self::Unknown => 2,
+            Self::Unknown | Self::Expired => 2,
             Self::ResetUnconfirmed => 1,
             Self::Ok => 0,
         }

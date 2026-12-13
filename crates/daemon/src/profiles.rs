@@ -793,6 +793,7 @@ pub(crate) async fn delete_unified_profile_op(
         })?
     };
     if deleted {
+        crate::claude_token::clear_profile_tokens(db, id).await;
         noyce_platform::remove_profile_files(id, delete_isolated_homes)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let owned_id = id.to_owned();
@@ -804,6 +805,181 @@ pub(crate) async fn delete_unified_profile_op(
         .await;
     }
     Ok(deleted)
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SetAgentEnabledRequest {
+    enabled: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct UnlinkAgentRequest {
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    delete_isolated_home: bool,
+}
+
+fn remove_isolated_agent_home(profile_id: &str, canonical_agent: &str) -> Result<(), String> {
+    let profile_dir = noyce_platform::profile_dir(profile_id)?;
+    if let Ok(meta) = std::fs::symlink_metadata(&profile_dir)
+        && meta.file_type().is_symlink()
+    {
+        return Err("Refusing to remove symlinked profile directory.".to_owned());
+    }
+    let home_dir = noyce_platform::profile_agent_home(profile_id, canonical_agent)?;
+    match std::fs::symlink_metadata(&home_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err("Refusing to remove symlinked agent directory.".to_owned());
+            }
+            std::fs::remove_dir_all(&home_dir)
+                .map_err(|e| format!("Could not remove isolated agent directory: {e}"))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Could not inspect isolated agent directory: {err}")),
+    }
+}
+
+/// Toggles whether `agent` is enabled within `profile_id`.
+pub(crate) async fn set_profile_agent_enabled_op(
+    db: &Arc<Mutex<Database>>,
+    profile_id: &str,
+    agent: &str,
+    enabled: bool,
+) -> Result<(Profile, String), (StatusCode, String)> {
+    let canonical = canonical_profile_agent(agent).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Unsupported agent '{agent}'."),
+        )
+    })?;
+    let (saved, active_id) = {
+        let guard = db.lock().await;
+        let mut profile = guard
+            .get_profile(profile_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    format!("Profile '{profile_id}' was not found."),
+                )
+            })?;
+        profile
+            .agents
+            .entry(canonical.to_owned())
+            .or_default()
+            .enabled = enabled;
+        let saved = guard
+            .save_profile(&profile)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        let active_id = guard
+            .active_profile_id()
+            .unwrap_or_else(|_| DEFAULT_PROFILE_ID.to_owned());
+        (saved, active_id)
+    };
+    crate::changes::notify(&["profiles", "limits"], Vec::new());
+    Ok((saved, active_id))
+}
+
+/// Unlinks/removes an agent binding in `profile_id` and immediately clears cached quota snapshots.
+pub(crate) async fn unlink_profile_agent_op(
+    db: &Arc<Mutex<Database>>,
+    profile_id: &str,
+    agent: &str,
+    origin: Option<&str>,
+    delete_isolated_home: bool,
+) -> Result<(Profile, String, usize), (StatusCode, String)> {
+    let canonical = canonical_profile_agent(agent).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Unsupported agent '{agent}'."),
+        )
+    })?;
+    let (saved, active_id, cleared_snapshots) = {
+        let guard = db.lock().await;
+        let mut profile = guard
+            .get_profile(profile_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    format!("Profile '{profile_id}' was not found."),
+                )
+            })?;
+        let entry = profile.agents.entry(canonical.to_owned()).or_default();
+        entry.enabled = false;
+        entry.account_mode = AccountMode::Shared;
+        let saved = guard
+            .save_profile(&profile)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        let cleared = guard
+            .clear_quota_snapshots(canonical, origin)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let active_id = guard
+            .active_profile_id()
+            .unwrap_or_else(|_| DEFAULT_PROFILE_ID.to_owned());
+        (saved, active_id, cleared)
+    };
+    if canonical == "claude-code" {
+        crate::claude_token::clear_profile_tokens(db, profile_id).await;
+    }
+    crate::vendor_limits::clear_provider_state(canonical, origin);
+    if delete_isolated_home {
+        remove_isolated_agent_home(profile_id, canonical)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+    crate::changes::notify(&["profiles", "limits"], Vec::new());
+    Ok((saved, active_id, cleared_snapshots))
+}
+
+/// `POST /api/v1/profiles/{id}/agents/{agent}/enabled`
+pub(crate) async fn set_profile_agent_enabled_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    AxumPath((id, agent)): AxumPath<(String, String)>,
+    Json(req): Json<SetAgentEnabledRequest>,
+) -> Response {
+    if let Err(status) = validate_auth(&headers, &state.bearer_token) {
+        return status.into_response();
+    }
+    match set_profile_agent_enabled_op(&state.db, &id, &agent, req.enabled).await {
+        Ok((profile, active_id)) => Json(json!({
+            "ok": true,
+            "profile": serialize_unified_profile(&profile),
+            "active_profile_id": active_id,
+        }))
+        .into_response(),
+        Err((status, msg)) => json_error(status, msg),
+    }
+}
+
+/// `POST /api/v1/profiles/{id}/agents/{agent}/unlink`
+pub(crate) async fn unlink_profile_agent_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    AxumPath((id, agent)): AxumPath<(String, String)>,
+    body: Option<Json<UnlinkAgentRequest>>,
+) -> Response {
+    if let Err(status) = validate_auth(&headers, &state.bearer_token) {
+        return status.into_response();
+    }
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let origin = req
+        .origin
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match unlink_profile_agent_op(&state.db, &id, &agent, origin, req.delete_isolated_home).await {
+        Ok((profile, active_id, cleared_snapshots)) => Json(json!({
+            "ok": true,
+            "profile": serialize_unified_profile(&profile),
+            "active_profile_id": active_id,
+            "cleared_snapshots": cleared_snapshots,
+        }))
+        .into_response(),
+        Err((status, msg)) => json_error(status, msg),
+    }
 }
 
 /// `GET /api/v1/profiles`
@@ -1143,6 +1319,71 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     "resolution": res,
                 }),
                 Err(msg) => json!({"type": "error", "message": msg}),
+            }
+        }
+        Some("unified_profile_agent_enabled") => {
+            let Some(id) = request
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return json!({"type": "error", "message": "Missing profile id."});
+            };
+            let Some(agent) = request
+                .get("agent")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return json!({"type": "error", "message": "Missing agent."});
+            };
+            let Some(enabled) = request.get("enabled").and_then(Value::as_bool) else {
+                return json!({"type": "error", "message": "Missing enabled boolean."});
+            };
+            match set_profile_agent_enabled_op(db, id, agent, enabled).await {
+                Ok((profile, active_id)) => json!({
+                    "type": "unified_profile_save_ack",
+                    "profile": serialize_unified_profile(&profile),
+                    "active_profile_id": active_id,
+                }),
+                Err((_, msg)) => json!({"type": "error", "message": msg}),
+            }
+        }
+        Some("unified_profile_agent_unlink") => {
+            let Some(id) = request
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return json!({"type": "error", "message": "Missing profile id."});
+            };
+            let Some(agent) = request
+                .get("agent")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return json!({"type": "error", "message": "Missing agent."});
+            };
+            let origin = request
+                .get("origin")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let delete_isolated_home = request
+                .get("delete_isolated_home")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match unlink_profile_agent_op(db, id, agent, origin, delete_isolated_home).await {
+                Ok((profile, active_id, cleared_snapshots)) => json!({
+                    "type": "unified_profile_save_ack",
+                    "profile": serialize_unified_profile(&profile),
+                    "active_profile_id": active_id,
+                    "cleared_snapshots": cleared_snapshots,
+                }),
+                Err((_, msg)) => json!({"type": "error", "message": msg}),
             }
         }
         _ => json!({"type": "error", "message": "Unsupported profile command"}),
@@ -1652,6 +1893,124 @@ mod tests {
                 .as_str()
                 .unwrap_or("")
                 .contains("'Work' profile")
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_enabled_toggle_and_unlink_clear_cached_quota_and_block_launches() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let now = chrono::Utc::now();
+        {
+            let mut guard = db.lock().await;
+            guard
+                .save_profile(&Profile {
+                    id: "work".into(),
+                    name: "Work".into(),
+                    color: "#22c55e".into(),
+                    is_default: false,
+                    repo_rules: Vec::new(),
+                    folder_rules: Vec::new(),
+                    agents: Default::default(),
+                    browser_partition: noyce_core::profiles::browser_partition_for("work"),
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                })
+                .expect("save profile");
+            let snap = noyce_core::QuotaSnapshot {
+                provider: "codex".into(),
+                limit_id: "codex".into(),
+                window: noyce_core::QuotaWindow::Weekly,
+                used_pct: 29.0,
+                resets_at: Some(now + chrono::Duration::days(2)),
+                plan: None,
+                basis: noyce_core::TrustLevel::Exact,
+                observed_at: now,
+                origin: String::new(),
+            };
+            guard
+                .commit_batch(
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &[snap],
+                    &noyce_store::SourceCheckpoint {
+                        file_path: "unlink-test".into(),
+                        last_read_offset: 0,
+                        file_size: 0,
+                        fingerprint: "fp".into(),
+                        last_ingested_at: now,
+                    },
+                )
+                .expect("commit snap");
+        }
+        crate::vendor_limits::record_auth_issue(
+            "codex",
+            "",
+            noyce_core::quota::ProviderAuthState::Expired,
+            "Codex subscription expired".to_owned(),
+        );
+
+        let app = crate::api::build_router(AppState {
+            db: Arc::clone(&db),
+            bearer_token: "life-tok".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+
+        // Disable Codex in Work -> launch resolution fails closed and overview hides it.
+        let toggle_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/profiles/work/agents/codex/enabled")
+                    .header("Host", "127.0.0.1:41738")
+                    .header("Authorization", "Bearer life-tok")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"enabled":false}"#))
+                    .expect("toggle req"),
+            )
+            .await
+            .expect("toggle res");
+        assert_eq!(toggle_res.status(), StatusCode::OK);
+        let err = resolve_profile_env(&*db.lock().await, "codex", Path::new("."), Some("work"))
+            .expect_err("disabled agent cannot launch");
+        assert!(err.contains("disabled"));
+
+        // Re-enable, then unlink -> disables agent, clears SQLite snapshots & vendor_limits auth state.
+        set_profile_agent_enabled_op(&db, "work", "codex", true)
+            .await
+            .expect("re-enable");
+        let unlink_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/profiles/work/agents/codex/unlink")
+                    .header("Host", "127.0.0.1:41738")
+                    .header("Authorization", "Bearer life-tok")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{}"#))
+                    .expect("unlink req"),
+            )
+            .await
+            .expect("unlink res");
+        assert_eq!(unlink_res.status(), StatusCode::OK);
+        let unlink_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(unlink_res.into_body(), usize::MAX)
+                .await
+                .expect("bytes"),
+        )
+        .expect("json");
+        assert_eq!(unlink_json["cleared_snapshots"], 1);
+        assert_eq!(unlink_json["profile"]["agents"]["codex"]["enabled"], false);
+        assert_eq!(crate::vendor_limits::auth_state("codex", ""), None);
+        assert!(
+            db.lock()
+                .await
+                .get_latest_quota_snapshots()
+                .expect("latest")
+                .is_empty()
         );
     }
 }

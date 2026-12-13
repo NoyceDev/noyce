@@ -209,7 +209,7 @@ pub fn view() -> serde_json::Value {
 
 /// Fetches one provider now and stores the outcome (used right after it is turned on).
 pub async fn refresh_now(db: &Arc<Mutex<Database>>, provider: &str) {
-    record_outcome(db, provider, check(provider).await).await;
+    record_poll_outcome(db, provider, check_detailed(provider).await).await;
 }
 const POLL: Duration = Duration::from_secs(60);
 
@@ -386,6 +386,11 @@ static PARTIAL_ISSUE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(N
 static ISSUES: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// Per-`(provider, origin)` non-transient auth or subscription expiration state.
+static ORIGIN_AUTH_ISSUES: std::sync::Mutex<
+    std::collections::BTreeMap<(String, String), (noyce_core::quota::ProviderAuthState, String)>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
 /// `(pool, model)` pairs from the latest Antigravity pooled-summary reply, held until the poll's
 /// rows are stored so exhausted-error cross-checks can map a model to its pool.
 static POOL_MEMBERS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
@@ -404,12 +409,132 @@ pub(crate) fn record_issue(provider: &str, reason: Option<String>) {
     }
 }
 
+/// Classifies a quota failure string as a permanent/actionable auth or subscription expiry
+/// (`Expired` / `AuthRequired`), returning `None` for transient network or daemon-not-running errors.
+#[must_use]
+pub(crate) fn classify_auth_error(reason: &str) -> Option<noyce_core::quota::ProviderAuthState> {
+    let lower = reason.to_ascii_lowercase();
+    if [
+        "expired",
+        "subscription",
+        "billing",
+        "plan inactive",
+        "account inactive",
+        "deactivated",
+        "revoked",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        return Some(noyce_core::quota::ProviderAuthState::Expired);
+    }
+    if ["is signed out", "not logged in", "unauthorized", "401"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    {
+        return Some(noyce_core::quota::ProviderAuthState::AuthRequired);
+    }
+    None
+}
+
+/// Records an auth or subscription issue for `(provider, origin)`.
+pub(crate) fn record_auth_issue(
+    provider: &str,
+    origin: &str,
+    state: noyce_core::quota::ProviderAuthState,
+    reason: String,
+) {
+    if let Ok(mut map) = ORIGIN_AUTH_ISSUES.lock() {
+        map.insert(
+            (issue_key(provider).to_owned(), origin.to_owned()),
+            (state, reason),
+        );
+    }
+}
+
+/// Clears any recorded auth issue for `(provider, origin)`.
+pub(crate) fn clear_auth_issue(provider: &str, origin: &str) {
+    if let Ok(mut map) = ORIGIN_AUTH_ISSUES.lock() {
+        map.remove(&(issue_key(provider).to_owned(), origin.to_owned()));
+    }
+}
+
+/// Returns the recorded auth issue state for `(provider, origin)`, if any.
+#[must_use]
+pub(crate) fn auth_state(
+    provider: &str,
+    origin: &str,
+) -> Option<noyce_core::quota::ProviderAuthState> {
+    ORIGIN_AUTH_ISSUES
+        .lock()
+        .ok()?
+        .get(&(issue_key(provider).to_owned(), origin.to_owned()))
+        .map(|(state, _)| *state)
+}
+
+/// Returns the recorded auth issue reason for `(provider, origin)`, if any.
+#[must_use]
+pub(crate) fn origin_issue(provider: &str, origin: &str) -> Option<String> {
+    ORIGIN_AUTH_ISSUES
+        .lock()
+        .ok()?
+        .get(&(issue_key(provider).to_owned(), origin.to_owned()))
+        .map(|(_, reason)| reason.clone())
+}
+
+/// Returns the first recorded auth issue for `provider` across any origin.
+#[must_use]
+pub(crate) fn any_auth_issue(
+    provider: &str,
+) -> Option<(noyce_core::quota::ProviderAuthState, String)> {
+    let key = issue_key(provider);
+    ORIGIN_AUTH_ISSUES
+        .lock()
+        .ok()?
+        .iter()
+        .find(|((p, _), _)| p == key)
+        .map(|(_, entry)| entry.clone())
+}
+
+/// Clears cached poll issues, auth states, and refresh timestamps for `provider` (and `origin`).
+pub(crate) fn clear_provider_state(provider: &str, origin: Option<&str>) {
+    let key = issue_key(provider);
+    if let Ok(mut map) = ORIGIN_AUTH_ISSUES.lock() {
+        match origin {
+            Some(orig) => {
+                map.remove(&(key.to_owned(), orig.to_owned()));
+            }
+            None => map.retain(|(p, _), _| p != key),
+        }
+    }
+    if (origin.is_none() || origin == Some(""))
+        && let Ok(mut issues) = ISSUES.lock()
+    {
+        issues.remove(key);
+    }
+    if origin.is_none()
+        && let Ok(mut last) = LAST_OK.lock()
+    {
+        last.remove(key);
+    }
+}
+
 /// Returns why the opt-in source for quota provider `provider` is not producing fresh readings.
 ///
 /// The text is a fixed user-facing reason, never a credential or response body.
 #[must_use]
 pub fn issue(provider: &str) -> Option<String> {
     ISSUES.lock().ok()?.get(issue_key(provider)).cloned()
+}
+
+struct PollOutcome {
+    snapshots: Vec<QuotaSnapshot>,
+    origin_failures: Vec<(String, noyce_core::quota::ProviderAuthState, String)>,
+}
+
+struct PollFailure {
+    message: String,
+    origin_failures: Vec<(String, noyce_core::quota::ProviderAuthState, String)>,
 }
 
 /// Stores a poll's rows, or remembers why there are none so the API can say the reading is stale.
@@ -419,11 +544,52 @@ pub async fn record_outcome(
     provider: &str,
     outcome: Result<Vec<QuotaSnapshot>, String>,
 ) {
-    let quota = match outcome {
-        Ok(quota) => quota,
-        Err(reason) => {
+    let detailed = match outcome {
+        Ok(snapshots) => Ok(PollOutcome {
+            snapshots,
+            origin_failures: Vec::new(),
+        }),
+        Err(message) => Err(PollFailure {
+            message,
+            origin_failures: Vec::new(),
+        }),
+    };
+    record_poll_outcome(db, provider, detailed).await;
+}
+
+async fn record_poll_outcome(
+    db: &Arc<Mutex<Database>>,
+    provider: &str,
+    outcome: Result<PollOutcome, PollFailure>,
+) {
+    let PollOutcome {
+        snapshots: quota,
+        origin_failures,
+    } = match outcome {
+        Ok(ok) => ok,
+        Err(PollFailure {
+            message: reason,
+            origin_failures,
+        }) => {
             tracing::warn!("{provider} limits unavailable: {reason}");
-            record_issue(provider, Some(reason));
+            record_issue(provider, Some(reason.clone()));
+            let mut cleared_any = false;
+            if let Some(state) = classify_auth_error(&reason) {
+                record_auth_issue(provider, "", state, reason);
+                let _ = db.lock().await.clear_quota_snapshots(provider, Some(""));
+                cleared_any = true;
+            }
+            for (origin, state, msg) in origin_failures {
+                record_auth_issue(provider, &origin, state, msg);
+                let _ = db
+                    .lock()
+                    .await
+                    .clear_quota_snapshots(provider, Some(&origin));
+                cleared_any = true;
+            }
+            if cleared_any {
+                crate::changes::notify(&["limits"], Vec::new());
+            }
             return;
         }
     };
@@ -452,10 +618,20 @@ pub async fn record_outcome(
             tracing::warn!("{provider} pool membership could not be stored: {error}");
         }
     }
+    for (origin, state, msg) in origin_failures {
+        record_auth_issue(provider, &origin, state, msg);
+        let _ = db
+            .lock()
+            .await
+            .clear_quota_snapshots(provider, Some(&origin));
+    }
     if stored.is_err() {
         tracing::warn!("{provider} limits could not be stored");
         record_issue(provider, Some("Limits could not be stored".to_owned()));
     } else {
+        for snap in &quota {
+            clear_auth_issue(provider, &snap.origin);
+        }
         if let Ok(mut last) = LAST_OK.lock() {
             last.insert(issue_key(provider).to_owned(), now);
         }
@@ -511,39 +687,54 @@ fn claude_access_token_in(dir: &Path, now_ms: i64) -> Result<String, String> {
 /// Host reading plus one per signed-in account in each running WSL distro. A distro is its own
 /// account (origin `wsl:<distro>`); before this, only its status line ever reported it, so an
 /// idle WSL account stayed "waiting for a new reading" after every reset.
-async fn fetch_claude(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, String> {
+async fn fetch_claude_detailed(client: &reqwest::Client) -> Result<PollOutcome, PollFailure> {
     let host = fetch_claude_with(client, claude_access_token()).await;
     let now_ms = chrono::Utc::now().timestamp_millis();
     let mut wsl = Vec::new();
+    let mut origin_failures = Vec::new();
     for (origin, dir) in wsl_claude_dirs() {
-        // Noyce cannot refresh a distro's token (that needs the CLI inside the distro), so an
-        // expired one is skipped quietly; the distro's status line still reports when it runs.
         match fetch_claude_with(client, claude_access_token_in(&dir, now_ms)).await {
             Ok(rows) => wsl.extend(rows.into_iter().map(|mut q| {
                 q.origin.clone_from(&origin);
                 q
             })),
-            Err(error) => tracing::debug!("{origin} Claude limits skipped: {error}"),
+            Err(error) => {
+                if let Some(state) = classify_auth_error(&error) {
+                    origin_failures.push((origin.clone(), state, error.clone()));
+                }
+                tracing::debug!("{origin} Claude limits skipped: {error}");
+            }
         }
     }
     match host {
         Ok(mut rows) => {
             rows.extend(wsl);
-            Ok(rows)
+            Ok(PollOutcome {
+                snapshots: rows,
+                origin_failures,
+            })
         }
         Err(error) if !wsl.is_empty() => {
             // WSL readings still count, but the host's problem stays visible as the issue.
             tracing::warn!("claude limits unavailable: {error}");
+            if let Some(state) = classify_auth_error(&error) {
+                origin_failures.push((String::new(), state, error.clone()));
+            }
             if let Ok(mut partial) = PARTIAL_ISSUE.lock() {
                 *partial = Some(error);
             }
-            Ok(wsl)
+            Ok(PollOutcome {
+                snapshots: wsl,
+                origin_failures,
+            })
         }
-        Err(error) => Err(error),
+        Err(error) => Err(PollFailure {
+            message: error,
+            origin_failures,
+        }),
     }
 }
 
-/// `(origin, ~/.claude)` for each home with a Claude sign-in in a running distro (never boots one).
 fn wsl_claude_dirs() -> Vec<(String, PathBuf)> {
     let mut dirs = Vec::new();
     for distro in noyce_platform::wsl::running_distros() {
@@ -584,6 +775,34 @@ async fn fetch_claude_with(
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED {
         return Err(signed_out("claude"));
+    }
+    if status == reqwest::StatusCode::PAYMENT_REQUIRED || status == reqwest::StatusCode::FORBIDDEN {
+        let body_text = response.text().await.unwrap_or_default();
+        let lower = body_text
+            .chars()
+            .take(4096)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if [
+            "expired",
+            "subscription",
+            "billing",
+            "inactive",
+            "revoked",
+            "oauth",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+        {
+            return Err(
+                "Claude subscription or sign-in expired. Check your Claude plan or run `claude auth login` in a terminal."
+                    .to_owned(),
+            );
+        }
+        return Err(format!(
+            "Claude limits request returned HTTP {}",
+            status.as_u16()
+        ));
     }
     if !status.is_success() {
         return Err(format!(
@@ -655,6 +874,34 @@ async fn fetch_codex(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, Str
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED {
         return Err(signed_out("codex"));
+    }
+    if status == reqwest::StatusCode::PAYMENT_REQUIRED || status == reqwest::StatusCode::FORBIDDEN {
+        let body_text = response.text().await.unwrap_or_default();
+        let lower = body_text
+            .chars()
+            .take(4096)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if [
+            "expired",
+            "subscription",
+            "billing",
+            "inactive",
+            "deactivated",
+            "revoked",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+        {
+            return Err(
+                "Codex subscription or sign-in expired. Check your ChatGPT plan or run `codex login` in a terminal."
+                    .to_owned(),
+            );
+        }
+        return Err(format!(
+            "Codex limits request returned HTTP {}",
+            status.as_u16()
+        ));
     }
     if !status.is_success() {
         return Err(format!(
@@ -755,17 +1002,49 @@ fn https_client() -> Result<reqwest::Client, String> {
         .map_err(|error| error.to_string())
 }
 
+async fn check_detailed(provider: &str) -> Result<PollOutcome, PollFailure> {
+    let client = https_client().map_err(|message| PollFailure {
+        message,
+        origin_failures: Vec::new(),
+    })?;
+    match provider {
+        "claude" => fetch_claude_detailed(&client).await,
+        "codex" => fetch_codex(&client)
+            .await
+            .map(|snapshots| PollOutcome {
+                snapshots,
+                origin_failures: Vec::new(),
+            })
+            .map_err(|message| PollFailure {
+                message,
+                origin_failures: Vec::new(),
+            }),
+        "antigravity" => crate::agy_usage::fallback(fetch_antigravity().await)
+            .await
+            .map(|snapshots| PollOutcome {
+                snapshots,
+                origin_failures: Vec::new(),
+            })
+            .map_err(|message| PollFailure {
+                message,
+                origin_failures: Vec::new(),
+            }),
+        _ => Err(PollFailure {
+            message: format!("unsupported provider {provider}"),
+            origin_failures: Vec::new(),
+        }),
+    }
+}
+
 /// Fetches `provider`'s limits once, returning the rows or why they are unavailable.
 ///
 /// # Errors
 /// Returns a user-facing reason (signed out, expired, HTTP status, not running).
 pub async fn check(provider: &str) -> Result<Vec<QuotaSnapshot>, String> {
-    match provider {
-        "claude" => fetch_claude(&https_client()?).await,
-        "codex" => fetch_codex(&https_client()?).await,
-        "antigravity" => crate::agy_usage::fallback(fetch_antigravity().await).await,
-        _ => Err(format!("unsupported provider {provider}")),
-    }
+    check_detailed(provider)
+        .await
+        .map(|outcome| outcome.snapshots)
+        .map_err(|failure| failure.message)
 }
 
 /// Polls opted-in providers every five minutes and stores their quota rows. Each pass first
@@ -784,10 +1063,10 @@ pub fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
             }
             for provider in PROVIDERS {
                 if !enabled(provider) {
-                    record_issue(provider, None);
+                    clear_provider_state(provider, None);
                     continue;
                 }
-                record_outcome(&db, provider, check(provider).await).await;
+                record_poll_outcome(&db, provider, check_detailed(provider).await).await;
             }
         }
     })
@@ -872,7 +1151,7 @@ pub(crate) async fn refresh_if_stale(
                 && now - q.observed_at <= max_age
         });
         if !fresh {
-            record_outcome(db, provider, check(provider).await).await;
+            record_poll_outcome(db, provider, check_detailed(provider).await).await;
             refreshed = true;
         }
     }
@@ -920,6 +1199,103 @@ mod tests {
                 .len(),
             1
         );
+        clear_provider_state("unit-test", None);
+    }
+
+    static AUTH_TEST_LOCK: Mutex<()> = Mutex::const_new(());
+
+    #[tokio::test]
+    async fn expired_and_transient_errors_differ_in_clearing_cached_snapshots() {
+        let _guard = AUTH_TEST_LOCK.lock().await;
+        clear_provider_state("claude", None);
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+        let mut snap = reading("claude-code");
+        snap.limit_id = "claude".to_owned();
+        snap.used_pct = 29.0;
+        record_outcome(&db, "claude", Ok(vec![snap])).await;
+        assert_eq!(
+            db.lock()
+                .await
+                .get_latest_quota_snapshots()
+                .expect("rows")
+                .len(),
+            1
+        );
+
+        // Transient failure leaves cached snapshot untouched and sets no auth state.
+        record_outcome(
+            &db,
+            "claude",
+            Err("Claude limits request returned HTTP 503".to_owned()),
+        )
+        .await;
+        assert_eq!(auth_state("claude", ""), None);
+        assert_eq!(
+            db.lock()
+                .await
+                .get_latest_quota_snapshots()
+                .expect("rows")
+                .len(),
+            1
+        );
+
+        // Expired failure clears cached host snapshot and records Expired auth state.
+        record_outcome(
+            &db,
+            "claude",
+            Err("Claude limits credential expired".to_owned()),
+        )
+        .await;
+        assert_eq!(
+            auth_state("claude", ""),
+            Some(noyce_core::quota::ProviderAuthState::Expired)
+        );
+        assert!(
+            db.lock()
+                .await
+                .get_latest_quota_snapshots()
+                .expect("rows")
+                .is_empty()
+        );
+        clear_provider_state("claude", None);
+    }
+
+    #[tokio::test]
+    async fn partial_wsl_auth_failure_clears_only_expired_origin_snapshots() {
+        let _guard = AUTH_TEST_LOCK.lock().await;
+        clear_provider_state("claude", None);
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+        let mut host = reading("claude-code");
+        host.limit_id = "claude".to_owned();
+        let mut wsl = host.clone();
+        wsl.origin = "wsl:Ubuntu".to_owned();
+        wsl.used_pct = 29.0;
+        record_outcome(&db, "claude", Ok(vec![host.clone(), wsl])).await;
+
+        host.observed_at += chrono::Duration::seconds(1);
+        record_poll_outcome(
+            &db,
+            "claude",
+            Ok(PollOutcome {
+                snapshots: vec![host],
+                origin_failures: vec![(
+                    "wsl:Ubuntu".to_owned(),
+                    noyce_core::quota::ProviderAuthState::Expired,
+                    "Claude limits credential expired".to_owned(),
+                )],
+            }),
+        )
+        .await;
+
+        let remaining = db.lock().await.get_latest_quota_snapshots().expect("rows");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].origin, "");
+        assert_eq!(
+            auth_state("claude", "wsl:Ubuntu"),
+            Some(noyce_core::quota::ProviderAuthState::Expired)
+        );
+        assert_eq!(auth_state("claude", ""), None);
+        clear_provider_state("claude", None);
     }
 
     const SIGNED_IN: &str = "claudeAiOauth";

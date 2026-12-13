@@ -67,16 +67,56 @@ pub struct ModelCatalogItem {
     pub observed_at: String,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct ProfileFilterQuery {
+    #[serde(default)]
+    profile_id: Option<String>,
+    #[serde(default)]
+    include_disabled: Option<bool>,
+}
+
+fn resolve_filter_profile(
+    db: &noyce_store::Database,
+    profile_id: Option<&str>,
+) -> Result<Option<noyce_core::profiles::Profile>, StatusCode> {
+    if let Some(pid) = profile_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return db
+            .get_profile(pid)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::NOT_FOUND)
+            .map(Some);
+    }
+    Ok(db
+        .active_profile_id()
+        .ok()
+        .and_then(|id| db.get_profile(&id).ok().flatten()))
+}
+
+fn agent_enabled_in_profile(profile: Option<&noyce_core::profiles::Profile>, agent: &str) -> bool {
+    let Some(profile) = profile else {
+        return true;
+    };
+    noyce_core::canonical_profile_agent(agent)
+        .is_none_or(|canon| profile.agent_config(canon).enabled)
+}
+
 pub(super) async fn installed_agents_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<ProfileFilterQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let agents = vec![
+    let profile = {
+        let guard = state.db.lock().await;
+        resolve_filter_profile(&guard, query.profile_id.as_deref())?
+    };
+    let include_disabled = query.include_disabled.unwrap_or(false);
+    let mut agents = vec![
         json!({
             "id": "claude",
             "name": "Claude Code",
             "installed": noyce_platform::executables::executable_available("claude"),
+            "enabled": agent_enabled_in_profile(profile.as_ref(), "claude"),
             "install_command": "npm install -g @anthropic-ai/claude-code",
             "login_command": "claude auth login"
         }),
@@ -84,6 +124,7 @@ pub(super) async fn installed_agents_handler(
             "id": "codex",
             "name": "OpenAI Codex",
             "installed": noyce_platform::executables::executable_available("codex"),
+            "enabled": agent_enabled_in_profile(profile.as_ref(), "codex"),
             "install_command": "npm install -g @openai/codex",
             "login_command": "codex login"
         }),
@@ -91,6 +132,7 @@ pub(super) async fn installed_agents_handler(
             "id": "antigravity",
             "name": "Google Antigravity",
             "installed": noyce_platform::executables::executable_available("antigravity"),
+            "enabled": agent_enabled_in_profile(profile.as_ref(), "antigravity"),
             "install_command": "Install Antigravity from antigravity.google",
             "login_command": "agy"
         }),
@@ -98,10 +140,14 @@ pub(super) async fn installed_agents_handler(
             "id": "terminal",
             "name": "Terminal Shell",
             "installed": true,
+            "enabled": true,
             "install_command": serde_json::Value::Null,
             "login_command": serde_json::Value::Null
         }),
     ];
+    if !include_disabled {
+        agents.retain(|a| a["enabled"].as_bool().unwrap_or(true));
+    }
     Ok(Json(json!({ "agents": agents })))
 }
 
@@ -248,11 +294,19 @@ pub(super) async fn models_handler(
 pub(super) async fn model_catalog_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<ProfileFilterQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    Ok(Json(
-        json!({"providers":crate::model_catalog::discover().await}),
-    ))
+    let profile = {
+        let guard = state.db.lock().await;
+        resolve_filter_profile(&guard, query.profile_id.as_deref())?
+    };
+    let include_disabled = query.include_disabled.unwrap_or(false);
+    let mut providers = crate::model_catalog::discover().await;
+    if !include_disabled {
+        providers.retain(|p| agent_enabled_in_profile(profile.as_ref(), &p.agent));
+    }
+    Ok(Json(json!({"providers": providers})))
 }
 
 /// Query for the routing policy: `current` asks which agent to suggest if it runs out.
@@ -289,10 +343,22 @@ pub(crate) fn switch_target(
     db: &noyce_store::Database,
     current: &str,
 ) -> (Option<String>, Option<String>) {
-    let order = db.get_fallback_order().unwrap_or_default();
+    let profile = db
+        .active_profile_id()
+        .ok()
+        .and_then(|id| db.get_profile(&id).ok().flatten());
+    let order: Vec<String> = db
+        .get_fallback_order()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| agent_enabled_in_profile(profile.as_ref(), a))
+        .collect();
     let now = chrono::Utc::now();
     let mut left: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
     for snap in db.get_latest_quota_snapshots().unwrap_or_default() {
+        if !agent_enabled_in_profile(profile.as_ref(), &snap.provider) {
+            continue;
+        }
         if let Some(pct) = noyce_core::quota::remaining_pct(&snap, now) {
             let entry = left.entry(snap.provider.clone()).or_insert(pct);
             *entry = entry.min(pct);

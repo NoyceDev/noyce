@@ -1356,10 +1356,12 @@ impl Supervisor {
             let _ = self.host.stop(&worker.session_id).await;
         }
         if token_refused {
+            let launched_profile = noyce_pty::claude_token::launched_profile(&worker.session_id);
             let launched = noyce_pty::claude_token::launched_distro(&worker.session_id);
             noyce_pty::claude_token::forget(&worker.session_id);
             crate::claude_token::mark_failing_for_launch(
                 &self.db,
+                launched_profile.as_deref(),
                 launched.as_deref(),
                 std::path::Path::new(&worker.worktree.path),
             )

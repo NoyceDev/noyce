@@ -327,9 +327,27 @@ async fn launch(db: &Arc<Mutex<Database>>, run: &AutomationRun) -> Result<(), St
     {
         return Err(hint);
     }
-    // Nobody is there to answer a login prompt: a signed-out agent fails here, with the
-    // recovery step, and the owner and the bot's thread hear why.
-    crate::agent_ready::check_unattended(&run.request.agent, repo).await?;
+    // Nobody is there to answer a login prompt: a signed-out or disabled-profile agent fails
+    // here, with the recovery step, and the owner and the bot's thread hear why.
+    let (resolved_profile_id, profile_env) = {
+        let guard = db.lock().await;
+        crate::profiles::resolve_profile_env(
+            &guard,
+            &run.request.agent,
+            repo,
+            run.request.profile_id.as_deref(),
+        )?
+    };
+    let effective_profile_id = resolved_profile_id
+        .as_deref()
+        .unwrap_or(noyce_core::profiles::DEFAULT_PROFILE_ID);
+    crate::agent_ready::check_unattended_with_profile(
+        &run.request.agent,
+        repo,
+        effective_profile_id,
+        &profile_env,
+    )
+    .await?;
     let branch = format!("automation/{}", run.id);
     let isolated = crate::worktree_api::prepare_launch(repo, &run.session_id, true, Some(&branch))
         .await
@@ -413,6 +431,7 @@ async fn restart_without_token(
     run.token_fallback = true;
     crate::claude_token::mark_failing_for_launch(
         db,
+        noyce_pty::claude_token::launched_profile(&run.session_id).as_deref(),
         noyce_pty::claude_token::launched_distro(&run.session_id).as_deref(),
         Path::new(&record.repo_path),
     )
@@ -563,8 +582,32 @@ async fn continue_chat(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Re
     {
         return Err(hint);
     }
-    crate::agent_ready::check_unattended(&run.request.agent, cwd).await?;
-    let env = unattended_env(run);
+    let (resolved_profile_id, profile_env) = {
+        let guard = db.lock().await;
+        let profile_repo = if run.request.repo.trim().is_empty() {
+            cwd
+        } else {
+            Path::new(&run.request.repo)
+        };
+        crate::profiles::resolve_profile_env(
+            &guard,
+            &run.request.agent,
+            profile_repo,
+            run.request.profile_id.as_deref(),
+        )?
+    };
+    let effective_profile_id = resolved_profile_id
+        .as_deref()
+        .unwrap_or(noyce_core::profiles::DEFAULT_PROFILE_ID);
+    crate::agent_ready::check_unattended_with_profile(
+        &run.request.agent,
+        cwd,
+        effective_profile_id,
+        &profile_env,
+    )
+    .await?;
+    let mut env = unattended_env(run);
+    env.extend(profile_env);
     let (model, effort) = if run.request.source == "bot" {
         crate::bots::run_model_checked(db, run).await
     } else {

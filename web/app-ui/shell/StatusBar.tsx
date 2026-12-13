@@ -81,9 +81,9 @@ export function StatusBar({ source, spotify, limits, onOpenInsights, onReport }:
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, [open]);
 
-  // Every account with limits gets a chip, like Insights: an old reading shows dimmed, and a
-  // window with no current number shows a dash instead of hiding the account.
-  const usage = (limits || []).filter((p) => p.headline || p.windows.length > 0);
+  // Every account with limits (or an expired/auth-required alert) gets a chip, like Insights:
+  // an old reading shows dimmed, and a window with no current number shows a dash instead of hiding the account.
+  const usage = (limits || []).filter((p) => p.headline || p.windows.length > 0 || Boolean(p.authState));
   if (!source.desktop && usage.length === 0 && !mediaOn) return null;
   const { shown, more } = condenseUsage(usage);
 
@@ -91,15 +91,35 @@ export function StatusBar({ source, spotify, limits, onOpenInsights, onReport }:
     <footer className="status-bar" aria-label="Status">
       <div className="status-usage">
         {shown.map((p) => {
+          const who = `${p.name}${p.account ? ` (${p.account})` : ''}`;
+          const tipId = `status-tip-${p.provider}-${p.account ?? ''}`.replace(/[^a-zA-Z0-9_-]/g, '-');
+          if (p.authState || (!p.headline && p.windows.length === 0)) {
+            const authText = p.authState === 'auth_required' ? 'Auth' : 'Expired';
+            const authHeading = p.authState === 'auth_required' ? 'Sign in required' : 'Subscription or sign-in expired';
+            const label = `${who}: ${p.sourceIssue || authHeading}. Open Insights for details.`;
+            return (
+              <span key={`${p.provider}:${p.account ?? ''}`} className="status-agent-wrap">
+                <button type="button" className="status-agent warn" aria-label={label} aria-describedby={tipId} onClick={onOpenInsights}>
+                  <AgentMark agent={p.provider} name={p.name} />
+                  <span className="status-meter" aria-hidden="true"><span style={{ width: '0%' }} /></span>
+                  <span className="status-pct" aria-hidden="true">{authText}</span>
+                </button>
+                <span className="status-tip" role="tooltip" id={tipId}>
+                  <strong>{p.name}{p.account ? ` (${p.account})` : ''}{p.plan ? <span className="sub"> · {p.plan}</span> : null}</strong>
+                  <span className="status-tip-row"><span className="status-tip-name">{authHeading}</span></span>
+                  {(p.sourceIssue || p.note) && <span className="status-tip-sub">{p.sourceIssue || p.note}</span>}
+                  <span className="status-tip-foot">Click for Insights.</span>
+                </span>
+              </span>
+            );
+          }
           const head = p.headline ?? p.windows[0];
           const used = usedOf(head.leftPct);
           const win = windowLetter(head.label);
-          const who = `${p.name}${p.account ? ` (${p.account})` : ''}`;
           const state = used == null
             ? `no current reading for the ${win.name.toLowerCase()} limit.${resetText(head.resetsAt)}`
             : `${used}% of the ${win.name.toLowerCase()} limit used.${resetText(head.resetsAt)}${head.stale ? ' This number may be out of date.' : ''}`;
           const label = `${who}: ${state} Open Insights for details.`;
-          const tipId = `status-tip-${p.provider}-${p.account ?? ''}`.replace(/[^a-zA-Z0-9_-]/g, '-');
           return (
             <span key={`${p.provider}:${p.account ?? ''}`} className="status-agent-wrap">
               <button type="button" className={`status-agent ${used == null ? '' : usedTone(used)}${used == null || head.stale ? ' stale' : ''}`} aria-label={label} aria-describedby={tipId} onClick={onOpenInsights}>

@@ -211,6 +211,14 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/profiles/{id}/activate",
             post(crate::profiles::activate_unified_handler),
         )
+        .route(
+            "/api/v1/profiles/{id}/agents/{agent}/enabled",
+            post(crate::profiles::set_profile_agent_enabled_handler),
+        )
+        .route(
+            "/api/v1/profiles/{id}/agents/{agent}/unlink",
+            post(crate::profiles::unlink_profile_agent_handler),
+        )
         .route("/api/v1/wsl/distros", get(wsl_distros_handler))
         .route("/api/v1/host", get(host_handler))
         .route("/api/v1/wsl/integrate", post(wsl_integrate_handler))

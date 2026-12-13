@@ -278,6 +278,43 @@ impl Database {
         }
         Ok(())
     }
+
+    /// Removes stored quota snapshots for `provider` (and optionally a specific `origin`, such as
+    /// `""` for this computer or `"wsl:<distro>"`). When `origin` is `None`, clears all origins
+    /// as well as cached pool-member mappings for `provider`.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if SQLite deletion fails.
+    pub fn clear_quota_snapshots(
+        &self,
+        provider: &str,
+        origin: Option<&str>,
+    ) -> Result<usize, Error> {
+        let canonical = noyce_core::canonical_profile_agent(provider).unwrap_or(provider);
+        let (a, b): (&str, &str) = match canonical {
+            "claude-code" => ("claude-code", "claude"),
+            "antigravity" => ("antigravity", "agy"),
+            other => (other, provider),
+        };
+        let deleted = match origin {
+            Some(orig) => self.conn.execute(
+                "DELETE FROM quota_snapshot WHERE (provider = ?1 OR provider = ?2) AND origin = ?3",
+                params![a, b, orig],
+            )?,
+            None => {
+                let count = self.conn.execute(
+                    "DELETE FROM quota_snapshot WHERE provider = ?1 OR provider = ?2",
+                    params![a, b],
+                )?;
+                self.conn.execute(
+                    "DELETE FROM quota_pool_member WHERE provider = ?1 OR provider = ?2",
+                    params![a, b],
+                )?;
+                count
+            }
+        };
+        Ok(deleted)
+    }
 }
 
 #[cfg(test)]
@@ -572,5 +609,61 @@ mod tests {
         db.replace_quota_pool_members("antigravity", &list[..1])
             .expect("replace");
         assert_eq!(count(&db), 1);
+    }
+
+    #[test]
+    fn clear_quota_snapshots_removes_targeted_origin_or_all_with_pool_members() {
+        use noyce_core::{QuotaSnapshot, QuotaWindow};
+        let mut db = Database::open_in_memory().expect("open");
+        let now = Utc::now();
+        let cp = SourceCheckpoint {
+            file_path: "clear-fixture".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fp".into(),
+            last_ingested_at: now,
+        };
+        let host_claude = QuotaSnapshot {
+            provider: "claude-code".into(),
+            limit_id: "claude".into(),
+            window: QuotaWindow::Weekly,
+            used_pct: 29.0,
+            resets_at: Some(now + chrono::Duration::days(2)),
+            plan: None,
+            basis: TrustLevel::Api,
+            observed_at: now,
+            origin: String::new(),
+        };
+        let mut wsl_claude = host_claude.clone();
+        wsl_claude.origin = "wsl:Ubuntu".into();
+        let mut codex = host_claude.clone();
+        codex.provider = "codex".into();
+        codex.limit_id = "codex".into();
+        db.commit_batch(&[], &[], &[], &[], &[host_claude, wsl_claude, codex], &cp)
+            .expect("commit");
+        db.replace_quota_pool_members("claude-code", &[("claude".into(), "sonnet".into())])
+            .expect("members");
+
+        let removed_host = db
+            .clear_quota_snapshots("claude", Some(""))
+            .expect("clear host");
+        assert_eq!(removed_host, 1);
+        let remaining = db.get_latest_quota_snapshots().expect("latest");
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().any(|q| q.origin == "wsl:Ubuntu"));
+        assert!(remaining.iter().any(|q| q.provider == "codex"));
+
+        let removed_all = db
+            .clear_quota_snapshots("claude-code", None)
+            .expect("clear all");
+        assert_eq!(removed_all, 1);
+        let after = db.get_latest_quota_snapshots().expect("latest after");
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].provider, "codex");
+        let members: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM quota_pool_member", [], |r| r.get(0))
+            .expect("members count");
+        assert_eq!(members, 0);
     }
 }

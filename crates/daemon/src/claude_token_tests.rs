@@ -477,14 +477,48 @@ async fn distro_token_failure_marks_only_that_distro_failing() {
 fn a_launch_scope_never_falls_back_to_the_host_for_a_distro_launch() {
     let repo = std::path::Path::new("/tmp");
     assert_eq!(
-        launch_scope(Some("Ubuntu-22.04"), repo),
+        launch_scope(None, Some("Ubuntu-22.04"), repo),
         Some(Scope::wsl("Ubuntu-22.04").unwrap())
     );
-    // A launch that recorded a distro the scope rejects has no scope: never the host's.
-    assert_eq!(launch_scope(Some("bad name; rm -rf"), repo), None);
-    assert_eq!(launch_scope(Some(""), repo), None);
+    // A launch that recorded a distro or profile the scope rejects has no scope: never the host's.
+    assert_eq!(launch_scope(None, Some("bad name; rm -rf"), repo), None);
+    assert_eq!(launch_scope(None, Some(""), repo), None);
+    assert_eq!(launch_scope(Some("INVALID!!"), None, repo), None);
     // A host launch is scoped by where its folder lives.
-    assert_eq!(launch_scope(None, repo), Some(Scope::Host));
+    assert_eq!(launch_scope(None, None, repo), Some(Scope::Host));
+    assert_eq!(
+        launch_scope(Some("work"), Some("Ubuntu-22.04"), repo),
+        Scope::for_profile("work", Some("Ubuntu-22.04"))
+    );
+}
+
+#[test]
+fn secret_names_stay_within_keystore_character_and_length_rules() {
+    let valid_secret_name = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    let max_profile = "abcdefghijklmnopqrstuvwxyz12";
+    assert_eq!(max_profile.len(), 28);
+    for scope in [
+        Scope::Host,
+        Scope::wsl("Debian").unwrap(),
+        Scope::wsl("Ubuntu-22.04").unwrap(),
+        Scope::for_profile(max_profile, None).unwrap(),
+        Scope::for_profile(max_profile, Some("Ubuntu-22.04")).unwrap(),
+        Scope::for_profile(max_profile, Some("VeryLongCustomDistroName.v1.2.3.4")).unwrap(),
+    ] {
+        let name = scope.secret_name();
+        assert!(valid_secret_name(&name), "invalid secret name {name:?}");
+    }
+    assert_ne!(
+        Scope::wsl("Ubuntu-22.04").unwrap().secret_name(),
+        Scope::for_profile("work", Some("Ubuntu-22.04"))
+            .unwrap()
+            .secret_name()
+    );
 }
 
 #[tokio::test]
@@ -501,16 +535,142 @@ async fn a_refused_distro_launch_with_a_rejected_name_leaves_the_host_prefs_unto
     )
     .await
     .expect("host save");
-    mark_failing_for_launch(&db, Some("bad name; rm -rf"), std::path::Path::new("/tmp")).await;
+    mark_failing_for_launch(
+        &db,
+        None,
+        Some("bad name; rm -rf"),
+        std::path::Path::new("/tmp"),
+    )
+    .await;
     assert!(pty_token::active(), "host token stays active");
     let view = get_view(&db, &host_store).await.expect("host view");
     assert!(view["failing"].is_null());
     // The same call for a valid distro marks that distro only.
-    mark_failing_for_launch(&db, Some("Ubuntu-22.04"), std::path::Path::new("/tmp")).await;
+    mark_failing_for_launch(
+        &db,
+        None,
+        Some("Ubuntu-22.04"),
+        std::path::Path::new("/tmp"),
+    )
+    .await;
     let host_view = get_view(&db, &host_store).await.expect("host view");
     assert!(host_view["failing"].is_null());
     assert!(pty_token::active());
     remove(&db, &host_store).await.expect("remove host");
+}
+
+#[tokio::test]
+async fn profile_tokens_are_isolated_from_default_and_between_environments() {
+    let _lock = LOCK.lock().await;
+    let (db, host_store) = fresh();
+    pty_token::clear_profile("work");
+    let work_host = Scope::for_profile("work", None).expect("work host");
+    let work_wsl = Scope::for_profile("work", Some("Ubuntu-22.04")).expect("work wsl");
+    let work_host_store: Store = Arc::new(MemoryStore::default());
+    let work_wsl_store: Store = Arc::new(MemoryStore::default());
+
+    let host_tok = fake_token();
+    let work_host_tok = ["fake", "work", "host", "token", "1234"].join("_");
+    let work_wsl_tok = ["fake", "work", "wsl", "token", "5678"].join("_");
+
+    save(
+        &db,
+        &host_store,
+        SaveRequest {
+            token: Some(host_tok),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .expect("default save");
+    let wh_view = save_in(
+        &db,
+        &work_host_store,
+        &work_host,
+        SaveRequest {
+            token: Some(work_host_tok.clone()),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .expect("work host save");
+    assert_eq!(wh_view["profile_id"], "work");
+    assert_no_token(&wh_view, &work_host_tok);
+    save_in(
+        &db,
+        &work_wsl_store,
+        &work_wsl,
+        SaveRequest {
+            token: Some(work_wsl_tok.clone()),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .expect("work wsl save");
+
+    assert_eq!(
+        pty_token::profile_token("work", None).as_deref(),
+        Some(work_host_tok.as_str())
+    );
+    assert_eq!(
+        pty_token::profile_token("work", Some("Ubuntu-22.04")).as_deref(),
+        Some(work_wsl_tok.as_str())
+    );
+    assert_eq!(pty_token::profile_token("work", Some("Debian")), None);
+    assert_eq!(pty_token::profile_token("personal", None), None);
+
+    // Refused WSL token in "work" marks only (work, Ubuntu-22.04) failing, leaving (work, Host)
+    // and default host active, and skip_next_launch allows normal-sign-in fallback.
+    mark_failing_for_launch(
+        &db,
+        Some("work"),
+        Some("Ubuntu-22.04"),
+        std::path::Path::new("/tmp"),
+    )
+    .await;
+    assert_eq!(pty_token::profile_token("work", Some("Ubuntu-22.04")), None);
+    assert_eq!(
+        pty_token::profile_token("work", None).as_deref(),
+        Some(work_host_tok.as_str())
+    );
+    assert!(pty_token::active());
+    let wsl_view = get_view_in(&db, &work_wsl_store, &work_wsl)
+        .await
+        .expect("work wsl view");
+    assert_eq!(wsl_view["failing"]["reason"], FAILING_REASON);
+    let host_view = get_view(&db, &host_store).await.expect("default host view");
+    assert!(host_view["failing"].is_null());
+
+    // Simulate one fallback retry without token when (work, Host) token is refused.
+    let work_env = vec![(
+        noyce_core::profiles::PROFILE_ENV_VAR.to_owned(),
+        "work".to_owned(),
+    )];
+    if std::env::var(pty_token::ENV).is_err() {
+        assert_eq!(
+            pty_token::for_launch("s-work-1", "claude-code", &work_env, None).as_deref(),
+            Some(work_host_tok.as_str())
+        );
+        assert!(retry_due(
+            "claude-code",
+            pty_token::launched_with("s-work-1"),
+            false,
+            true
+        ));
+        pty_token::skip_next_launch("s-work-1");
+        assert_eq!(
+            pty_token::for_launch("s-work-1", "claude-code", &work_env, None),
+            None
+        );
+    }
+
+    remove_in(&db, &work_wsl_store, &work_wsl)
+        .await
+        .expect("remove work wsl");
+    remove_in(&db, &work_host_store, &work_host)
+        .await
+        .expect("remove work host");
+    remove(&db, &host_store).await.expect("remove default");
 }
 
 #[tokio::test]
