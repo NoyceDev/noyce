@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Project, Source } from '../data/source';
+import type { Model, Project, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { EmptyState, StatusBadge } from '../ui/Primitives';
 import { Select, SelectOption } from '../ui/Select';
@@ -50,6 +50,8 @@ export function JiraPicker({
   const [selected, setSelected] = useState<JiraIssue | null>(null);
   const [folder, setFolder] = useState(() => projects[0]?.folder || '');
   const [agent, setAgent] = useState(ISSUE_AGENTS[0][0]);
+  const [models, setModels] = useState<Model[]>([]);
+  const [model, setModel] = useState('');
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState<'' | 'chat' | 'worktree' | 'link'>('');
   const [error, setError] = useState('');
@@ -62,6 +64,17 @@ export function JiraPicker({
   useEffect(() => {
     if (!folder && projects[0]?.folder) setFolder(projects[0].folder);
   }, [folder, projects]);
+
+  useEffect(() => {
+    let alive = true;
+    source.models()
+      .then((list) => { if (alive) setModels(list); })
+      .catch(() => { if (alive) setModels([]); });
+    return () => { alive = false; };
+  }, [source]);
+
+  const agentModels = models.filter((m) => m.agent === agent && m.id !== '@default');
+  const pickedModel = agentModels.some((m) => m.id === model) ? model : '';
 
   const search = useCallback(async (opts?: { q?: string; jql?: string; mine?: boolean }) => {
     if (!api) return;
@@ -163,7 +176,7 @@ export function JiraPicker({
     setActionError(null);
     let chatId = '';
     try {
-      chatId = await source.launch(agent, targetFolder, undefined, {
+      chatId = await source.launch(agent, targetFolder, pickedModel || undefined, {
         worktree,
         ...(worktree ? { branch: branchNameForIssue(issue.key) } : {}),
       });
@@ -349,8 +362,13 @@ export function JiraPicker({
                     : projects.map((p) => <SelectOption key={p.id} value={p.folder}>{p.name}</SelectOption>)}
                 </Select>
                 <label className="set-desc" htmlFor="jira-agent-select">Agent</label>
-                <Select id="jira-agent-select" aria-label="Agent" value={agent} onValueChange={(next) => { setAgent(next); setActionError(null); }}>
+                <Select id="jira-agent-select" aria-label="Agent" value={agent} onValueChange={(next) => { setAgent(next); setModel(''); setActionError(null); }}>
                   {ISSUE_AGENTS.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}
+                </Select>
+                <label className="set-desc" htmlFor="jira-model-select">Model</label>
+                <Select id="jira-model-select" aria-label="Model" value={pickedModel} onValueChange={(next) => { setModel(next); setActionError(null); }}>
+                  <SelectOption value="">Default (agent&apos;s own)</SelectOption>
+                  {agentModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
                 </Select>
                 <span className="faint jira-branch-hint">Creates branch {branchNameForIssue(selected.key)} when started in a worktree.</span>
               </div>

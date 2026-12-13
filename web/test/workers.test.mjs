@@ -122,4 +122,6 @@ test('WorkersPane includes a model picker alongside the agent picker', async () 
   assert.match(pane, /aria-label="Model"/);
   assert.match(pane, /type: 'workers_start',[\s\S]*pickedModel/);
   assert.match(pane, /type: 'orchestration_create',[\s\S]*pickedModel/);
+  assert.match(pane, /setAgent\(alt\.agent\);\s*setModel\(''\);\s*startSingle\(alt\.agent,\s*''\)/);
+  assert.match(pane, /Install Claude Code, Codex or Antigravity on your computer/);
 });

@@ -166,7 +166,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
                 {catchUp && <p className="set-desc" role="status">{catchUp}</p>}
                 <p className="set-desc">
                   {agentName(bot.agent ?? 'codex', setup?.profiles)}{bot.model ? ` (${bot.model})` : ''}
-                  {(bot.fallbacks ?? []).length > 0 && `, then ${(bot.fallbacks ?? []).map((f) => agentName(f.agent, setup?.profiles)).join(', then ')}`}
+                  {(bot.fallbacks ?? []).length > 0 && `, then ${(bot.fallbacks ?? []).map((f) => `${agentName(f.agent, setup?.profiles)}${f.model ? ` (${f.model})` : ''}`).join(', then ')}`}
                   {' · '}{last ? `Last request ${when(last.created_at)} from ${last.origin?.user_name || last.origin?.user_id}` : 'No requests yet.'}
                 </p>
                 <p className="set-desc">{asksFirst(bot) ? 'Asks you first' : 'Runs right away for listed people'} · {PR_WORDS[bot.open_prs ?? 'when_asked']}</p>

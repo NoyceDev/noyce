@@ -223,3 +223,13 @@ test('patch parsing follows the hunk header counts: no phantom blank line, and c
   const sql = parseUnifiedPatch('diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,1 @@\n--- note\n SELECT 1;\n\\ No newline at end of file\n');
   assert.deepEqual(sql.filter((r) => r.type !== 'hunk').map((r) => [r.type, r.text]), [['del', '-- note'], ['ctx', 'SELECT 1;']]);
 });
+
+test('DiffView new-chat review offer includes model selection and Chat wires source.launch with model', async () => {
+  const { readFileSync } = await import('node:fs');
+  const diffView = readFileSync(new URL('../app-ui/ui/DiffView.tsx', import.meta.url), 'utf8');
+  const chat = readFileSync(new URL('../app-ui/screens/Chat.tsx', import.meta.url), 'utf8');
+  assert.match(diffView, /models\?:\s*Model\[\]/);
+  assert.match(diffView, /aria-label="Model"/);
+  assert.match(diffView, /newChat\.start\(agentId,\s*feedbackText,\s*id,\s*pickedNewModel \|\| undefined\)/);
+  assert.match(chat, /source\.launch\(agent,\s*reviewFolder,\s*model\)/);
+});

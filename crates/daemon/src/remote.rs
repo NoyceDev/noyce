@@ -2431,13 +2431,35 @@ pub(crate) fn record_model_change(
     let previous_native = db
         .conversation_target(source)?
         .and_then(|(_, native, _)| native);
+    let source_native = previous_native.clone().or_else(|| {
+        let candidate = db.conversation_source(source).ok()?;
+        target
+            .native_id
+            .as_deref()
+            .filter(|nid| *nid == candidate)
+            .map(|_| candidate)
+    });
+    let previous_profile = db.conversation_profile(source).ok().flatten();
     db.disarm_resume_queue(source)?;
     // The switch starts the chat in a new host, so a hibernated mark from before is stale.
     crate::hibernation::forget_hibernated(db, &[db.conversation_id(source)?.as_str()]);
     let same_host = db
         .conversation_target(source)?
         .is_some_and(|(host, _, _)| host == target.session_id);
-    if !same_host {
+    let same_native_resume = !same_host
+        && source_native.is_some()
+        && target.native_id.as_deref() == source_native.as_deref();
+    if same_native_resume {
+        if previous_native.is_none()
+            && let Some(native) = source_native.as_deref()
+        {
+            let _ = db.bind_conversation_host(source, native);
+        }
+        db.reattach_conversation(source, &target.session_id, source_native.as_deref())?;
+        if let Some(pid) = previous_profile {
+            let _ = db.save_conversation_profile(&target.session_id, &pid);
+        }
+    } else if !same_host {
         db.continue_conversation(source, &target.session_id)?;
     }
     db.save_conversation_launch(
@@ -2446,7 +2468,7 @@ pub(crate) fn record_model_change(
         &target.repo_path,
         target.model.as_deref(),
     )?;
-    let source = previous_native.unwrap_or(db.conversation_source(source)?);
+    let source = source_native.unwrap_or(db.conversation_source(source)?);
     let last = db.get_session_chat(&source, Some(1))?;
     let event = noyce_core::ChatEvent {
         event_id: format!(
@@ -4981,6 +5003,86 @@ mod tests {
             db.conversation_target("source-host").expect("target"),
             Some(("switch-123".into(), None, true))
         );
+    }
+
+    #[test]
+    fn record_model_change_reattaches_same_native_antigravity_resume_without_context_handoff() {
+        let mut db = Database::open_in_memory().expect("db");
+        let now = chrono::Utc::now();
+        let project = noyce_core::Project {
+            id: "proj-agy".into(),
+            canonical_key: "fixture".into(),
+            repo_root: "fixture".into(),
+            name: "fixture".into(),
+            git_branch: None,
+        };
+        let source_session = Session {
+            id: "antigravity:conv-1".into(),
+            agent: noyce_core::AgentId::Antigravity,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: Some("gemini-4-carbon-medium".into()),
+            title: None,
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let cp = noyce_store::SourceCheckpoint {
+            file_path: "fixture".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fixture".into(),
+            last_ingested_at: now,
+        };
+        db.commit_batch(&[project], &[source_session], &[], &[], &[], &cp)
+            .expect("seed");
+        db.save_conversation_launch("old-host", "antigravity", "fixture", None)
+            .expect("launch");
+        db.bind_conversation_host("old-host", "antigravity:conv-1")
+            .expect("bind");
+
+        let resumed = noyce_pty::SessionRecord {
+            session_id: "resume-456".into(),
+            agent: "antigravity".into(),
+            repo_path: "fixture".into(),
+            model: Some("gemini-4-neon-high".into()),
+            host_pid: 1,
+            child_pid: 2,
+            port: 1,
+            token: "test".into(),
+            started_at: now.to_rfc3339(),
+            native_id: Some("antigravity:conv-1".into()),
+            first_input_at: None,
+        };
+        record_model_change(&db, "old-host", &resumed).expect("reattach same native resume");
+        assert_eq!(
+            db.conversation_id("resume-456").expect("shared root"),
+            "old-host"
+        );
+        assert_eq!(
+            db.conversation_target("old-host").expect("target"),
+            Some((
+                "resume-456".into(),
+                Some("antigravity:conv-1".into()),
+                false
+            ))
+        );
+        assert_eq!(
+            db.conversation_target("resume-456")
+                .expect("target by new host"),
+            Some((
+                "resume-456".into(),
+                Some("antigravity:conv-1".into()),
+                false
+            ))
+        );
+        let launch = db
+            .conversation_launch("resume-456")
+            .expect("launch lookup")
+            .expect("launch present");
+        assert_eq!(launch.model.as_deref(), Some("gemini-4-neon-high"));
     }
 
     #[test]
