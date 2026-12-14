@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const dist = (name) => require(process.env.NOYCE_DESKTOP_TEST_DIST
   ? path.join(process.env.NOYCE_DESKTOP_TEST_DIST, name) : `../dist/${name}`);
-const { ZoomStore, PermissionStore, CookieClock, DownloadList, JsonFile, stepZoom, shortcutFor, contextMenuItems, siteKey, BROWSER_PARTITION, DEFAULT_BROWSER_PROFILE_ID, normalizeBrowserProfileId, partitionForProfile } = dist('browser-profile.js');
+const { ZoomStore, PermissionStore, CookieClock, DownloadList, JsonFile, stepZoom, shortcutFor, classifyLoadError, contextMenuItems, siteKey, BROWSER_PARTITION, DEFAULT_BROWSER_PROFILE_ID, normalizeBrowserProfileId, partitionForProfile } = dist('browser-profile.js');
 
 const tempFile = (name) => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-profile-')), name);
 
@@ -88,9 +88,23 @@ test('keyboard shortcuts map to browser actions only with the right modifiers', 
   assert.equal(shortcutFor({ type: 'keyDown', key: 'p', control: true }), 'quick-open');
   assert.equal(shortcutFor({ type: 'keyDown', key: 'P', control: true, shift: true }), 'commands');
   assert.equal(shortcutFor({ type: 'keyDown', key: 'k', meta: true }), 'search');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'r', control: true }), 'reload');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'R', meta: true, shift: true }), 'hard-reload');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'F5' }), 'reload');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'ArrowLeft', alt: true }), 'back');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'ArrowRight', alt: true }), 'forward');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 't', control: true }), 'new-tab');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'w', meta: true }), 'close-tab');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'l', control: true }), 'focus-address');
   assert.equal(shortcutFor({ type: 'keyDown', key: 'F12' }), 'devtools');
   assert.equal(shortcutFor({ type: 'keyUp', key: 'f', control: true }), null);
   assert.equal(shortcutFor({ type: 'keyDown', key: 'f' }), null);
+
+  assert.equal(classifyLoadError('net::ERR_INTERNET_DISCONNECTED').category, 'offline');
+  assert.equal(classifyLoadError('net::ERR_NAME_NOT_RESOLVED').category, 'dns');
+  assert.equal(classifyLoadError('net::ERR_CONNECTION_REFUSED').category, 'refused');
+  assert.equal(classifyLoadError('net::ERR_CERT_DATE_INVALID').category, 'ssl');
+  assert.equal(classifyLoadError('net::ERR_TIMED_OUT').category, 'timeout');
 });
 
 test('context menu offers link, clipboard and inspect actions and refuses unsafe links', () => {

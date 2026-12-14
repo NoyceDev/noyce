@@ -107,6 +107,13 @@ pub(super) async fn command_handler(
         tokio::task::spawn_blocking(move || browser_library(&state.db.blocking_lock(), &request))
             .await
             .unwrap_or_else(|_| browser_library_error())
+    } else if kind == "local_ports" {
+        tokio::task::spawn_blocking(|| match noyce_platform::listening_ports::snapshot() {
+            Ok(snapshot) => collect_local_ports(&snapshot, std::process::id()),
+            Err(_) => json!({"type":"local_ports","servers":[]}),
+        })
+        .await
+        .unwrap_or_else(|_| json!({"type":"local_ports","servers":[]}))
     } else {
         crate::remote::dispatch(&state.db, request.clone()).await
     };
@@ -128,23 +135,110 @@ fn browser_library_error() -> Value {
     json!({"type":"error","message":"Could not update or read browser history because the local store rejected the request. Check that Noyce is running and try again."})
 }
 
+fn browser_profile_id(request: &Value) -> Result<String, ()> {
+    match request.get("profile_id") {
+        None | Some(Value::Null) => Ok("default".to_owned()),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok("default".to_owned());
+            }
+            if trimmed.len() <= 64
+                && trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                Ok(trimmed.to_owned())
+            } else {
+                Err(())
+            }
+        }
+        _ => Err(()),
+    }
+}
+
+fn favicon_allowed(favicon: &str) -> bool {
+    favicon.is_empty()
+        || (favicon.len() <= 65_536
+            && (favicon.starts_with("data:image/")
+                || favicon.starts_with("https://")
+                || favicon.starts_with("http://")))
+}
+
+fn collect_local_ports(
+    snapshot: &noyce_platform::listening_ports::Snapshot,
+    self_pid: u32,
+) -> Value {
+    let mut seen = std::collections::BTreeMap::<u16, Option<String>>::new();
+    for listener in &snapshot.listeners {
+        if listener.pid == Some(self_pid) {
+            continue;
+        }
+        let ip = listener.address.ip();
+        if !(ip.is_loopback() || ip.is_unspecified()) {
+            continue;
+        }
+        let port = listener.address.port();
+        if !matches!(port, 80 | 443 | 1024..=49_151) {
+            continue;
+        }
+        let process = listener
+            .pid
+            .and_then(|pid| snapshot.process_name(pid))
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned);
+        seen.entry(port).or_insert(process);
+    }
+    let mut ports: Vec<(u16, Option<String>)> = seen.into_iter().collect();
+    // Put common local dev-server ports ahead of RPC/background listeners.
+    ports.sort_by_key(|(port, _)| (!(3000..=9999).contains(port), *port));
+    ports.truncate(16);
+    let servers: Vec<Value> = ports
+        .into_iter()
+        .map(|(port, process)| {
+            let scheme = if port == 443 { "https" } else { "http" };
+            let url = if matches!(port, 80 | 443) {
+                format!("{scheme}://localhost")
+            } else {
+                format!("{scheme}://localhost:{port}")
+            };
+            json!({
+                "port": port,
+                "url": url,
+                "process": process,
+                "trust": "exact",
+            })
+        })
+        .collect();
+    json!({"type": "local_ports", "servers": servers})
+}
+
 fn browser_library(db: &noyce_store::Database, request: &Value) -> Value {
+    let Ok(profile_id) = browser_profile_id(request) else {
+        return browser_library_error();
+    };
     let result = match request["action"].as_str() {
         Some("list") => db
-            .browser_history(request["query"].as_str().unwrap_or_default().trim())
+            .browser_history(
+                &profile_id,
+                request["query"].as_str().unwrap_or_default().trim(),
+            )
             .map(|entries| json!({"type":"browser_library","entries":entries})),
         Some("clear") => match request["since"].as_i64() {
             Some(since) if since >= 0 => db
-                .clear_browser_history(since)
+                .clear_browser_history(&profile_id, since)
                 .map(|()| json!({"type":"browser_library"})),
             _ => return browser_library_error(),
         },
         Some("bookmark_list") => db
-            .bookmarks(request["query"].as_str().unwrap_or_default().trim())
+            .bookmarks(
+                &profile_id,
+                request["query"].as_str().unwrap_or_default().trim(),
+            )
             .map(|entries| json!({"type":"browser_library","entries":entries})),
         Some("bookmark_remove") => match request["url"].as_str() {
             Some(url) if url.len() <= 2048 => db
-                .remove_bookmark(url)
+                .remove_bookmark(&profile_id, url)
                 .map(|()| json!({"type":"browser_library"})),
             _ => return browser_library_error(),
         },
@@ -155,14 +249,14 @@ fn browser_library(db: &noyce_store::Database, request: &Value) -> Value {
                 return browser_library_error();
             };
             if bookmark.title.len() > 4096
-                || bookmark.favicon.len() > 2048
+                || !favicon_allowed(&bookmark.favicon)
                 || bookmark.url.len() > 2048
                 || bookmark.time < 0
                 || !(bookmark.url.starts_with("https://") || bookmark.url.starts_with("http://"))
             {
                 return browser_library_error();
             }
-            db.save_bookmark(&bookmark)
+            db.save_bookmark(&profile_id, &bookmark)
                 .map(|()| json!({"type":"browser_library"}))
         }
         Some("record" | "update") => {
@@ -173,14 +267,51 @@ fn browser_library(db: &noyce_store::Database, request: &Value) -> Value {
             };
             if visit.id.len() != 36
                 || visit.title.len() > 4096
-                || visit.favicon.len() > 2048
+                || !favicon_allowed(&visit.favicon)
                 || visit.url.len() > 2048
                 || visit.time < 0
                 || !(visit.url.starts_with("https://") || visit.url.starts_with("http://"))
             {
                 return browser_library_error();
             }
-            db.record_browser_visit(&visit, request["action"] == "record")
+            db.record_browser_visit(&profile_id, &visit, request["action"] == "record")
+                .map(|()| json!({"type":"browser_library"}))
+        }
+        Some("tabs_load") => {
+            let Some(scope_key) = request["scope_key"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+            else {
+                return browser_library_error();
+            };
+            db.load_browser_tabs(&profile_id, scope_key).map(|raw| {
+                let state = raw
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                    .unwrap_or(Value::Null);
+                json!({"type": "browser_library", "state": state})
+            })
+        }
+        Some("tabs_save") => {
+            let Some(scope_key) = request["scope_key"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+            else {
+                return browser_library_error();
+            };
+            let state = &request["state"];
+            if !state.is_object() {
+                return browser_library_error();
+            }
+            let Ok(serialized) = serde_json::to_string(state) else {
+                return browser_library_error();
+            };
+            if serialized.len() > 16_384 {
+                return browser_library_error();
+            }
+            let now = chrono::Utc::now().timestamp_millis();
+            db.save_browser_tabs(&profile_id, scope_key, &serialized, now)
                 .map(|()| json!({"type":"browser_library"}))
         }
         _ => return browser_library_error(),
@@ -259,6 +390,104 @@ mod tests {
                 .len(),
             0
         );
+
+        // Per-profile isolation, 32KB base64 favicon support, and durable open-tab state.
+        let large_favicon = format!("data:image/png;base64,{}", "A".repeat(4096));
+        assert_eq!(
+            browser_library(
+                &db,
+                &json!({"action":"bookmark_save","profile_id":"work","bookmark":{"url":"https://work.test/","title":"Work","favicon":large_favicon,"time":10}})
+            )["type"],
+            "browser_library"
+        );
+        assert_eq!(
+            browser_library(
+                &db,
+                &json!({"action":"bookmark_list","profile_id":"default","query":""})
+            )["entries"]
+                .as_array()
+                .expect("default empty")
+                .len(),
+            0
+        );
+        assert_eq!(
+            browser_library(
+                &db,
+                &json!({"action":"bookmark_list","profile_id":"work","query":""})
+            )["entries"]
+                .as_array()
+                .expect("work bm")
+                .len(),
+            1
+        );
+        assert_eq!(
+            browser_library(
+                &db,
+                &json!({"action":"tabs_save","profile_id":"work","scope_key":"standalone","state":{"tabs":[{"id":"t1","url":"https://work.test/"}],"active":"t1"}})
+            )["type"],
+            "browser_library"
+        );
+        let loaded = browser_library(
+            &db,
+            &json!({"action":"tabs_load","profile_id":"work","scope_key":"standalone"}),
+        );
+        assert_eq!(loaded["state"]["active"], "t1");
+        assert_eq!(
+            browser_library(
+                &db,
+                &json!({"action":"bookmark_list","profile_id":"../bad"})
+            )["type"],
+            "error"
+        );
+    }
+
+    #[test]
+    fn collect_local_ports_filters_self_pid_and_sorts_dev_ports_first() {
+        use noyce_platform::listening_ports::{Listener, Process, Snapshot};
+        let snapshot = Snapshot::from_entries(
+            vec![
+                Listener {
+                    address: "127.0.0.1:41738".parse().unwrap(),
+                    pid: Some(100),
+                },
+                Listener {
+                    address: "0.0.0.0:5173".parse().unwrap(),
+                    pid: Some(200),
+                },
+                Listener {
+                    address: "[::1]:3000".parse().unwrap(),
+                    pid: Some(300),
+                },
+                Listener {
+                    address: "127.0.0.1:22000".parse().unwrap(),
+                    pid: Some(400),
+                },
+                Listener {
+                    address: "192.168.1.10:8080".parse().unwrap(),
+                    pid: Some(500),
+                },
+            ],
+            vec![
+                Process {
+                    pid: 200,
+                    name: "vite".into(),
+                    started_at: 1,
+                },
+                Process {
+                    pid: 300,
+                    name: "next-server".into(),
+                    started_at: 2,
+                },
+            ],
+        );
+        let reply = collect_local_ports(&snapshot, 100);
+        let servers = reply["servers"].as_array().expect("servers");
+        assert_eq!(servers.len(), 3);
+        assert_eq!(servers[0]["port"], 3000);
+        assert_eq!(servers[0]["process"], "next-server");
+        assert_eq!(servers[0]["trust"], "exact");
+        assert_eq!(servers[1]["port"], 5173);
+        assert_eq!(servers[2]["port"], 22000);
     }
 
     #[tokio::test]

@@ -795,21 +795,20 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     setSwitching(true);
     try {
       await act(async () => {
-        const resolved = model ? { id: model } : await firstModel(source, provider);
-        if (!resolved) throw new Error(`${agentName(provider)} has no model available.`);
+        const targetModel = model ?? await firstModelId(source, provider);
         if (source.prepareHandoffSummary) {
-          const prep = await source.prepareHandoffSummary(chat.id, provider, resolved.id);
+          const prep = await source.prepareHandoffSummary(chat.id, provider, targetModel);
           if (prep.needs_question) {
             setPendingHandoff({
               targetAgent: provider,
               targetAgentName: agentName(provider),
-              targetModel: resolved.id,
+              targetModel,
               prep: quotaWarning ? { ...prep, mode: 'noyce' } : prep,
             });
             return;
           }
         }
-        const nextId = switchedSessionId(await source.switchModel(chat.id, provider, resolved.id));
+        const nextId = switchedSessionId(await source.switchModel(chat.id, provider, targetModel));
         if (nextId) onSwitchedSession?.(nextId);
       });
     } finally {
@@ -2166,14 +2165,14 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   );
 }
 
-/** The model to switch a chat to on `agent`: the one picked in Settings, else the agent's first. */
-async function firstModel(source: Source, agent: string): Promise<Model | undefined> {
+/** Prefer the Settings choice, then the first catalog model, then the provider default. */
+async function firstModelId(source: Source, agent: string): Promise<string> {
   const picked = await source.command({ type: 'switch_target', current: agent }, 'switch_target')
     .then((r) => (r.models as Record<string, string> | undefined)?.[agent])
     .catch(() => undefined);
-  if (picked) return { agent: agent as Model['agent'], id: picked, name: picked };
-  const models = await source.models();
-  return models.find((m) => m.agent === agent && m.id !== '@default') || models.find((m) => m.agent === agent);
+  if (picked) return picked;
+  const models = await source.models().catch(() => []);
+  return models.find((m) => m.agent === agent && m.id !== '@default')?.id ?? '@default';
 }
 
 function SwitchButton({ targetName, busy, onSwitch }: { targetName: string; busy: boolean; onSwitch: () => void }) {

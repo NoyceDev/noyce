@@ -34,6 +34,25 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Constructs a snapshot directly from raw listener and process lists.
+    #[must_use]
+    pub fn from_entries(listeners: Vec<Listener>, processes: Vec<Process>) -> Self {
+        Self {
+            listeners,
+            parents: HashMap::new(),
+            processes,
+        }
+    }
+
+    /// Returns the redacted process name for `pid`, when visible in this snapshot.
+    #[must_use]
+    pub fn process_name(&self, pid: u32) -> Option<&str> {
+        self.processes
+            .iter()
+            .find(|process| process.pid == pid)
+            .map(|process| process.name.as_str())
+    }
+
     /// Returns live roots and descendants from this snapshot, in PID order.
     #[must_use]
     pub fn owned_processes(&self, roots: &HashSet<u32>) -> Vec<&Process> {

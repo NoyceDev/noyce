@@ -17,7 +17,7 @@ import { shortcutAction, type PaletteMode } from './quick-open';
 import { useRefreshOnReturn } from '../ui/live';
 import { announceChange, useDataChanged, wasDeleted, type DataTopic } from '../data/changes';
 import { useBusy } from '../ui/busy';
-import { desktopBrowser } from '../ui/BrowserPane';
+import { BrowserPane, desktopBrowser } from '../ui/BrowserPane';
 import { OPEN_SPOTIFY_PANE, useSpotify } from '../ui/useSpotify';
 import { playOnThisComputer } from '../ui/spotify';
 import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
@@ -167,7 +167,7 @@ function DesktopRemotePill({
   );
 }
 
-type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare' | 'prs' | 'hosts'; chatId: string | null };
+type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'browser' | 'compare' | 'prs' | 'hosts'; chatId: string | null };
 
 const legacy = () => legacyLink(window.location.hash);
 
@@ -176,7 +176,7 @@ function readRoute(): Route {
   const [view, id] = hash.split('/');
   if (view === 'chat' && id) return { view: 'chat', chatId: decodeURIComponent(id) };
   if (view === 'compare' && id) return { view: 'compare', chatId: decodeURIComponent(id) };
-  if (view === 'insights' || view === 'automations' || view === 'prs' || view === 'hosts') return { view, chatId: null };
+  if (view === 'insights' || view === 'automations' || view === 'browser' || view === 'prs' || view === 'hosts') return { view, chatId: null };
   return { view: 'home', chatId: null };
 }
 
@@ -856,6 +856,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             { id: 'nav-hosts', title: 'Hosts', detail: 'Navigation', action: () => go('hosts') },
             { id: 'nav-insights', title: 'Insights', detail: 'Navigation', action: () => go('insights') },
             { id: 'nav-automations', title: 'Automations', detail: 'Navigation', action: () => go('automations') },
+            { id: 'nav-browser', title: 'Open browser', detail: 'Navigation', action: () => go('browser') },
             { id: 'nav-profiles', title: 'Manage profiles', detail: 'Settings', action: () => { setSettingsInitial('Profiles'); setSettingsOpen(true); } },
             ...profiles.map((p) => ({
               id: `profile-${p.id}`,
@@ -1017,6 +1018,23 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
         )}
         {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}
         {route.view === 'automations' && <Automations source={source} />}
+        {route.view === 'browser' && (
+          <main className="browser-standalone-wrap">
+            <BrowserPane
+              key={activeProfileId}
+              standalone
+              paneId="standalone"
+              initialUrl=""
+              source={source}
+              profileId={activeProfileId}
+              profileName={profiles.find((p) => p.id === activeProfileId)?.name}
+              profileColor={profiles.find((p) => p.id === activeProfileId)?.color}
+              onClose={() => go('home')}
+              layoutControl={null}
+              onToast={setToast}
+            />
+          </main>
+        )}
         {activityOpen && (
           <>
             <Resizer width={activityWidth} onChange={setActivityWidth} side="right" label="Resize activity" className="activity-resizer" />

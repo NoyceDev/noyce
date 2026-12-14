@@ -131,11 +131,17 @@ for (const width of [1440, 390]) {
 
     const strip = pane.getByRole('group', { name: 'Browser tabs' });
     await pane.getByRole('button', { name: 'New tab', exact: true }).last().click();
+    // Blank new tab shows dedicated Start Page instead of plain empty text.
+    await expect(pane.getByRole('region', { name: 'Local dev servers' })).toBeVisible();
     await address.fill('localhost:5173/second');
     await address.press('Enter');
     await expect(address).toHaveValue('http://localhost:5173/second');
     if (phone) await pane.getByRole('button', { name: 'Tabs (3)', exact: true }).click();
-    await pane.getByRole('button', { name: 'Move left' }).click();
+    if (phone) {
+      await strip.getByRole('button', { name: 'localhost:5173', exact: true }).press('Alt+ArrowLeft');
+    } else {
+      await strip.locator('.browser-tab').nth(2).dragTo(strip.locator('.browser-tab').nth(1));
+    }
     await expect(strip.locator('.browser-tab button:first-child')).toHaveText(['localhost:3021', 'localhost:5173', 'localhost:4175']);
     await strip.getByRole('button', { name: 'localhost:4175', exact: true }).click();
     await expect(address).toHaveValue('http://localhost:4175/demo');
@@ -435,3 +441,114 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
     }
   });
 }
+
+test('standalone Browser binds to active topbar profile, persists per profile, supports middle-click close, Start Page dev servers, and themed Error pages', async ({ page, openApp, daemon }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route('**/app/app.js', (route) => route.fulfill({
+    path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript',
+  }));
+  await page.route('**/app/app.css', (route) => route.fulfill({
+    path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css',
+  }));
+
+  // Seed a "work" profile in the real daemon so ProfileSwitcher switches active profile cleanly.
+  const seeded = await page.request.post(`${daemon.base}/api/v1/profiles`, {
+    headers: { Authorization: `Bearer ${daemon.token}` },
+    data: { name: 'Work', color: '#f97316', repo_rules: [], folder_rules: [], agents: {} },
+  });
+  expect(seeded.ok()).toBe(true);
+  const workProfile = (await seeded.json()).profile as { id: string };
+
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'local_ports') {
+      return route.fulfill({
+        json: {
+          type: 'local_ports',
+          servers: [{ port: 3099, url: 'http://localhost:3099/', process: 'next-dev', trust: 'exact' }],
+        },
+      });
+    }
+    return route.continue();
+  });
+
+  await page.addInitScript(() => {
+    const views = new Map<string, { url: string; partition?: string; error?: string; errorCategory?: string; errorCode?: string; failedUrl?: string }>();
+    const w = window as unknown as Record<string, unknown>;
+    w.__openedPartitions = [] as string[];
+    Object.defineProperty(window, 'noyceDesktop', {
+      value: {
+        browser: {
+          open: async ({ paneId, url, profileId }: { paneId: string; url: string; profileId?: string }) => {
+            (w.__openedPartitions as string[]).push(profileId || 'default');
+            if (url.includes('offline.test')) {
+              views.set(paneId, { url: '', partition: profileId, error: 'You appear to be offline.', errorCategory: 'offline', errorCode: 'ERR_INTERNET_DISCONNECTED', failedUrl: url });
+              return { url, partition: `persist:noyce-profile-${profileId || 'default'}` };
+            }
+            views.set(paneId, { url, partition: profileId });
+            return { url, partition: `persist:noyce-profile-${profileId || 'default'}` };
+          },
+          navigate: async (url: string, paneId: string) => {
+            const cur = views.get(paneId) || { url };
+            if (url.includes('refused.test')) {
+              views.set(paneId, { ...cur, error: 'Connection refused', errorCategory: 'refused', errorCode: 'ERR_CONNECTION_REFUSED', failedUrl: url });
+            } else {
+              views.set(paneId, { ...cur, url, error: '', errorCategory: '', errorCode: '', failedUrl: '' });
+            }
+            return url;
+          },
+          setBounds: async () => {},
+          setVisible: async () => {},
+          history: async () => {},
+          close: async (paneId: string) => { views.delete(paneId); },
+          state: async (paneId: string) => {
+            const cur = views.get(paneId) || { url: '' };
+            return {
+              url: cur.url, loading: false, loadProgress: cur.error ? 0 : 1,
+              canGoBack: false, canGoForward: false,
+              error: cur.error || '', errorCategory: cur.errorCategory || '', errorCode: cur.errorCode || '', failedUrl: cur.failedUrl || '',
+              title: cur.url ? new URL(cur.url).host : '', favicon: '', zoom: 1, find: { query: '', matches: 0, active: 0 }, events: [],
+            };
+          },
+          find: async () => {}, stopFind: async () => {}, zoom: async () => 1, print: async () => {}, devTools: async () => {},
+          downloads: async () => [], cancelDownload: async () => {}, openDownload: async () => {}, showDownload: async () => {}, clearFinishedDownloads: async () => {}, clearData: async () => {},
+        },
+      },
+    });
+  });
+
+  await openApp();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Browser', exact: true }).click();
+  const pane = page.getByRole('region', { name: 'Browser preview' });
+  await expect(pane).toBeVisible();
+
+  // Start Page lists auto-detected local dev server and opens it in Personal profile.
+  await expect(pane.getByRole('button', { name: /localhost:3099/ })).toBeVisible();
+  await pane.getByRole('button', { name: /localhost:3099/ }).click();
+  await expect(pane.getByRole('textbox', { name: 'Address or search' })).toHaveValue('http://localhost:3099/');
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __openedPartitions: string[] }).__openedPartitions)).toEqual(['default']);
+
+  // Middle-click closes secondary tab.
+  await pane.locator('.browser-new-tab').click();
+  const strip = pane.getByRole('group', { name: 'Browser tabs' });
+  await expect(strip.locator('.browser-tab')).toHaveCount(2);
+  await strip.locator('.browser-tab').nth(1).locator('button:first-child').click({ button: 'middle' });
+  await expect(strip.locator('.browser-tab')).toHaveCount(1);
+
+  // Switch topbar profile to Work -> standalone Browser switches profile chip, tabs, and partition.
+  await page.getByTestId('profile-switcher').click();
+  await page.getByRole('menuitemradio', { name: /Work/ }).click();
+  await expect(pane.locator('.browser-profile-chip')).toContainText('Work');
+  // Work starts fresh on Start Page; open offline.test to verify themed offline error page.
+  await pane.getByRole('textbox', { name: 'Search web or enter address' }).fill('https://offline.test/');
+  await pane.getByRole('textbox', { name: 'Search web or enter address' }).press('Enter');
+  await expect(pane.getByRole('region', { name: 'You are offline' })).toBeVisible();
+  await expect(pane.getByText('ERR_INTERNET_DISCONNECTED')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __openedPartitions: string[] }).__openedPartitions.at(-1))).toBe(workProfile.id);
+
+  // Clean up seeded Work profile.
+  await page.request.post(`${daemon.base}/api/v1/command`, {
+    headers: { Authorization: `Bearer ${daemon.token}` },
+    data: { type: 'unified_profile_delete', id: workProfile.id },
+  });
+});

@@ -662,7 +662,20 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
     if(hash && window){const url=new URL(window.webContents.getURL());url.hash=hash;void window.loadURL(url.href);}
     showWindow();
   });
-  app.on('before-quit', () => { maybeInstallUpdateOnExit(); quitting = true; stopDaemon(); });
+  app.on('before-quit', () => {
+    maybeInstallUpdateOnExit();
+    quitting = true;
+    for (const profile of browserProfiles.values()) {
+      try {
+        const s = session.fromPartition(profile.partition);
+        s.flushStorageData();
+        void s.cookies.flushStore().catch(() => {});
+      } catch {
+        /* ignore flush errors during shutdown */
+      }
+    }
+    stopDaemon();
+  });
   app.on('window-all-closed', () => {
     if (!tray) app.quit();
   });

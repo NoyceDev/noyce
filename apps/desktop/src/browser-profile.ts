@@ -145,14 +145,100 @@ export class DownloadList {
   clearFinished(): void { this.entries = this.entries.filter((entry) => entry.state === 'progressing'); }
 }
 
-export type BrowserShortcut = 'find' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'devtools' | 'quick-open' | 'commands' | 'search' | 'annotate';
+export type BrowserShortcut =
+  | 'find'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'zoom-reset'
+  | 'devtools'
+  | 'quick-open'
+  | 'commands'
+  | 'search'
+  | 'annotate'
+  | 'reload'
+  | 'hard-reload'
+  | 'back'
+  | 'forward'
+  | 'new-tab'
+  | 'close-tab'
+  | 'focus-address';
+
+export type BrowserErrorCategory = '' | 'offline' | 'dns' | 'refused' | 'ssl' | 'timeout' | 'aborted' | 'generic';
+
+export interface ClassifiedLoadError {
+  category: BrowserErrorCategory;
+  code: string;
+  message: string;
+}
+
+/** Classifies Chromium/Electron load error strings into structured categories for themed error pages. */
+export function classifyLoadError(detail: string): ClassifiedLoadError {
+  const codeMatch = /ERR_[A-Z0-9_]+/.exec(detail);
+  const code = codeMatch ? codeMatch[0] : '';
+  if (detail.includes('ERR_INTERNET_DISCONNECTED') || detail.includes('ERR_NETWORK_CHANGED') || detail.includes('ERR_ADDRESS_UNREACHABLE')) {
+    return {
+      category: 'offline',
+      code: code || 'ERR_INTERNET_DISCONNECTED',
+      message: 'You appear to be offline. Check your internet connection and retry.',
+    };
+  }
+  if (detail.includes('ERR_CONNECTION_REFUSED') || detail.includes('ERR_CONNECTION_RESET') || detail.includes('ERR_EMPTY_RESPONSE')) {
+    return {
+      category: 'refused',
+      code: code || 'ERR_CONNECTION_REFUSED',
+      message: 'Could not load the page because nothing is listening at this address. Start the development server or check its port.',
+    };
+  }
+  if (detail.includes('ERR_NAME_NOT_RESOLVED')) {
+    return {
+      category: 'dns',
+      code: code || 'ERR_NAME_NOT_RESOLVED',
+      message: 'Could not load the page because the host name could not be found. Check the address and try again.',
+    };
+  }
+  if (detail.includes('ERR_CERT_') || detail.includes('ERR_SSL_') || detail.includes('ERR_INSECURE_RESPONSE')) {
+    return {
+      category: 'ssl',
+      code: code || 'ERR_CERT_AUTHORITY_INVALID',
+      message: 'Could not load the page because its security certificate could not be verified. Fix the certificate or choose another address.',
+    };
+  }
+  if (detail.includes('ERR_CONNECTION_TIMED_OUT') || detail.includes('ERR_TIMED_OUT')) {
+    return {
+      category: 'timeout',
+      code: code || 'ERR_TIMED_OUT',
+      message: 'The site took too long to respond. Check the server or your network and try again.',
+    };
+  }
+  if (detail.includes('ERR_ABORTED')) {
+    return {
+      category: 'aborted',
+      code: code || 'ERR_ABORTED',
+      message: 'The page did not finish opening because navigation was interrupted. If a download prompt appeared, choose whether to save it, or retry the page.',
+    };
+  }
+  return {
+    category: 'generic',
+    code,
+    message: 'Could not load the page because the browser connection failed. Check the address and connection, then retry.',
+  };
+}
 
 /** Keyboard shortcuts handled for the page, because a page view takes the keyboard away from the app. */
 export function shortcutFor(input: { type: string; key: string; control?: boolean; meta?: boolean; alt?: boolean; shift?: boolean }): BrowserShortcut | null {
   if (input.type !== 'keyDown') return null;
   if (input.key === 'F12') return 'devtools';
+  if (input.key === 'F5' && !input.alt && !input.control && !input.meta) return 'reload';
+  if (input.alt && !input.control && !input.meta && !input.shift) {
+    if (input.key === 'ArrowLeft') return 'back';
+    if (input.key === 'ArrowRight') return 'forward';
+  }
   if (!(input.control || input.meta) || input.alt) return null;
   const key = input.key.toLowerCase();
+  if (key === 'r') return input.shift ? 'hard-reload' : 'reload';
+  if (key === 't' && !input.shift) return 'new-tab';
+  if (key === 'w' && !input.shift) return 'close-tab';
+  if (key === 'l' && !input.shift) return 'focus-address';
   if (key === 'f' && !input.shift) return 'find';
   // Ctrl+P, Ctrl+Shift+P and Ctrl+K belong to Noyce (quick open, commands, search), not to the page.
   // Print stays in the browser pane menu.

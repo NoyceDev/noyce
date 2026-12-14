@@ -1,27 +1,44 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Chat, Source } from '../data/source';
-import { AGENT_GRACE_MS, allowedBrowserUrl, bookmarkFor, browserAddress, browserViewBounds, clearCutoff, downloadStatus, groupHistory, moveBrowserTab, paneCovered, restoreBrowserTabs, shouldKeepAgentToast, siteLabel, suggestAddresses } from './browser-tabs.mjs';
+import {
+  AGENT_GRACE_MS, allowedBrowserUrl, bookmarkFor, browserAddress, browserViewBounds, classifyBrowserError,
+  clearCutoff, dedupeRecentSites, downloadStatus, groupHistory, moveBrowserTab, paneCovered,
+  reorderBrowserTab, restoreBrowserTabs, shouldKeepAgentToast, siteLabel, suggestAddresses,
+} from './browser-tabs.mjs';
 import { Icon } from './Icon';
 import { useViewportMenu } from './use-viewport-menu';
 import { createPortal } from 'react-dom';
-import { LoadError, SkInline, SlowNotice, useSlowLoading } from './Skeleton';
+import { SlowNotice, useSlowLoading } from './Skeleton';
 import { AnnotateBar, AnnotateButton, AnnotateTray, useAnnotate, type AnnotateBridge, type AnnotateState } from './AnnotateTray';
 import { revealActiveTab } from './tabStrip';
 
 type Bounds = { x: number; y: number; width: number; height: number };
 type Tab = { id: string; url: string };
-type BrowserEvent = { kind: 'tab'; url: string } | { kind: 'find' } | { kind: 'notice'; message: string; tone?: 'info' } | { kind: 'palette'; mode: 'quick-open' | 'commands' | 'search' } | { kind: 'annotate' };
+type BrowserEvent =
+  | { kind: 'tab'; url: string }
+  | { kind: 'find' }
+  | { kind: 'notice'; message: string; tone?: 'info' }
+  | { kind: 'palette'; mode: 'quick-open' | 'commands' | 'search' }
+  | { kind: 'annotate' }
+  | { kind: 'shortcut'; action: 'new-tab' | 'close-tab' | 'focus-address' };
 type Navigation = {
   url: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; error?: string;
+  errorCode?: string; errorCategory?: string; failedUrl?: string; loadProgress?: number;
   title?: string; favicon?: string; zoom?: number; find?: { query: string; matches: number; active: number }; events?: BrowserEvent[];
   annotate?: AnnotateState;
 };
 type Visit = { id: string; url: string; title: string; favicon: string; time: number };
 type Bookmark = { url: string; title: string; favicon: string; time: number };
+type LocalServer = { port: number; url: string; process?: string | null; trust: string };
 type Download = { id: string; name: string; path: string; received: number; total: number; state: string; time: number };
+type TabInfo = { title: string; favicon: string; loading?: boolean };
 type Library = (request: Record<string, unknown>) => Promise<Record<string, unknown>>;
 type Tools = {
   history: () => void; downloads: () => void; clear: () => void; bar: boolean; toggleBar: () => void; activeDownloads: number;
+};
+
+const EMPTY_STANDALONE_CHAT: Chat = {
+  id: 'standalone', title: 'Browser', agent: 'claude-code', project: '', state: 'idle', lastAt: '', subagents: [], managed: false,
 };
 export type BrowserRequest = {
   id: string; action: 'open' | 'list' | 'text' | 'snapshot' | 'screenshot' | 'console' | 'click' | 'type' | 'press' | 'scroll' | 'select' | 'wait';
@@ -84,23 +101,61 @@ export const desktopBrowser = () => typeof window === 'undefined' ? undefined
 /** How long an agent's action is announced on the pane before it runs, so it can be declined. */
 const AGENT_HOLD_MS = 2000;
 
-export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent, onAgentReply, source, chat, onClose, layoutControl, onToast }: {
-  paneId: string; initialUrl: string; request?: number; hidden?: boolean; source: Source; chat: Chat; onClose: () => void; layoutControl: ReactNode;
+function readStoredTabs(key: string, legacyKey: string, initialUrl: string) {
+  const initial = { tabs: [{ id: crypto.randomUUID(), url: allowedBrowserUrl(initialUrl) ? initialUrl : '' }] };
+  try {
+    const raw = localStorage.getItem(key) ?? (legacyKey ? localStorage.getItem(legacyKey) : null);
+    return { hadSaved: raw !== null, model: restoreBrowserTabs(JSON.parse(raw || 'null') ?? initial) };
+  } catch {
+    return { hadSaved: false, model: restoreBrowserTabs(initial) };
+  }
+}
+
+export function BrowserPane({
+  paneId,
+  initialUrl,
+  request,
+  hidden = false,
+  agent,
+  onAgentReply,
+  source,
+  chat,
+  profileId,
+  profileName,
+  profileColor,
+  standalone = false,
+  onClose,
+  layoutControl,
+  onToast,
+}: {
+  paneId: string;
+  initialUrl: string;
+  request?: number;
+  hidden?: boolean;
+  source: Source;
+  chat?: Chat;
+  profileId?: string;
+  profileName?: string;
+  profileColor?: string;
+  standalone?: boolean;
+  onClose: () => void;
+  layoutControl: ReactNode;
   /** Shows a short message in the chat, such as "Sent 3 notes to Claude Code". */
   onToast?: (message: string) => void;
-  agent?: BrowserRequest | null; onAgentReply: (id: string, reply: BrowserReply) => void;
+  agent?: BrowserRequest | null;
+  onAgentReply?: (id: string, reply: BrowserReply) => void;
 }) {
-  const key = `noyce-browser-tabs:${chat.id}:${paneId}`;
-  const [model, setModel] = useState(() => {
-    const initial = { tabs: [{ id: crypto.randomUUID(), url: allowedBrowserUrl(initialUrl) ? initialUrl : '' }] };
-    try { return restoreBrowserTabs(JSON.parse(localStorage.getItem(key) || 'null') ?? initial); }
-    catch { return restoreBrowserTabs(initial); }
-  });
+  const resolvedProfileId = (chat ? chat.profileId : profileId) || 'default';
+  const resolvedProfileLabel = chat?.profileLabel || profileName || (resolvedProfileId === 'default' ? 'Personal' : resolvedProfileId);
+  const scopeKey = chat ? `${chat.id}:${paneId}` : `standalone:${paneId}`;
+  const key = `noyce-browser-tabs:${resolvedProfileId}:${scopeKey}`;
+  const legacyKey = chat && resolvedProfileId === 'default' ? `noyce-browser-tabs:${chat.id}:${paneId}` : '';
+
+  const [model, setModel] = useState(() => readStoredTabs(key, legacyKey, initialUrl).model);
   // Tabs brought back from a previous session are not new visits, so reopening them must not add history entries.
-  const [restored] = useState(() => {
-    let saved = false;
-    try { saved = localStorage.getItem(key) !== null; } catch { /* No saved tabs to restore. */ }
-    return new Set(saved ? model.tabs.map((tab) => tab.id) : []);
+  const [restored, setRestored] = useState(() => {
+    const { hadSaved, model: m } = readStoredTabs(key, legacyKey, initialUrl);
+    return new Set(hadSaved ? m.tabs.map((tab) => tab.id) : []);
   });
   const [switcher, setSwitcher] = useState(false);
   const [notice, setNotice] = useState(initialUrl && !allowedBrowserUrl(initialUrl)
@@ -110,17 +165,38 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
   const [page, setPage] = useState<'page' | 'history' | 'downloads'>('page');
   const [clearing, setClearing] = useState(false);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
+  const [recentSites, setRecentSites] = useState<Visit[]>([]);
+  const [localServers, setLocalServers] = useState<LocalServer[]>([]);
+  const [serversLoading, setServersLoading] = useState(false);
   const [barOn, setBarOn] = useState(() => { try { return localStorage.getItem(barKey) !== 'off'; } catch { return true; } });
-  const [info, setInfo] = useState<Record<string, { title: string; favicon: string }>>({});
+  const [info, setInfo] = useState<Record<string, TabInfo>>({});
   const [downloadCount, setDownloadCount] = useState(0);
   const [navigation, setNavigation] = useState<{ tabId: string; url: string; n: number } | null>(null);
-  const library: Library = (request) => source.command({ type: 'browser_library', ...request }, 'browser_library', 5000);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dropId, setDropId] = useState<string | null>(null);
+  const [focusAddressSeq, setFocusAddressSeq] = useState(0);
+
+  const library: Library = (req) => source.command({ type: 'browser_library', profile_id: resolvedProfileId, ...req }, 'browser_library', 5000);
   const libraryRef = useRef(library);
   libraryRef.current = library;
   const label = (tab: Tab) => info[tab.id]?.title?.trim() || siteLabel(tab.url);
+
   const loadBookmarks = () => libraryRef.current({ action: 'bookmark_list', query: '' })
     .then((reply) => setBookmarks(Array.isArray(reply.entries) ? reply.entries as Bookmark[] : []))
     .catch((cause: unknown) => setNotice(`Could not load your bookmarks. ${browserError(cause)} Close and reopen the browser, then try again.`));
+
+  const loadRecentSites = () => libraryRef.current({ action: 'list', query: '' })
+    .then((reply) => setRecentSites(Array.isArray(reply.entries) ? reply.entries as Visit[] : []))
+    .catch(() => setRecentSites([]));
+
+  const loadLocalServers = () => {
+    setServersLoading(true);
+    source.command({ type: 'local_ports' }, 'local_ports', 4000)
+      .then((reply) => setLocalServers(Array.isArray(reply.servers) ? reply.servers as LocalServer[] : []))
+      .catch(() => setLocalServers([]))
+      .finally(() => setServersLoading(false));
+  };
+
   const [running, setRunning] = useState<{ id: string; tabId: string } | null>(null);
   const runningRef = useRef(running);
   const [agentGrace, setAgentGrace] = useState(false);
@@ -139,12 +215,14 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
     }, AGENT_GRACE_MS);
   };
   const lastRequest = useRef(request);
+  const hydratedKeyRef = useRef('');
+  const prevKeyRef = useRef(key);
   const active = model.tabs.find((tab) => tab.id === model.active);
-  const activeIndex = model.tabs.findIndex((tab) => tab.id === model.active);
   const bridge = desktopBrowser();
   const pane = useRef<HTMLElement>(null);
-  const nativeId = (id: string) => `${paneId.slice(0, 36)}:${id}`;
+  const nativeId = (id: string) => `${resolvedProfileId}:${paneId.slice(0, 24)}:${id}`.slice(0, 80);
   const agentId = agent?.id;
+  const chatState = chat?.state ?? 'idle';
 
   useEffect(() => () => window.clearTimeout(graceTimer.current), []);
   useEffect(() => {
@@ -155,8 +233,8 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
     }
   }, [agent]);
   useEffect(() => {
-    if (chat.state !== 'running' && agentGrace) clearGrace();
-  }, [chat.state, agentGrace]);
+    if (chatState !== 'running' && agentGrace) clearGrace();
+  }, [chatState, agentGrace]);
 
   useEffect(() => {
     const current = runningRef.current;
@@ -164,26 +242,66 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
       runningRef.current = null;
       setRunning(null);
       setNotice('The agent action expired. Ask the agent to request it again.');
-      void bridge?.history('stop', `${paneId.slice(0, 36)}:${current.tabId}`).catch(() => undefined);
+      void bridge?.history('stop', `${resolvedProfileId}:${paneId.slice(0, 24)}:${current.tabId}`.slice(0, 80)).catch(() => undefined);
     }
-  }, [agentId, bridge, paneId]);
+  }, [agentId, bridge, paneId, resolvedProfileId]);
 
-  useEffect(() => { void loadBookmarks(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    void loadBookmarks();
+    void loadRecentSites();
+  }, [resolvedProfileId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { loadLocalServers(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Hydrate durable tab state from SQLite on mount or when the resolved profile changes.
+  useEffect(() => {
+    let alive = true;
+    const keyChanged = prevKeyRef.current !== key;
+    prevKeyRef.current = key;
+    const localSnapshot = readStoredTabs(key, legacyKey, keyChanged ? '' : initialUrl);
+    if (keyChanged) {
+      setModel(localSnapshot.model);
+      setRestored(new Set(localSnapshot.hadSaved ? localSnapshot.model.tabs.map((t) => t.id) : []));
+      setPage('page');
+      setInfo({});
+    }
+    hydratedKeyRef.current = '';
+    libraryRef.current({ action: 'tabs_load', scope_key: scopeKey })
+      .then((reply) => {
+        if (!alive) return;
+        const dbState = reply.state as { tabs?: unknown; active?: unknown } | null | undefined;
+        if (!localSnapshot.hadSaved && dbState && Array.isArray(dbState.tabs) && dbState.tabs.length > 0) {
+          const next = restoreBrowserTabs(dbState);
+          if (next.tabs.length > 0) {
+            setModel(next);
+            setRestored(new Set(next.tabs.map((t) => t.id)));
+          }
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => { if (alive) hydratedKeyRef.current = key; });
+    return () => { alive = false; };
+  }, [key, scopeKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     try { localStorage.setItem(barKey, barOn ? 'on' : 'off'); } catch { /* The bar still toggles for this session. */ }
   }, [barOn]);
-  const browserProfileId = chat.profileId || 'default';
   useEffect(() => {
     if (!bridge?.downloads) return;
     let alive = true;
     const timer = window.setInterval(() => {
-      void bridge.downloads!(browserProfileId).then((list) => { if (alive) setDownloadCount(list.filter((item) => item.state === 'progressing').length); }).catch(() => undefined);
+      void bridge.downloads!(resolvedProfileId).then((list) => { if (alive) setDownloadCount(list.filter((item) => item.state === 'progressing').length); }).catch(() => undefined);
     }, 1000);
     return () => { alive = false; clearInterval(timer); };
-  }, [bridge, browserProfileId]);
+  }, [bridge, resolvedProfileId]);
   useEffect(() => {
     try { localStorage.setItem(key, JSON.stringify(model)); } catch { /* Tabs still work without storage. */ }
-  }, [key, model]);
+    if (hydratedKeyRef.current !== key) return;
+    const timer = window.setTimeout(() => {
+      void libraryRef.current({ action: 'tabs_save', scope_key: scopeKey, state: model }).catch(() => undefined);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [key, scopeKey, model]);
 
   useEffect(() => {
     if (lastRequest.current === request) return;
@@ -206,10 +324,12 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
     setSwitcher(false);
   };
   const add = () => {
+    if (model.tabs.length >= 9) return;
     const tab = { id: crypto.randomUUID(), url: '' };
     setModel((current) => ({ tabs: [...current.tabs, tab], active: tab.id }));
     setSwitcher(false);
     setNotice('');
+    setPage('page');
   };
   const openInNewTab = (url: string) => {
     if (!allowedBrowserUrl(url)) { setNotice('Could not open the link because its address is unsupported. Open an HTTP or HTTPS address without credentials.'); return; }
@@ -235,6 +355,13 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
       await loadBookmarks();
     } catch (cause) { setNotice(`Could not ${saved ? 'remove' : 'save'} the bookmark. ${browserError(cause)} Check that Noyce is running and try again.`); }
   };
+  const removeBookmarkByUrl = async (url: string) => {
+    try {
+      await library({ action: 'bookmark_remove', url });
+      setNotice('');
+      await loadBookmarks();
+    } catch (cause) { setNotice(`Could not remove the bookmark. ${browserError(cause)}`); }
+  };
   const close = (id: string) => {
     setModel((current) => {
       const index = current.tabs.findIndex((tab) => tab.id === id);
@@ -243,15 +370,14 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
     });
     setNotice('');
   };
-  const move = (offset: number) => setModel((current) => ({ ...current, tabs: moveBrowserTab(current.tabs, current.active, offset) }));
   const finish = (id: string, reply: BrowserReply) => {
     if (runningRef.current?.id !== id) return;
     runningRef.current = null;
     setRunning(null);
     setNotice('error' in reply ? reply.error : '');
-    if (shouldKeepAgentToast(reply, chat.state)) armGrace();
+    if (shouldKeepAgentToast(reply, chatState)) armGrace();
     else clearGrace();
-    onAgentReply(id, reply);
+    onAgentReply?.(id, reply);
   };
   const stopAgent = () => {
     if (!agent) { clearGrace(); return; }
@@ -261,15 +387,15 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
       finish(agent.id, { stopped: true });
     } else {
       clearGrace();
-      onAgentReply(agent.id, { stopped: true });
+      onAgentReply?.(agent.id, { stopped: true });
     }
   };
   const runAgent = () => {
     if (!agent || !bridge || runningRef.current) return;
     const { id, action, url, tab_id } = agent;
     if (action === 'list') {
-      if (chat.state === 'running') armGrace();
-      onAgentReply(id, { result: { tabs: model.tabs, active: model.active } });
+      if (chatState === 'running') armGrace();
+      onAgentReply?.(id, { result: { tabs: model.tabs, active: model.active } });
       return;
     }
     const tab = action === 'open' && allowedBrowserUrl(url) && model.tabs.length < 9
@@ -279,7 +405,7 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
         ? 'Could not open the agent tab because the tab limit was reached or the URL is invalid. Close a tab and request an HTTP or HTTPS address.'
         : 'Could not run the agent action because the tab is closed. List the available tabs and request the action again.';
       setNotice(error);
-      onAgentReply(id, { error });
+      onAgentReply?.(id, { error });
       return;
     }
     const task = { id, tabId: tab.id };
@@ -291,23 +417,46 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
   };
   const runPending = useRef(runAgent);
   runPending.current = runAgent;
-  // Every action waits a moment before it runs, named on the pane with a Stop button, so a
-  // person watching can turn it down before it happens. What it no longer waits for is being
-  // looked at: counting only the time the pane was on screen meant an agent working in a chat
-  // the person had left did nothing at all and failed a half-minute later. The chat list says
-  // the browser is in use elsewhere instead.
   useEffect(() => {
     if (!agentId || !bridge || running) return;
     const timer = window.setTimeout(() => runPending.current(), AGENT_HOLD_MS);
     return () => clearTimeout(timer);
   }, [agentId, bridge, running]);
 
+  const handleShortcut = (action: 'new-tab' | 'close-tab' | 'focus-address') => {
+    if (action === 'new-tab') add();
+    else if (action === 'close-tab' && model.active) {
+      if (running?.tabId === model.active) stopAgent();
+      close(model.active);
+    } else if (action === 'focus-address') {
+      setPage('page');
+      setFocusAddressSeq((n) => n + 1);
+    }
+  };
+
   const agentToastVisible = Boolean(agent || agentGrace);
 
-  return <section ref={pane} className="panel browser-pane" aria-label="Browser preview">
-    <header className="diff-head">{layoutControl}<b className="grow">Browser</b>
+  return <section ref={pane} className={`panel browser-pane${standalone ? ' browser-pane-standalone' : ''}`} aria-label="Browser preview"
+    onKeyDown={(event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      const keyName = event.key.toLowerCase();
+      if (keyName === 't') { event.preventDefault(); handleShortcut('new-tab'); }
+      else if (keyName === 'w' && model.active) { event.preventDefault(); handleShortcut('close-tab'); }
+      else if (keyName === 'l') { event.preventDefault(); handleShortcut('focus-address'); }
+    }}>
+    <header className="diff-head browser-pane-head">
+      {layoutControl}
+      <b className="grow">Browser</b>
+      {(standalone || resolvedProfileId !== 'default') && (
+        <span className="browser-profile-chip" title={`Browser profile: ${resolvedProfileLabel}`}>
+          <span className="profile-dot" style={{ backgroundColor: profileColor || 'var(--accent)' }} aria-hidden="true" />
+          <span>{resolvedProfileLabel}</span>
+        </span>
+      )}
       <button type="button" className="btn sm browser-switcher" aria-expanded={switcher} onClick={() => setSwitcher(!switcher)}>Tabs ({model.tabs.length})</button>
-      <button type="button" className="btn sm" onClick={onClose}>Close preview</button>
+      <button type="button" className="icon-btn browser-close-pane" aria-label="Close preview" title={standalone ? 'Close browser' : 'Close preview'} onClick={onClose}>
+        <Icon name="close" size={14} />
+      </button>
     </header>
     {agentToastVisible && <div className="browser-agent-toast" role="status" aria-live="polite">
       <span className="browser-agent-dot" aria-hidden="true" />
@@ -317,36 +466,82 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
     {agentStatus && <p className="small faint browser-message" role="status">{agentStatus}</p>}
     <div className="browser-toolbar browser-tabs" data-expanded={switcher}>
       <div className="browser-tab-strip tab-strip" ref={(el) => revealActiveTab(el, model.active)} role="group" aria-label="Browser tabs">
-        {model.tabs.map((tab, index) => <div className="browser-tab" key={tab.id}>
-          <button type="button" className="btn sm" title={tab.url || undefined} aria-pressed={tab.id === model.active}
-            onClick={() => select(tab.id)} onKeyDown={(event) => {
+        {model.tabs.map((tab, index) => <div
+          className="browser-tab"
+          key={tab.id}
+          draggable={model.tabs.length > 1}
+          data-dragging={dragId === tab.id ? 'true' : undefined}
+          data-drop-target={dropId === tab.id && dragId !== tab.id ? 'true' : undefined}
+          onDragStart={(event) => {
+            setDragId(tab.id);
+            event.dataTransfer.effectAllowed = 'move';
+            try { event.dataTransfer.setData('text/plain', tab.id); } catch { /* noop */ }
+          }}
+          onDragOver={(event) => {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            if (dragId && dragId !== tab.id) setDropId(tab.id);
+          }}
+          onDrop={(event) => {
+            event.preventDefault();
+            const fromId = dragId || event.dataTransfer.getData('text/plain');
+            if (fromId && fromId !== tab.id) {
+              setModel((current) => ({ ...current, tabs: reorderBrowserTab(current.tabs, fromId, tab.id) }));
+            }
+            setDragId(null);
+            setDropId(null);
+          }}
+          onDragEnd={() => { setDragId(null); setDropId(null); }}>
+          <button
+            type="button"
+            className="btn sm"
+            title={tab.url || 'New tab'}
+            aria-pressed={tab.id === model.active}
+            onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
+            onAuxClick={(event) => {
+              if (event.button === 1) {
+                event.preventDefault();
+                if (running?.tabId === tab.id) stopAgent();
+                close(tab.id);
+              }
+            }}
+            onClick={() => select(tab.id)}
+            onKeyDown={(event) => {
               if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
                 event.preventDefault();
                 setModel((current) => ({ ...current, tabs: moveBrowserTab(current.tabs, tab.id, event.key === 'ArrowLeft' ? -1 : 1) }));
               }
-            }}><Favicon src={info[tab.id]?.favicon} /><span className="browser-tab-label">{label(tab)}</span></button>
-          <button type="button" className="icon-btn browser-tab-close" aria-label={`Close tab: ${label(tab)}`} title="Close tab" data-index={index + 1}
+            }}>
+            {info[tab.id]?.loading
+              ? <span className="browser-tab-spinner" aria-hidden="true" />
+              : <Favicon src={info[tab.id]?.favicon} />}
+            <span className="browser-tab-label">{label(tab)}</span>
+          </button>
+          <button type="button" className="icon-btn browser-tab-close" aria-label={`Close tab: ${label(tab)}`} title="Close tab (Ctrl+W)" data-index={index + 1}
             onClick={() => { if (running?.tabId === tab.id) stopAgent(); close(tab.id); }}><Icon name="close" size={13} /></button>
         </div>)}
       </div>
-      <button type="button" className="btn sm" onClick={add} disabled={model.tabs.length >= 9}>New tab</button>
-      <button type="button" className="btn sm" onClick={() => move(-1)} disabled={activeIndex <= 0}>Move left</button>
-      <button type="button" className="btn sm" onClick={() => move(1)} disabled={activeIndex < 0 || activeIndex === model.tabs.length - 1}>Move right</button>
+      <button type="button" className="icon-btn browser-new-tab" aria-label="New tab" title="New tab (Ctrl+T)" onClick={add} disabled={model.tabs.length >= 9}>
+        <Icon name="plus" size={14} />
+      </button>
     </div>
     {barOn && bookmarks.length > 0 && <div className="browser-toolbar browser-bookmarks" role="toolbar" aria-label="Bookmarks">
       {bookmarks.map((item) => <button key={item.url} type="button" className="btn sm browser-bookmark" title={item.url} onClick={() => openHere(item.url)}>
-          <Favicon src={item.favicon} /><span className="browser-tab-label">{item.title || siteLabel(item.url)}</span></button>)}
+        <Favicon src={item.favicon} /><span className="browser-tab-label">{item.title || siteLabel(item.url)}</span></button>)}
     </div>}
     {notice && <p className="error browser-message" role="alert">{notice}</p>}
     {page === 'history' && <HistoryPanel library={library} onOpen={openHere} onClear={() => setClearing(true)} onBack={() => setPage('page')} />}
-    {page === 'downloads' && <DownloadsPanel bridge={bridge} profileId={browserProfileId} onBack={() => setPage('page')} />}
-    {clearing && <ClearDataDialog library={library} bridge={bridge} profileId={browserProfileId} onDone={(message) => { setClearing(false); setNotice(''); setAgentStatus(message); }} onCancel={() => setClearing(false)} />}
+    {page === 'downloads' && <DownloadsPanel bridge={bridge} profileId={resolvedProfileId} onBack={() => setPage('page')} />}
+    {clearing && <ClearDataDialog library={library} bridge={bridge} profileId={resolvedProfileId} onDone={(message) => { setClearing(false); setNotice(''); setAgentStatus(message); void loadRecentSites(); }} onCancel={() => setClearing(false)} />}
     {!active && <div className="empty"><button type="button" className="btn" onClick={add}>Open a tab</button></div>}
-    {model.tabs.map((tab) => <BrowserTab key={tab.id} tab={tab} restored={restored.has(tab.id)} nativeId={nativeId(tab.id)}
-      visible={tab.id === model.active && !switcher && !hidden} native={page === 'page'} bridge={bridge} source={source} chat={chat} onToast={onToast}
+    {model.tabs.map((tab) => <BrowserTab key={`${resolvedProfileId}:${tab.id}`} tab={tab} restored={restored.has(tab.id)} nativeId={nativeId(tab.id)}
+      visible={tab.id === model.active && !switcher && !hidden} native={page === 'page'} bridge={bridge} source={source} chat={chat}
+      profileId={resolvedProfileId} localServers={localServers} serversLoading={serversLoading} onRefreshServers={loadLocalServers}
+      recentSites={dedupeRecentSites(recentSites, 8)} onRemoveBookmark={(u) => void removeBookmarkByUrl(u)}
+      onVisited={() => { void loadRecentSites(); }} onShortcut={handleShortcut} focusAddressSeq={focusAddressSeq} onToast={onToast}
       library={library} bookmarks={bookmarks} onBookmark={(title, favicon) => void toggleBookmark(tab, title, favicon)}
       navigation={navigation?.tabId === tab.id ? navigation : null} onNewTab={openInNewTab}
-      onInfo={(title, favicon) => setInfo((current) => current[tab.id]?.title === title && current[tab.id]?.favicon === favicon ? current : { ...current, [tab.id]: { title, favicon } })}
+      onInfo={(title, favicon, loading) => setInfo((current) => current[tab.id]?.title === title && current[tab.id]?.favicon === favicon && current[tab.id]?.loading === loading ? current : { ...current, [tab.id]: { title, favicon, loading } })}
       tools={{ history: () => setPage('history'), downloads: () => setPage('downloads'), clear: () => setClearing(true), bar: barOn, toggleBar: () => setBarOn(!barOn), activeDownloads: downloadCount }}
       agent={running?.id === agent?.id && running?.tabId === tab.id ? agent : null} agentActive={agentToastVisible} finishAgent={finish} onAgentStop={stopAgent}
       onUrl={(url) => setModel((current) => current.tabs.some((item) => item.id === tab.id && item.url !== url)
@@ -355,11 +550,15 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
   </section>;
 }
 
-function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, chat, onUrl, agent, agentActive, finishAgent, onAgentStop, library, bookmarks, onBookmark, navigation: pending, onNewTab, onInfo, tools, onToast }: {
-  tab: Tab; restored: boolean; nativeId: string; visible: boolean; native: boolean; bridge?: BrowserBridge; source: Source; chat: Chat; onUrl: (url: string) => void; onToast?: (message: string) => void;
+function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, chat, profileId, localServers, serversLoading, onRefreshServers, recentSites, onRemoveBookmark, onVisited, onShortcut, focusAddressSeq, onUrl, agent, agentActive, finishAgent, onAgentStop, library, bookmarks, onBookmark, navigation: pending, onNewTab, onInfo, tools, onToast }: {
+  tab: Tab; restored: boolean; nativeId: string; visible: boolean; native: boolean; bridge?: BrowserBridge; source: Source; chat?: Chat;
+  profileId: string; localServers: LocalServer[]; serversLoading: boolean; onRefreshServers: () => void; recentSites: Visit[];
+  onRemoveBookmark: (url: string) => void; onVisited: () => void;
+  onShortcut: (action: 'new-tab' | 'close-tab' | 'focus-address') => void; focusAddressSeq: number;
+  onUrl: (url: string) => void; onToast?: (message: string) => void;
   agent?: BrowserRequest | null; agentActive: boolean; finishAgent: (id: string, reply: BrowserReply) => void;
   onAgentStop: () => void; library: Library; bookmarks: Bookmark[]; onBookmark: (title: string, favicon: string) => void;
-  navigation: { url: string; n: number } | null; onNewTab: (url: string) => void; onInfo: (title: string, favicon: string) => void; tools: Tools;
+  navigation: { url: string; n: number } | null; onNewTab: (url: string) => void; onInfo: (title: string, favicon: string, loading?: boolean) => void; tools: Tools;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -388,6 +587,10 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
   openTab.current = onNewTab;
   const reportInfo = useRef(onInfo);
   reportInfo.current = onInfo;
+  const shortcutRef = useRef(onShortcut);
+  shortcutRef.current = onShortcut;
+  const visitedRef = useRef(onVisited);
+  visitedRef.current = onVisited;
   const visit = useRef<{ id: string; url: string; title: string; favicon: string } | null>(null);
   const annotateToggle = useRef<() => void>(() => undefined);
   // Things the page asked for arrive with each state read; every read must hand them on, or they are lost.
@@ -396,17 +599,24 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       if (event.kind === 'tab') openTab.current(event.url);
       else if (event.kind === 'find') { setFindOpen(true); window.setTimeout(() => findInput.current?.select(), 0); }
       else if (event.kind === 'annotate') annotateToggle.current();
+      else if (event.kind === 'shortcut') shortcutRef.current(event.action);
       // The page had the keyboard: hand the shortcut to the app's own palette handler.
       else if (event.kind === 'palette') window.dispatchEvent(new KeyboardEvent('keydown', { key: event.mode === 'search' ? 'k' : 'p', ctrlKey: true, shiftKey: event.mode === 'commands', bubbles: true, cancelable: true }));
       else { setNote(event.message); setNoteInfo(event.tone === 'info'); }
     }
   });
-  const workspaceKey = chat.workspace || chat.id;
-  const browserProfileId = chat.profileId || 'default';
+  const workspaceKey = chat?.workspace || chat?.id || `profile:${profileId}`;
+  const browserProfileId = profileId;
   const agentActiveRef = useRef(agentActive);
   agentActiveRef.current = agentActive;
   const syncRef = useRef<(() => void) | null>(null);
   useEffect(() => { syncRef.current?.(); }, [agentActive]);
+  useEffect(() => {
+    if (visible && focusAddressSeq > 0) {
+      input.current?.focus();
+      input.current?.select();
+    }
+  }, [visible, focusAddressSeq]);
   const bounds = () => {
     const rect = host.current?.getBoundingClientRect();
     return browserViewBounds({ x: Math.round(rect?.x ?? 0), y: Math.round(rect?.y ?? 0), width: Math.round(rect?.width ?? 0), height: Math.round(rect?.height ?? 0) }, agentActiveRef.current);
@@ -440,10 +650,14 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
     const current = visit.current;
     if (!current || current.url !== state.url) {
       visit.current = { id: crypto.randomUUID(), url: state.url, title, favicon };
-      void library({ action: 'record', visit: { ...visit.current, time: Date.now() } }).catch(() => undefined);
+      void library({ action: 'record', visit: { ...visit.current, time: Date.now() } })
+        .then(() => visitedRef.current())
+        .catch(() => undefined);
     } else if (current.title !== title || current.favicon !== favicon) {
       visit.current = { ...current, title, favicon };
-      void library({ action: 'update', visit: { ...visit.current, time: Date.now() } }).catch(() => undefined);
+      void library({ action: 'update', visit: { ...visit.current, time: Date.now() } })
+        .then(() => visitedRef.current())
+        .catch(() => undefined);
     }
   };
 
@@ -486,11 +700,13 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
         handleEvents.current(state.events);
         setNavigation((current) => current.url === state.url && current.loading === state.loading
           && current.canGoBack === state.canGoBack && current.canGoForward === state.canGoForward
-          && current.error === state.error && current.title === state.title && current.favicon === state.favicon
+          && current.error === state.error && current.errorCode === state.errorCode && current.errorCategory === state.errorCategory
+          && current.loadProgress === state.loadProgress
+          && current.title === state.title && current.favicon === state.favicon
           && current.zoom === state.zoom && current.find?.matches === state.find?.matches && current.find?.active === state.find?.active
           && current.find?.query === state.find?.query && current.annotate?.active === state.annotate?.active
           && current.annotate?.revision === state.annotate?.revision ? current : state);
-        reportInfo.current(state.title ?? '', state.favicon ?? '');
+        reportInfo.current(state.title ?? '', state.favicon ?? '', state.loading);
         remember(state);
         if (!state.error && !state.loading && allowedBrowserUrl(state.url)) {
           reportUrl.current(state.url);
@@ -526,10 +742,13 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       const opening = started.current ? bridge.navigate(url, nativeId)
         : bridge.open({ paneId: nativeId, workspaceKey, profileId: browserProfileId, url, bounds: bounds() });
       started.current = true;
-      setNavigation((state) => ({ ...state, loading: true, error: '' }));
+      setNavigation((state) => ({ ...state, loading: true, loadProgress: 0.25, error: '', errorCode: '', errorCategory: '' }));
+      reportInfo.current(tab.url ? siteLabel(tab.url) : siteLabel(url), '', true);
       await opening;
       const result = await bridge.state(nativeId);
       handleEvents.current(result.events);
+      setNavigation(result);
+      reportInfo.current(result.title ?? '', result.favicon ?? '', result.loading);
       if (allowedBrowserUrl(result.url) && !result.error && !result.loading) {
         remember(result);
         reportUrl.current(result.url);
@@ -539,6 +758,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
     } catch (cause) {
       setFailedUrl(url);
       setFailure(browserError(cause));
+      reportInfo.current(siteLabel(url), '', false);
     }
   };
   const loadRef = useRef(load);
@@ -603,33 +823,49 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
   const matches = navigation.find;
   const desktopOnly = (name: string) => (bridge ? undefined : `${name} needs Noyce Desktop.`);
   const pageReady = !!bridge && started.current && !navigation.loading && !error && allowedBrowserUrl(navigation.url);
-  const annotate = useAnnotate({ bridge, nativeId, state: navigation.annotate, chat, source, ready: pageReady, visible: visible && native, onToast });
-  annotateToggle.current = () => { if (pageReady || annotate.active) annotate.toggle(); };
+  const annotate = useAnnotate({ bridge, nativeId, state: chat ? navigation.annotate : undefined, chat: chat ?? EMPTY_STANDALONE_CHAT, source, ready: pageReady && Boolean(chat), visible: visible && native, onToast });
+  annotateToggle.current = () => { if (chat && (pageReady || annotate.active)) annotate.toggle(); };
   const shownUrl = allowedBrowserUrl(navigation.url) ? navigation.url : allowedBrowserUrl(tab.url) ? tab.url : '';
-  useEffect(() => { publishStatus(chat.id, nativeId, { url: shownUrl, notes: annotate.notes.length, open: visible && native && started.current }); },
-    [chat.id, nativeId, shownUrl, annotate.notes.length, visible, native, started.current]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => publishStatus(chat.id, nativeId, null), [chat.id, nativeId]);
+  useEffect(() => {
+    if (!chat) return;
+    publishStatus(chat.id, nativeId, { url: shownUrl, notes: annotate.notes.length, open: visible && native && started.current });
+  }, [chat, chat?.id, nativeId, shownUrl, annotate.notes.length, visible, native]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { if (chat) publishStatus(chat.id, nativeId, null); }, [chat, chat?.id, nativeId]);
+
+  const progressPct = Math.round(Math.max(0.15, Math.min(0.95, navigation.loadProgress ?? 0.35)) * 100);
+  const retryUrl = failedUrl || navigation.failedUrl || tab.url;
+
   return <div className="browser-tab-page" hidden={!visible || !native} onKeyDown={(event) => {
-    if (event.key === 'Escape' && annotate.active && !event.defaultPrevented) { event.preventDefault(); annotate.toggle(); return; }
+    if (event.key === 'Escape' && chat && annotate.active && !event.defaultPrevented) { event.preventDefault(); annotate.toggle(); return; }
+    if (event.key === 'F5' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (started.current && bridge) { event.preventDefault(); void act(() => bridge.history('reload', nativeId)); }
+      return;
+    }
+    if (event.altKey && !(event.ctrlKey || event.metaKey)) {
+      if (event.key === 'ArrowLeft' && bridge && navigation.canGoBack) { event.preventDefault(); void act(() => bridge.history('back', nativeId)); }
+      else if (event.key === 'ArrowRight' && bridge && navigation.canGoForward) { event.preventDefault(); void act(() => bridge.history('forward', nativeId)); }
+      return;
+    }
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-    const key = event.key.toLowerCase();
-    if (key === 'a' && event.shiftKey) { event.preventDefault(); annotateToggle.current(); return; }
-    if (key === 'f') { event.preventDefault(); openFind(); }
-    else if (key === '=' || key === '+') { event.preventDefault(); zoom('in'); }
-    else if (key === '-') { event.preventDefault(); zoom('out'); }
-    else if (key === '0') { event.preventDefault(); zoom('reset'); }
+    const keyName = event.key.toLowerCase();
+    if (keyName === 'a' && event.shiftKey && chat) { event.preventDefault(); annotateToggle.current(); return; }
+    if (keyName === 'r' && bridge && started.current) { event.preventDefault(); void act(() => bridge.history('reload', nativeId)); }
+    else if (keyName === 'f') { event.preventDefault(); openFind(); }
+    else if (keyName === '=' || keyName === '+') { event.preventDefault(); zoom('in'); }
+    else if (keyName === '-') { event.preventDefault(); zoom('out'); }
+    else if (keyName === '0') { event.preventDefault(); zoom('reset'); }
   }}>
     <form className="browser-toolbar" onSubmit={(event) => {
       event.preventDefault();
       try { void load(browserAddress(draft)); } catch (cause) { setFailure(browserError(cause)); }
     }}>
       {bridge && <div className="browser-nav" role="group" aria-label="Page navigation">
-        <button type="button" className="btn sm" aria-label="Go back" disabled={!navigation.canGoBack} onClick={() => void act(() => bridge.history('back', nativeId))}><Icon name="back" size={14} /><span className="browser-btn-text">Back</span></button>
-        <button type="button" className="btn sm" aria-label="Go forward" disabled={!navigation.canGoForward} onClick={() => void act(() => bridge.history('forward', nativeId))}><Icon name="forward" size={14} /><span className="browser-btn-text">Forward</span></button>
-        <button type="button" className="btn sm" aria-label={navigation.loading || agent ? 'Stop' : 'Reload'} disabled={!started.current} onClick={() => {
+        <button type="button" className="icon-btn" aria-label="Go back" title="Back (Alt+Left)" disabled={!navigation.canGoBack} onClick={() => void act(() => bridge.history('back', nativeId))}><Icon name="back" size={14} /></button>
+        <button type="button" className="icon-btn" aria-label="Go forward" title="Forward (Alt+Right)" disabled={!navigation.canGoForward} onClick={() => void act(() => bridge.history('forward', nativeId))}><Icon name="forward" size={14} /></button>
+        <button type="button" className="icon-btn" aria-label={navigation.loading || agent ? 'Stop' : 'Reload'} title={navigation.loading || agent ? 'Stop (Esc)' : 'Reload (Ctrl+R)'} disabled={!started.current} onClick={() => {
           if (agent) onAgentStop();
           else void act(() => bridge.history(navigation.loading ? 'stop' : 'reload', nativeId));
-        }}><Icon name={navigation.loading || agent ? 'stop' : 'reload'} size={14} /><span className="browser-btn-text">{navigation.loading || agent ? 'Stop' : 'Reload'}</span></button>
+        }}><Icon name={navigation.loading || agent ? 'stop' : 'reload'} size={14} /></button>
       </div>}
       <div className="browser-address-wrap">
         <input ref={input} className="browser-address" type="text" aria-label="Address or search" placeholder="Search or enter an address" autoCapitalize="none" spellCheck={false} value={draft}
@@ -642,6 +878,14 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
             else if (event.key === 'Enter' && activeHit >= 0 && suggestions[activeHit]) { event.preventDefault(); choose(suggestions[activeHit].url); }
             else if (event.key === 'Escape') { setActiveHit(-1); setFocused(false); }
           }} />
+        <button type="submit" className="icon-btn browser-go" aria-label="Open" title="Open address (Enter)">
+          <Icon name="forward" size={13} />
+        </button>
+        {navigation.loading && (
+          <div className="browser-progress-bar" role="progressbar" aria-label="Loading page" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPct}>
+            <span style={{ width: `${progressPct}%` }} />
+          </div>
+        )}
         {suggestions.length > 0 && <div className="menu browser-suggest" id="browser-suggestions" role="listbox" aria-label="Suggestions from history and bookmarks">
           {suggestions.map((item, index) => <div key={item.url} id={`browser-suggestion-${index}`} role="option" aria-selected={index === activeHit}
             className="menu-item browser-suggestion" data-active={index === activeHit} onPointerDown={(event) => { event.preventDefault(); choose(item.url); }}>
@@ -650,15 +894,14 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
           </div>)}
         </div>}
       </div>
-      <button type="button" className="btn sm browser-star" aria-pressed={bookmarked} aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark this page'} title={bookmarked ? 'Remove bookmark' : 'Bookmark this page'}
+      <button type="button" className="icon-btn browser-star" aria-pressed={bookmarked} aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark this page'} title={bookmarked ? 'Remove bookmark' : 'Bookmark this page'}
         disabled={!allowedBrowserUrl(tab.url) || (!!bridge && navigation.url !== tab.url)} onClick={() => onBookmark(navigation.title ?? '', navigation.favicon ?? '')}><Icon name="star" size={14} /></button>
       {zoomLevel !== 1 && <button type="button" className="btn sm" title="Reset zoom for this site" aria-label={`Zoom ${Math.round(zoomLevel * 100)} percent, reset`} onClick={() => zoom('reset')}>{Math.round(zoomLevel * 100)}%</button>}
-      <button type="submit" className="btn sm">Open</button>
-      {navigation.loading && <span className="small faint" role="status" aria-label="Loading page"><SkInline w={40} /></span>}
-      <AnnotateButton annotate={annotate} ready={pageReady} />
+      {navigation.loading && <span className="sr-only" role="status">Loading page</span>}
+      {chat && <AnnotateButton annotate={annotate} ready={pageReady} />}
       <div className="browser-tools">
-        <button type="button" className="btn sm" aria-haspopup="menu" aria-expanded={menu} aria-label="Browser tools" onClick={() => setMenu(!menu)}>
-          <Icon name="tools" size={14} /><span className="browser-btn-text">Tools</span>{tools.activeDownloads > 0 && <span className="browser-badge" aria-label={`${tools.activeDownloads} downloading`}>{tools.activeDownloads}</span>}</button>
+        <button type="button" className="icon-btn browser-tools-btn" aria-haspopup="menu" aria-expanded={menu} aria-label="Browser tools" title="Browser tools" onClick={() => setMenu(!menu)}>
+          <Icon name="more" size={15} />{tools.activeDownloads > 0 && <span className="browser-badge" aria-label={`${tools.activeDownloads} downloading`}>{tools.activeDownloads}</span>}</button>
         {menu && <div ref={menuRef} className="menu browser-menu" role="menu" aria-label="Browser tools" onKeyDown={(event) => { if (event.key === 'Escape') setMenu(false); }}>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.find} title={desktopOnly('Find in page')} onClick={run(openFind)}><span className="grow">Find in page</span><span className="sub small">Ctrl+F</span></button>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.zoom} title={desktopOnly('Zoom')} onClick={run(() => zoom('in'))}><span className="grow">Zoom in</span><span className="sub small">Ctrl +</span></button>
@@ -690,17 +933,250 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       <button type="button" className="btn sm" disabled={!findText} onClick={() => find(findText, true, true)}>Next</button>
       <button type="button" className="btn sm" onClick={closeFind}>Close find</button>
     </div>}
-    <AnnotateBar annotate={annotate} />
+    {chat && <AnnotateBar annotate={annotate} />}
     {slow && <SlowNotice what="the page" hint="The site may be slow to respond." compact />}
     {note && <p className={`${noteInfo ? 'browser-info' : 'error'} browser-message`} role={noteInfo ? 'status' : 'alert'}>{note} <button type="button" className="btn sm" onClick={() => setNote('')}>Dismiss</button></p>}
-    {error && <LoadError what="the page" reason={error} onRetry={(failedUrl || tab.url) ? () => void load(failedUrl || tab.url) : undefined} compact />}
-    <div ref={host} className="browser-view-host" style={error ? { visibility: 'hidden' } : undefined}>
+    {error && (
+      <BrowserErrorPage
+        error={error}
+        category={navigation.errorCategory}
+        code={navigation.errorCode}
+        failedUrl={retryUrl}
+        onRetry={(url) => void load(url)}
+        onSearch={(q) => void load(browserAddress(q))}
+      />
+    )}
+    <div ref={host} className="browser-view-host" style={error ? { display: 'none' } : undefined}>
       {snapshot && <img className="browser-view-snapshot" src={snapshot} alt="" draggable={false} />}
-      {!tab.url && !started.current ? <p className="empty">Enter an address or search to start browsing.</p>
-        : !bridge && <p className="empty">This device cannot embed the page because it lacks the isolated desktop browser. Open it in the system browser or use Noyce Desktop.</p>}
+      {!tab.url && !started.current && !error ? (
+        <BrowserStartPage
+          bookmarks={bookmarks}
+          localServers={localServers}
+          serversLoading={serversLoading}
+          onRefreshServers={onRefreshServers}
+          recentSites={recentSites}
+          onOpen={(url) => void load(url)}
+          onRemoveBookmark={onRemoveBookmark}
+          onSearch={(raw) => {
+            try { void load(browserAddress(raw)); } catch (cause) { setFailure(browserError(cause)); }
+          }}
+        />
+      ) : !bridge && !error && (
+        <p className="empty">This device cannot embed the page because it lacks the isolated desktop browser. Open it in the system browser or use Noyce Desktop.</p>
+      )}
     </div>
-    <AnnotateTray annotate={annotate} chat={chat} />
+    {chat && <AnnotateTray annotate={annotate} chat={chat} />}
   </div>;
+}
+
+function BrowserStartPage({
+  bookmarks,
+  localServers,
+  serversLoading,
+  onRefreshServers,
+  recentSites,
+  onOpen,
+  onRemoveBookmark,
+  onSearch,
+}: {
+  bookmarks: Bookmark[];
+  localServers: LocalServer[];
+  serversLoading: boolean;
+  onRefreshServers: () => void;
+  recentSites: Visit[];
+  onOpen: (url: string) => void;
+  onRemoveBookmark: (url: string) => void;
+  onSearch: (input: string) => void;
+}) {
+  const [query, setQuery] = useState('');
+  return (
+    <div className="browser-start-page">
+      <div className="browser-start-inner">
+        <form
+          className="browser-start-search"
+          aria-label="Start page search or address"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (query.trim()) onSearch(query);
+          }}
+        >
+          <Icon name="search" size={16} />
+          <input
+            type="text"
+            className="browser-start-input"
+            aria-label="Search web or enter address"
+            placeholder="Search Google or enter an address (e.g. localhost:3000)"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            autoCapitalize="none"
+            spellCheck={false}
+          />
+          <button type="submit" className="icon-btn" aria-label="Search or open" disabled={!query.trim()}>
+            <Icon name="forward" size={15} />
+          </button>
+        </form>
+
+        <section className="browser-start-section" aria-label="Local dev servers">
+          <div className="browser-start-head">
+            <h3>Dev servers</h3>
+            <button type="button" className="icon-btn" aria-label="Refresh dev servers" title="Refresh dev servers" disabled={serversLoading} onClick={onRefreshServers}>
+              <Icon name="refresh" size={13} />
+            </button>
+          </div>
+          {localServers.length === 0 ? (
+            <p className="browser-start-empty">No local dev servers detected right now.</p>
+          ) : (
+            <div className="browser-start-grid">
+              {localServers.map((srv) => (
+                <button key={srv.port} type="button" className="browser-start-card" onClick={() => onOpen(srv.url)}>
+                  <span className="browser-srv-dot" aria-hidden="true" />
+                  <span className="grow">
+                    <span className="browser-start-title">localhost:{srv.port}</span>
+                    <span className="browser-start-sub">{srv.process || 'Listening TCP'} · {srv.trust.toUpperCase()}</span>
+                  </span>
+                  <Icon name="forward" size={13} />
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="browser-start-section" aria-label="Pinned bookmarks">
+          <div className="browser-start-head">
+            <h3>Bookmarks</h3>
+          </div>
+          {bookmarks.length === 0 ? (
+            <p className="browser-start-empty">Bookmark a page with the star button to pin it here.</p>
+          ) : (
+            <div className="browser-start-grid">
+              {bookmarks.map((bm) => (
+                <div key={bm.url} className="browser-start-card-wrap">
+                  <button type="button" className="browser-start-card" title={bm.url} onClick={() => onOpen(bm.url)}>
+                    <Favicon src={bm.favicon} />
+                    <span className="grow">
+                      <span className="browser-start-title">{bm.title || siteLabel(bm.url)}</span>
+                      <span className="browser-start-sub">{siteLabel(bm.url)}</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn browser-start-unpin"
+                    aria-label={`Remove bookmark: ${bm.title || siteLabel(bm.url)}`}
+                    title="Remove bookmark"
+                    onClick={() => onRemoveBookmark(bm.url)}
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {recentSites.length > 0 && (
+          <section className="browser-start-section" aria-label="Recent sites">
+            <div className="browser-start-head">
+              <h3>Recent</h3>
+            </div>
+            <div className="browser-start-grid">
+              {recentSites.map((item) => (
+                <button key={item.id} type="button" className="browser-start-card" title={item.url} onClick={() => onOpen(item.url)}>
+                  <Favicon src={item.favicon} />
+                  <span className="grow">
+                    <span className="browser-start-title">{item.title || siteLabel(item.url)}</span>
+                    <span className="browser-start-sub">{siteLabel(item.url)}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function BrowserErrorPage({
+  error,
+  category,
+  code,
+  failedUrl,
+  onRetry,
+  onSearch,
+}: {
+  error: string;
+  category?: string;
+  code?: string;
+  failedUrl: string;
+  onRetry: (url: string) => void;
+  onSearch: (query: string) => void;
+}) {
+  const info = classifyBrowserError(error, category, code);
+  const [countdown, setCountdown] = useState(info.autoRetrySec);
+  const [autoCancelled, setAutoCancelled] = useState(false);
+
+  useEffect(() => {
+    setCountdown(info.autoRetrySec);
+    setAutoCancelled(false);
+  }, [info.category, info.code, info.autoRetrySec, failedUrl]);
+
+  useEffect(() => {
+    if (info.autoRetrySec <= 0 || autoCancelled || !failedUrl) return;
+    if (countdown <= 0) {
+      onRetry(failedUrl);
+      return;
+    }
+    const timer = window.setTimeout(() => setCountdown((c) => c - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [info.autoRetrySec, autoCancelled, countdown, failedUrl, onRetry]);
+
+  useEffect(() => {
+    if (info.category !== 'offline' || !failedUrl) return;
+    const onOnline = () => onRetry(failedUrl);
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [info.category, failedUrl, onRetry]);
+
+  const iconName = info.category === 'offline' ? 'wifi-off'
+    : info.category === 'refused' ? 'server'
+    : info.category === 'dns' ? 'globe'
+    : info.category === 'ssl' ? 'lock'
+    : info.category === 'timeout' ? 'clock'
+    : 'alert-triangle';
+
+  return (
+    <div className="browser-error-page" role="region" aria-label={info.title} data-category={info.category}>
+      <div className="browser-error-card">
+        <div className="browser-error-icon" aria-hidden="true">
+          <Icon name={iconName} size={26} />
+        </div>
+        <h2 className="browser-error-title">{info.title}</h2>
+        <p className="browser-error-hint">{info.hint}</p>
+        {failedUrl && <div className="browser-error-url">{failedUrl}</div>}
+        {info.code && <div className="browser-error-code">{info.code}</div>}
+        <div className="browser-error-actions">
+          {failedUrl && (
+            <button type="button" className="btn primary" onClick={() => onRetry(failedUrl)}>
+              <Icon name="reload" size={14} />
+              <span>Retry</span>
+            </button>
+          )}
+          {info.category === 'dns' && failedUrl && (
+            <button type="button" className="btn outline" onClick={() => onSearch(siteLabel(failedUrl))}>
+              <Icon name="search" size={14} />
+              <span>Search web</span>
+            </button>
+          )}
+          {info.autoRetrySec > 0 && !autoCancelled && failedUrl && (
+            <div className="browser-error-auto">
+              <span>Retrying in {countdown}s</span>
+              <button type="button" className="btn sm ghost" onClick={() => setAutoCancelled(true)}>Cancel</button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /**

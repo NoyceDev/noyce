@@ -53,6 +53,17 @@ export function moveBrowserTab(tabs, id, offset) {
   return next;
 }
 
+/** @template {BrowserTab} T @param {T[]} tabs @param {string} fromId @param {string} toId */
+export function reorderBrowserTab(tabs, fromId, toId) {
+  if (!fromId || !toId || fromId === toId) return tabs;
+  const from = tabs.findIndex((tab) => tab.id === fromId);
+  const to = tabs.findIndex((tab) => tab.id === toId);
+  if (from < 0 || to < 0) return tabs;
+  const next = [...tabs];
+  next.splice(to, 0, ...next.splice(from, 1));
+  return next;
+}
+
 const hour = 3_600_000;
 const ranges = { hour, day: 24 * hour, week: 7 * 24 * hour };
 
@@ -214,4 +225,114 @@ export function browserViewBounds(host, agentActive) {
  */
 export function shouldKeepAgentToast(reply, chatState) {
   return 'result' in reply && chatState === 'running';
+}
+
+/**
+ * Classifies browser load errors into structured display copy and retry behavior.
+ * @param {string} [message]
+ * @param {string} [category]
+ * @param {string} [code]
+ */
+export function classifyBrowserError(message = '', category = '', code = '') {
+  const raw = String(message || '');
+  const cat = category
+    || (/offline|ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ERR_ADDRESS_UNREACHABLE/i.test(raw) ? 'offline'
+      : /ERR_CONNECTION_REFUSED|nothing is listening|Start the development server/i.test(raw) ? 'refused'
+      : /ERR_NAME_NOT_RESOLVED|host name could not be found/i.test(raw) ? 'dns'
+      : /ERR_CERT_|ERR_SSL_|certificate/i.test(raw) ? 'ssl'
+      : /ERR_.*TIMED_OUT|too long to respond/i.test(raw) ? 'timeout'
+      : /ERR_ABORTED|interrupted/i.test(raw) ? 'aborted'
+      : 'generic');
+  const detectedCode = code || (/ERR_[A-Z0-9_]+/.exec(raw)?.[0] ?? '');
+  switch (cat) {
+    case 'offline':
+      return {
+        category: 'offline',
+        code: detectedCode || 'ERR_INTERNET_DISCONNECTED',
+        title: 'You are offline',
+        hint: 'Check your Wi-Fi or Ethernet connection. Noyce will retry automatically when you come back online.',
+        retryable: true,
+        autoRetrySec: 0,
+      };
+    case 'refused':
+      return {
+        category: 'refused',
+        code: detectedCode || 'ERR_CONNECTION_REFUSED',
+        title: 'Local server is not running',
+        hint: 'Nothing is listening at this address yet. Start your dev server or wait for the automatic retry.',
+        retryable: true,
+        autoRetrySec: 5,
+      };
+    case 'dns':
+      return {
+        category: 'dns',
+        code: detectedCode || 'ERR_NAME_NOT_RESOLVED',
+        title: 'Site cannot be reached',
+        hint: 'The domain name could not be resolved. Check the spelling or search for it instead.',
+        retryable: true,
+        autoRetrySec: 0,
+      };
+    case 'ssl':
+      return {
+        category: 'ssl',
+        code: detectedCode || 'ERR_CERT_AUTHORITY_INVALID',
+        title: 'Connection is not secure',
+        hint: 'The security certificate for this site could not be verified.',
+        retryable: true,
+        autoRetrySec: 0,
+      };
+    case 'timeout':
+      return {
+        category: 'timeout',
+        code: detectedCode || 'ERR_TIMED_OUT',
+        title: 'Site took too long to respond',
+        hint: 'The server did not reply in time. Check that it is healthy and retry.',
+        retryable: true,
+        autoRetrySec: 0,
+      };
+    case 'aborted':
+      return {
+        category: 'aborted',
+        code: detectedCode || 'ERR_ABORTED',
+        title: 'Navigation was interrupted',
+        hint: 'Loading stopped before the page finished opening.',
+        retryable: true,
+        autoRetrySec: 0,
+      };
+    default:
+      return {
+        category: 'generic',
+        code: detectedCode,
+        title: 'Could not open this page',
+        hint: raw || 'Check the address and connection, then try again.',
+        retryable: true,
+        autoRetrySec: 0,
+      };
+  }
+}
+
+/**
+ * Returns unique recent sites (deduped by origin + pathname, newest first) for the Start Page.
+ * @param {Visit[]} visits
+ * @param {number} [limitCount]
+ * @returns {Visit[]}
+ */
+export function dedupeRecentSites(visits, limitCount = 8) {
+  const sorted = [...(Array.isArray(visits) ? visits : [])].sort((a, b) => (b.time || 0) - (a.time || 0));
+  const seen = new Set();
+  /** @type {Visit[]} */
+  const out = [];
+  for (const item of sorted) {
+    if (!allowedBrowserUrl(item?.url)) continue;
+    let key = item.url;
+    try {
+      const u = new URL(item.url);
+      key = `${u.origin}${u.pathname}`;
+    } catch { /* fallback to full url */ }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+    if (out.length >= limitCount) break;
+  }
+  return out;
 }

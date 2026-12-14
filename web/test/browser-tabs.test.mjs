@@ -114,7 +114,7 @@ test('Browser preview reuses the chosen pane, and a fresh request adds another',
   assert.deepEqual(showBrowserView(two, undefined, 'pane-3', true), [...two, { id: 'pane-3', url: '' }]);
 });
 
-import { AGENT_GRACE_MS, AGENT_STRIP_PX, browserViewBounds, shouldKeepAgentToast } from '../app-ui/ui/browser-tabs.mjs';
+import { AGENT_GRACE_MS, AGENT_STRIP_PX, browserViewBounds, classifyBrowserError, dedupeRecentSites, reorderBrowserTab, shouldKeepAgentToast } from '../app-ui/ui/browser-tabs.mjs';
 
 test('browser view bounds reserve a constant strip while the agent indicator is active and never shift between actions', () => {
   const host = { x: 100, y: 80, width: 600, height: 500 };
@@ -130,4 +130,30 @@ test('agent indicator enters a 5s grace window only after a successful action wh
   assert.equal(shouldKeepAgentToast({ result: { ok: true } }, 'idle'), false);
   assert.equal(shouldKeepAgentToast({ stopped: true }, 'running'), false);
   assert.equal(shouldKeepAgentToast({ error: 'failed' }, 'running'), false);
+});
+
+test('drag reorder moves tabs by id and ignores invalid ids', () => {
+  const tabs = [{ id: 'a', url: '' }, { id: 'b', url: '' }, { id: 'c', url: '' }];
+  assert.deepEqual(reorderBrowserTab(tabs, 'c', 'a').map((t) => t.id), ['c', 'a', 'b']);
+  assert.deepEqual(reorderBrowserTab(tabs, 'a', 'c').map((t) => t.id), ['b', 'c', 'a']);
+  assert.equal(reorderBrowserTab(tabs, 'missing', 'a'), tabs);
+  assert.equal(reorderBrowserTab(tabs, 'a', 'a'), tabs);
+});
+
+test('classifyBrowserError distinguishes offline, refused, dns, ssl, and timeout errors', () => {
+  assert.equal(classifyBrowserError('net::ERR_INTERNET_DISCONNECTED').category, 'offline');
+  assert.equal(classifyBrowserError('Could not load the page because nothing is listening at this address.').autoRetrySec, 5);
+  assert.equal(classifyBrowserError('', 'dns', 'ERR_NAME_NOT_RESOLVED').category, 'dns');
+  assert.equal(classifyBrowserError('ERR_CERT_AUTHORITY_INVALID').category, 'ssl');
+  assert.equal(classifyBrowserError('ERR_TIMED_OUT').category, 'timeout');
+});
+
+test('dedupeRecentSites orders newest first and deduplicates by origin and pathname', () => {
+  const visits = [
+    { id: '1', url: 'https://a.test/docs?v=1', title: 'Old', favicon: '', time: 10 },
+    { id: '2', url: 'https://a.test/docs?v=2', title: 'New', favicon: '', time: 30 },
+    { id: '3', url: 'https://b.test/', title: 'B', favicon: '', time: 20 },
+    { id: '4', url: 'javascript:alert(1)', title: 'Bad', favicon: '', time: 40 },
+  ];
+  assert.deepEqual(dedupeRecentSites(visits).map((v) => v.title), ['New', 'B']);
 });

@@ -182,15 +182,46 @@ function fakePage(hooks) {
 }
 const box = { x: 0, y: 0, width: 400, height: 400 };
 
-test('target=_blank and window.open become tab events and unsafe ones are refused with a notice', async () => {
+test('target=_blank becomes tab event, OAuth new-window popup preserves partition opener, and unsafe ones are refused', async () => {
   const { controller, handlers } = fakePage();
-  await controller.open('repo', 'http://localhost:3000', box);
+  await controller.open('repo', 'http://localhost:3000', box, { profileId: 'work' });
   assert.deepEqual(handlers.open({ url: 'https://a.test/popup' }), { action: 'deny' });
+  const oauth = handlers.open({ url: 'https://github.com/login/oauth/authorize', disposition: 'new-window' });
+  assert.equal(oauth.action, 'allow');
+  assert.equal(oauth.overrideBrowserWindowOptions.webPreferences.partition, 'persist:noyce-profile-work');
+  assert.equal(oauth.overrideBrowserWindowOptions.webPreferences.sandbox, true);
+  assert.equal(oauth.overrideBrowserWindowOptions.webPreferences.preload, undefined);
+  // Popup child window blocks unsafe navigation/redirect attempts.
+  const popupHandlers = {};
+  handlers['did-create-window']({ webContents: { on(name, fn) { popupHandlers[name] = fn; } } });
+  let prevented = false;
+  popupHandlers['will-navigate']({ preventDefault() { prevented = true; } }, 'file:///etc/passwd');
+  assert.equal(prevented, true);
+  let redirectPrevented = false;
+  popupHandlers['will-redirect']({ isMainFrame: true, url: 'javascript:alert(1)', preventDefault() { redirectPrevented = true; } });
+  assert.equal(redirectPrevented, true);
+
   handlers.open({ url: 'file:///etc/passwd' });
   const state = controller.state();
   assert.deepEqual(state.events[0], { kind: 'tab', url: 'https://a.test/popup' });
   assert.match(state.events[1].message, /unsupported address/);
   assert.deepEqual(controller.state().events, []);
+});
+
+test('did-fail-load exposes structured error codes/categories for Offline, DNS, Refused, SSL, and Timeout', async () => {
+  const { controller, handlers } = fakePage();
+  await controller.open('repo', 'http://localhost:3000', box);
+  handlers['did-fail-load']({}, -106, 'net::ERR_INTERNET_DISCONNECTED', 'https://noyce.dev', true);
+  const offline = controller.state();
+  assert.equal(offline.errorCategory, 'offline');
+  assert.equal(offline.errorCode, 'ERR_INTERNET_DISCONNECTED');
+  assert.equal(offline.failedUrl, 'https://noyce.dev');
+  handlers['did-fail-load']({}, -105, 'net::ERR_NAME_NOT_RESOLVED', 'https://missing.test', true);
+  assert.equal(controller.state().errorCategory, 'dns');
+  handlers['did-fail-load']({}, -118, 'net::ERR_CONNECTION_TIMED_OUT', 'https://slow.test', true);
+  assert.equal(controller.state().errorCategory, 'timeout');
+  handlers['did-fail-load']({}, -202, 'net::ERR_CERT_AUTHORITY_INVALID', 'https://selfsigned.test', true);
+  assert.equal(controller.state().errorCategory, 'ssl');
 });
 
 test('title, favicon and per-site zoom are reported and zoom shortcuts are remembered', async () => {
