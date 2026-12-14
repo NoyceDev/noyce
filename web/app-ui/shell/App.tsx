@@ -110,7 +110,7 @@ function DesktopRemotePill({
     <div className="desktop-remote-wrap bar-secondary" ref={wrapRef}>
       <button
         type="button"
-        className={`pill-btn desktop-remote-pill${remoteToggle.effective_enabled ? ' on' : ''}`}
+        className={`desktop-remote-trigger${remoteToggle.effective_enabled ? ' on' : ''}`}
         data-testid="desktop-remote-toggle"
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -720,7 +720,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     <div className="app">
       {/* On a phone with a chat open the bar keeps the sidebar, the title, the overview and one
           overflow menu; search and the computer move into that menu (see .titlebar[data-chat]). */}
-      <header className="titlebar" data-chat={Boolean(current && route.view === 'chat')}>
+      <header className="titlebar" data-chat={Boolean(current && route.view === 'chat')} data-settings={settingsOpen ? 'true' : undefined}>
         <Mark />
         {!settingsOpen && <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={backToChats ? 'Back to chats' : sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-expanded={sidebarOpen} aria-controls="app-sidebar-shell" aria-pressed={backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={backToChats ? 'back' : 'sidebar'} size={18} /></button>}
         <button type="button" className="icon-btn history-button" style={settingsOpen ? { marginLeft: 12 } : undefined} aria-label={settingsOpen ? 'Close settings' : 'Back'} onClick={() => (settingsOpen ? closeSettings() : embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>

@@ -45,3 +45,52 @@ test('never carries titles, costs or other content', () => {
 test('is a no-op outside the Android app', () => {
   assert.doesNotThrow(() => publishWidgetSnapshot('2026-11-28T10:00:00Z', heatmap, quota, sessions));
 });
+
+test('marks expired quota as expired with null percentage and filters disabled agents', () => {
+  const q = [
+    { provider: 'claude-code', used_pct: 71, resets_at: '2026-12-01T00:00:00Z', basis: 'api', state: 'expired' },
+    { provider: 'codex', remaining_pct: 35, resets_at: '2026-12-01T00:00:00Z', basis: 'exact', state: 'ok' },
+    { provider: 'antigravity', used_pct: 10, resets_at: null, basis: 'api' },
+  ];
+  const snap = widgetSnapshot('2026-11-28T10:00:00Z', heatmap, q, sessions, undefined, {
+    host_name: 'Oracle VM',
+    profile_name: 'Work',
+    enabled_agents: ['claude-code', 'codex'],
+  });
+  assert.equal(snap.profile_name, 'Work');
+  assert.deepEqual(snap.limits.map((l) => l.provider), ['claude-code', 'codex']);
+  assert.deepEqual(snap.limits[0], {
+    provider: 'claude-code',
+    used_pct: null,
+    expired: true,
+    state: 'expired',
+    resets_at: null,
+    basis: 'api',
+    runs_out_at: null,
+  });
+  assert.equal(snap.limits[1].used_pct, 65);
+  assert.equal(snap.limits[1].expired, false);
+});
+
+test('suppresses waiting items when non-headless Remote is OFF and retains VM waiting items with badges', () => {
+  const laptopOff = widgetSnapshot('2026-11-28T10:00:00Z', heatmap, quota, sessions, undefined, {
+    host_name: 'Home PC',
+    profile_name: 'Personal',
+    remote_enabled: false,
+    headless: false,
+    waiting: [{ agent: 'claude-code', project: 'billing', host_name: 'Home PC', profile_name: 'Personal' }],
+  });
+  assert.deepEqual(laptopOff.waiting, []);
+  assert.equal(laptopOff.remote_enabled, false);
+
+  const vmWaiting = widgetSnapshot('2026-11-28T10:00:00Z', heatmap, quota, sessions, undefined, {
+    host_name: 'Oracle VM',
+    profile_name: 'Work',
+    remote_enabled: true,
+    headless: true,
+    waiting: [{ agent: 'claude-code', project: 'infra', host_name: 'Oracle VM', profile_name: 'Work', remaining_secs: 90 }],
+  });
+  assert.deepEqual(vmWaiting.waiting, [
+    { agent: 'claude-code', project: 'infra', host_name: 'Oracle VM', profile_name: 'Work', remaining_secs: 90 },
+  ]);
+});

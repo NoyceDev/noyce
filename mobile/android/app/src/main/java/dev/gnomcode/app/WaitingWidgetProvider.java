@@ -3,6 +3,7 @@ package dev.gnomcode.app;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
 import android.content.Context;
+import android.view.View;
 import android.widget.RemoteViews;
 
 import org.json.JSONArray;
@@ -20,21 +21,43 @@ public class WaitingWidgetProvider extends AppWidgetProvider {
         JSONObject snap = WidgetData.load(context);
         JSONArray waiting = snap == null ? null : snap.optJSONArray("waiting");
         int n = waiting == null ? 0 : waiting.length();
+        String scope = WidgetData.scopeBadge(snap);
         String headline;
         String detail;
         if (snap == null) {
             headline = "Not synced";
             detail = "Sign in to Noyce Remote";
+        } else if (WidgetData.isRemoteOff(snap)) {
+            String hostName = snap.optString("host_name", "").trim();
+            if ("null".equals(hostName) || hostName.isEmpty()) hostName = "This computer";
+            headline = "Remote is off";
+            detail = hostName + " · Remote paused";
         } else if (n == 0) {
             headline = "All agents idle";
             detail = "Nothing needs you";
         } else {
             JSONObject first = waiting.optJSONObject(0);
             headline = n == 1 ? "1 agent needs you" : n + " agents need you";
-            detail = first == null ? "" : WidgetData.providerName(first.optString("agent")) + " · " + first.optString("project");
+            if (first == null) {
+                detail = "";
+            } else {
+                String itemHost = first.optString("host_name", "").trim();
+                if ("null".equals(itemHost)) itemHost = "";
+                String itemProfile = first.optString("profile_name", "").trim();
+                if ("null".equals(itemProfile)) itemProfile = "";
+                String badge = (!itemHost.isEmpty() && !itemProfile.isEmpty())
+                    ? itemHost + " · " + itemProfile
+                    : (!itemHost.isEmpty() ? itemHost : itemProfile);
+                String agentName = WidgetData.providerName(first.optString("agent"));
+                String proj = first.optString("project", "").trim();
+                String core = proj.isEmpty() ? agentName : agentName + " · " + proj;
+                detail = badge.isEmpty() ? core : "[" + badge + "] " + core;
+            }
         }
         for (int id : ids) {
             RemoteViews v = new RemoteViews(context.getPackageName(), R.layout.widget_waiting);
+            v.setViewVisibility(R.id.scope, scope.isEmpty() ? View.GONE : View.VISIBLE);
+            v.setTextViewText(R.id.scope, scope);
             v.setTextViewText(R.id.headline, headline);
             v.setTextViewText(R.id.detail, detail);
             v.setTextViewText(R.id.updated, WidgetData.updatedLabel(snap));

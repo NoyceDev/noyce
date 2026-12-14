@@ -22,9 +22,15 @@ import { mergeSnapshotChats } from './snapshot-chats';
 
 type Snapshot = {
   generated_at?: string;
+  host_name?: string;
+  headless?: boolean;
+  remote_enabled?: boolean;
+  active_profile_id?: string;
+  active_profile_name?: string;
   sessions?: RawSession[];
+  waiting?: { id?: string; agent?: string; session_id?: string; host_name?: string; profile_name?: string; remaining_secs?: number }[];
   projects_by_timeline?: Record<string, { name: string; sessions: number; total_tokens?: number | null; cost_usd?: number | null }[] | undefined>;
-  quota?: (RawWindow & { provider: string; plan?: string | null })[];
+  quota?: (RawWindow & { provider: string; plan?: string | null; state?: string; expired?: boolean; used_pct?: number | null })[];
   timelines?: Record<string, { total_tokens?: number; total_cost_usd?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number }[] } | undefined>;
   activity_heatmap?: { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
   roi_by_timeline?: Record<string, { roi_by_provider?: { provider: string; plan_usd: number; monthly_plan_usd?: number; multiplier: number }[] }>;
@@ -196,7 +202,35 @@ export class AccountSource implements Source {
     this.snapshotAt = Date.now();
     // The Android home-screen widgets read this copy (a no-op outside the app).
     const s = this.snapshot;
-    publishWidgetSnapshot(s.generated_at, s.activity_heatmap as Parameters<typeof publishWidgetSnapshot>[1], (s.quota || []) as unknown as Parameters<typeof publishWidgetSnapshot>[2], (s.sessions || []) as Parameters<typeof publishWidgetSnapshot>[3], s.timelines?.today);
+    const sessionProjects = new Map<string, string>();
+    for (const sess of s.sessions || []) {
+      const name = sess.project_name || sess.repo_path?.split(/[\\/]/).filter(Boolean).pop() || '';
+      if (sess.id && name) sessionProjects.set(sess.id, name);
+    }
+    publishWidgetSnapshot(
+      s.generated_at,
+      s.activity_heatmap as Parameters<typeof publishWidgetSnapshot>[1],
+      (s.quota || []) as unknown as Parameters<typeof publishWidgetSnapshot>[2],
+      (s.sessions || []) as Parameters<typeof publishWidgetSnapshot>[3],
+      s.timelines?.today,
+      {
+        host_name: s.host_name ?? null,
+        profile_name: s.active_profile_name ?? null,
+        remote_enabled: s.remote_enabled ?? null,
+        headless: s.headless ?? null,
+        ...(Array.isArray(s.waiting)
+          ? {
+              waiting: s.waiting.map((item) => ({
+                agent: item.agent,
+                project: (item.session_id && sessionProjects.get(item.session_id)) || '',
+                host_name: item.host_name,
+                profile_name: item.profile_name,
+                remaining_secs: item.remaining_secs,
+              })),
+            }
+          : {}),
+      },
+    );
     return this.snapshot;
   }
 

@@ -4,6 +4,7 @@ import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
 import android.content.Context;
 import android.os.Bundle;
+import android.view.View;
 import android.widget.RemoteViews;
 
 import org.json.JSONObject;
@@ -33,6 +34,7 @@ public class ActivityWidgetProvider extends AppWidgetProvider {
             line = snap == null ? "Sign in to Noyce Remote" : "Turn on Account sync on your desktop";
         }
         String todayLine = today == null ? "" : "Today " + WidgetData.compact(today.optLong("tokens")) + " · " + WidgetData.money(today.optDouble("cost_usd", 0), today.optString("basis"));
+        String scope = WidgetData.scopeBadge(snap);
         float density = context.getResources().getDisplayMetrics().density;
         for (int id : ids) {
             Bundle o = mgr.getAppWidgetOptions(id);
@@ -42,6 +44,8 @@ public class ActivityWidgetProvider extends AppWidgetProvider {
             float pitch = Math.max(8f, Math.min(18f, (heightDp - 96) / 7f));
             int weeks = Math.max(8, (int) ((widthDp - 28) / pitch));
             RemoteViews v = new RemoteViews(context.getPackageName(), R.layout.widget_activity);
+            v.setViewVisibility(R.id.scope, scope.isEmpty() ? View.GONE : View.VISIBLE);
+            v.setTextViewText(R.id.scope, scope);
             v.setImageViewBitmap(R.id.heatmap, WidgetData.heatmap(heat == null ? null : heat.optJSONArray("days"), weeks, pitch, density));
             v.setTextViewText(R.id.today, todayLine);
             v.setTextViewText(R.id.stats, line);

@@ -54,71 +54,75 @@ export function MobileHosts({
               : 'No Remote computers are paired to this account yet. Pair a laptop or BYOVM host from Desktop Settings.'}
           />
         ) : (
-          <div className="set-group" role="list" aria-label="Paired computers">
-            {hosts.map((host) => {
-              const isCurrent = host.id === activeHostId;
-              const statusText = !host.remoteEnabled
-                ? hostOfflineStatus(host.name, false)
-                : isCurrent
-                  ? (linkState === 'ready' ? 'Connected' : 'Connecting...')
-                  : host.online
-                    ? 'Online'
-                    : hostOfflineStatus(host.name, true);
-              return (
-                <div key={host.id} className="set-row" role="listitem">
-                  <span
-                    className={`host-dot ${host.online && host.remoteEnabled ? 'online' : 'offline'}`}
-                    aria-hidden="true"
-                  />
-                  <div className="grow">
-                    <div className="row" style={{ gap: 8 }}>
-                      <strong>{host.name}</strong>
-                      {isCurrent && <span className="status ok">Selected</span>}
+          <div className="set-group">
+            <div className="set-card" role="list" aria-label="Paired computers">
+              {hosts.map((host) => {
+                const isCurrent = host.id === activeHostId;
+                const statusText = !host.remoteEnabled
+                  ? hostOfflineStatus(host.name, false)
+                  : isCurrent
+                    ? (linkState === 'ready' ? 'Connected' : 'Connecting...')
+                    : host.online
+                      ? 'Online'
+                      : hostOfflineStatus(host.name, true);
+                return (
+                  <div key={host.id} className="set-row" role="listitem">
+                    <span
+                      className={`host-dot ${host.online && host.remoteEnabled ? 'online' : 'offline'}`}
+                      aria-hidden="true"
+                    />
+                    <div className="grow">
+                      <div className="profile-title-row">
+                        <strong>{host.name}</strong>
+                        {isCurrent && <span className="status ok">Selected</span>}
+                      </div>
+                      <div className="set-desc">{statusText}</div>
                     </div>
-                    <div className="set-desc">{statusText}</div>
+                    {isCurrent ? (
+                      <Icon name="check" size={16} />
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn outline"
+                        disabled={!host.remoteEnabled}
+                        onClick={() => onSelectHost(host.id)}
+                      >
+                        Switch
+                      </button>
+                    )}
                   </div>
-                  {isCurrent ? (
-                    <Icon name="check" size={16} />
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn outline"
-                      disabled={!host.remoteEnabled}
-                      onClick={() => onSelectHost(host.id)}
-                    >
-                      Switch
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
         )}
 
         {remoteToggle && source.setRemoteToggle && (
           <div className="set-group" style={{ marginTop: 18 }}>
-            <Row
-              title={`Remote access (${remoteToggle.host_name || 'this computer'})`}
-              desc={remoteToggle.effective_enabled
-                ? 'Paired phones and Remote browsers can reach exposed chats.'
-                : 'Remote is paused: no phone push notifications or Remote connections leave this computer.'}
-            >
-              <Switch
-                on={remoteToggle.enabled}
-                label="Enable Remote access on this host"
-                onChange={(enabled) => void toggleRemote({ enabled })}
-              />
-            </Row>
-            <Row
-              title="Auto-enable when screen locks"
-              desc="Temporarily turn Remote on whenever you lock this computer, then restore when unlocked."
-            >
-              <Switch
-                on={remoteToggle.auto_on_lock}
-                label="Auto-enable when screen locks"
-                onChange={(auto_on_lock) => void toggleRemote({ auto_on_lock })}
-              />
-            </Row>
+            <div className="set-card">
+              <Row
+                title={`Remote access (${remoteToggle.host_name || 'this computer'})`}
+                desc={remoteToggle.effective_enabled
+                  ? 'Paired phones and Remote browsers can reach exposed chats.'
+                  : 'Remote is paused: no phone push notifications or Remote connections leave this computer.'}
+              >
+                <Switch
+                  on={remoteToggle.enabled}
+                  label="Enable Remote access on this host"
+                  onChange={(enabled) => void toggleRemote({ enabled })}
+                />
+              </Row>
+              <Row
+                title="Auto-enable when screen locks"
+                desc="Temporarily turn Remote on whenever you lock this computer, then restore when unlocked."
+              >
+                <Switch
+                  on={remoteToggle.auto_on_lock}
+                  label="Auto-enable when screen locks"
+                  onChange={(auto_on_lock) => void toggleRemote({ auto_on_lock })}
+                />
+              </Row>
+            </div>
           </div>
         )}
       </div>

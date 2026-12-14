@@ -292,7 +292,7 @@ export function ProfilesSettings({ source }: { source: Source }) {
               </Row>
               {copyEnabled ? (
                 <div className="profile-copy-panel">
-                  <label className="row" style={{ gap: 10 }}>
+                  <label className="profile-copy-from">
                     <span className="small faint">Copy from</span>
                     <Select
                       className="set-input"
@@ -386,73 +386,75 @@ export function ProfilesSettings({ source }: { source: Source }) {
         ].filter(Boolean).join(' · ') || 'Manual selection only';
         return (
           <section key={profile.id} className="set-group profile-card" aria-label={`Profile ${profile.name}`}>
-            <div className="set-row">
-              <span className="profile-dot lg" style={{ background: profile.color }} aria-hidden="true" />
-              <div className="grow">
-                <div className="row" style={{ gap: 8 }}>
-                  <strong>{profile.name}</strong>
-                  {isActive && <span className="status ok">Active</span>}
-                  {profile.is_default && <span className="faint small">Default</span>}
+            <div className="set-card">
+              <div className="set-row">
+                <span className="profile-dot lg" style={{ background: profile.color }} aria-hidden="true" />
+                <div className="grow">
+                  <div className="profile-title-row">
+                    <strong>{profile.name}</strong>
+                    {isActive && <span className="status ok">Active</span>}
+                    {profile.is_default && <span className="faint small">Default</span>}
+                  </div>
+                  <div className="set-desc">{ruleSummary}</div>
                 </div>
-                <div className="set-desc">{ruleSummary}</div>
+                <div className="profile-card-actions">
+                  {!isActive && (
+                    <button
+                      type="button"
+                      className="btn outline"
+                      disabled={busyKey !== ''}
+                      onClick={() => void handleActivate(profile)}
+                    >
+                      {busyKey === `activate:${profile.id}` ? 'Activating...' : 'Activate'}
+                    </button>
+                  )}
+                  <button type="button" className="btn outline" onClick={() => openEdit(profile)}>Edit</button>
+                  {!profile.is_default && (
+                    <button
+                      type="button"
+                      className="btn outline danger"
+                      disabled={busyKey !== ''}
+                      onClick={() => { setDeleteIsolatedHomes(false); setConfirmDelete(profile); }}
+                    >
+                      Delete
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="row" style={{ gap: 8 }}>
-                {!isActive && (
-                  <button
-                    type="button"
-                    className="btn outline"
-                    disabled={busyKey !== ''}
-                    onClick={() => void handleActivate(profile)}
-                  >
-                    {busyKey === `activate:${profile.id}` ? 'Activating...' : 'Activate'}
-                  </button>
-                )}
-                <button type="button" className="btn outline" onClick={() => openEdit(profile)}>Edit</button>
-                {!profile.is_default && (
-                  <button
-                    type="button"
-                    className="btn outline danger"
-                    disabled={busyKey !== ''}
-                    onClick={() => { setDeleteIsolatedHomes(false); setConfirmDelete(profile); }}
-                  >
-                    Delete
-                  </button>
-                )}
-              </div>
-            </div>
 
-            {PROFILE_AGENTS.map(({ id: agentId, label }) => {
-              const cfg = profile.agents?.[agentId] || { enabled: true, account_mode: { mode: 'shared' as const } };
-              const signIn = profile.agent_statuses?.[agentId]?.sign_in;
-              return (
-                <div key={agentId} className="set-row profile-agent-row">
-                  <div className="grow">
-                    <div>{label}</div>
-                    <div className="set-desc">
-                      {modeLabel(cfg.account_mode)}{signIn ? ` · ${signIn.replace(/_/g, ' ')}` : ''}
+              {PROFILE_AGENTS.map(({ id: agentId, label }) => {
+                const cfg = profile.agents?.[agentId] || { enabled: true, account_mode: { mode: 'shared' as const } };
+                const signIn = profile.agent_statuses?.[agentId]?.sign_in;
+                return (
+                  <div key={agentId} className="set-row profile-agent-row">
+                    <div className="grow">
+                      <div>{label}</div>
+                      <div className="set-desc">
+                        {modeLabel(cfg.account_mode)}{signIn ? ` · ${signIn.replace(/_/g, ' ')}` : ''}
+                      </div>
+                    </div>
+                    <div className="profile-card-actions">
+                      {cfg.account_mode?.mode === 'isolated' && (
+                        <button
+                          type="button"
+                          className="btn outline sm"
+                          disabled={busyKey !== ''}
+                          onClick={() => setConfirmUnlink({ profileId: profile.id, agentId, label })}
+                        >
+                          Unlink
+                        </button>
+                      )}
+                      <Switch
+                        on={cfg.enabled}
+                        label={`Enable ${label} in ${profile.name}`}
+                        disabled={busyKey !== ''}
+                        onChange={(next) => void handleToggleAgent(profile, agentId, next)}
+                      />
                     </div>
                   </div>
-                  <div className="row" style={{ gap: 10 }}>
-                    {cfg.account_mode?.mode === 'isolated' && (
-                      <button
-                        type="button"
-                        className="btn outline sm"
-                        disabled={busyKey !== ''}
-                        onClick={() => setConfirmUnlink({ profileId: profile.id, agentId, label })}
-                      >
-                        Unlink
-                      </button>
-                    )}
-                    <Switch
-                      on={cfg.enabled}
-                      label={`Enable ${label} in ${profile.name}`}
-                      disabled={busyKey !== ''}
-                      onChange={(next) => void handleToggleAgent(profile, agentId, next)}
-                    />
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </section>
         );
       })}

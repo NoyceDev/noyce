@@ -28,9 +28,14 @@ public class LimitsWidgetProvider extends AppWidgetProvider {
         if (ids == null) return;
         JSONObject snap = WidgetData.load(context);
         JSONArray limits = snap == null ? null : snap.optJSONArray("limits");
+        String profile = snap == null ? "" : snap.optString("profile_name", "").trim();
+        if ("null".equals(profile)) profile = "";
+        String scope = !profile.isEmpty() ? profile : WidgetData.scopeBadge(snap);
         int count = limits == null ? 0 : Math.min(limits.length(), ROWS.length);
         for (int id : ids) {
             RemoteViews v = new RemoteViews(context.getPackageName(), R.layout.widget_limits);
+            v.setViewVisibility(R.id.scope, scope.isEmpty() ? View.GONE : View.VISIBLE);
+            v.setTextViewText(R.id.scope, scope);
             for (int i = 0; i < ROWS.length; i++) {
                 int[] row = ROWS[i];
                 JSONObject item = i < count ? limits.optJSONObject(i) : null;
@@ -38,15 +43,21 @@ public class LimitsWidgetProvider extends AppWidgetProvider {
                     v.setViewVisibility(row[0], View.GONE);
                     continue;
                 }
-                int left = (int) Math.round(Math.max(0, Math.min(100, 100 - item.optDouble("used_pct", 0))));
-                String runsOut = WidgetData.timeLabel(item.optString("runs_out_at", ""));
-                // A projection is always an estimate; it replaces the reset time when sooner.
-                String reset = runsOut.isEmpty() ? WidgetData.resetLabel(item.optString("resets_at", "")) : "runs out " + runsOut;
-                boolean exact = runsOut.isEmpty() && "exact".equals(item.optString("basis"));
                 v.setViewVisibility(row[0], View.VISIBLE);
                 v.setTextViewText(row[1], WidgetData.providerName(item.optString("provider")));
-                v.setProgressBar(row[2], 100, left, false);
-                v.setTextViewText(row[3], String.format(Locale.US, "%d%% left%s%s", left, reset.isEmpty() ? "" : " · " + reset, exact ? "" : " · EST"));
+                boolean expired = item.optBoolean("expired", false) || "expired".equals(item.optString("state", ""));
+                if (expired) {
+                    v.setProgressBar(row[2], 100, 0, false);
+                    v.setTextViewText(row[3], "Expired · Re-authenticate");
+                } else {
+                    int left = (int) Math.round(Math.max(0, Math.min(100, 100 - item.optDouble("used_pct", 0))));
+                    String runsOut = WidgetData.timeLabel(item.optString("runs_out_at", ""));
+                    // A projection is always an estimate; it replaces the reset time when sooner.
+                    String reset = runsOut.isEmpty() ? WidgetData.resetLabel(item.optString("resets_at", "")) : "runs out " + runsOut;
+                    boolean exact = runsOut.isEmpty() && "exact".equals(item.optString("basis"));
+                    v.setProgressBar(row[2], 100, left, false);
+                    v.setTextViewText(row[3], String.format(Locale.US, "%d%% left%s%s", left, reset.isEmpty() ? "" : " · " + reset, exact ? "" : " · EST"));
+                }
             }
             v.setViewVisibility(R.id.empty, count == 0 ? View.VISIBLE : View.GONE);
             v.setTextViewText(R.id.empty, snap == null ? "Sign in to Noyce Remote" : "No limits in the last snapshot");

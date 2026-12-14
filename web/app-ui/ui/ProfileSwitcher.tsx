@@ -73,7 +73,7 @@ export function ProfileSwitcher({
     <div className="profile-switcher-wrap bar-secondary" ref={wrapRef}>
       <button
         type="button"
-        className="pill-btn profile-pill"
+        className="profile-trigger"
         data-testid="profile-switcher"
         aria-haspopup="menu"
         aria-expanded={open}

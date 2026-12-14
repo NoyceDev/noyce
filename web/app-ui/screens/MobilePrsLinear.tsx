@@ -180,15 +180,17 @@ export function MobilePrsLinear({
               <section className="mobile-hub-section" aria-label="Open branch pull request">
                 <h2>Current branch PR</h2>
                 <div className="set-group">
-                  {prs.map((pr) => (
-                    <div key={pr.number} className="set-row">
-                      <div className="grow">
-                        <div><strong>#{pr.number}</strong> {pr.title}</div>
-                        <div className="set-desc">{[pr.state, pr.branch].filter(Boolean).join(' · ')}</div>
+                  <div className="set-card">
+                    {prs.map((pr) => (
+                      <div key={pr.number} className="set-row">
+                        <div className="grow">
+                          <div><strong>#{pr.number}</strong> {pr.title}</div>
+                          <div className="set-desc">{[pr.state, pr.branch].filter(Boolean).join(' · ')}</div>
+                        </div>
+                        <button type="button" className="btn outline" onClick={() => onOpenChat(activeChat.id)}>Open chat</button>
                       </div>
-                      <button type="button" className="btn outline" onClick={() => onOpenChat(activeChat.id)}>Open chat</button>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
               </section>
             )}
@@ -204,17 +206,19 @@ export function MobilePrsLinear({
               <section className="mobile-hub-section" aria-label={tab === 'github' ? 'GitHub issues' : 'Linear issues'}>
                 <h2>{tab === 'github' ? 'GitHub Issues' : 'Linear Issues'}</h2>
                 <div className="set-group">
-                  {tasks.map((item) => (
-                    <div key={item.id} className="set-row">
-                      <div className="grow">
-                        <div><span className="faint" style={{ marginRight: 6 }}>{item.key}</span>{item.title}</div>
-                        <div className="set-desc">
-                          {[item.state, item.updated_at ? ago(item.updated_at) : ''].filter(Boolean).join(' · ')}
+                  <div className="set-card">
+                    {tasks.map((item) => (
+                      <div key={item.id} className="set-row">
+                        <div className="grow">
+                          <div><span className="faint" style={{ marginRight: 6 }}>{item.key}</span>{item.title}</div>
+                          <div className="set-desc">
+                            {[item.state, item.updated_at ? ago(item.updated_at) : ''].filter(Boolean).join(' · ')}
+                          </div>
                         </div>
+                        <button type="button" className="btn outline" onClick={() => onOpenChat(activeChat.id)}>Open chat</button>
                       </div>
-                      <button type="button" className="btn outline" onClick={() => onOpenChat(activeChat.id)}>Open chat</button>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
               </section>
             )}
