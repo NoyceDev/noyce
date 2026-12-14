@@ -1,4 +1,4 @@
-import { contextMenuItems, partitionForProfile, shortcutFor, type MenuItem, type ZoomStore } from './browser-profile';
+import { classifyLoadError, contextMenuItems, partitionForProfile, shortcutFor, type BrowserErrorCategory, type MenuItem, type ZoomStore } from './browser-profile';
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, WebContentsView as WebContentsViewType } from 'electron';
 import { AGENT_WORLD, CONTROL_CSS, PageLog, SENSITIVE_FIELD, agentScript, keyInput, type AgentJob } from './browser-agent';
 import { ANNOTATE_WORLD, MAX_NOTES, annotateCall, annotateColors, annotateScript, captureRect, type AnnotateColors, type Rect } from './annotate';
@@ -33,7 +33,13 @@ export function workspacePartition(profileId?: string): string {
 }
 
 /** Something the page asked the app to do, delivered with the next state poll. */
-export type BrowserEvent = { kind: 'tab'; url: string } | { kind: 'find' } | { kind: 'notice'; message: string; tone?: 'info' } | { kind: 'palette'; mode: 'quick-open' | 'commands' | 'search' } | { kind: 'annotate' };
+export type BrowserEvent =
+  | { kind: 'tab'; url: string }
+  | { kind: 'find' }
+  | { kind: 'notice'; message: string; tone?: 'info' }
+  | { kind: 'palette'; mode: 'quick-open' | 'commands' | 'search' }
+  | { kind: 'annotate' }
+  | { kind: 'shortcut'; action: 'new-tab' | 'close-tab' | 'focus-address' };
 
 export interface BrowserHooks {
   zoom?: ZoomStore;
@@ -44,6 +50,7 @@ export interface BrowserHooks {
 
 export interface BrowserState {
   url: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; error: string;
+  errorCode: string; errorCategory: BrowserErrorCategory; failedUrl: string; loadProgress: number;
   title: string; favicon: string; zoom: number;
   find: { query: string; matches: number; active: number };
   events: BrowserEvent[];
@@ -124,9 +131,14 @@ export function sanitizeAnnotation(raw: unknown, url: string): AnnotationNote | 
 export class EmbeddedBrowserController {
   private view: WebContentsViewType | null = null;
   private workspaceKey = 'default';
+  private profileId = 'default';
   private partition = workspacePartition();
   private navigation = 0;
   private error = '';
+  private errorCode = '';
+  private errorCategory: BrowserErrorCategory = '';
+  private failedUrl = '';
+  private loadProgress = 0;
   private favicon = '';
   private events: BrowserEvent[] = [];
   private find = { query: '', matches: 0, active: 0 };
@@ -161,17 +173,42 @@ export class EmbeddedBrowserController {
     const nextPartition = workspacePartition(opts?.profileId);
     if (this.view && (this.workspaceKey !== workspaceKey || this.partition !== nextPartition)) this.close();
     this.workspaceKey = workspaceKey;
+    this.profileId = opts?.profileId || 'default';
     this.partition = nextPartition;
     if (opts?.hooks) this.hooks = opts.hooks;
     if (!this.view) {
-      const prefs = isolatedBrowserWebPreferences(opts?.profileId);
+      const prefs = isolatedBrowserWebPreferences(this.profileId);
       const view = this.createView({ webPreferences: prefs });
       view.setVisible(false);
-      // target=_blank and window.open become tabs in this pane; the page never gets its own window.
-      view.webContents.setWindowOpenHandler(({ url: target }) => {
-        if (isAllowedBrowserNavigation(target)) this.queue({ kind: 'tab', url: target });
-        else this.queue({ kind: 'notice', message: 'A page tried to open an unsupported address in a new window, so it was blocked. Only HTTP and HTTPS addresses open as tabs.' });
+      // OAuth/window.open popups keep their opener in the same isolated profile partition; new tabs route to the pane strip.
+      view.webContents.setWindowOpenHandler(({ url: target, disposition }) => {
+        if (!isAllowedBrowserNavigation(target)) {
+          this.queue({ kind: 'notice', message: 'A page tried to open an unsupported address in a new window, so it was blocked. Only HTTP and HTTPS addresses open as tabs.' });
+          return { action: 'deny' };
+        }
+        if (disposition === 'new-window') {
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              width: 520,
+              height: 680,
+              autoHideMenuBar: true,
+              parent: this.host,
+              webPreferences: isolatedBrowserWebPreferences(this.profileId),
+            },
+          };
+        }
+        this.queue({ kind: 'tab', url: target });
         return { action: 'deny' };
+      });
+      view.webContents.on('did-create-window', (childWindow) => {
+        const popupContents = childWindow.webContents;
+        popupContents.on('will-navigate', (event, targetUrl) => {
+          if (!isAllowedBrowserNavigation(targetUrl)) event.preventDefault();
+        });
+        popupContents.on('will-redirect', (details) => {
+          if (details.isMainFrame && !isAllowedBrowserNavigation(details.url)) details.preventDefault();
+        });
       });
       view.webContents.on('page-favicon-updated', (_event, icons: string[]) => { void this.loadFavicon(icons); });
       view.webContents.on('did-navigate', (_event, target: string, status?: number) => {
@@ -208,12 +245,37 @@ export class EmbeddedBrowserController {
       view.webContents.on('will-redirect', (details) => {
         if (details.isMainFrame) guard(details, details.url);
       });
+      view.webContents.on('did-start-loading', () => {
+        this.loadProgress = 0.25;
+      });
+      view.webContents.on('dom-ready', () => {
+        this.loadProgress = Math.max(this.loadProgress, 0.7);
+      });
+      view.webContents.on('did-finish-load', () => {
+        this.loadProgress = this.error ? 0 : 1;
+      });
+      view.webContents.on('did-stop-loading', () => {
+        this.loadProgress = this.error ? 0 : 1;
+      });
       view.webContents.on('did-start-navigation', (details) => {
-        if (details.isMainFrame && !details.isSameDocument) this.error = '';
+        if (details.isMainFrame && !details.isSameDocument) {
+          this.error = '';
+          this.errorCode = '';
+          this.errorCategory = '';
+          this.failedUrl = '';
+          this.loadProgress = 0.2;
+        }
       });
       view.webContents.on('did-fail-load', (_event, code, detail, failedUrl, mainFrame) => {
         if (code !== -3) this.log.add('network', `${detail} (${code})`, String(failedUrl));
-        if (mainFrame && code !== -3) this.error = loadError(detail);
+        if (mainFrame && code !== -3) {
+          const classified = classifyLoadError(detail);
+          this.error = classified.message;
+          this.errorCode = classified.code;
+          this.errorCategory = classified.category;
+          this.failedUrl = String(failedUrl || '');
+          this.loadProgress = 0;
+        }
       });
       view.webContents.on('console-message', (...args: unknown[]) => {
         // Electron 35+ passes one event with level and message; older versions pass them as arguments.
@@ -246,14 +308,24 @@ export class EmbeddedBrowserController {
   private async load(url: string): Promise<string> {
     const navigation = ++this.navigation;
     this.error = '';
+    this.errorCode = '';
+    this.errorCategory = '';
+    this.failedUrl = '';
+    this.loadProgress = 0.2;
     const view = this.view;
     if (!view) throw new Error('Open a browser preview first');
     try {
       await view.webContents.loadURL(url);
+      this.loadProgress = 1;
       return view.webContents.getURL() || url;
     } catch (error) {
       if (navigation !== this.navigation) return this.view?.webContents.getURL() || url;
-      this.error ||= loadError(String(error));
+      const classified = classifyLoadError(String(error));
+      this.error ||= classified.message;
+      this.errorCode ||= classified.code;
+      this.errorCategory ||= classified.category;
+      this.failedUrl ||= url;
+      this.loadProgress = 0;
       throw new Error(this.error, { cause: error });
     }
   }
@@ -291,12 +363,15 @@ export class EmbeddedBrowserController {
   state(): BrowserState {
     const contents = this.view?.webContents;
     const url = contents?.getURL() ?? '';
+    const loading = contents?.isLoading() ?? false;
     const events = this.events;
     this.events = [];
     return {
-      url, loading: contents?.isLoading() ?? false,
+      url, loading,
       canGoBack: contents?.navigationHistory.canGoBack() ?? false, canGoForward: contents?.navigationHistory.canGoForward() ?? false,
-      error: this.error, title: contents?.getTitle?.() ?? '', favicon: this.favicon,
+      error: this.error, errorCode: this.errorCode, errorCategory: this.errorCategory,
+      failedUrl: this.failedUrl, loadProgress: loading ? Math.max(0.25, Math.min(0.92, this.loadProgress)) : (this.error ? 0 : 1),
+      title: contents?.getTitle?.() ?? '', favicon: this.favicon,
       zoom: this.hooks.zoom?.get(url) ?? 1, find: { ...this.find }, events,
       annotate: { active: this.annotating, count: this.notes.length, revision: this.annotateRevision },
     };
@@ -377,10 +452,15 @@ export class EmbeddedBrowserController {
     if (action === 'find') this.queue({ kind: 'find' });
     else if (action === 'quick-open' || action === 'commands' || action === 'search') this.queue({ kind: 'palette', mode: action });
     else if (action === 'annotate') this.queue({ kind: 'annotate' });
+    else if (action === 'new-tab' || action === 'close-tab' || action === 'focus-address') this.queue({ kind: 'shortcut', action });
     else if (action === 'devtools') this.toggleDevTools();
     else if (action === 'zoom-in') this.zoom('in');
     else if (action === 'zoom-out') this.zoom('out');
     else if (action === 'zoom-reset') this.zoom('reset');
+    else if (action === 'reload') this.history('reload');
+    else if (action === 'hard-reload') this.view?.webContents.reloadIgnoringCache?.();
+    else if (action === 'back') this.history('back');
+    else if (action === 'forward') this.history('forward');
   }
 
   private async showMenu(params: { linkURL: string; selectionText: string; isEditable: boolean; editFlags: { canPaste: boolean; canCopy: boolean; canCut: boolean }; x: number; y: number }): Promise<void> {
@@ -399,6 +479,9 @@ export class EmbeddedBrowserController {
     const contents = this.view?.webContents;
     if (!contents) return;
     this.error = '';
+    this.errorCode = '';
+    this.errorCategory = '';
+    this.failedUrl = '';
     if (action === 'stop') { this.navigation++; contents.stop(); }
     else if (action === 'reload') contents.reload();
     else if (action === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
@@ -745,13 +828,7 @@ export function faviconType(contentType: string, url: string): string | null {
   return null;
 }
 
-function loadError(detail: string): string {
-  if (detail.includes('ERR_CONNECTION_REFUSED')) return 'Could not load the page because nothing is listening at this address. Start the development server or check its port.';
-  if (detail.includes('ERR_NAME_NOT_RESOLVED')) return 'Could not load the page because the host name could not be found. Check the address and try again.';
-  if (detail.includes('ERR_CERT_')) return 'Could not load the page because its security certificate could not be verified. Fix the certificate or choose another address.';
-  if (detail.includes('ERR_ABORTED')) return 'The page did not finish opening because navigation was interrupted. If a download prompt appeared, choose whether to save it, or retry the page.';
-  return 'Could not load the page because the browser connection failed. Check the address and connection, then retry.';
-}
+/** Unused legacy wrapper removed in favor of `classifyLoadError`. */
 
 /** The browser pane's Annotate calls. `check` refuses any sender but the app's own page. */
 export function registerAnnotateIpc(ipc: IpcMain, check: (event: IpcMainInvokeEvent) => void, browserFor: (paneId: unknown) => EmbeddedBrowserController): void {

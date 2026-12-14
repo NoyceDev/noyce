@@ -3429,6 +3429,13 @@ fn conversation_sessions_inner(
         .map(|project| (project.id, project.name))
         .collect();
     let worktrees = crate::worktree_api::index();
+    let profiles = db.list_profiles().unwrap_or_default();
+    let has_repo_rules = profiles.iter().any(|p| !p.repo_rules.is_empty());
+    let home_dir = noyce_platform::user_home_dir()
+        .to_string_lossy()
+        .into_owned();
+    let mut remote_urls: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
     let mut visible = Vec::new();
     let hidden = db.hidden_conversations()?;
     let remote_exposed = db.list_remote_exposed_conversations()?;
@@ -3744,9 +3751,53 @@ fn conversation_sessions_inner(
         {
             row["requested_model"] = json!(model);
         }
-        if let Ok(Some(pid)) = db.conversation_profile(&root) {
+        let explicit_or_member_pid = db.conversation_profile(&root).ok().flatten().or_else(|| {
+            db.resolved_conversation_profile_id(&root)
+                .ok()
+                .filter(|pid| pid != noyce_core::profiles::DEFAULT_PROFILE_ID)
+        });
+        let resolved_pid = explicit_or_member_pid.or_else(|| {
+            let repo = row["repo_path"].as_str().filter(|s| !s.trim().is_empty())?;
+            let remote_url = if has_repo_rules {
+                remote_urls
+                    .entry(repo.to_owned())
+                    .or_insert_with(|| {
+                        noyce_platform::resolve_git_repo_and_remote(Path::new(repo)).1
+                    })
+                    .as_deref()
+            } else {
+                None
+            };
+            let res = noyce_core::profiles::resolve_profile(
+                &profiles,
+                &noyce_core::profiles::ProfileResolutionInput {
+                    explicit_profile_id: None,
+                    repo_remote_url: remote_url,
+                    folder_path: Some(repo),
+                    active_profile_id: None,
+                    home_dir: Some(&home_dir),
+                },
+            )
+            .ok()?;
+            if matches!(
+                res.source,
+                noyce_core::profiles::ProfileMatchSource::RepoRule
+                    | noyce_core::profiles::ProfileMatchSource::FolderRule
+            ) || res.profile_id != noyce_core::profiles::DEFAULT_PROFILE_ID
+            {
+                Some(res.profile_id)
+            } else {
+                None
+            }
+        });
+        if let Some(pid) = resolved_pid {
             row["profile_id"] = json!(pid);
-            if let Ok(Some(profile)) = db.get_profile(&pid) {
+            if let Some(profile) = profiles
+                .iter()
+                .find(|p| p.id == pid)
+                .cloned()
+                .or_else(|| db.get_profile(&pid).ok().flatten())
+            {
                 row["profile_label"] = json!(profile.name);
                 row["profile_color"] = json!(profile.color);
             } else if let Ok(Some(profile)) = db.get_provider_profile(&pid) {

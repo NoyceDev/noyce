@@ -511,8 +511,72 @@ impl Database {
         crate::profiles::migrate_v19(&mut self.conn)?;
         crate::profiles::migrate_v20(&mut self.conn)?;
         migrate_v21(&mut self.conn)?;
+        migrate_v22(&mut self.conn)?;
         Ok(())
     }
+}
+
+/// Applies schema v22: partitions `browser_visit` and `browser_bookmark` by `profile_id` and
+/// creates `browser_tab_state` for durable per-profile open-tab persistence.
+pub(crate) fn migrate_v22(conn: &mut Connection) -> Result<(), Error> {
+    let v22_exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=22)",
+        [],
+        |row| row.get(0),
+    )?;
+    if v22_exists {
+        return Ok(());
+    }
+    let has_visit_profile: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('browser_visit') WHERE name='profile_id')",
+        [],
+        |row| row.get(0),
+    )?;
+    let has_bookmark_profile: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('browser_bookmark') WHERE name='profile_id')",
+        [],
+        |row| row.get(0),
+    )?;
+    let tx = conn.transaction()?;
+    if !has_visit_profile {
+        tx.execute_batch(
+            "ALTER TABLE browser_visit ADD COLUMN profile_id TEXT NOT NULL DEFAULT 'default';",
+        )?;
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS browser_visit_profile_time ON browser_visit(profile_id, time DESC);",
+    )?;
+    if !has_bookmark_profile {
+        tx.execute_batch(
+            "CREATE TABLE browser_bookmark_v22 (
+                profile_id TEXT NOT NULL DEFAULT 'default',
+                url TEXT NOT NULL,
+                title TEXT NOT NULL,
+                favicon TEXT NOT NULL,
+                time INTEGER NOT NULL,
+                PRIMARY KEY (profile_id, url)
+            );
+            INSERT INTO browser_bookmark_v22(profile_id, url, title, favicon, time)
+            SELECT 'default', url, title, favicon, time FROM browser_bookmark;
+            DROP TABLE browser_bookmark;
+            ALTER TABLE browser_bookmark_v22 RENAME TO browser_bookmark;",
+        )?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS browser_tab_state (
+            scope_key TEXT NOT NULL,
+            profile_id TEXT NOT NULL DEFAULT 'default',
+            tabs_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (profile_id, scope_key)
+        );",
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (22, datetime('now'))",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Applies schema v21: adds `remote_exposed` (default 0) to `conversation_presentation` so

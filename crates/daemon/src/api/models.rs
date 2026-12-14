@@ -166,7 +166,7 @@ pub(super) fn codex_models_from_cache(
         return Vec::new();
     };
     let age = now.signed_duration_since(observed);
-    if age < chrono::Duration::minutes(-5) || age > chrono::Duration::hours(24) {
+    if age < chrono::Duration::minutes(-5) {
         return Vec::new();
     }
     let Some(models) = cache.get("models").and_then(serde_json::Value::as_array) else {
@@ -497,7 +497,7 @@ mod tests {
     use tower::ServiceExt as _;
 
     #[test]
-    fn model_picker_uses_only_visible_fresh_cli_models() {
+    fn model_picker_keeps_visible_cli_models_from_an_older_cache() {
         let now = chrono::DateTime::parse_from_rfc3339("2026-10-29T05:00:00Z")
             .expect("time")
             .with_timezone(&chrono::Utc);
@@ -509,7 +509,10 @@ mod tests {
         assert_eq!(items[0].availability_source, "codex_cli_cache");
         assert_eq!(items[0].input_cost_per_mtok, None);
         assert_eq!(items[0].context_window, None);
-        assert!(super::codex_models_from_cache(bytes, now + chrono::Duration::days(2)).is_empty());
+        let older = super::codex_models_from_cache(bytes, now + chrono::Duration::days(2));
+        assert_eq!(older.len(), 1);
+        assert_eq!(older[0].model, items[0].model);
+        assert!(super::codex_models_from_cache(bytes, now - chrono::Duration::hours(2)).is_empty());
         assert!(super::codex_models_from_cache(b"broken", now).is_empty());
         assert!(super::codex_models_from_cache(br#"{"models":[]}"#, now).is_empty());
     }

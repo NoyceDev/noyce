@@ -219,3 +219,36 @@ test('quota warning opens the editable handoff without using outgoing AI quota',
   expect(savedSummary).toBe('Resume PR #661 and wait for green CI.');
   expect(summaries).toBe(0);
 });
+
+for (const [provider, name, outgoing] of [
+  ['codex', 'Codex', 'claude-code'],
+  ['claude-code', 'Claude Code', 'codex'],
+  ['antigravity', 'Antigravity', 'codex'],
+]) {
+  test(`quota switch uses the ${name} default without catalog models`, async ({ page, openApp }) => {
+    await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const session of body.sessions ?? []) Object.assign(session, { managed: true, agent: outgoing });
+      await route.fulfill({ response, json: body });
+    });
+    await page.route('**/api/v1/providers/overview', (route) => route.fulfill({ json: [
+      { provider: outgoing, headline_window: 0, windows: [
+        { remaining_pct: 12, basis: 'exact', stale: false, pace: { runs_out_at: new Date(Date.now() + 600_000).toISOString() } },
+      ] },
+      { provider, display_name: name, headline_window: 0, windows: [{ remaining_pct: 60, basis: 'exact' }] },
+    ] }));
+    await page.route('**/api/v1/model-catalog', (route) => route.fulfill({ json: { providers: [] } }));
+    await page.route('**/api/v1/command', (route) => route.request().postDataJSON().type === 'switch_target'
+      ? route.fulfill({ json: { type: 'switch_target', agent: provider, models: {} } })
+      : route.fallback());
+    await page.route('**/handoff/prepare', (route) => route.fulfill({ json: { needs_question: false } }));
+    await page.route('**/switch', (route) => route.fulfill({ json: { ok: true } }));
+
+    await openApp();
+    await page.locator('.chat-row').first().click();
+    const switchRequest = page.waitForRequest('**/switch');
+    await page.getByRole('button', { name: `Switch to ${name}` }).click();
+    expect((await switchRequest).postDataJSON()).toMatchObject({ agent: provider, target_model: '@default' });
+  });
+}
