@@ -305,7 +305,7 @@ pub(crate) fn build_agent_command(
             cmd.insert((*key).to_owned(), v.clone());
         }
     }
-    let adapter_action = if action == "crash_check" {
+    let adapter_action = if action == "crash_check" && b.kind == DeviceKind::Ios {
         "logs"
     } else {
         action
@@ -656,5 +656,21 @@ mod tests {
             ..noyce_core::FeatureToggles::default()
         };
         assert!(control_allowed::<String>(Ok(on)));
+    }
+
+    #[test]
+    fn android_crash_check_routes_directly_while_ios_maps_to_logs() {
+        let and_b = android_binding(Some("com.bound.app"), None);
+        let and_cmd = build_agent_command("crash_check", &json!({}), &and_b).unwrap();
+        assert_eq!(and_cmd["action"], "crash_check");
+
+        let ios_b = DeviceBinding {
+            kind: DeviceKind::Ios,
+            device_id: "11111111-1111-1111-1111-111111111111".to_owned(),
+            target_app: None,
+            repo_root: None,
+        };
+        let ios_cmd = build_agent_command("crash_check", &json!({}), &ios_b).unwrap();
+        assert_eq!(ios_cmd["action"], "logs");
     }
 }

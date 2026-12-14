@@ -26,6 +26,15 @@ pub(crate) async fn probe_android(
     serial: Option<&str>,
     target_package: Option<&str>,
 ) -> Vec<ReadinessItem> {
+    probe_android_with_foreground(serial, target_package)
+        .await
+        .0
+}
+
+async fn probe_android_with_foreground(
+    serial: Option<&str>,
+    target_package: Option<&str>,
+) -> (Vec<ReadinessItem>, Option<String>) {
     let mut input = AndroidReadinessInput {
         target_package: target_package.map(str::to_owned),
         ..Default::default()
@@ -34,10 +43,10 @@ pub(crate) async fn probe_android(
     let Ok((ok, ver_out, _)) =
         super::android::run_adb_timeout(&["version"], Duration::from_secs(3)).await
     else {
-        return android_readiness(&input);
+        return (android_readiness(&input), None);
     };
     if !ok {
-        return android_readiness(&input);
+        return (android_readiness(&input), None);
     }
     let ver_str = String::from_utf8_lossy(&ver_out);
     input.adb_found = true;
@@ -46,7 +55,7 @@ pub(crate) async fn probe_android(
     let Ok((true, devs_out, _)) =
         super::android::run_adb_timeout(&["devices", "-l"], Duration::from_secs(5)).await
     else {
-        return android_readiness(&input);
+        return (android_readiness(&input), None);
     };
     let devs = parse_adb_devices(&String::from_utf8_lossy(&devs_out));
     let target_dev = match serial.and_then(|s| validate_adb_serial(s).ok()) {
@@ -57,11 +66,11 @@ pub(crate) async fn probe_android(
             .or_else(|| devs.first()),
     };
     let Some(dev) = target_dev else {
-        return android_readiness(&input);
+        return (android_readiness(&input), None);
     };
     input.device_present = true;
     if dev.state != "device" {
-        return android_readiness(&input);
+        return (android_readiness(&input), None);
     }
     input.device_authorized = true;
     let ser = dev.serial.as_str();
@@ -88,6 +97,7 @@ pub(crate) async fn probe_android(
     }
 
     input.stream_ok = super::scrcpy::is_active(ser).await;
+    let foreground_app = super::android::query_foreground_package(ser).await;
 
     if let Some(pkg) = target_package.and_then(|p| validate_package_name(p).ok())
         && let Ok((true, pm_out, _)) = super::android::run_adb_timeout(
@@ -99,7 +109,7 @@ pub(crate) async fn probe_android(
         input.target_installed = !String::from_utf8_lossy(&pm_out).trim().is_empty();
     }
 
-    android_readiness(&input)
+    (android_readiness(&input), foreground_app)
 }
 
 /// Probes iOS Simulator readiness for an optional UDID and target bundle ID.
@@ -160,14 +170,15 @@ pub(crate) async fn remote_readiness(request: &Value) -> Value {
         .unwrap_or("android");
     let device_id = request.get("device_id").and_then(Value::as_str);
     let target_app = request.get("target_app").and_then(Value::as_str);
-    let items = if kind == "ios" {
-        probe_ios(device_id, target_app).await
+    let (items, foreground_app) = if kind == "ios" {
+        (probe_ios(device_id, target_app).await, None)
     } else {
-        probe_android(device_id, target_app).await
+        probe_android_with_foreground(device_id, target_app).await
     };
     json!({
         "type": "device_readiness",
         "kind": kind,
         "items": items,
+        "foreground_app": foreground_app,
     })
 }

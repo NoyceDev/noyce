@@ -115,7 +115,8 @@ export function DeviceSection({ source, onOpenDevice, deviceOpen = false }: { so
       if (action === 'logs' && Array.isArray(reply.lines)) {
         setOutput((reply.lines as string[]).slice(-10).join('\n') || 'No log lines.');
       } else if (action === 'ui_tree') {
-        setOutput(String(reply.xml || 'UI tree captured.').slice(0, 400));
+        const nodes = Array.isArray(reply.nodes) ? reply.nodes : [];
+        setOutput(nodes.length > 0 ? JSON.stringify(nodes, null, 2).slice(0, 400) : 'Empty UI tree.');
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Android action failed');

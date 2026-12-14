@@ -273,6 +273,31 @@ fn parse_selector(request: &Value) -> UiSelector {
     }
 }
 
+async fn running_pid_arg(serial: &str, validated_pkg: Option<&str>) -> Option<String> {
+    let pkg = validated_pkg?;
+    let (ok, pid_out, _) = run_adb_text(&["-s", serial, "shell", "pidof", "-s", pkg])
+        .await
+        .ok()?;
+    if !ok {
+        return None;
+    }
+    let trimmed = pid_out.trim();
+    if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn extract_crash_context(lines: &[String], crash_line: &str) -> Vec<String> {
+    let Some(idx) = lines.iter().position(|l| l == crash_line) else {
+        return vec![crash_line.to_owned()];
+    };
+    let start = idx.saturating_sub(2);
+    let end = (idx + 18).min(lines.len());
+    lines[start..end].to_vec()
+}
+
 /// Handles `android_devices` and `android_action` remote commands.
 pub(crate) async fn remote_command(request: &Value) -> Value {
     match request.get("type").and_then(Value::as_str) {
@@ -448,12 +473,23 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                 "tap" => {
                     let x = request.get("x").and_then(Value::as_u64).unwrap_or(0) as u32;
                     let y = request.get("y").and_then(Value::as_u64).unwrap_or(0) as u32;
-                    let w = request.get("width").and_then(Value::as_u64).unwrap_or(1080) as u32;
-                    let h = request
-                        .get("height")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(1920) as u32;
-                    let rot = request.get("rotation").and_then(Value::as_u64).unwrap_or(0) as u16;
+                    let explicit_rot = request.get("rotation").and_then(Value::as_u64);
+                    let (w, h, rot) = match (
+                        request.get("width").and_then(Value::as_u64),
+                        request.get("height").and_then(Value::as_u64),
+                    ) {
+                        (Some(w), Some(h)) => {
+                            (w as u32, h as u32, explicit_rot.unwrap_or(0) as u16)
+                        }
+                        _ => {
+                            let info = query_display_info(&serial).await;
+                            (
+                                info.width,
+                                info.height,
+                                explicit_rot.map_or(info.rotation_deg, |r| r as u16),
+                            )
+                        }
+                    };
                     let (tx, ty) = match map_rotated_tap(x, y, w, h, rot) {
                         Ok(pt) => pt,
                         Err(msg) => return json!({"type":"error","message":msg}),
@@ -597,13 +633,20 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                     let timeout_ms = request
                         .get("timeout_ms")
                         .and_then(Value::as_u64)
-                        .unwrap_or(5000)
-                        .min(10_000);
-                    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+                        .unwrap_or(6000)
+                        .min(15_000);
+                    let started = tokio::time::Instant::now();
+                    let deadline = started + Duration::from_millis(timeout_ms);
+                    // One real-device uiautomator dump takes ~1.5-2s; ensure at least 2 samples
+                    // up to a bounded ceiling before declaring timeout.
+                    let hard_deadline =
+                        started + Duration::from_millis(timeout_ms.saturating_add(4000));
                     let mut prev_hash: Option<u64> = None;
+                    let mut samples = 0usize;
                     loop {
                         match fetch_ui_tree(&serial).await {
                             Ok(nodes) => {
+                                samples += 1;
                                 let h = ui_tree_hash(&nodes);
                                 if prev_hash == Some(h) {
                                     return json!({"type":"android_action_ack","serial":serial,"action":"wait_idle","idle":true});
@@ -612,7 +655,8 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                             }
                             Err(msg) => return json!({"type":"error","message":msg}),
                         }
-                        if tokio::time::Instant::now() >= deadline {
+                        let now = tokio::time::Instant::now();
+                        if (samples >= 2 && now >= deadline) || now >= hard_deadline {
                             return json!({"type":"error","message":"Timed out waiting for UI to settle."});
                         }
                         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -726,17 +770,10 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                 }
                 "logs" => {
                     let mut args = vec!["-s", serial.as_str(), "logcat", "-d", "-t", "80"];
-                    let pid_str;
-                    if let Some(pkg) = validated_pkg.as_deref()
-                        && let Ok((true, pid_out, _)) =
-                            run_adb_text(&["-s", &serial, "shell", "pidof", "-s", pkg]).await
-                    {
-                        let trimmed = pid_out.trim();
-                        if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
-                            pid_str = trimmed.to_owned();
-                            args.push("--pid");
-                            args.push(&pid_str);
-                        }
+                    let pid_str = running_pid_arg(&serial, validated_pkg.as_deref()).await;
+                    if let Some(ref pid) = pid_str {
+                        args.push("--pid");
+                        args.push(pid);
                     }
                     match run_adb_text(&args).await {
                         Ok((true, stdout, _)) => {
@@ -754,6 +791,57 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                         Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
                         Err(msg) => json!({"type":"error","message":msg}),
                     }
+                }
+                "crash_check" => {
+                    let crash_res = run_adb_text(&[
+                        "-s",
+                        serial.as_str(),
+                        "logcat",
+                        "-d",
+                        "-b",
+                        "crash",
+                        "-t",
+                        "60",
+                    ])
+                    .await;
+                    let mut main_args = vec!["-s", serial.as_str(), "logcat", "-d", "-t", "150"];
+                    let pid_str = running_pid_arg(&serial, validated_pkg.as_deref()).await;
+                    if let Some(ref pid) = pid_str {
+                        main_args.push("--pid");
+                        main_args.push(pid);
+                    }
+                    let main_res = run_adb_text(&main_args).await;
+
+                    let crash_lines = match crash_res {
+                        Ok((true, out, _)) => super::bounded_logcat(&out, 60),
+                        _ => Vec::new(),
+                    };
+                    let (main_lines, main_err) = match main_res {
+                        Ok((true, out, _)) => (super::bounded_logcat(&out, 150), None),
+                        Ok((false, _, err)) => (Vec::new(), Some(err.trim().to_owned())),
+                        Err(msg) => (Vec::new(), Some(msg)),
+                    };
+                    if main_err.is_some() && crash_lines.is_empty() {
+                        return json!({"type":"error","message":main_err.unwrap_or_default()});
+                    }
+                    let (crash_line, crash_context) =
+                        if let Some(found) = detect_crash_in_logs(&crash_lines) {
+                            let ctx = extract_crash_context(&crash_lines, &found);
+                            (Some(found), ctx)
+                        } else if let Some(found) = detect_crash_in_logs(&main_lines) {
+                            let ctx = extract_crash_context(&main_lines, &found);
+                            (Some(found), ctx)
+                        } else {
+                            (None, Vec::new())
+                        };
+                    json!({
+                        "type": "android_action_ack",
+                        "serial": serial,
+                        "action": "crash_check",
+                        "crash_detected": crash_line.is_some(),
+                        "crash_line": crash_line,
+                        "crash_context": crash_context,
+                    })
                 }
                 _ => {
                     json!({"type":"error","message":format!("Unsupported Android action: {action}")})
@@ -966,8 +1054,14 @@ mod tests {
                    echo ^<hierarchy^>^<node resource-id=\"com.ex:id/go\" text=\"Go\" bounds=\"[10,20][110,120]\" clickable=\"true\" /^>^</hierarchy^>\r\n\
                    exit /b 0\r\n\
                  )\r\n\
+                 if \"%3\"==\"shell\" if \"%4\"==\"wm\" if \"%5\"==\"size\" (\r\n\
+                   echo Physical size: 1080x2340\r\n\
+                   exit /b 0\r\n\
+                 )\r\n\
                  if \"%3\"==\"logcat\" (\r\n\
+                   echo I/SystemNoise: noisy radio line\r\n\
                    echo E/AndroidRuntime: FATAL EXCEPTION: main\r\n\
+                   echo java.lang.IllegalStateException: boom\r\n\
                    exit /b 0\r\n\
                  )\r\n\
                  exit /b 0\r\n",
@@ -992,8 +1086,12 @@ mod tests {
                    printf '<hierarchy><node resource-id=\"com.ex:id/go\" text=\"Go\" bounds=\"[10,20][110,120]\" clickable=\"true\" /></hierarchy>'\n\
                    exit 0\n\
                  fi\n\
+                 if [ \"$3\" = \"shell\" ] && [ \"$4\" = \"wm\" ] && [ \"$5\" = \"size\" ]; then\n\
+                   printf 'Physical size: 1080x2340\\n'\n\
+                   exit 0\n\
+                 fi\n\
                  if [ \"$3\" = \"logcat\" ]; then\n\
-                   printf 'E/AndroidRuntime: FATAL EXCEPTION: main\\n'\n\
+                   printf 'I/SystemNoise: noisy radio line\\nE/AndroidRuntime: FATAL EXCEPTION: main\\njava.lang.IllegalStateException: boom\\n'\n\
                    exit 0\n\
                  fi\n\
                  exit 0\n",
@@ -1027,6 +1125,28 @@ mod tests {
                 )
                 .await;
                 assert_eq!(logs["crash_detected"], true);
+
+                let crash = remote_command(
+                    &json!({"type": "android_action", "serial": serial, "action": "crash_check", "package": "com.example.app"}),
+                )
+                .await;
+                assert_eq!(crash["action"], "crash_check");
+                assert_eq!(crash["crash_detected"], true);
+                assert!(crash.get("lines").is_none());
+                assert!(
+                    crash["crash_context"]
+                        .as_array()
+                        .is_some_and(|lines| lines.iter().any(|l| l.as_str().is_some_and(|s| s.contains("FATAL EXCEPTION"))))
+                );
+
+                // Tall-screen tap (y=2100 on 1080x2340) must query wm size rather than clipping to 1920.
+                let tall_tap = remote_command(
+                    &json!({"type": "android_action", "serial": serial, "action": "tap", "x": 540, "y": 2100}),
+                )
+                .await;
+                assert_eq!(tall_tap["type"], "android_action_ack");
+                assert_eq!(tall_tap["x"], 540);
+                assert_eq!(tall_tap["y"], 2100);
 
                 let inst = remote_command(&json!({
                     "type": "android_action",

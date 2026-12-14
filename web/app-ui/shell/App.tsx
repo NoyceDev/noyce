@@ -359,7 +359,11 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   }, [source]);
   const [route, setRoute] = useState<Route>(() => (embedded ? { view: 'home', chatId: null } : readRoute()));
   const go = (view: string, id?: string) => {
-    if (phone()) setSidebarOpen(false);
+    if (phone()) {
+      setSidebarOpen(false);
+      setPanelOpen(false);
+      setActivityOpen(false);
+    }
     if (embedded) setRoute({ view: view as Route['view'], chatId: id ?? null });
     else hashGo(view, id);
   };
@@ -438,8 +442,16 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const sidebarShellRef = useRef<HTMLDivElement>(null);
   const toggleSidebar = () => {
+    if (phone() && Boolean(current) && route.view === 'chat' && panelOpen && !sidebarOpen) {
+      setPanelOpen(false);
+      return;
+    }
     setSidebarOpen((open) => {
       const next = !open;
+      if (next && phone()) {
+        setPanelOpen(false);
+        setActivityOpen(false);
+      }
       if (!next && sidebarShellRef.current?.querySelector('.sidebar-tree-wrap')?.contains(document.activeElement)) {
         window.requestAnimationFrame(() => sidebarToggleRef.current?.focus());
       }
@@ -569,12 +581,37 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   const [toast, setToast] = useState('');
   // Project archive and restore run once per project: a second press while one runs does nothing.
   const projectBusy = useBusy();
-  // Any navigation closes the phone sidebar sheet.
-  useEffect(() => { if (phone()) setSidebarOpen(false); }, [route.view, route.chatId]);
+  // Any navigation closes the phone sidebar and overview sheets.
+  useEffect(() => {
+    if (phone()) {
+      setSidebarOpen(false);
+      setPanelOpen(false);
+    }
+  }, [route.view, route.chatId]);
   const [panelOpen, setPanelOpen] = useState(() => {
     if (phone()) return false;
     try { return localStorage.getItem('noyce-app-panel') !== 'closed'; } catch { return true; }
   });
+  const setPhonePanel = (next: boolean | ((prev: boolean) => boolean)) => {
+    setPanelOpen((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      if (resolved && phone()) {
+        setSidebarOpen(false);
+        setActivityOpen(false);
+      }
+      return resolved;
+    });
+  };
+  const toggleActivity = () => {
+    setActivityOpen((prev) => {
+      const next = !prev;
+      if (next && phone()) {
+        setSidebarOpen(false);
+        setPanelOpen(false);
+      }
+      return next;
+    });
+  };
   useEffect(() => {
     try { localStorage.setItem('noyce-app-panel', panelOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
   }, [panelOpen]);
@@ -715,14 +752,15 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     const why = reason(failed[0], 'the computer did not answer');
     setToast(`${done.length ? `${done.length} deleted, but ` : ''}${failed.length} ${failed.length === 1 ? 'chat was' : 'chats were'} not deleted: ${why}. ${failed.length === 1 ? 'It is' : 'They are'} still listed; try again.`);
   };
-  const backToChats = isPhone && Boolean(current) && route.view === 'chat' && !sidebarOpen;
+  const phoneOverviewOpen = isPhone && Boolean(current) && route.view === 'chat' && panelOpen && !sidebarOpen;
+  const backToChats = isPhone && Boolean(current) && route.view === 'chat' && !sidebarOpen && !panelOpen;
   return (
     <div className="app">
       {/* On a phone with a chat open the bar keeps the sidebar, the title, the overview and one
           overflow menu; search and the computer move into that menu (see .titlebar[data-chat]). */}
       <header className="titlebar" data-chat={Boolean(current && route.view === 'chat')} data-settings={settingsOpen ? 'true' : undefined}>
         <Mark />
-        {!settingsOpen && <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={backToChats ? 'Back to chats' : sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-expanded={sidebarOpen} aria-controls="app-sidebar-shell" aria-pressed={backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={backToChats ? 'back' : 'sidebar'} size={18} /></button>}
+        {!settingsOpen && <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={phoneOverviewOpen ? 'Back to chat' : backToChats ? 'Back to chats' : sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /></button>}
         <button type="button" className="icon-btn history-button" style={settingsOpen ? { marginLeft: 12 } : undefined} aria-label={settingsOpen ? 'Close settings' : 'Back'} onClick={() => (settingsOpen ? closeSettings() : embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && !settingsOpen && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
@@ -794,14 +832,14 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           aria-label={activityButtonLabel(activityOpen, activityCount)}
           title={activityButtonLabel(activityOpen, activityCount)}
           aria-pressed={activityOpen}
-          onClick={() => setActivityOpen((v) => !v)}
+          onClick={toggleActivity}
         >
           <Icon name="activity" size={18} />
           {activityBadge(activityCount) && <span className="activity-toggle-count" aria-hidden="true" data-testid="activity-toggle-count">{activityBadge(activityCount)!.text}</span>}
         </button>
         {/* The Overview button keeps its place when there is no chat open, so Activity never moves. */}
         {route.view === 'chat' && current ? (
-          <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPanelOpen((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /></button>
+          <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPhonePanel((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /></button>
         ) : <span className="icon-btn titlebar-slot" aria-hidden="true" />}
       </header>
 
@@ -833,12 +871,12 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             })),
             { id: 'nav-settings', title: 'Settings', detail: 'Navigation', action: () => setSettingsOpen(true) },
             { id: 'nav-sidebar', title: sidebarOpen ? 'Hide sidebar' : 'Show sidebar', detail: 'Navigation', action: toggleSidebar },
-            { id: 'nav-activity', title: activityOpen ? 'Hide activity' : 'Show activity', detail: 'Layout', action: () => setActivityOpen((open) => !open) },
+            { id: 'nav-activity', title: activityOpen ? 'Hide activity' : 'Show activity', detail: 'Layout', action: toggleActivity },
             ...(current ? [{
               id: 'nav-overview',
               title: panelOpen ? 'Hide overview' : 'Show overview',
               detail: 'Layout',
-              action: () => setPanelOpen((open) => !open),
+              action: () => setPhonePanel((open) => !open),
             }] : []),
             ...(spotifyConnected && current && route.view === 'chat' ? [
               { id: 'spotify-open-pane', title: 'Spotify: Open library and player', detail: 'Spotify', action: () => window.dispatchEvent(new Event(OPEN_SPOTIFY_PANE)) },
@@ -936,7 +974,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
             checklist={setupBackend && !setup.open ? <SetupChecklist backend={setupBackend} mode={setup.mode} state={setup.state} chats={chats} onUpdate={setup.update} onOpen={(step) => startSetup(step)} /> : undefined} />
         )}
-        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
+        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={() => setPhonePanel(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
           initialLaunch={initialLaunch && (initialLaunch.chatId === current.id || initialLaunch.chatId === current.hostedId) ? initialLaunch : null}
           openDiffRequest={diffRequest && (diffRequest.chatId === current.id || diffRequest.chatId === current.hostedId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
         {route.view === 'chat' && !current && (
@@ -998,10 +1036,10 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
 
       {/* Inside a chat the phone gives the tabs' height to the conversation; Show sidebar brings them back. */}
       <nav className="tabs" aria-label="Main" data-in-chat={route.view === 'chat' && !sidebarOpen && !settingsOpen ? 'true' : undefined}>
-        <button type="button" className="tab" aria-current={(route.view === 'home' || route.view === 'chat' || sidebarOpen) && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
-        <button type="button" className="tab" aria-current={route.view === 'prs' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); go('prs'); }}><Icon name="diff" size={21} />PRs &amp; Linear</button>
-        <button type="button" className="tab" aria-current={route.view === 'hosts' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
-        <button type="button" className="tab" aria-current={settingsOpen || route.view === 'insights' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
+        <button type="button" className="tab" aria-current={(route.view === 'home' || route.view === 'chat' || sidebarOpen) && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setPanelOpen(false); setActivityOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
+        <button type="button" className="tab" aria-current={route.view === 'prs' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('prs'); }}><Icon name="diff" size={21} />PRs &amp; Linear</button>
+        <button type="button" className="tab" aria-current={route.view === 'hosts' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
+        <button type="button" className="tab" aria-current={settingsOpen || route.view === 'insights' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
       {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setJiraPickerOpen(true); }} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
       {jiraPickerOpen && source.desktop && (
