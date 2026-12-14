@@ -95,20 +95,26 @@ const rpc = (method, params) =>
     mcp.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
   });
 await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'ci', version: '0' } });
-const call = async (action, extra = {}) => {
+const callRaw = async (action, extra = {}) => {
   const reply = await rpc('tools/call', { name: 'noyce_device', arguments: { session_id: session, action, ...extra } });
   const result = reply.result;
   if (!result || result.isError) fail(`${action}: ${JSON.stringify(reply)}`);
-  return result.structuredContent;
+  return result;
 };
+const call = async (action, extra = {}) => (await callRaw(action, extra)).structuredContent;
 
 const status = await call('status');
 if (status.bound !== true) fail(`status not bound: ${JSON.stringify(status)}`);
 console.log('status ok', JSON.stringify(status.binding));
 
-const shot = await call('screenshot');
-const b64 = shot.device_content?.png_base64;
-if (!b64) fail('screenshot returned no png_base64');
+const shotResult = await callRaw('screenshot');
+const shot = shotResult.structuredContent;
+if (!(shot?.device_content?.image_attached === true || Boolean(shot?.device_content?.png_base64))) {
+  fail(`screenshot missing image_attached metadata: ${JSON.stringify(shot)}`);
+}
+const b64 = shotResult.content?.find((c) => c?.type === 'image' && c?.mimeType === 'image/png' && typeof c?.data === 'string')?.data
+  || shot?.device_content?.png_base64;
+if (!b64) fail('screenshot returned no image data');
 const png = Buffer.from(b64, 'base64');
 if (png.subarray(1, 4).toString() !== 'PNG') fail('screenshot is not a PNG');
 writeFileSync(path.join(out, `${kind}-screenshot.png`), png);

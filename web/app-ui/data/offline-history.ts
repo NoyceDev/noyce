@@ -4,12 +4,14 @@
 import type { Chat, Message } from './source';
 
 export const OFFLINE_ENABLED_KEY = 'noyce-offline-history-enabled';
+export const OFFLINE_CAP_KEY = 'noyce-offline-cap-mb';
+export const OFFLINE_DEFAULT_CAP_MB = 250;
+export const OFFLINE_CAP_OPTIONS_MB = [100, 250, 500, 1024] as const;
 export const OFFLINE_HISTORY_EVENT = 'noyce-offline-history-change';
 export const OFFLINE_DB_NAME = 'noyce-offline-history-v1';
 export const OFFLINE_CHAT_LIMIT = 30;
-export const OFFLINE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+export const OFFLINE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const OFFLINE_ATTACHMENT_MAX_BYTES = 2 * 1024 * 1024;
-export const OFFLINE_ATTACHMENT_TOTAL_BYTES = 25 * 1024 * 1024;
 
 export interface OfflineScope {
   owner: string;
@@ -25,6 +27,17 @@ export interface OfflineChatRecord {
   savedAt: string;
   cursor?: string;
   lastTurn?: number;
+  lastSeq?: number;
+  pinned?: boolean;
+}
+
+export interface OfflineStorageBreakdown {
+  totalBytes: number;
+  chatBytes: number;
+  attachmentBytes: number;
+  capBytes: number;
+  chatCount: number;
+  attachmentCount: number;
 }
 
 export interface OfflineTopicRecord<T = unknown> {
@@ -52,6 +65,7 @@ interface StoredEnvelope {
   lastAtMs: number;
   savedAtMs: number;
   byteSize: number;
+  pinned?: boolean;
   iv: Uint8Array;
   ciphertext: ArrayBuffer;
 }
@@ -83,6 +97,18 @@ export function isOfflineHistoryEnabled(): boolean {
   } catch {
     return true;
   }
+}
+
+export function getOfflineCapMb(): number {
+  try {
+    const raw = Number(localStorage.getItem(OFFLINE_CAP_KEY));
+    if (OFFLINE_CAP_OPTIONS_MB.includes(raw as (typeof OFFLINE_CAP_OPTIONS_MB)[number])) {
+      return raw;
+    }
+  } catch {
+    // storage unavailable
+  }
+  return OFFLINE_DEFAULT_CAP_MB;
 }
 
 export function onOfflineHistoryChange(fn: () => void): () => void {
@@ -173,6 +199,7 @@ export interface OfflineStoreDeps {
   cryptoObj?: Crypto | null;
   now?: () => number;
   isEnabled?: () => boolean;
+  getCapBytes?: () => number;
 }
 
 export class OfflineChatStore {
@@ -180,6 +207,7 @@ export class OfflineChatStore {
   private readonly getCrypto: () => Crypto | null;
   private readonly now: () => number;
   private readonly isEnabled: () => boolean;
+  private readonly getCapBytes: () => number;
   private persistRequested = false;
 
   constructor(deps: OfflineStoreDeps = {}) {
@@ -187,6 +215,7 @@ export class OfflineChatStore {
     this.getCrypto = () => (deps.cryptoObj !== undefined ? deps.cryptoObj : typeof crypto !== 'undefined' ? crypto : null);
     this.now = deps.now || (() => Date.now());
     this.isEnabled = deps.isEnabled || isOfflineHistoryEnabled;
+    this.getCapBytes = deps.getCapBytes || (() => getOfflineCapMb() * 1024 * 1024);
   }
 
   private requestPersistentStorage() {
@@ -234,7 +263,16 @@ export class OfflineChatStore {
     }
   }
 
-  async saveChat(scope: OfflineScope, chat: Chat, messages: Message[], hasMoreOnDesktop: boolean, cursor?: string, lastTurn?: number): Promise<void> {
+  async saveChat(
+    scope: OfflineScope,
+    chat: Chat,
+    messages: Message[],
+    hasMoreOnDesktop: boolean,
+    cursor?: string,
+    lastTurn?: number,
+    lastSeq?: number,
+    pinned?: boolean,
+  ): Promise<void> {
     if (!this.isEnabled() || !scope.owner || !scope.desktopId || !chat.id) return;
     const idb = this.getIdb();
     const cryptoObj = this.getCrypto();
@@ -252,6 +290,8 @@ export class OfflineChatStore {
         savedAt,
         ...(cursor ? { cursor } : {}),
         ...(lastTurn !== undefined ? { lastTurn } : {}),
+        ...(lastSeq !== undefined ? { lastSeq } : {}),
+        ...(pinned !== undefined ? { pinned } : {}),
       };
       const sealed = await this.seal(cryptoObj, key, payload);
       const record: StoredEnvelope = {
@@ -262,43 +302,110 @@ export class OfflineChatStore {
         lastAtMs: parseMs(chat.lastAt, nowMs),
         savedAtMs: nowMs,
         byteSize: sealed.byteSize,
+        pinned: Boolean(pinned),
         iv: sealed.iv,
         ciphertext: sealed.ciphertext,
       };
       const tx = db.transaction('chats', 'readwrite');
       tx.objectStore('chats').put(record, chatRecordKey(scope, chat.id));
       await idbTxDone(tx);
-      await this.enforceChatLimit(db, scope);
+      await this.enforceStorageLimit(db);
       notifyChanged();
     } finally {
       db.close();
     }
   }
 
-  private async enforceChatLimit(db: IDBDatabase, scope: OfflineScope): Promise<void> {
-    const sId = scopeId(scope);
-    const nowMs = this.now();
-    const readTx = db.transaction('chats', 'readonly');
-    const store = readTx.objectStore('chats');
-    const keys = await idbReq<IDBValidKey[]>(store.getAllKeys());
-    const values = await idbReq<StoredEnvelope[]>(store.getAll());
-    const inScope: { key: IDBValidKey; chatId: string; lastAtMs: number; expired: boolean }[] = [];
-    for (let i = 0; i < keys.length; i++) {
-      const v = values[i];
-      if (!v || v.scope !== sId) continue;
-      inScope.push({ key: keys[i], chatId: v.chatId, lastAtMs: v.lastAtMs, expired: nowMs - v.savedAtMs > OFFLINE_TTL_MS });
+  async enforceLimitsNow(): Promise<void> {
+    const idb = this.getIdb();
+    if (!idb) return;
+    const db = await openOfflineDb(idb);
+    try {
+      await this.enforceStorageLimit(db);
+    } finally {
+      db.close();
     }
-    const expired = inScope.filter((e) => e.expired);
-    const active = inScope.filter((e) => !e.expired).sort((a, b) => b.lastAtMs - a.lastAtMs);
-    const overflow = active.slice(OFFLINE_CHAT_LIMIT);
-    const toDelete = [...expired, ...overflow];
-    if (!toDelete.length) return;
-    const evictedChatIds = new Set(toDelete.map((d) => d.chatId));
-    const attachKeys = await this.findAttachmentKeysForChats(db, sId, evictedChatIds);
-    const tx2 = db.transaction(['chats', 'attachments'], 'readwrite');
-    for (const item of toDelete) tx2.objectStore('chats').delete(item.key);
-    for (const ak of attachKeys) tx2.objectStore('attachments').delete(ak);
-    await idbTxDone(tx2);
+  }
+
+  private async enforceStorageLimit(db: IDBDatabase): Promise<void> {
+    const nowMs = this.now();
+    const readTx = db.transaction(['chats', 'attachments'], 'readonly');
+    const chatStore = readTx.objectStore('chats');
+    const attachStore = readTx.objectStore('attachments');
+    const [chatKeys, chatRows, attachKeys, attachRows] = await Promise.all([
+      idbReq<IDBValidKey[]>(chatStore.getAllKeys()),
+      idbReq<StoredEnvelope[]>(chatStore.getAll()),
+      idbReq<IDBValidKey[]>(attachStore.getAllKeys()),
+      idbReq<StoredAttachmentEnvelope[]>(attachStore.getAll()),
+    ]);
+
+    const deleteChatKeys: IDBValidKey[] = [];
+    const expiredScopeChats = new Set<string>();
+    const activeChats: { key: IDBValidKey; lastAtMs: number; savedAtMs: number; byteSize: number; pinned: boolean }[] = [];
+    let chatBytes = 0;
+    for (let i = 0; i < chatKeys.length; i++) {
+      const c = chatRows[i];
+      if (!c) continue;
+      if (nowMs - c.savedAtMs > OFFLINE_TTL_MS) {
+        deleteChatKeys.push(chatKeys[i]);
+        expiredScopeChats.add(`${c.scope}:${c.chatId}`);
+      } else {
+        const size = c.byteSize || 0;
+        chatBytes += size;
+        activeChats.push({
+          key: chatKeys[i],
+          lastAtMs: c.lastAtMs,
+          savedAtMs: c.savedAtMs,
+          byteSize: size,
+          pinned: Boolean(c.pinned),
+        });
+      }
+    }
+
+    const deleteAttachKeys: IDBValidKey[] = [];
+    const activeAttachments: { key: IDBValidKey; savedAtMs: number; byteSize: number }[] = [];
+    let attachmentBytes = 0;
+    for (let i = 0; i < attachKeys.length; i++) {
+      const a = attachRows[i];
+      if (!a) continue;
+      if (nowMs - a.savedAtMs > OFFLINE_TTL_MS || expiredScopeChats.has(`${a.scope}:${a.chatId}`)) {
+        deleteAttachKeys.push(attachKeys[i]);
+      } else {
+        const size = a.byteSize || 0;
+        attachmentBytes += size;
+        activeAttachments.push({ key: attachKeys[i], savedAtMs: a.savedAtMs, byteSize: size });
+      }
+    }
+
+    const capBytes = Math.max(1, this.getCapBytes());
+    const trigger = Math.floor(capBytes * 0.9);
+    let total = chatBytes + attachmentBytes;
+    if (total > trigger) {
+      const tier1Target = Math.floor(capBytes * 0.75);
+      activeAttachments.sort((a, b) => a.savedAtMs - b.savedAtMs);
+      for (const item of activeAttachments) {
+        deleteAttachKeys.push(item.key);
+        total -= item.byteSize;
+        if (total <= tier1Target) break;
+      }
+      if (total > trigger) {
+        const tier2Target = Math.floor(capBytes * 0.8);
+        const evictable = activeChats
+          .filter((c) => !c.pinned)
+          .sort((a, b) => a.lastAtMs - b.lastAtMs || a.savedAtMs - b.savedAtMs);
+        for (const item of evictable) {
+          deleteChatKeys.push(item.key);
+          total -= item.byteSize;
+          if (total <= tier2Target) break;
+        }
+      }
+    }
+
+    if (!deleteChatKeys.length && !deleteAttachKeys.length) return;
+    const writeTx = db.transaction(['chats', 'attachments'], 'readwrite');
+    for (const k of deleteChatKeys) writeTx.objectStore('chats').delete(k);
+    for (const ak of deleteAttachKeys) writeTx.objectStore('attachments').delete(ak);
+    await idbTxDone(writeTx);
   }
 
   private async findAttachmentKeysForChats(db: IDBDatabase, sId: string, chatIds: Set<string>): Promise<IDBValidKey[]> {
@@ -381,7 +488,7 @@ export class OfflineChatStore {
       const savedAtByChat: Record<string, string> = {};
       let newestMs = 0;
       let newestSavedAt: string | undefined;
-      for (const r of validRows.slice(0, OFFLINE_CHAT_LIMIT)) {
+      for (const r of validRows) {
         const opened = await this.open<OfflineChatRecord>(cryptoObj, key, r.iv, r.ciphertext);
         if (!opened) continue;
         chats.push(idleChat(opened.chat));
@@ -473,45 +580,11 @@ export class OfflineChatStore {
       const tx = db.transaction('attachments', 'readwrite');
       tx.objectStore('attachments').put(record, attachmentRecordKey(scope, chatId, path));
       await idbTxDone(tx);
-      await this.enforceAttachmentLimit(db);
+      await this.enforceStorageLimit(db);
       notifyChanged();
     } finally {
       db.close();
     }
-  }
-
-  private async enforceAttachmentLimit(db: IDBDatabase): Promise<void> {
-    const readTx = db.transaction('attachments', 'readonly');
-    const store = readTx.objectStore('attachments');
-    const keys = await idbReq<IDBValidKey[]>(store.getAllKeys());
-    const rows = await idbReq<StoredAttachmentEnvelope[]>(store.getAll());
-    const nowMs = this.now();
-    const toDelete: IDBValidKey[] = [];
-    const active: { key: IDBValidKey; savedAtMs: number; byteSize: number }[] = [];
-    let total = 0;
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
-      if (!r) continue;
-      if (nowMs - r.savedAtMs > OFFLINE_TTL_MS) {
-        toDelete.push(keys[i]);
-      } else {
-        total += r.byteSize || 0;
-        active.push({ key: keys[i], savedAtMs: r.savedAtMs, byteSize: r.byteSize || 0 });
-      }
-    }
-    if (total > OFFLINE_ATTACHMENT_TOTAL_BYTES) {
-      active.sort((a, b) => a.savedAtMs - b.savedAtMs);
-      for (const item of active) {
-        if (total <= OFFLINE_ATTACHMENT_TOTAL_BYTES) break;
-        toDelete.push(item.key);
-        total -= item.byteSize;
-      }
-    }
-    if (!toDelete.length) return;
-    const writeTx = db.transaction('attachments', 'readwrite');
-    const attachStore = writeTx.objectStore('attachments');
-    for (const k of toDelete) attachStore.delete(k);
-    await idbTxDone(writeTx);
   }
 
   async getAttachment(scope: OfflineScope, chatId: string, path: string): Promise<CachedAttachmentPayload | null> {
@@ -539,8 +612,14 @@ export class OfflineChatStore {
   }
 
   async storageUsage(): Promise<{ bytes: number; chatCount: number }> {
+    const breakdown = await this.storageBreakdown();
+    return { bytes: breakdown.totalBytes, chatCount: breakdown.chatCount };
+  }
+
+  async storageBreakdown(scope?: OfflineScope): Promise<OfflineStorageBreakdown> {
+    const capBytes = this.getCapBytes();
     const idb = this.getIdb();
-    if (!idb) return { bytes: 0, chatCount: 0 };
+    if (!idb) return { totalBytes: 0, chatBytes: 0, attachmentBytes: 0, capBytes, chatCount: 0, attachmentCount: 0 };
     const db = await openOfflineDb(idb);
     try {
       const tx = db.transaction(['chats', 'attachments'], 'readonly');
@@ -549,20 +628,108 @@ export class OfflineChatStore {
         idbReq<StoredAttachmentEnvelope[]>(tx.objectStore('attachments').getAll()),
       ]);
       const nowMs = this.now();
-      let totalBytes = 0;
+      const sId = scope ? scopeId(scope) : null;
+      let chatBytes = 0;
+      let attachmentBytes = 0;
       let chatCount = 0;
+      let attachmentCount = 0;
       for (const c of chats) {
-        if (c && nowMs - c.savedAtMs <= OFFLINE_TTL_MS) {
-          totalBytes += c.byteSize || 0;
+        if (c && (!sId || c.scope === sId) && nowMs - c.savedAtMs <= OFFLINE_TTL_MS) {
+          chatBytes += c.byteSize || 0;
           chatCount += 1;
         }
       }
       for (const a of attachments) {
-        if (a && nowMs - a.savedAtMs <= OFFLINE_TTL_MS) {
-          totalBytes += a.byteSize || 0;
+        if (a && (!sId || a.scope === sId) && nowMs - a.savedAtMs <= OFFLINE_TTL_MS) {
+          attachmentBytes += a.byteSize || 0;
+          attachmentCount += 1;
         }
       }
-      return { bytes: totalBytes, chatCount };
+      return {
+        totalBytes: chatBytes + attachmentBytes,
+        chatBytes,
+        attachmentBytes,
+        capBytes,
+        chatCount,
+        attachmentCount,
+      };
+    } finally {
+      db.close();
+    }
+  }
+
+  async clearArtifactsOnly(scope?: OfflineScope): Promise<void> {
+    const idb = this.getIdb();
+    if (!idb) return;
+    const db = await openOfflineDb(idb);
+    try {
+      if (!scope) {
+        const tx = db.transaction('attachments', 'readwrite');
+        tx.objectStore('attachments').clear();
+        await idbTxDone(tx);
+        notifyChanged();
+        return;
+      }
+      const sId = scopeId(scope);
+      const readTx = db.transaction('attachments', 'readonly');
+      const store = readTx.objectStore('attachments');
+      const [keys, rows] = await Promise.all([
+        idbReq<IDBValidKey[]>(store.getAllKeys()),
+        idbReq<StoredAttachmentEnvelope[]>(store.getAll()),
+      ]);
+      const toDelete: IDBValidKey[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i]?.scope === sId) toDelete.push(keys[i]);
+      }
+      if (!toDelete.length) return;
+      const writeTx = db.transaction('attachments', 'readwrite');
+      for (const k of toDelete) writeTx.objectStore('attachments').delete(k);
+      await idbTxDone(writeTx);
+      notifyChanged();
+    } finally {
+      db.close();
+    }
+  }
+
+  async clearStaleChats(scope?: OfflineScope, maxAgeDays = 30): Promise<void> {
+    const idb = this.getIdb();
+    if (!idb) return;
+    const db = await openOfflineDb(idb);
+    try {
+      const cutoffMs = this.now() - maxAgeDays * 24 * 60 * 60 * 1000;
+      const sId = scope ? scopeId(scope) : null;
+      const readTx = db.transaction(['chats', 'attachments'], 'readonly');
+      const chatStore = readTx.objectStore('chats');
+      const attachStore = readTx.objectStore('attachments');
+      const [chatKeys, chatRows, attachKeys, attachRows] = await Promise.all([
+        idbReq<IDBValidKey[]>(chatStore.getAllKeys()),
+        idbReq<StoredEnvelope[]>(chatStore.getAll()),
+        idbReq<IDBValidKey[]>(attachStore.getAllKeys()),
+        idbReq<StoredAttachmentEnvelope[]>(attachStore.getAll()),
+      ]);
+      const deleteChatKeys: IDBValidKey[] = [];
+      const evictedScopeChats = new Set<string>();
+      for (let i = 0; i < chatRows.length; i++) {
+        const c = chatRows[i];
+        if (!c || (sId && c.scope !== sId)) continue;
+        if (!c.pinned && c.savedAtMs < cutoffMs) {
+          deleteChatKeys.push(chatKeys[i]);
+          evictedScopeChats.add(`${c.scope}:${c.chatId}`);
+        }
+      }
+      if (!deleteChatKeys.length) return;
+      const deleteAttachKeys: IDBValidKey[] = [];
+      for (let i = 0; i < attachRows.length; i++) {
+        const a = attachRows[i];
+        if (a && evictedScopeChats.has(`${a.scope}:${a.chatId}`)) {
+          deleteAttachKeys.push(attachKeys[i]);
+        }
+      }
+      const writeTx = db.transaction(['chats', 'attachments'], 'readwrite');
+      for (const k of deleteChatKeys) writeTx.objectStore('chats').delete(k);
+      for (const ak of deleteAttachKeys) writeTx.objectStore('attachments').delete(ak);
+      await idbTxDone(writeTx);
+      notifyChanged();
     } finally {
       db.close();
     }
@@ -687,6 +854,19 @@ export async function setOfflineHistoryEnabled(enabled: boolean): Promise<void> 
   if (!enabled) {
     await offlineChatStore.clearAll().catch(() => undefined);
   }
+  notifyChanged();
+}
+
+export async function setOfflineCapMb(mb: number): Promise<void> {
+  const valid = OFFLINE_CAP_OPTIONS_MB.includes(mb as (typeof OFFLINE_CAP_OPTIONS_MB)[number])
+    ? mb
+    : OFFLINE_DEFAULT_CAP_MB;
+  try {
+    localStorage.setItem(OFFLINE_CAP_KEY, String(valid));
+  } catch {
+    // storage unavailable
+  }
+  await offlineChatStore.enforceLimitsNow().catch(() => undefined);
   notifyChanged();
 }
 

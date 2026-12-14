@@ -35,22 +35,32 @@ export async function readDaemon(home: string): Promise<string | null> {
 }
 
 /** Authenticated request to the local daemon; resolves parsed JSON, or null on any failure (fail open). */
-export function daemonRequest(baseUrl: string, method: 'GET' | 'POST', route: string, timeout = 3000): Promise<unknown> {
+export function daemonRequest(baseUrl: string, method: 'GET' | 'POST', route: string, timeout = 3000, body?: unknown): Promise<unknown> {
   return new Promise(resolve => {
     try {
       const parsed = new URL(baseUrl);
       const port = parsed.port || '80';
-      const request = httpRequest({ hostname: '127.0.0.1', port, path: route, method, headers: { Authorization: `Bearer ${parsed.searchParams.get('token')}`, Host: `127.0.0.1:${port}` }, timeout }, response => {
+      const payload = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${parsed.searchParams.get('token')}`,
+        Host: `127.0.0.1:${port}`,
+      };
+      if (payload) {
+        headers['Content-Type'] = 'application/json';
+        headers['Content-Length'] = String(payload.length);
+      }
+      const request = httpRequest({ hostname: '127.0.0.1', port, path: route, method, headers, timeout }, response => {
         if (response.statusCode !== 200) { response.resume(); resolve(null); return; }
-        let body = '';
+        let raw = '';
         response.setEncoding('utf8');
-        response.on('data', chunk => { body += chunk; if (body.length > 2 * 1024 * 1024) request.destroy(); });
-        response.on('end', () => { try { resolve(JSON.parse(body)); } catch { resolve(null); } });
+        response.on('data', chunk => { raw += chunk; if (raw.length > 2 * 1024 * 1024) request.destroy(); });
+        response.on('end', () => { try { resolve(JSON.parse(raw)); } catch { resolve(null); } });
         response.on('error', () => resolve(null));
       });
       request.on('timeout', () => request.destroy());
       request.on('error', () => resolve(null));
-      request.end();
+      if (payload) request.end(payload);
+      else request.end();
     } catch {
       resolve(null);
     }

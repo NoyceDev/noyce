@@ -660,6 +660,10 @@ pub fn build_router(state: AppState) -> Router {
             post(crate::continue_here::post_handler),
         )
         .route(
+            "/api/v1/sessions/{id}/remote",
+            post(session_remote_post_handler),
+        )
+        .route(
             "/api/v1/routing/policy",
             get(routing_policy_get_handler).post(routing_policy_post_handler),
         )
@@ -673,6 +677,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/remote/status", get(remote_status_handler))
         .route("/api/v1/remote/revoke", post(remote_revoke_handler))
+        .route(
+            "/api/v1/remote/toggle",
+            get(remote_toggle_get_handler).post(remote_toggle_post_handler),
+        )
         .route("/api/v1/device/stream", get(device_stream_handler))
         // Every successful change is announced to every open view (see `changes`).
         .layer(axum::middleware::from_fn(crate::changes::track))

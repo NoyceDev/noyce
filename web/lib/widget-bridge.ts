@@ -3,9 +3,36 @@
 
 type Day = { date: string; level: number };
 type Heatmap = { days?: Day[]; stats?: { total_tokens?: number; current_streak?: number } } | null | undefined;
-type Quota = { provider: string; used_pct: number; resets_at: string | null; basis: string; pace?: { runs_out_at?: string | null; stale?: boolean } | null };
+type Quota = {
+  provider: string;
+  used_pct?: number | null;
+  remaining_pct?: number | null;
+  resets_at: string | null;
+  basis: string;
+  state?: string;
+  expired?: boolean;
+  source_issue?: string | null;
+  pace?: { runs_out_at?: string | null; stale?: boolean } | null;
+};
 type Today = { total_tokens?: number; total_cost_usd?: number; cost_basis?: string } | null | undefined;
 type Session = { agent?: string; project_name?: string; home_group?: string | null };
+
+export type WidgetWaitingItem = {
+  agent?: string;
+  project?: string;
+  host_name?: string;
+  profile_name?: string;
+  remaining_secs?: number;
+};
+
+export type WidgetMeta = {
+  host_name?: string | null;
+  profile_name?: string | null;
+  remote_enabled?: boolean | null;
+  headless?: boolean | null;
+  waiting?: WidgetWaitingItem[];
+  enabled_agents?: string[];
+};
 
 type Bridge = { setSnapshot(options: { json: string }): Promise<void> };
 
@@ -14,15 +41,72 @@ function bridge(): Bridge | undefined {
   return cap?.isNativePlatform?.() ? cap.Plugins?.WidgetBridge : undefined;
 }
 
+function isQuotaExpired(q: Quota): boolean {
+  return q.expired === true || q.state === 'expired';
+}
+
+function usedPctOf(q: Quota): number {
+  if (typeof q.used_pct === 'number' && Number.isFinite(q.used_pct)) return q.used_pct;
+  if (typeof q.remaining_pct === 'number' && Number.isFinite(q.remaining_pct)) {
+    return Math.max(0, Math.min(100, 100 - q.remaining_pct));
+  }
+  return 0;
+}
+
 /** Builds the widget payload; exported for tests. */
-export function widgetSnapshot(generatedAt: string, heatmap: Heatmap, quota: Quota[], sessions: Session[], today?: Today) {
+export function widgetSnapshot(
+  generatedAt: string,
+  heatmap: Heatmap,
+  quota: Quota[],
+  sessions: Session[],
+  today?: Today,
+  meta?: WidgetMeta,
+) {
+  const enabledSet = Array.isArray(meta?.enabled_agents) ? new Set(meta.enabled_agents) : null;
   const headline = new Map<string, Quota>();
   for (const q of quota) {
+    if (enabledSet && !enabledSet.has(q.provider)) continue;
     const seen = headline.get(q.provider);
-    if (!seen || q.used_pct > seen.used_pct) headline.set(q.provider, q);
+    if (!seen) {
+      headline.set(q.provider, q);
+      continue;
+    }
+    const qExp = isQuotaExpired(q);
+    const seenExp = isQuotaExpired(seen);
+    if ((qExp && !seenExp) || (qExp === seenExp && usedPctOf(q) > usedPctOf(seen))) {
+      headline.set(q.provider, q);
+    }
   }
+
+  const defaultHost = meta?.host_name || undefined;
+  const defaultProfile = meta?.profile_name || undefined;
+  const remoteBlocked = meta?.remote_enabled === false && !meta?.headless;
+  const waiting = remoteBlocked
+    ? []
+    : Array.isArray(meta?.waiting)
+      ? meta.waiting.slice(0, 5).map((item) => ({
+          agent: item.agent || '',
+          project: item.project || '',
+          ...(item.host_name || defaultHost ? { host_name: item.host_name || defaultHost } : {}),
+          ...(item.profile_name || defaultProfile ? { profile_name: item.profile_name || defaultProfile } : {}),
+          ...(typeof item.remaining_secs === 'number' ? { remaining_secs: item.remaining_secs } : {}),
+        }))
+      : sessions
+          .filter((s) => s.home_group === 'needs_you')
+          .slice(0, 5)
+          .map((s) => ({
+            agent: s.agent || '',
+            project: s.project_name || '',
+            ...(defaultHost ? { host_name: defaultHost } : {}),
+            ...(defaultProfile ? { profile_name: defaultProfile } : {}),
+          }));
+
   return {
     generated_at: generatedAt,
+    host_name: meta?.host_name || null,
+    profile_name: meta?.profile_name || null,
+    remote_enabled: meta?.remote_enabled ?? true,
+    headless: Boolean(meta?.headless),
     today: today ? { tokens: today.total_tokens ?? 0, cost_usd: today.total_cost_usd ?? 0, basis: today.cost_basis || 'estimated' } : null,
     heatmap: heatmap
       ? {
@@ -30,17 +114,42 @@ export function widgetSnapshot(generatedAt: string, heatmap: Heatmap, quota: Quo
           stats: { total_tokens: heatmap.stats?.total_tokens ?? 0, current_streak: heatmap.stats?.current_streak ?? 0 },
         }
       : null,
-    limits: [...headline.values()].map(({ provider, used_pct, resets_at, basis, pace }) => ({ provider, used_pct, resets_at, basis, runs_out_at: pace && !pace.stale ? pace.runs_out_at ?? null : null })),
-    waiting: sessions
-      .filter((s) => s.home_group === 'needs_you')
-      .slice(0, 5)
-      .map((s) => ({ agent: s.agent || '', project: s.project_name || '' })),
+    limits: [...headline.values()].map((q) => {
+      if (isQuotaExpired(q)) {
+        return {
+          provider: q.provider,
+          used_pct: null,
+          expired: true,
+          state: 'expired',
+          resets_at: null,
+          basis: q.basis,
+          runs_out_at: null,
+        };
+      }
+      return {
+        provider: q.provider,
+        used_pct: usedPctOf(q),
+        expired: false,
+        state: q.state || 'ok',
+        resets_at: q.resets_at,
+        basis: q.basis,
+        runs_out_at: q.pace && !q.pace.stale ? q.pace.runs_out_at ?? null : null,
+      };
+    }),
+    waiting,
   };
 }
 
 /** Sends the snapshot to the widgets when running in the Android app. Fails silently. */
-export function publishWidgetSnapshot(generatedAt: string | null | undefined, heatmap: Heatmap, quota: Quota[], sessions: Session[], today?: Today): void {
+export function publishWidgetSnapshot(
+  generatedAt: string | null | undefined,
+  heatmap: Heatmap,
+  quota: Quota[],
+  sessions: Session[],
+  today?: Today,
+  meta?: WidgetMeta,
+): void {
   const target = bridge();
   if (!target || !generatedAt) return;
-  target.setSnapshot({ json: JSON.stringify(widgetSnapshot(generatedAt, heatmap, quota, sessions, today)) }).catch(() => undefined);
+  target.setSnapshot({ json: JSON.stringify(widgetSnapshot(generatedAt, heatmap, quota, sessions, today, meta)) }).catch(() => undefined);
 }

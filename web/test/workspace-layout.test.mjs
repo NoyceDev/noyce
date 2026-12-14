@@ -16,6 +16,9 @@ import {
   dockToolPanes,
   overviewEdge,
   renamePane,
+  readPinnedPanes,
+  togglePanePin,
+  resolvePaneTarget,
 } from '../app-ui/ui/workspace-layout.ts';
 
 test('full 9x9 layouts preserve 81 independent panes and report real resize spans', () => {
@@ -388,4 +391,27 @@ test('closed panes do not stop a pane docking beside another', () => {
     assert.equal(computeGridLayout(moved.grid, open, 9).cells.length, 3, `${side}: the dragged pane must get its own cell, not a tab`);
     assert.equal(readLayout(JSON.stringify(moved)).grid.cells.length, moved.grid.cells.length, `${side}: layout must survive a reload`);
   }
+});
+
+test('pinned panes persist target workspace across active chat changes and unpin cleanly', () => {
+  let pinned = readPinnedPanes('invalid-json');
+  assert.deepEqual(pinned, {});
+
+  pinned = togglePanePin(pinned, 'terminal:t1', { chatId: 'c1', workspace: '/repo/a', label: 'repo-a' });
+  assert.deepEqual(resolvePaneTarget('terminal:t1', 'c2', '/repo/b', pinned), {
+    chatId: 'c1',
+    workspace: '/repo/a',
+    pinned: true,
+    label: 'repo-a',
+  });
+
+  const roundtrip = readPinnedPanes(JSON.stringify(pinned));
+  assert.deepEqual(roundtrip, pinned);
+
+  pinned = togglePanePin(roundtrip, 'terminal:t1', { chatId: 'c1', workspace: '/repo/a', label: 'repo-a' });
+  assert.deepEqual(resolvePaneTarget('terminal:t1', 'c2', '/repo/b', pinned), {
+    chatId: 'c2',
+    workspace: '/repo/b',
+    pinned: false,
+  });
 });

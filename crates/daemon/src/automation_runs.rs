@@ -413,6 +413,9 @@ async fn start_agent(
                 if let Some(pid) = bound_profile_id.as_deref() {
                     guard.save_conversation_profile(&record.session_id, pid)?;
                 }
+                if run.request.source == "bot" {
+                    guard.set_conversation_remote_exposed(&record.session_id, true)?;
+                }
                 Ok(())
             })
     };

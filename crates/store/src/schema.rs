@@ -510,8 +510,39 @@ impl Database {
         )?;
         crate::profiles::migrate_v19(&mut self.conn)?;
         crate::profiles::migrate_v20(&mut self.conn)?;
+        migrate_v21(&mut self.conn)?;
         Ok(())
     }
+}
+
+/// Applies schema v21: adds `remote_exposed` (default 0) to `conversation_presentation` so
+/// desktop chats default to local-only until explicitly marked Remote.
+pub(crate) fn migrate_v21(conn: &mut Connection) -> Result<(), Error> {
+    let v21_exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=21)",
+        [],
+        |row| row.get(0),
+    )?;
+    if v21_exists {
+        return Ok(());
+    }
+    let has_remote_exposed: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversation_presentation') WHERE name='remote_exposed')",
+        [],
+        |row| row.get(0),
+    )?;
+    let tx = conn.transaction()?;
+    if !has_remote_exposed {
+        tx.execute_batch(
+            "ALTER TABLE conversation_presentation ADD COLUMN remote_exposed INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (21, datetime('now'))",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 #[cfg(test)]

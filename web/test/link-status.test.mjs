@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cachedChatBanner, linkBannerText, linkTone, linkWord } from '../app-ui/ui/link-status.ts';
+import { cachedChatBanner, hostOfflineStatus, linkBannerText, linkTone, linkWord } from '../app-ui/ui/link-status.ts';
 
 test('the header dot is green only when the banner is gone', () => {
   assert.equal(linkTone('ready'), 'online');
@@ -8,6 +8,10 @@ test('the header dot is green only when the banner is gone', () => {
   for (const s of ['offline', 'no-desktop', 'signed-out']) assert.equal(linkTone(s), 'offline', s);
   assert.equal(linkWord('connecting'), 'Connecting');
   assert.equal(linkWord('ready'), 'Connected');
+  assert.equal(linkWord('offline', true), 'Offline (Remote Off)');
+  assert.equal(hostOfflineStatus('Laptop', false), 'Laptop Offline (Remote Off)');
+  assert.equal(hostOfflineStatus('Oracle VM', true), 'Oracle VM Offline');
+  assert.equal(linkBannerText('offline', 'Laptop', 1, 'remote_off'), 'Laptop Offline (Remote Off)');
 });
 
 test('connection banner shows one stepped message while connecting and offline only on real failure', () => {

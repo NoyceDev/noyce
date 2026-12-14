@@ -106,8 +106,23 @@ final class WidgetData {
             case "claude-code": return "Claude Code";
             case "codex": return "Codex";
             case "antigravity": return "Antigravity";
+            case "opencode": return "OpenCode";
             default: return slug;
         }
+    }
+
+    static String scopeBadge(JSONObject snap) {
+        if (snap == null) return "";
+        String host = snap.optString("host_name", "").trim();
+        if ("null".equals(host)) host = "";
+        String profile = snap.optString("profile_name", "").trim();
+        if ("null".equals(profile)) profile = "";
+        if (!host.isEmpty() && !profile.isEmpty()) return host + " · " + profile;
+        return !host.isEmpty() ? host : profile;
+    }
+
+    static boolean isRemoteOff(JSONObject snap) {
+        return snap != null && !snap.optBoolean("headless", false) && !snap.optBoolean("remote_enabled", true);
     }
 
     /** Heatmap grid, one column per week, Monday on top. Days arrive oldest first with a 0-4 level. */

@@ -163,6 +163,7 @@ export async function up() {
     if (!res.ok) throw new Error(`POST /prompt -> ${res.status} ${await res.text()}`);
     return true;
   }, { tries: 50, delay: 300 });
+  await api(daemon, 'POST', `/api/v1/sessions/${encodeURIComponent(sessionId)}/remote`, { remote_exposed: true });
   state.seedPrompt = 'Harness seed message';
   state.seedReply = 'Fake reply to: Harness seed message';
   Object.assign(state, { daemon, workspace: fake.workspace, sessionId });

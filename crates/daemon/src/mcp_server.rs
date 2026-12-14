@@ -300,13 +300,7 @@ async fn call_tool(
             } else {
                 crate::device::handle_agent_command(db, &payload).await
             };
-            if let Some(message) = reply["message"].as_str()
-                && reply["type"] == "error"
-            {
-                tool_err(message)
-            } else {
-                tool_ok(reply)
-            }
+            format_device_tool_reply(reply)
         }
         "noyce_session_status" => {
             let filter_id = requested_session(args);
@@ -647,6 +641,36 @@ fn tool_ok(payload: Value) -> Value {
         "structuredContent": payload,
         "isError": false
     })
+}
+
+fn tool_ok_with_image(payload: Value, image_data: &str, mime_type: &str) -> Value {
+    json!({
+        "content": [
+            { "type": "image", "data": image_data, "mimeType": mime_type },
+            { "type": "text", "text": payload.to_string() }
+        ],
+        "structuredContent": payload,
+        "isError": false
+    })
+}
+
+fn format_device_tool_reply(mut reply: Value) -> Value {
+    if let Some(message) = reply["message"].as_str()
+        && reply["type"] == "error"
+    {
+        return tool_err(message);
+    }
+    if reply.get("action").and_then(Value::as_str) == Some("screenshot")
+        && let Some(dc) = reply
+            .get_mut("device_content")
+            .and_then(Value::as_object_mut)
+        && let Some(Value::String(b64)) = dc.remove("png_base64")
+        && !b64.is_empty()
+    {
+        dc.insert("image_attached".to_owned(), json!(true));
+        return tool_ok_with_image(reply, &b64, "image/png");
+    }
+    tool_ok(reply)
 }
 
 fn tool_err(message: &str) -> Value {
@@ -1441,6 +1465,40 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("No target app")
+        );
+    }
+
+    #[test]
+    fn noyce_device_screenshot_returns_image_content_without_base64_in_text() {
+        let reply = json!({
+            "type": "device_agent_ack",
+            "action": "screenshot",
+            "device_content": {
+                "type": "android_action_ack",
+                "serial": "cd0e1313",
+                "action": "screenshot",
+                "png_base64": "iVBORw0KGgo=",
+                "width": 1080,
+                "height": 2340
+            },
+            "notice": "Device content"
+        });
+        let formatted = format_device_tool_reply(reply);
+        assert_eq!(formatted["isError"], false);
+        assert_eq!(formatted["content"][0]["type"], "image");
+        assert_eq!(formatted["content"][0]["data"], "iVBORw0KGgo=");
+        assert_eq!(formatted["content"][0]["mimeType"], "image/png");
+        assert_eq!(formatted["content"][1]["type"], "text");
+        let text = formatted["content"][1]["text"].as_str().unwrap();
+        assert!(!text.contains("iVBORw0KGgo="));
+        assert_eq!(
+            formatted["structuredContent"]["device_content"]["image_attached"],
+            true
+        );
+        assert!(
+            formatted["structuredContent"]["device_content"]
+                .get("png_base64")
+                .is_none()
         );
     }
 }

@@ -19,6 +19,7 @@ const READ_ONLY = new Set([
   'conflicts', 'workers_list', 'workers_of', 'workers_settings', 'running', 'profiles', 'quick_actions', 'notification_settings',
   'project_trust_get', 'project_trust', 'schedules', 'terminal_shells', 'workspace_terminals', 'ssh_targets', 'generic_clis',
   'review_drafts', 'wsl_distros', 'worktree_ports', 'spending_limit_hits', 'side_chat_info', 'setup', 'browser_waiting',
+  'remote_toggle_get', 'unified_profiles', 'unified_profile_resolve',
 ]);
 
 const BULK = new Set(['insights', 'provider_usage', 'agent_graph', 'repo_files', 'artifacts', 'changes', 'git_stashes', 'git_branches', 'conflicts', 'workers_list', 'workers_of', 'workers_settings', 'schedules', 'review_drafts', 'quick_actions', 'notification_settings', 'generic_clis', 'ssh_targets', 'wsl_distros', 'worktree_ports', 'profiles']);

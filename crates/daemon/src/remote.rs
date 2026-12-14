@@ -651,7 +651,7 @@ async fn run_connection(
             if let Some(refusal) = remote_device_refusal(&value) {
                 return refusal;
             }
-            dispatch(&db, value).await
+            dispatch_with_origin(&db, value, CommandOrigin::Remote).await
         })
     });
     let mut lane = crate::remote_lane::Lane::new(
@@ -1289,9 +1289,25 @@ fn remote_device_refusal(request: &Value) -> Option<Value> {
     }
 }
 
+/// Distinguishes commands sent by the local console from commands sent by paired Remote clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommandOrigin {
+    Local,
+    Remote,
+}
+
 /// Answers one command and, when it changed something, announces that to every open view
 /// (desktop windows and paired devices) so their lists update at once.
 pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value {
+    dispatch_with_origin(db, request, CommandOrigin::Local).await
+}
+
+/// Answers one command with explicit origin (`Local` vs `Remote`) and emits change notices.
+pub(crate) async fn dispatch_with_origin(
+    db: &Arc<Mutex<Database>>,
+    request: Value,
+    origin: CommandOrigin,
+) -> Value {
     let kind = request
         .get("type")
         .and_then(Value::as_str)
@@ -1299,14 +1315,18 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
         .to_owned();
     let deleted = crate::changes::command_deleted(&request);
     let topics = crate::changes::request_topics(&kind, &request);
-    let response = Box::pin(dispatch_request(db, request)).await;
+    let response = Box::pin(dispatch_request(db, request, origin)).await;
     if response.get("type").and_then(Value::as_str) != Some("error") {
         crate::changes::notify(topics, deleted);
     }
     response
 }
 
-async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
+async fn dispatch_request(
+    db: &Arc<Mutex<Database>>,
+    request: Value,
+    origin: CommandOrigin,
+) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("terminal_screen" | "terminal_input") => remote_terminal(db, &request).await,
         Some("generic_clis") => json!({
@@ -1443,8 +1463,79 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 }
             }
         }
+        Some("remote_toggle_get") => {
+            let db = db.lock().await;
+            crate::remote_scope::status_json(&db)
+        }
+        Some("remote_toggle_set") => {
+            let db = db.lock().await;
+            match crate::remote_scope::apply_update(&db, &request) {
+                Ok(status) => status,
+                Err(message) => json!({"type": "error", "message": message}),
+            }
+        }
+        Some("set_chat_remote") => {
+            let Some(id) = request
+                .get("session_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+            else {
+                return json!({"type":"error","message":"Invalid conversation."});
+            };
+            let Some(exposed) = request
+                .get("remote_exposed")
+                .or_else(|| request.get("exposed"))
+                .and_then(Value::as_bool)
+            else {
+                return json!({"type":"error","message":"Provide boolean remote_exposed."});
+            };
+            let db = db.lock().await;
+            let root = db.conversation_id(id).unwrap_or_else(|_| id.to_owned());
+            let known = db.session_exists(id).unwrap_or(false)
+                || db.session_exists(&root).unwrap_or(false)
+                || db.conversation_launch(&root).ok().flatten().is_some();
+            if !known
+                || db
+                    .hidden_conversations()
+                    .is_ok_and(|hidden| hidden.contains(id) || hidden.contains(&root))
+            {
+                return json!({"type":"error","message":"Conversation was not found."});
+            }
+            match db.set_conversation_remote_exposed(&root, exposed) {
+                Ok(()) => {
+                    json!({"type":"chat_remote_ack","session_id":root,"remote_exposed":exposed})
+                }
+                Err(_) => {
+                    json!({"type":"error","message":"Could not update this chat. Try again."})
+                }
+            }
+        }
         Some("models") => {
-            json!({"type":"models","providers":crate::model_catalog::discover().await})
+            let mut providers = crate::model_catalog::discover().await;
+            let profile_id = request
+                .get("profile_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let include_disabled = request
+                .get("include_disabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if let Some(pid) = profile_id {
+                let profile = db.lock().await.get_profile(pid).ok().flatten();
+                if let Some(profile) = profile
+                    && !include_disabled
+                {
+                    providers.retain(|provider| {
+                        let canonical = noyce_core::canonical_profile_agent(&provider.agent)
+                            .unwrap_or(provider.agent.as_str());
+                        profile.agent_config(canonical).enabled
+                    });
+                }
+                json!({"type":"models","profile_id":pid,"providers":providers})
+            } else {
+                json!({"type":"models","providers":providers})
+            }
         }
         // Limits for every provider, not just the open conversation's: the console reads these
         // from the local API, which a Remote client cannot reach.
@@ -1590,6 +1681,7 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                     since_owned.as_deref(),
                     &cursor_owned,
                     false,
+                    origin,
                 )
                 .map(Some)
             })
@@ -1600,7 +1692,9 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                     let db = db.lock().await;
                     let page = db.list_active_sessions(usize::MAX).and_then(|sessions| {
                         let hosted = noyce_pty::list_active_sessions();
-                        build_sessions_page(&db, &sessions, &hosted, &request, since, &cursor, true)
+                        build_sessions_page(
+                            &db, &sessions, &hosted, &request, since, &cursor, true, origin,
+                        )
                     });
                     match page {
                         Ok(page) => page,
@@ -1702,6 +1796,9 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                             if let Some(pid) = bound_profile_id.as_deref() {
                                 db.save_conversation_profile(&record.session_id, pid)?;
                             }
+                            if origin == CommandOrigin::Remote {
+                                db.set_conversation_remote_exposed(&record.session_id, true)?;
+                            }
                             Ok(())
                         });
                     if saved.is_err() {
@@ -1783,8 +1880,13 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             }
             let since = request.get("since").and_then(Value::as_str);
             let after_turn = request.get("after_turn").and_then(Value::as_u64);
+            let after_seq = request
+                .get("after_seq")
+                .and_then(Value::as_i64)
+                .filter(|seq| *seq >= 0);
             let cursor = crate::changes::current_cursor();
             if before.is_none()
+                && after_seq.is_none()
                 && let Some(since_rev) = since.and_then(crate::changes::parse_cursor)
                 && since_rev >= crate::changes::current_revision()
             {
@@ -1807,20 +1909,51 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 {
                     return Ok::<_, noyce_store::Error>(None);
                 }
-                let events = conversation_chat_readonly(
+                if before_owned.is_none()
+                    && let Some(seq) = after_seq
+                {
+                    let rows = conversation_chat_after_seq_readonly(
+                        db,
+                        &session_owned,
+                        &native_id,
+                        seq,
+                        limit as usize,
+                    )?;
+                    let (events, last_seq) = clean_and_serialize_chat_events(rows, Some(seq));
+                    return Ok(Some(json!({
+                        "type": "chat",
+                        "session_id": session_owned,
+                        "before": Value::Null,
+                        "events": events,
+                        "deleted": [],
+                        "cursor": cursor_owned,
+                        "delta": true,
+                        "after_seq": seq,
+                        "last_seq": last_seq,
+                    })));
+                }
+                let rows = conversation_chat_with_seq_readonly(
                     db,
                     &session_owned,
                     &native_id,
                     Some(limit as usize),
                     before_owned.as_deref(),
                 )?;
-                let raw_len = events.len();
+                let raw_len = rows.len();
+                let last_seq = rows.iter().map(|(seq, _)| *seq).max();
+                let mut seq_by_id = std::collections::HashMap::with_capacity(rows.len());
+                let mut raw_events = Vec::with_capacity(rows.len());
+                for (seq, ev) in rows {
+                    seq_by_id.insert((ev.session_id.clone(), ev.event_id.clone()), seq);
+                    raw_events.push(ev);
+                }
                 let mut events = noyce_adapters::codex::clean_stored_conversation(
-                    noyce_adapters::antigravity::clean_stored_conversation(events),
+                    noyce_adapters::antigravity::clean_stored_conversation(raw_events),
                 );
                 if before_owned.is_none()
-                    && let Some(since_rev) =
-                        since_owned.as_deref().and_then(crate::changes::parse_cursor)
+                    && let Some(since_rev) = since_owned
+                        .as_deref()
+                        .and_then(crate::changes::parse_cursor)
                     && let Some(turn) = after_turn
                     && crate::changes::chat_allows_delta(&session_owned, since_rev, turn)
                 {
@@ -1830,15 +1963,34 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                         .count();
                     let truncated_by_limit = raw_len >= limit as usize
                         && (delta_count >= limit as usize
-                            || events.first().is_some_and(|e| {
-                                u64::try_from(e.turn_index).unwrap_or(0) > turn
-                            }));
+                            || events
+                                .first()
+                                .is_some_and(|e| u64::try_from(e.turn_index).unwrap_or(0) > turn));
                     if !truncated_by_limit {
                         events.retain(|e| u64::try_from(e.turn_index).unwrap_or(0) >= turn);
-                        return Ok(Some(json!({"type":"chat","session_id":session_owned,"before":before_owned,"events":events,"deleted":[],"cursor":cursor_owned,"delta":true})));
+                        let serialized = serialize_events_with_seq(&events, &seq_by_id);
+                        return Ok(Some(json!({
+                            "type": "chat",
+                            "session_id": session_owned,
+                            "before": before_owned,
+                            "events": serialized,
+                            "deleted": [],
+                            "cursor": cursor_owned,
+                            "delta": true,
+                            "last_seq": last_seq,
+                        })));
                     }
                 }
-                Ok(Some(json!({"type":"chat","session_id":session_owned,"before":before_owned,"events":events,"cursor":cursor_owned,"delta":false})))
+                let serialized = serialize_events_with_seq(&events, &seq_by_id);
+                Ok(Some(json!({
+                    "type": "chat",
+                    "session_id": session_owned,
+                    "before": before_owned,
+                    "events": serialized,
+                    "cursor": cursor_owned,
+                    "delta": false,
+                    "last_seq": last_seq,
+                })))
             })
             .await;
             match result {
@@ -1851,21 +2003,58 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                         &sessions,
                         &noyce_pty::list_active_sessions(),
                     );
-                    match conversation_chat(
-                        &db,
-                        session_id,
-                        &native_id,
-                        &sessions,
-                        Some(limit as usize),
-                        before,
-                    ) {
-                        Ok(events) => {
-                            let events = noyce_adapters::codex::clean_stored_conversation(
-                                noyce_adapters::antigravity::clean_stored_conversation(events),
-                            );
-                            json!({"type":"chat","session_id":session_id,"before":before,"events":events,"cursor":cursor,"delta":false})
+                    if before.is_none()
+                        && let Some(seq) = after_seq
+                    {
+                        match conversation_chat_after_seq(
+                            &db,
+                            session_id,
+                            &native_id,
+                            &sessions,
+                            seq,
+                            limit as usize,
+                        ) {
+                            Ok(rows) => {
+                                let (events, last_seq) =
+                                    clean_and_serialize_chat_events(rows, Some(seq));
+                                json!({
+                                    "type": "chat",
+                                    "session_id": session_id,
+                                    "before": Value::Null,
+                                    "events": events,
+                                    "deleted": [],
+                                    "cursor": cursor,
+                                    "delta": true,
+                                    "after_seq": seq,
+                                    "last_seq": last_seq,
+                                })
+                            }
+                            Err(_) => json!({"type":"error","message":"Could not load chat"}),
                         }
-                        Err(_) => json!({"type":"error","message":"Could not load chat"}),
+                    } else {
+                        match conversation_chat_with_seq(
+                            &db,
+                            session_id,
+                            &native_id,
+                            &sessions,
+                            Some(limit as usize),
+                            before,
+                        ) {
+                            Ok(rows) => {
+                                let (events, last_seq) =
+                                    clean_and_serialize_chat_events(rows, None);
+                                json!({
+                                    "type": "chat",
+                                    "session_id": session_id,
+                                    "before": before,
+                                    "events": events,
+                                    "cursor": cursor,
+                                    "delta": false,
+                                    "last_seq": last_seq,
+                                })
+                            }
+                            Err(_) => json!({"type":"error","message":"Could not load chat"}),
+                        }
                     }
                 }
                 _ => json!({"type":"error","message":"Could not load chat"}),
@@ -2005,7 +2194,7 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 guard.done = true;
                 crate::settle_prompt_id(session_id, &guard.id, delivered.is_ok().then_some("sent"));
             }
-            match delivered {
+            let reply = match delivered {
                 Ok(()) => json!({
                     "type": "prompt_ack",
                     "session_id": session_id,
@@ -2026,7 +2215,15 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 Err(_) => {
                     json!({"type":"error","message":"Delivery could not be confirmed. Check the conversation before retrying; your draft is saved."})
                 }
+            };
+            if origin == CommandOrigin::Remote && reply["type"] != "error" {
+                let db = db.lock().await;
+                let root = db
+                    .conversation_id(session_id)
+                    .unwrap_or_else(|_| session_id.to_owned());
+                let _ = db.set_conversation_remote_exposed(&root, true);
             }
+            reply
         }
         Some("continue_here") => crate::continue_here::remote_command(db, &request).await,
         Some(
@@ -2681,7 +2878,12 @@ pub(crate) fn conversation_chat_readonly(
     limit: Option<usize>,
     before: Option<&str>,
 ) -> Result<Vec<noyce_core::ChatEvent>, noyce_store::Error> {
-    conversation_chat_inner(db, requested, native, &[], limit, before, false)
+    Ok(
+        conversation_chat_with_seq_readonly(db, requested, native, limit, before)?
+            .into_iter()
+            .map(|(_, event)| event)
+            .collect(),
+    )
 }
 
 pub(crate) fn conversation_chat(
@@ -2692,18 +2894,63 @@ pub(crate) fn conversation_chat(
     limit: Option<usize>,
     before: Option<&str>,
 ) -> Result<Vec<noyce_core::ChatEvent>, noyce_store::Error> {
-    conversation_chat_inner(db, requested, native, sessions, limit, before, true)
+    Ok(
+        conversation_chat_with_seq(db, requested, native, sessions, limit, before)?
+            .into_iter()
+            .map(|(_, event)| event)
+            .collect(),
+    )
 }
 
-fn conversation_chat_inner(
+fn conversation_chat_with_seq_readonly(
+    db: &Database,
+    requested: &str,
+    native: &str,
+    limit: Option<usize>,
+    before: Option<&str>,
+) -> Result<Vec<(i64, noyce_core::ChatEvent)>, noyce_store::Error> {
+    conversation_chat_with_seq_inner(db, requested, native, &[], limit, before, false)
+}
+
+fn conversation_chat_with_seq(
     db: &Database,
     requested: &str,
     native: &str,
     sessions: &[Session],
     limit: Option<usize>,
     before: Option<&str>,
+) -> Result<Vec<(i64, noyce_core::ChatEvent)>, noyce_store::Error> {
+    conversation_chat_with_seq_inner(db, requested, native, sessions, limit, before, true)
+}
+
+fn conversation_chat_after_seq_readonly(
+    db: &Database,
+    requested: &str,
+    native: &str,
+    after_seq: i64,
+    limit: usize,
+) -> Result<Vec<(i64, noyce_core::ChatEvent)>, noyce_store::Error> {
+    conversation_chat_after_seq_inner(db, requested, native, &[], after_seq, limit, false)
+}
+
+fn conversation_chat_after_seq(
+    db: &Database,
+    requested: &str,
+    native: &str,
+    sessions: &[Session],
+    after_seq: i64,
+    limit: usize,
+) -> Result<Vec<(i64, noyce_core::ChatEvent)>, noyce_store::Error> {
+    conversation_chat_after_seq_inner(db, requested, native, sessions, after_seq, limit, true)
+}
+
+fn resolve_chat_query_id<'a>(
+    db: &Database,
+    requested: &'a str,
+    native: &'a str,
+    sessions: &[Session],
     sync: bool,
-) -> Result<Vec<noyce_core::ChatEvent>, noyce_store::Error> {
+) -> Result<&'a str, noyce_store::Error> {
     if sync {
         sync_conversation_bindings(db, sessions, &noyce_pty::list_active_sessions())?;
         if requested != native && db.conversation_target(requested)?.is_some() {
@@ -2716,13 +2963,15 @@ fn conversation_chat_inner(
             }
         }
     }
-    let id = if db.conversation_target(requested)?.is_some() {
+    Ok(if db.conversation_target(requested)?.is_some() {
         requested
     } else {
         native
-    };
-    let mut events = db.conversation_chat(id, limit, before)?;
-    for event in &mut events {
+    })
+}
+
+fn redact_chat_events_with_seq(rows: &mut [(i64, noyce_core::ChatEvent)]) {
+    for (_, event) in rows {
         if event.role == noyce_core::ChatRole::User {
             let shown = noyce_core::redact::display_user_text(&event.content);
             if shown.len() != event.content.len() {
@@ -2730,7 +2979,72 @@ fn conversation_chat_inner(
             }
         }
     }
-    Ok(events)
+}
+
+fn conversation_chat_with_seq_inner(
+    db: &Database,
+    requested: &str,
+    native: &str,
+    sessions: &[Session],
+    limit: Option<usize>,
+    before: Option<&str>,
+    sync: bool,
+) -> Result<Vec<(i64, noyce_core::ChatEvent)>, noyce_store::Error> {
+    let id = resolve_chat_query_id(db, requested, native, sessions, sync)?;
+    let mut rows = db.conversation_chat_with_seq(id, limit, before)?;
+    redact_chat_events_with_seq(&mut rows);
+    Ok(rows)
+}
+
+fn conversation_chat_after_seq_inner(
+    db: &Database,
+    requested: &str,
+    native: &str,
+    sessions: &[Session],
+    after_seq: i64,
+    limit: usize,
+    sync: bool,
+) -> Result<Vec<(i64, noyce_core::ChatEvent)>, noyce_store::Error> {
+    let id = resolve_chat_query_id(db, requested, native, sessions, sync)?;
+    let mut rows = db.conversation_chat_after_seq(id, after_seq, limit)?;
+    redact_chat_events_with_seq(&mut rows);
+    Ok(rows)
+}
+
+fn serialize_events_with_seq(
+    events: &[noyce_core::ChatEvent],
+    seq_by_id: &std::collections::HashMap<(String, String), i64>,
+) -> Vec<Value> {
+    events
+        .iter()
+        .filter_map(|event| {
+            let mut val = serde_json::to_value(event).ok()?;
+            if let (Some(obj), Some(seq)) = (
+                val.as_object_mut(),
+                seq_by_id.get(&(event.session_id.clone(), event.event_id.clone())),
+            ) {
+                obj.insert("seq".to_owned(), json!(seq));
+            }
+            Some(val)
+        })
+        .collect()
+}
+
+fn clean_and_serialize_chat_events(
+    rows: Vec<(i64, noyce_core::ChatEvent)>,
+    floor_seq: Option<i64>,
+) -> (Vec<Value>, Option<i64>) {
+    let last_seq = rows.iter().map(|(seq, _)| *seq).max().or(floor_seq);
+    let mut seq_by_id = std::collections::HashMap::with_capacity(rows.len());
+    let mut raw_events = Vec::with_capacity(rows.len());
+    for (seq, event) in rows {
+        seq_by_id.insert((event.session_id.clone(), event.event_id.clone()), seq);
+        raw_events.push(event);
+    }
+    let cleaned = noyce_adapters::codex::clean_stored_conversation(
+        noyce_adapters::antigravity::clean_stored_conversation(raw_events),
+    );
+    (serialize_events_with_seq(&cleaned, &seq_by_id), last_seq)
 }
 
 /// Bounded recent history plus the first retained request, fetched independently of pagination.
@@ -3020,6 +3334,7 @@ pub(crate) fn conversation_sessions_readonly(
     conversation_sessions_inner(db, sessions, hosted, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_sessions_page(
     db: &Database,
     sessions: &[Session],
@@ -3028,6 +3343,7 @@ fn build_sessions_page(
     since: Option<&str>,
     cursor: &str,
     sync: bool,
+    origin: CommandOrigin,
 ) -> Result<Value, noyce_store::Error> {
     let mut visible = conversation_sessions_inner(db, sessions, hosted, sync)?;
     for row in &mut visible {
@@ -3052,6 +3368,19 @@ fn build_sessions_page(
         }
     }
     nest_subagents(&mut visible);
+    if origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode() {
+        let exposed_parents: std::collections::HashSet<String> = visible
+            .iter()
+            .filter(|row| row["remote_exposed"] == true)
+            .filter_map(|row| row["id"].as_str().map(str::to_owned))
+            .collect();
+        visible.retain(|row| {
+            row["remote_exposed"] == true
+                || row["parent_session_id"]
+                    .as_str()
+                    .is_some_and(|parent| exposed_parents.contains(parent))
+        });
+    }
     if let Some((changed_ids, deleted_ids)) = since.and_then(crate::changes::sessions_delta_since) {
         let changed_parents: Vec<String> = visible
             .iter()
@@ -3102,6 +3431,7 @@ fn conversation_sessions_inner(
     let worktrees = crate::worktree_api::index();
     let mut visible = Vec::new();
     let hidden = db.hidden_conversations()?;
+    let remote_exposed = db.list_remote_exposed_conversations()?;
     let mut candidates = remote_sessions(sessions, hosted);
     for root in db.conversation_ids()? {
         let target = db.conversation_target(&root)?;
@@ -3373,6 +3703,7 @@ fn conversation_sessions_inner(
         }
         let (_, archived) = db.chat_presentation(&root)?;
         row["archived"] = json!(archived);
+        row["remote_exposed"] = json!(remote_exposed.contains(&root));
         if let Some(title) = crate::conversation_title(db, &root) {
             row["title"] = json!(title);
         }
@@ -6309,6 +6640,143 @@ mod stable_identity_tests {
         .await;
         assert_eq!(resp["type"], "error");
         assert_eq!(resp["message"], "Unsupported media action.");
+    }
+
+    #[tokio::test]
+    async fn remote_sessions_scope_after_seq_and_toggle_commands() {
+        let now = chrono::Utc::now();
+        let mut raw_db = Database::open_in_memory().expect("db");
+        let project = noyce_core::Project::from_origin(None, "/repo/pr4a", None);
+        let sessions = vec![
+            noyce_core::Session {
+                id: "codex:local-only".into(),
+                agent: noyce_core::AgentId::Codex,
+                surface: noyce_core::Surface::Cli,
+                project_id: project.id.clone(),
+                parent_session_id: None,
+                model: None,
+                title: Some("Local only".into()),
+                state: noyce_core::SessionState::Idle,
+                pid: None,
+                started_at: now,
+                last_event_at: now,
+            },
+            noyce_core::Session {
+                id: "codex:exposed".into(),
+                agent: noyce_core::AgentId::Codex,
+                surface: noyce_core::Surface::Cli,
+                project_id: project.id.clone(),
+                parent_session_id: None,
+                model: None,
+                title: Some("Exposed chat".into()),
+                state: noyce_core::SessionState::Idle,
+                pid: None,
+                started_at: now,
+                last_event_at: now,
+            },
+        ];
+        let cp = noyce_store::SourceCheckpoint {
+            file_path: "fixture-pr4a".into(),
+            last_read_offset: 1,
+            file_size: 1,
+            fingerprint: "fp-pr4a".into(),
+            last_ingested_at: now,
+        };
+        raw_db
+            .commit_batch(&[project], &sessions, &[], &[], &[], &cp)
+            .expect("commit");
+        for idx in 1..=3 {
+            raw_db
+                .insert_chat_event(&noyce_core::ChatEvent {
+                    event_id: format!("ev-{idx}"),
+                    session_id: "codex:exposed".into(),
+                    turn_index: idx,
+                    role: noyce_core::ChatRole::Assistant,
+                    content: format!("reply {idx}"),
+                    tool_name: None,
+                    status: None,
+                    created_at: now,
+                })
+                .expect("insert event");
+        }
+        let db = Arc::new(Mutex::new(raw_db));
+
+        let local_list = dispatch_with_origin(
+            &db,
+            json!({ "type": "sessions", "limit": 50 }),
+            CommandOrigin::Local,
+        )
+        .await;
+        assert_eq!(local_list["sessions"].as_array().unwrap().len(), 2);
+
+        let remote_empty = dispatch_with_origin(
+            &db,
+            json!({ "type": "sessions", "limit": 50 }),
+            CommandOrigin::Remote,
+        )
+        .await;
+        assert_eq!(remote_empty["sessions"].as_array().unwrap().len(), 0);
+
+        let ack = dispatch(
+            &db,
+            json!({ "type": "set_chat_remote", "session_id": "codex:exposed", "remote_exposed": true }),
+        )
+        .await;
+        assert_eq!(ack["type"], "chat_remote_ack");
+        assert_eq!(ack["remote_exposed"], true);
+
+        let remote_scoped = dispatch_with_origin(
+            &db,
+            json!({ "type": "sessions", "limit": 50 }),
+            CommandOrigin::Remote,
+        )
+        .await;
+        let scoped_rows = remote_scoped["sessions"].as_array().unwrap();
+        assert_eq!(scoped_rows.len(), 1);
+        assert_eq!(scoped_rows[0]["id"], "codex:exposed");
+        assert_eq!(scoped_rows[0]["remote_exposed"], true);
+
+        let full_chat = dispatch(
+            &db,
+            json!({ "type": "chat", "session_id": "codex:exposed", "limit": 10 }),
+        )
+        .await;
+        assert_eq!(full_chat["delta"], false);
+        let events = full_chat["events"].as_array().unwrap();
+        assert_eq!(events.len(), 3);
+        let seq1 = events[0]["seq"].as_i64().expect("seq1");
+        let seq3 = events[2]["seq"].as_i64().expect("seq3");
+        assert_eq!(full_chat["last_seq"], seq3);
+
+        // Simulated restart with stale `since` cursor still fetches only incremental events via `after_seq`.
+        let delta_chat = dispatch(
+            &db,
+            json!({
+                "type": "chat",
+                "session_id": "codex:exposed",
+                "since": "9999999999999:1",
+                "after_seq": seq1,
+                "limit": 10
+            }),
+        )
+        .await;
+        assert_eq!(delta_chat["delta"], true);
+        let delta_events = delta_chat["events"].as_array().unwrap();
+        assert_eq!(delta_events.len(), 2);
+        assert_eq!(delta_events[0]["event_id"], "ev-2");
+        assert_eq!(delta_events[1]["event_id"], "ev-3");
+        assert_eq!(delta_chat["last_seq"], seq3);
+
+        let toggle_set = dispatch(
+            &db,
+            json!({ "type": "remote_toggle_set", "enabled": true, "auto_on_lock": false }),
+        )
+        .await;
+        assert_eq!(toggle_set["type"], "remote_toggle");
+        assert_eq!(toggle_set["enabled"], true);
+        let toggle_get = dispatch(&db, json!({ "type": "remote_toggle_get" })).await;
+        assert_eq!(toggle_get["enabled"], true);
+        assert_eq!(toggle_get["auto_on_lock"], false);
     }
 }
 

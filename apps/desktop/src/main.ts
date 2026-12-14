@@ -1,5 +1,5 @@
 import { createFileLogger, watchRenderer } from './renderer-watchdog';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, session, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
 import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigation, registerAnnotateIpc } from './browser';
 import type { AgentJob } from './browser-agent';
 import { configureBrowserProfile, type BrowserProfile } from './browser-session';
@@ -14,7 +14,7 @@ import { activationArguments, workspaceLaunchHash, desktopNotification, daemonEn
 import { handleLinks } from './links';
 import { dataHome, readDaemon, daemonRequest } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
-import { formatTrayMenu, formatTrayTooltip, type TrayAction, type TrayItem, type TrayProvider, type TraySession } from './tray-menu';
+import { formatTrayMenu, formatTrayTooltip, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
 import { launchVerifiedInstaller, parseUpdateStatus, verifyStagedInstaller, type DesktopUpdateStatus } from './updater';
 import { getLoginItemEnabled, setLoginItemEnabled } from './autostart';
@@ -220,6 +220,13 @@ function runTrayAction(action: TrayAction): void {
         if (!(result && typeof result === 'object' && (result as { focused?: unknown }).focused === true)) openView('sessions');
       });
       break;
+    case 'toggle-remote':
+      if (currentDaemonUrl) {
+        void daemonRequest(currentDaemonUrl, 'POST', '/api/v1/remote/toggle', 3000, { enabled: action.enabled })
+          .then(() => refreshTrayMenu())
+          .catch(() => undefined);
+      }
+      break;
   }
 }
 
@@ -245,18 +252,34 @@ function applyTrayMenu(): void {
   trayMenuKey = key;
 }
 
+function parseRemoteToggle(raw: unknown): TrayRemoteStatus | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.enabled !== 'boolean') return null;
+  return {
+    enabled: obj.enabled,
+    effective_enabled: typeof obj.effective_enabled === 'boolean' ? obj.effective_enabled : obj.enabled,
+    auto_on_lock: typeof obj.auto_on_lock === 'boolean' ? obj.auto_on_lock : undefined,
+    screen_locked: typeof obj.screen_locked === 'boolean' ? obj.screen_locked : undefined,
+  };
+}
+
 async function refreshTrayMenu(): Promise<void> {
-  const [overview, sessions, updateRaw] = currentDaemonUrl
+  const [overview, sessions, updateRaw, remoteRaw] = currentDaemonUrl
     ? await Promise.all([
         daemonRequest(currentDaemonUrl, 'GET', '/api/v1/providers/overview'),
         daemonRequest(currentDaemonUrl, 'GET', '/api/v1/sessions?status=ongoing&limit=100'),
         daemonRequest(currentDaemonUrl, 'GET', '/api/v1/update/status'),
+        daemonRequest(currentDaemonUrl, 'GET', '/api/v1/remote/toggle'),
       ])
-    : [null, null, null];
+    : [null, null, null, null];
   const providers = Array.isArray(overview) ? overview as TrayProvider[] : null;
   const list = sessions && typeof sessions === 'object' && Array.isArray((sessions as { sessions?: unknown }).sessions) ? (sessions as { sessions: TraySession[] }).sessions : null;
   latestUpdateStatus = parseUpdateStatus(updateRaw);
-  latestTrayTemplate = formatTrayMenu(providers, list, new Date(), { update: latestUpdateStatus });
+  latestTrayTemplate = formatTrayMenu(providers, list, new Date(), {
+    update: latestUpdateStatus,
+    remote: parseRemoteToggle(remoteRaw),
+  });
   trayLimitsTooltip = providers ? formatTrayTooltip(providers) : null;
   tray?.setToolTip(trayLimitsTooltip ?? trayStatusTooltip);
   applyTrayMenu();
@@ -603,6 +626,14 @@ async function start(): Promise<void> {
   setInterval(() => { void checkDaemon(); }, 5000).unref();
   void refreshTrayMenu();
   setInterval(() => { void refreshTrayMenu(); }, 30000).unref();
+  const syncLockState = (locked: boolean): void => {
+    if (!currentDaemonUrl) return;
+    void daemonRequest(currentDaemonUrl, 'POST', '/api/v1/remote/toggle', 3000, { screen_locked: locked })
+      .then(() => refreshTrayMenu())
+      .catch(() => undefined);
+  };
+  powerMonitor.on('lock-screen', () => syncLockState(true));
+  powerMonitor.on('unlock-screen', () => syncLockState(false));
 }
 
 // The data folder keeps its Gnomcode-era name so the browser profile, sign-ins and UI state

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type WheelEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type WheelEvent } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Icon } from './Icon';
 import { Select, SelectOption } from './Select';
@@ -63,11 +63,13 @@ export function DevicePane({
   const [iosMessage, setIosMessage] = useState('');
   const [deviceId, setDeviceId] = useState('');
   const [targetApp, setTargetApp] = useState('');
+  const [foregroundApp, setForegroundApp] = useState<string | null>(null);
   const [live, setLive] = useState(true);
   const [streamFailed, setStreamFailed] = useState(false);
   const [fps, setFps] = useState(0);
   const [frameSrc, setFrameSrc] = useState('');
-  const [dims, setDims] = useState({ width: 1080, height: 1920, rotation: 0 });
+  const [dims, setDims] = useState({ width: 1080, height: 2340, rotation: 0 });
+  const [manualRotation, setManualRotation] = useState(0);
   const [blackFrame, setBlackFrame] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -129,16 +131,18 @@ export function DevicePane({
     }
   }, [source, deviceId]);
 
-  const refreshReadiness = useCallback(async () => {
+  const refreshReadiness = useCallback(async (appOverride?: string) => {
+    const app = (appOverride ?? targetApp).trim();
     try {
       const res = await source.command({
         type: 'device_readiness',
         kind,
         device_id: deviceId || undefined,
-        target_app: targetApp.trim() || undefined,
+        target_app: app || undefined,
       }, 'device_readiness', 12000);
       const items = Array.isArray(res.items) ? (res.items as ReadinessItem[]) : [];
       setReadiness(items);
+      setForegroundApp(typeof res.foreground_app === 'string' && res.foreground_app ? res.foreground_app : null);
     } catch {
       // Ignore transient readiness errors.
     }
@@ -164,11 +168,18 @@ export function DevicePane({
     void refreshDevices();
   }, [refreshDevices]);
 
+  const prevTargetKeyRef = useRef<string>('');
   useEffect(() => {
-    if (deviceId) {
+    if (!deviceId) return;
+    const devKey = `${kind}:${deviceId}`;
+    const deviceChanged = prevTargetKeyRef.current !== devKey;
+    prevTargetKeyRef.current = devKey;
+    const delay = deviceChanged ? 0 : 250;
+    const timer = window.setTimeout(() => {
       void bindToChat(kind, deviceId, targetApp);
-      void refreshReadiness();
-    }
+      void refreshReadiness(targetApp);
+    }, delay);
+    return () => window.clearTimeout(timer);
   }, [kind, deviceId, targetApp, bindToChat, refreshReadiness]);
 
   // Poll agent activity for the "Agent is using this device" bar and tap ripple.
@@ -235,7 +246,7 @@ export function DevicePane({
   // scrcpy H.264 WebCodecs stream (when mode === 'video').
   useEffect(() => {
     if (!live || !deviceId || mode !== 'video' || kind !== 'android') return;
-    const token = typeof window !== 'undefined' ? (window.localStorage.getItem('noyce-token') || '') : '';
+    const token = typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('token') || '') : '';
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/api/v1/device/stream?serial=${encodeURIComponent(deviceId)}&token=${encodeURIComponent(token)}`;
     let ws: WebSocket | null = null;
@@ -388,6 +399,7 @@ export function DevicePane({
 
   const openLogs = async () => {
     if (drawer === 'logs') { setDrawer('none'); return; }
+    setShowSetup(false);
     setDrawer('logs');
     if (!deviceId) return;
     try {
@@ -403,6 +415,7 @@ export function DevicePane({
 
   const openTree = async () => {
     if (drawer === 'tree') { setDrawer('none'); return; }
+    setShowSetup(false);
     setDrawer('tree');
     if (!deviceId) return;
     try {
@@ -429,62 +442,85 @@ export function DevicePane({
     }
   };
 
+  const selectDevice = useCallback((nextKind: DeviceKind, nextId: string) => {
+    setKind(nextKind);
+    setDeviceId(nextId);
+    setFrameSrc('');
+    setManualRotation(0);
+    setStreamFailed(false);
+    setError('');
+  }, []);
+
   const readinessSummary = summarizeReadiness(readiness);
-  const landscape = dims.rotation === 90 || dims.rotation === 270 || dims.width > dims.height;
+  const effectiveRotation = (dims.rotation + manualRotation) % 360;
+  const landscape = effectiveRotation === 90 || effectiveRotation === 270 || dims.width > dims.height;
+  const aspectW = landscape ? Math.max(dims.width, dims.height) : Math.min(dims.width, dims.height);
+  const aspectH = landscape ? Math.min(dims.width, dims.height) : Math.max(dims.width, dims.height);
+  const aspectRatio = (aspectW / Math.max(1, aspectH)).toFixed(4);
   const problems = readiness.filter((item) => item.state === 'missing' || item.state === 'failed');
   const notes = readiness.filter((item) => item.state === 'fallback');
   const passed = readiness.filter((item) => item.state === 'ok');
   // Once a device is connected and authorized, how to connect one is no longer the question.
   const connected = Boolean(deviceId) && readiness.some((item) => item.id === 'device_authorized' && item.state === 'ok');
   const stateWord = (state: ReadinessItem['state']) => ({ ok: 'OK', missing: 'Missing', failed: 'Failed', fallback: 'Fallback' })[state];
+  const setupLabel = readinessSummary.pendingCount > 0 ? `Setup (${readinessSummary.pendingCount})` : 'Setup';
+  const statusTone = !deviceId ? 'offline' : live ? (blackFrame ? 'warn' : 'live') : 'paused';
+  const streamTitle = `${live ? 'Pause stream' : 'Resume stream'} (${mode === 'video' ? 'H.264' : 'Frames'}${live ? `, ${fps} fps` : ', paused'})`;
 
   return (
     <section className="device-pane" aria-label="Device" data-mode={mode}>
       <div className="device-toolbar">
         <div className="device-toolbar-group device-toolbar-target">
-          <div className="dev-tabs device-platform" role="tablist" aria-label="Device platform">
-            <button type="button" role="tab" className="dev-tab" aria-selected={kind === 'android'} onClick={() => { setKind('android'); setDeviceId(androidDevices[0]?.serial || ''); }}>Android</button>
-            <button type="button" role="tab" className="dev-tab" aria-selected={kind === 'ios'} onClick={() => { setKind('ios'); setDeviceId(iosSims[0]?.udid || ''); }}>iOS</button>
+          <div className="segmented device-platform" role="tablist" aria-label="Device platform">
+            <button type="button" role="tab" className="segment-btn" aria-selected={kind === 'android'} onClick={() => selectDevice('android', androidDevices[0]?.serial || '')}>Android</button>
+            <button type="button" role="tab" className="segment-btn" aria-selected={kind === 'ios'} onClick={() => selectDevice('ios', iosSims[0]?.udid || '')}>iOS</button>
           </div>
+          <span className="device-status-dot" data-state={statusTone} aria-hidden="true" title={statusTone} />
           {kind === 'android' ? (
-            <Select id={`${uid}-dev`} aria-label="Android device" value={deviceId} onValueChange={(v) => { setDeviceId(v); setStreamFailed(false); }}>
+            <Select id={`${uid}-dev`} aria-label="Android device" value={deviceId} onValueChange={(v) => selectDevice('android', v)}>
               {androidDevices.length === 0 && <SelectOption value="">No Android devices</SelectOption>}
               {androidDevices.map((d) => (
                 <SelectOption key={d.serial} value={d.serial}>{d.model ? `${d.model} · ` : ''}{d.serial} ({d.state})</SelectOption>
               ))}
             </Select>
           ) : (
-            <Select id={`${uid}-sim`} aria-label="iOS Simulator" value={deviceId} onValueChange={setDeviceId}>
+            <Select id={`${uid}-sim`} aria-label="iOS Simulator" value={deviceId} onValueChange={(v) => selectDevice('ios', v)}>
               {iosSims.length === 0 && <SelectOption value="">No simulators</SelectOption>}
               {iosSims.map((s) => (
                 <SelectOption key={s.udid} value={s.udid}>{s.name} ({s.state})</SelectOption>
               ))}
             </Select>
           )}
-          <label className="device-app-field">
-            <span>App</span>
-            <input
-              type="text"
-              className="device-app-input"
-              aria-label={kind === 'android' ? 'App package name' : 'App bundle ID'}
-              placeholder={kind === 'android' ? 'Package name' : 'Bundle ID'}
-              value={targetApp}
-              onChange={(e) => setTargetApp(e.target.value)}
-              spellCheck={false}
-            />
-          </label>
         </div>
-        <div className="device-toolbar-group">
-          <button type="button" className="btn sm outline" onClick={() => setLive((v) => !v)}
-            title={live ? `${mode === 'video' ? 'Video' : 'Screenshots'}, ${fps} frames per second` : 'The screen is not updating'}>
-            {live ? 'Pause' : 'Resume'}
+        <div className="device-toolbar-group device-toolbar-actions">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={live ? 'Pause stream' : 'Resume stream'}
+            aria-pressed={!live}
+            title={streamTitle}
+            disabled={!deviceId}
+            onClick={() => setLive((v) => !v)}
+          >
+            <Icon name={live ? 'media-pause' : 'media-play'} size={14} />
           </button>
           <button type="button" className="icon-btn" title="Refresh devices" aria-label="Refresh devices" disabled={loading} onClick={() => { void refreshDevices(); }}>
             <Icon name="refresh" size={14} />
           </button>
           {!isRemote && (
-            <button type="button" className="btn sm outline" onClick={() => setShowSetup((v) => !v)} aria-expanded={showSetup}>
-              Setup{readinessSummary.pendingCount > 0 ? ` (${readinessSummary.pendingCount})` : ''}
+            <button
+              type="button"
+              className="icon-btn device-setup-btn"
+              aria-label={setupLabel}
+              title={setupLabel}
+              aria-expanded={showSetup}
+              onClick={() => {
+                setDrawer('none');
+                setShowSetup((v) => !v);
+              }}
+            >
+              <Icon name="settings" size={14} />
+              {readinessSummary.pendingCount > 0 && <span className="device-setup-dot" aria-hidden="true" />}
             </button>
           )}
           {layoutControl}
@@ -492,6 +528,29 @@ export function DevicePane({
             <Icon name="close" size={14} />
           </button>
         </div>
+      </div>
+
+      <div className="device-target-bar">
+        <Icon name="package" size={13} />
+        <input
+          type="text"
+          className="device-app-input"
+          aria-label={kind === 'android' ? 'App package name' : 'App bundle ID'}
+          placeholder={kind === 'android' ? 'Package name' : 'Bundle ID'}
+          value={targetApp}
+          onChange={(e) => setTargetApp(e.target.value)}
+          spellCheck={false}
+        />
+        {!targetApp.trim() && foregroundApp && kind === 'android' && (
+          <button type="button" className="btn sm ghost device-use-fg" onClick={() => setTargetApp(foregroundApp)} title={`Bind foreground app ${foregroundApp}`}>
+            Use {foregroundApp}
+          </button>
+        )}
+        {targetApp.trim() && (
+          <button type="button" className="icon-btn device-clear-app" aria-label="Clear target app" title="Clear target app" onClick={() => setTargetApp('')}>
+            <Icon name="close" size={12} />
+          </button>
+        )}
       </div>
 
       {agentActivity && (
@@ -511,7 +570,7 @@ export function DevicePane({
       {error && (
         <div className="device-banner-error" role="alert">
           <span>{error}</span>
-          <button type="button" className="btn sm outline" onClick={() => setShowSetup(true)}>Fix in Setup</button>
+          <button type="button" className="btn sm outline" onClick={() => { setDrawer('none'); setShowSetup(true); }}>Fix in Setup</button>
         </div>
       )}
 
@@ -521,15 +580,25 @@ export function DevicePane({
             <div className="device-empty">
               <p className="device-empty-title">{kind === 'ios' && !iosSupported ? 'iOS Simulator requires macOS' : 'No device connected'}</p>
               <p className="device-empty-sub">{kind === 'ios' && !iosSupported ? iosMessage : 'Plug in an Android phone over USB, pair over Wi-Fi, or boot an emulator / simulator.'}</p>
-              <button type="button" className="btn sm outline" onClick={() => setShowSetup(true)}>Open setup guide</button>
+              <button type="button" className="btn sm outline" onClick={() => { setDrawer('none'); setShowSetup(true); }}>Open setup guide</button>
             </div>
           ) : (
-            <div className={`device-mockup ${landscape ? 'landscape' : 'portrait'}`}>
-              <div className="device-bezel">
-                <div className="device-punch-hole" aria-hidden="true" />
-                <div className="device-side-btn device-btn-vol-up" aria-hidden="true" />
-                <div className="device-side-btn device-btn-vol-down" aria-hidden="true" />
-                <div className="device-side-btn device-btn-power" aria-hidden="true" />
+            <div className={`device-mockup ${landscape ? 'landscape' : 'portrait'}`} data-platform={kind}>
+              <div className="device-bezel" style={{ '--device-ratio': aspectRatio } as CSSProperties}>
+                <div className="device-earpiece" aria-hidden="true" />
+                {kind === 'ios' ? (
+                  <>
+                    <div className="device-hw-btn device-btn-action" aria-hidden="true" />
+                    <div className="device-hw-btn device-btn-ios-vol-up" aria-hidden="true" />
+                    <div className="device-hw-btn device-btn-ios-vol-down" aria-hidden="true" />
+                    <div className="device-hw-btn device-btn-ios-power" aria-hidden="true" />
+                  </>
+                ) : (
+                  <>
+                    <div className="device-hw-btn device-btn-vol" aria-hidden="true" />
+                    <div className="device-hw-btn device-btn-power" aria-hidden="true" />
+                  </>
+                )}
                 <div
                   ref={surfaceRef}
                   className="device-screen"
@@ -541,6 +610,15 @@ export function DevicePane({
                   onWheel={isRemote ? undefined : handleWheel}
                   onKeyDown={isRemote ? undefined : handleKeyDown}
                 >
+                  {kind === 'ios' ? (
+                    <div className="device-dynamic-island" aria-hidden="true">
+                      <span className="device-camera-lens" />
+                    </div>
+                  ) : (
+                    <div className="device-punch-hole" aria-hidden="true">
+                      <span className="device-camera-lens" />
+                    </div>
+                  )}
                   {mode === 'video' ? (
                     <canvas ref={canvasRef} className="device-canvas" />
                   ) : frameSrc ? (
@@ -568,24 +646,37 @@ export function DevicePane({
             </div>
           )}
 
-          <div className="device-nav-bar">
+          <div className="device-nav-dock" role="toolbar" aria-label="Device controls">
             {kind === 'android' && !isRemote && (
-              <div className="device-nav-group" role="group" aria-label="Phone buttons">
-                <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'back' }); }}>Back</button>
-                <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'home' }); }}>Home</button>
-                <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'recents' }); }}>Recents</button>
-                <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => setDims((d) => ({ ...d, rotation: (d.rotation + 90) % 360 }))}>Rotate</button>
-              </div>
+              <>
+                <button type="button" className="icon-btn" aria-label="Back" title="Back" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'back' }); }}>
+                  <Icon name="back" size={14} />
+                </button>
+                <button type="button" className="icon-btn" aria-label="Home" title="Home" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'home' }); }}>
+                  <Icon name="home" size={14} />
+                </button>
+                <button type="button" className="icon-btn" aria-label="Recents" title="Recents" disabled={!deviceId} onClick={() => { void sendAction({ action: 'key', key: 'recents' }); }}>
+                  <Icon name="recents" size={14} />
+                </button>
+                <button type="button" className="icon-btn" aria-label="Rotate" title="Rotate" aria-pressed={manualRotation !== 0} disabled={!deviceId} onClick={() => setManualRotation((r) => (r + 90) % 180)}>
+                  <Icon name="rotate" size={14} />
+                </button>
+                <span className="device-dock-sep" aria-hidden="true" />
+              </>
             )}
-            <div className="device-nav-group" role="group" aria-label="Inspect">
-              <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => { void saveScreenshotToProof(); }}>Screenshot</button>
-              {!isRemote && (
-                <>
-                  <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => { void openLogs(); }} aria-pressed={drawer === 'logs'}>Logs</button>
-                  <button type="button" className="btn sm ghost" disabled={!deviceId} onClick={() => { void openTree(); }} aria-pressed={drawer === 'tree'}>UI tree</button>
-                </>
-              )}
-            </div>
+            <button type="button" className="icon-btn" aria-label="Screenshot" title="Save screenshot" disabled={!deviceId} onClick={() => { void saveScreenshotToProof(); }}>
+              <Icon name="camera" size={14} />
+            </button>
+            {!isRemote && (
+              <>
+                <button type="button" className="icon-btn" aria-label="Logs" title="Logs" disabled={!deviceId} aria-pressed={drawer === 'logs'} onClick={() => { void openLogs(); }}>
+                  <Icon name="terminal" size={14} />
+                </button>
+                <button type="button" className="icon-btn" aria-label="UI tree" title="UI tree" disabled={!deviceId} aria-pressed={drawer === 'tree'} onClick={() => { void openTree(); }}>
+                  <Icon name="layers" size={14} />
+                </button>
+              </>
+            )}
           </div>
         </div>
 

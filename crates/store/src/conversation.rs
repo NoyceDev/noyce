@@ -103,6 +103,52 @@ impl Database {
         Ok(())
     }
 
+    /// Marks whether a conversation on a desktop host is exposed to Remote / Phone access.
+    ///
+    /// # Errors
+    /// Returns an error if the marker cannot be saved.
+    pub fn set_conversation_remote_exposed(&self, id: &str, exposed: bool) -> Result<(), Error> {
+        let root = self.conversation_id(id)?;
+        self.conn.execute(
+            "INSERT INTO conversation_presentation(id, remote_exposed) VALUES (?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET remote_exposed = excluded.remote_exposed",
+            params![root, exposed],
+        )?;
+        Ok(())
+    }
+
+    /// Returns whether a conversation is marked exposed for Remote / Phone access (`false` by default).
+    ///
+    /// # Errors
+    /// Returns an error if the marker cannot be queried.
+    pub fn is_conversation_remote_exposed(&self, id: &str) -> Result<bool, Error> {
+        let root = self.conversation_id(id)?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT remote_exposed FROM conversation_presentation WHERE id = ?1",
+                [root],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Lists canonical conversation IDs currently marked as exposed to Remote / Phone access.
+    ///
+    /// # Errors
+    /// Returns an error if the list cannot be queried.
+    pub fn list_remote_exposed_conversations(
+        &self,
+    ) -> Result<std::collections::HashSet<String>, Error> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id FROM conversation_presentation WHERE remote_exposed = 1")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<std::collections::HashSet<_>, _>>()
+            .map_err(Error::from)
+    }
+
     /// Lists saved conversation identities for disconnected history discovery.
     ///
     /// # Errors
@@ -446,6 +492,70 @@ impl Database {
         Ok(())
     }
 
+    /// Reads one continuous page across all provider sessions alongside persistent `rowid`
+    /// sequence numbers, preserving event cursors.
+    ///
+    /// # Errors
+    /// Returns an error if history cannot be read.
+    pub fn conversation_chat_with_seq(
+        &self,
+        id: &str,
+        limit: Option<usize>,
+        before: Option<&str>,
+    ) -> Result<Vec<(i64, ChatEvent)>, Error> {
+        let root = self.conversation_id(id)?;
+        let mut stmt = self.conn.prepare(r#"
+            WITH members AS (
+                SELECT native_id, host_id, position FROM conversation_member WHERE conversation_id=?1
+                UNION ALL SELECT ?1, ?1, 0 WHERE NOT EXISTS (SELECT 1 FROM conversation_member WHERE conversation_id=?1)
+                UNION ALL SELECT a.native_id, a.native_id, COALESCE((SELECT MAX(position) FROM conversation_member WHERE conversation_id=?1),0) FROM conversation_native_alias a WHERE a.conversation_id=?1
+            ), events AS (
+                SELECT e.rowid AS seq, e.*, m.position AS segment FROM chat_event e JOIN members m ON e.session_id=m.native_id OR e.session_id=m.host_id
+            )
+            SELECT event_id,session_id,segment*1000000000+turn_index,role,content,tool_name,status,created_at,seq
+            FROM events WHERE (?3 IS NULL OR (segment,turn_index,created_at,event_id) < (SELECT segment,turn_index,created_at,event_id FROM events WHERE event_id=?3))
+            ORDER BY segment DESC,turn_index DESC,created_at DESC,event_id DESC LIMIT ?2
+        "#)?;
+        let rows = stmt.query_map(
+            params![root, limit.unwrap_or(1000).min(5000) as i64, before],
+            crate::chat::chat_event_with_seq_from_row,
+        )?;
+        let mut events = rows.collect::<Result<Vec<_>, _>>()?;
+        events.reverse();
+        Ok(events)
+    }
+
+    /// Reads conversation events whose persistent `rowid` sequence is strictly greater than `after_seq`.
+    ///
+    /// # Errors
+    /// Returns an error if history cannot be read.
+    pub fn conversation_chat_after_seq(
+        &self,
+        id: &str,
+        after_seq: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, ChatEvent)>, Error> {
+        let root = self.conversation_id(id)?;
+        let mut stmt = self.conn.prepare(r#"
+            WITH members AS (
+                SELECT native_id, host_id, position FROM conversation_member WHERE conversation_id=?1
+                UNION ALL SELECT ?1, ?1, 0 WHERE NOT EXISTS (SELECT 1 FROM conversation_member WHERE conversation_id=?1)
+                UNION ALL SELECT a.native_id, a.native_id, COALESCE((SELECT MAX(position) FROM conversation_member WHERE conversation_id=?1),0) FROM conversation_native_alias a WHERE a.conversation_id=?1
+            )
+            SELECT e.event_id, e.session_id, m.position*1000000000+e.turn_index, e.role, e.content, e.tool_name, e.status, e.created_at, e.rowid
+            FROM chat_event e
+            JOIN members m ON e.session_id=m.native_id OR e.session_id=m.host_id
+            WHERE e.rowid > ?2
+            ORDER BY e.rowid ASC
+            LIMIT ?3
+        "#)?;
+        let rows = stmt.query_map(
+            params![root, after_seq, limit.min(5000) as i64],
+            crate::chat::chat_event_with_seq_from_row,
+        )?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Error::from)
+    }
+
     /// Reads one continuous page across all provider sessions, preserving event cursors.
     ///
     /// # Errors
@@ -456,26 +566,11 @@ impl Database {
         limit: Option<usize>,
         before: Option<&str>,
     ) -> Result<Vec<ChatEvent>, Error> {
-        let root = self.conversation_id(id)?;
-        let mut stmt = self.conn.prepare(r#"
-            WITH members AS (
-                SELECT native_id, host_id, position FROM conversation_member WHERE conversation_id=?1
-                UNION ALL SELECT ?1, ?1, 0 WHERE NOT EXISTS (SELECT 1 FROM conversation_member WHERE conversation_id=?1)
-                UNION ALL SELECT a.native_id, a.native_id, COALESCE((SELECT MAX(position) FROM conversation_member WHERE conversation_id=?1),0) FROM conversation_native_alias a WHERE a.conversation_id=?1
-            ), events AS (
-                SELECT e.*, m.position AS segment FROM chat_event e JOIN members m ON e.session_id=m.native_id OR e.session_id=m.host_id
-            )
-            SELECT event_id,session_id,segment*1000000000+turn_index,role,content,tool_name,status,created_at
-            FROM events WHERE (?3 IS NULL OR (segment,turn_index,created_at,event_id) < (SELECT segment,turn_index,created_at,event_id FROM events WHERE event_id=?3))
-            ORDER BY segment DESC,turn_index DESC,created_at DESC,event_id DESC LIMIT ?2
-        "#)?;
-        let rows = stmt.query_map(
-            params![root, limit.unwrap_or(1000).min(5000) as i64, before],
-            crate::chat::chat_event_from_row,
-        )?;
-        let mut events = rows.collect::<Result<Vec<_>, _>>()?;
-        events.reverse();
-        Ok(events)
+        Ok(self
+            .conversation_chat_with_seq(id, limit, before)?
+            .into_iter()
+            .map(|(_, event)| event)
+            .collect())
     }
 
     /// Reads the earliest available conversation title, independently of session-list pagination.
@@ -1295,5 +1390,104 @@ mod presentation_tests {
             db.chat_presentation("codex:test").unwrap(),
             (Some("Review".into()), false)
         );
+    }
+
+    #[test]
+    fn remote_exposed_and_after_seq_persist_across_reopen() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("chat.sqlite");
+        let mut db = Database::open(&path).unwrap();
+        assert!(!db.is_conversation_remote_exposed("codex:r1").unwrap());
+        db.set_conversation_remote_exposed("codex:r1", true)
+            .unwrap();
+        db.rename_chat("codex:r1", "Remote chat").unwrap();
+        assert!(db.is_conversation_remote_exposed("codex:r1").unwrap());
+        assert_eq!(
+            db.chat_presentation("codex:r1").unwrap(),
+            (Some("Remote chat".into()), false)
+        );
+
+        let now = chrono::Utc::now();
+        let project = noyce_core::Project::from_origin(None, "/repo/p1", None);
+        let session = noyce_core::Session {
+            id: "codex:r1".into(),
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: Some("Remote chat".into()),
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let checkpoint = crate::SourceCheckpoint {
+            file_path: "fixture-r1".into(),
+            last_read_offset: 10,
+            file_size: 10,
+            fingerprint: "fixture-r1".into(),
+            last_ingested_at: now,
+        };
+        db.commit_batch(&[project], &[session], &[], &[], &[], &checkpoint)
+            .unwrap();
+        for idx in 1..=3 {
+            db.insert_chat_event(&noyce_core::ChatEvent {
+                event_id: format!("e-{idx}"),
+                session_id: "codex:r1".into(),
+                turn_index: idx,
+                role: noyce_core::ChatRole::Assistant,
+                content: format!("msg {idx}"),
+                tool_name: None,
+                status: None,
+                created_at: now,
+            })
+            .unwrap();
+        }
+        drop(db);
+
+        let db = Database::open(&path).unwrap();
+        assert!(db.is_conversation_remote_exposed("codex:r1").unwrap());
+        assert!(
+            db.list_remote_exposed_conversations()
+                .unwrap()
+                .contains("codex:r1")
+        );
+        let page = db
+            .conversation_chat_with_seq("codex:r1", Some(10), None)
+            .unwrap();
+        assert_eq!(page.len(), 3);
+        assert!(page[0].0 < page[1].0 && page[1].0 < page[2].0);
+        let delta = db
+            .conversation_chat_after_seq("codex:r1", page[0].0, 10)
+            .unwrap();
+        assert_eq!(delta.len(), 2);
+        assert_eq!(delta[0].1.event_id, "e-2");
+        assert_eq!(delta[1].1.event_id, "e-3");
+    }
+
+    #[test]
+    fn v21_migration_upgrades_v20_table_without_remote_exposed() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("v20.sqlite");
+        {
+            let db = Database::open(&path).unwrap();
+            db.rename_chat("codex:pre", "Old title").unwrap();
+            db.conn
+                .execute_batch(
+                    "ALTER TABLE conversation_presentation DROP COLUMN remote_exposed;
+                     DELETE FROM schema_migrations WHERE version = 21;",
+                )
+                .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        assert!(!db.is_conversation_remote_exposed("codex:pre").unwrap());
+        assert_eq!(
+            db.chat_presentation("codex:pre").unwrap(),
+            (Some("Old title".into()), false)
+        );
+        db.set_conversation_remote_exposed("codex:pre", true)
+            .unwrap();
+        assert!(db.is_conversation_remote_exposed("codex:pre").unwrap());
     }
 }

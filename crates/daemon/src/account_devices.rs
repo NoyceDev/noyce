@@ -239,6 +239,19 @@ impl AccountDevices {
         self.changed.notified().await;
     }
 
+    pub(crate) fn notify_changed(&self) {
+        self.changed.notify_one();
+    }
+
+    /// Suspends open device E2EE relay rooms without altering paired device trust.
+    pub(crate) async fn suspend_rooms(&self) {
+        let mut state = self.state.lock().await;
+        for room in state.rooms.values() {
+            room.suspend().await;
+        }
+        state.rooms.clear();
+    }
+
     pub(crate) async fn disconnect(&self) -> Result<(), RemoteError> {
         let mut state = self.state.lock().await;
         for room in state.rooms.values() {
@@ -508,6 +521,14 @@ impl AccountDevices {
                 state.approved.remove(&id);
                 save_state(&state).await?;
             }
+        }
+        if !crate::remote_scope::effective_enabled(&*db.lock().await) {
+            for room in state.rooms.values() {
+                room.suspend().await;
+            }
+            state.rooms.clear();
+            state.directory_error = false;
+            return Ok(());
         }
         let mut connections_changed = false;
         for request in requests.values() {

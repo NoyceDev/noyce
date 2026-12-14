@@ -2,6 +2,14 @@
 
 use super::*;
 
+pub(crate) fn chat_event_with_seq_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<(i64, ChatEvent)> {
+    let event = chat_event_from_row(row)?;
+    let seq: i64 = row.get(8)?;
+    Ok((seq, event))
+}
+
 pub(crate) fn chat_event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatEvent> {
     let event_id: String = row.get(0)?;
     let session_id: String = row.get(1)?;
@@ -705,20 +713,21 @@ impl Database {
         }
     }
 
-    /// Retrieves one page of a session's chat before an event ID, newest page first.
+    /// Retrieves one page of a session's chat before an event ID along with persistent `rowid`
+    /// sequence numbers, oldest-to-newest.
     ///
     /// # Errors
     /// Returns [`Error`] on SQLite query failure.
-    pub fn get_session_chat_before(
+    pub fn get_session_chat_with_seq(
         &self,
         session_id: &str,
         limit: Option<usize>,
         before: Option<&str>,
-    ) -> Result<Vec<ChatEvent>, Error> {
+    ) -> Result<Vec<(i64, ChatEvent)>, Error> {
         let limit = limit.unwrap_or(1000).min(5000);
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT event_id, session_id, turn_index, role, content, tool_name, status, created_at
+            SELECT event_id, session_id, turn_index, role, content, tool_name, status, created_at, rowid
             FROM chat_event
             WHERE session_id = ?1
               AND (?3 IS NULL OR (turn_index, created_at, event_id) < (
@@ -732,15 +741,55 @@ impl Database {
 
         let rows = stmt.query_map(
             params![session_id, limit as i64, before],
-            chat_event_from_row,
+            chat_event_with_seq_from_row,
         )?;
 
-        let mut events = Vec::new();
-        for r in rows {
-            events.push(r?);
-        }
+        let mut events = rows.collect::<Result<Vec<_>, _>>()?;
         events.reverse();
         Ok(events)
+    }
+
+    /// Retrieves session events whose persistent `rowid` sequence is strictly greater than `after_seq`.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn get_session_chat_after_seq(
+        &self,
+        session_id: &str,
+        after_seq: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, ChatEvent)>, Error> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT event_id, session_id, turn_index, role, content, tool_name, status, created_at, rowid
+            FROM chat_event
+            WHERE session_id = ?1 AND rowid > ?2
+            ORDER BY rowid ASC
+            LIMIT ?3
+            "#,
+        )?;
+        let rows = stmt.query_map(
+            params![session_id, after_seq, limit.min(5000) as i64],
+            chat_event_with_seq_from_row,
+        )?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Error::from)
+    }
+
+    /// Retrieves one page of a session's chat before an event ID, newest page first.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn get_session_chat_before(
+        &self,
+        session_id: &str,
+        limit: Option<usize>,
+        before: Option<&str>,
+    ) -> Result<Vec<ChatEvent>, Error> {
+        Ok(self
+            .get_session_chat_with_seq(session_id, limit, before)?
+            .into_iter()
+            .map(|(_, event)| event)
+            .collect())
     }
 
     /// Builds a handoff packet from a known session and its latest chat events.

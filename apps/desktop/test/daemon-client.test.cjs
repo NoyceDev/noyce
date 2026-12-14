@@ -47,3 +47,30 @@ test('data home preserves existing history and honors the new override first', a
     assert.equal(dataHome({NOYCE_HOME:' /new ',GNOMCODE_HOME:'/old'}, root), '/new');
   } finally { await fs.rm(root, {recursive:true,force:true}); }
 });
+
+test('daemonRequest sends optional JSON POST body cleanly', async () => {
+  const { daemonRequest } = require('../dist/daemon-client.js');
+  const token = 'c'.repeat(64);
+  let received = null;
+  const server = http.createServer((request, response) => {
+    let raw = '';
+    request.on('data', chunk => { raw += chunk; });
+    request.on('end', () => {
+      received = { method: request.method, url: request.url, contentType: request.headers['content-type'], body: JSON.parse(raw) };
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ enabled: true, effective_enabled: true }));
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = server.address().port;
+    const reply = await daemonRequest(`http://127.0.0.1:${port}/?token=${token}`, 'POST', '/api/v1/remote/toggle', 2000, { enabled: true });
+    assert.deepEqual(reply, { enabled: true, effective_enabled: true });
+    assert.equal(received.method, 'POST');
+    assert.equal(received.url, '/api/v1/remote/toggle');
+    assert.equal(received.contentType, 'application/json');
+    assert.deepEqual(received.body, { enabled: true });
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});

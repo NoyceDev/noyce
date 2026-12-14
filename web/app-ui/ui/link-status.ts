@@ -11,12 +11,18 @@ export function linkTone(link: string): LinkTone {
 }
 
 /** The word for the dot, matching the banner under the header. */
-export function linkWord(link: string): string {
+export function linkWord(link: string, remoteOff = false): string {
   switch (linkTone(link)) {
     case 'online': return 'Connected';
     case 'pending': return link === 'approving' ? 'Waiting for approval' : 'Connecting';
-    default: return 'Offline';
+    default: return link === 'offline' && remoteOff ? 'Offline (Remote Off)' : 'Offline';
   }
+}
+
+/** Formats a host availability badge distinguishing unreachable hosts from Remote-OFF desktops. */
+export function hostOfflineStatus(hostName: string, remoteEnabled?: boolean): string {
+  const host = hostName.trim() || 'Desktop';
+  return remoteEnabled === false ? `${host} Offline (Remote Off)` : `${host} Offline`;
 }
 
 /** One stepped banner while connecting; offline copy only after a real failure. */
@@ -30,6 +36,7 @@ export function linkBannerText(link: string, desktopName = '', step: 1 | 2 | 3 =
     case 'approving':
       return `Waiting for ${target} to accept this device. Keep Noyce open on it.`;
     case 'offline':
+      if (reason === 'remote_off') return `${desktopName.trim() || 'Desktop'} Offline (Remote Off)`;
       return reason ? `Showing the last numbers it shared. ${reason}` : 'Your desktop is offline. Showing the last numbers it shared.';
     case 'no-desktop':
       return 'No desktop is shared with this account yet. On your desktop, open Settings, Devices and phone.';

@@ -3,7 +3,7 @@ import { test, expect } from './fixtures';
 // Settings pages sit in groups; every page must stay reachable, and the search finds a page by a
 // setting on it, not only by its name.
 const GROUPS: [string, string[]][] = [
-  ['General', ['General', 'Appearance', 'Notifications']],
+  ['General', ['General', 'Profiles', 'Appearance', 'Notifications']],
   ['Agents', ['Agents', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins']],
   ['Integrations', ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'Spotify']],
   ['Phone and account', ['Devices and phone', 'Account']],

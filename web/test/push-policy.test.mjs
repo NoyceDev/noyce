@@ -71,3 +71,41 @@ test('background job push names completion and failure without sending task outp
    assert.equal(parsed.body.includes('private'),false);
  }
 });
+
+test('push notification formats per-host and profile prefix cleanly and rejects invalid host/profile metadata',()=>{
+ const ctx={exports:{},URL};vm.runInNewContext(code(),ctx);
+ const vmPush=ctx.exports.parsePushNotificationRequest({
+  event_id:'apr:vm:1',
+  kind:'agent_event',
+  event:'approval_waiting',
+  agent:'Claude Code',
+  host_name:'Oracle VM',
+  profile_name:'Work',
+  conversation_id:'conv-1'
+ });
+ assert.ok(vmPush);
+ assert.equal(vmPush.body,'[Oracle VM · Work] Claude Code: Needs approval');
+
+ const hostOnly=ctx.exports.parsePushNotificationRequest({
+  event_id:'apr:vm:2',
+  kind:'agent_event',
+  event:'turn_finished',
+  agent:'Codex',
+  host_name:'Laptop'
+ });
+ assert.ok(hostOnly);
+ assert.equal(hostOnly.body,'[Laptop] Codex: Turn finished');
+
+ assert.equal(ctx.exports.parsePushNotificationRequest({
+  event_id:'apr:bad:1',
+  kind:'agent_event',
+  event:'approval_waiting',
+  host_name:{bad:true}
+ }),null);
+ assert.equal(ctx.exports.parsePushNotificationRequest({
+  event_id:'apr:bad:2',
+  kind:'agent_event',
+  event:'approval_waiting',
+  profile_name:123
+ }),null);
+});
