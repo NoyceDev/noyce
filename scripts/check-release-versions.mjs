@@ -5,7 +5,14 @@ const read=path=>readFile(new URL(path,root),'utf8');
 const pkg=JSON.parse(await read('web/package.json'));
 const version=pkg.version;
 assert.match(version,/^\d+\.\d+\.\d+$/);
-for(const path of ['npm/noyce/package.json','web/package-lock.json','apps/desktop/package.json']) assert.equal(JSON.parse(await read(path)).version,version,path);
+for (const path of ['npm/noyce/package.json', 'apps/desktop/package.json', 'mobile/package.json']) {
+  assert.equal(JSON.parse(await read(path)).version, version, path);
+}
+for (const path of ['web/package-lock.json', 'apps/desktop/package-lock.json', 'mobile/package-lock.json']) {
+  const lock = JSON.parse(await read(path));
+  assert.equal(lock.version, version, path);
+  assert.equal(lock.packages?.['']?.version, version, path);
+}
 const shim=JSON.parse(await read('npm/noyce/package.json'));
 for(const [name,dependencyVersion] of Object.entries(shim.optionalDependencies)) {
  assert.equal(dependencyVersion,version,name);
