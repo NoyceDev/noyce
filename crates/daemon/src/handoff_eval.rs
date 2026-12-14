@@ -19,8 +19,8 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-/// History cap in `continuation_prompt` (16000) plus room for its framing and JSON escaping.
-const DEFAULT_BUDGET_CHARS: usize = 18_000;
+/// History cap in `continuation_prompt` (32000) plus room for its framing and JSON escaping.
+const DEFAULT_BUDGET_CHARS: usize = 34_000;
 /// Upper bound on events one case may expand to, so a bad fixture cannot exhaust memory.
 const MAX_EVENTS_PER_CASE: usize = 2_000;
 
