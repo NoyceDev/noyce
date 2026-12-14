@@ -1124,11 +1124,15 @@ test('images can be browsed across a whole reply, whole chat, Sources and Artifa
   await openApp();
   await page.locator('.chat-row').first().click();
 
-  // Whole reply + whole chat: 1 user image + 1 tool image + 2 tool images = 4 images.
+  // Start in the reply's three images, then expand to include the user's image.
   const firstThumb = page.locator('[data-thumb-key="t-1:0"]');
   await expect(firstThumb).toBeVisible();
   await firstThumb.click();
+  await expect(page.locator('.img-position')).toHaveText('1 of 3');
+  await page.getByRole('combobox', { name: 'Image browsing scope' }).click();
+  await page.getByRole('option', { name: 'Whole chat' }).click();
   await expect(page.locator('.img-position')).toHaveText('2 of 4');
+  await page.locator('.img-stage').focus();
   await page.keyboard.press('ArrowRight');
   await expect(page.locator('.img-position')).toHaveText('3 of 4');
   await page.keyboard.press('ArrowRight');

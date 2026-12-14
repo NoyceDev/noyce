@@ -3697,6 +3697,11 @@ html[data-resizing='true'] body { user-select: none; }
 .question-label { font-weight: 500; }
 .question-other { width: 100%; }
 .question-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 899px), (pointer: coarse) {
+  .question-option, .question-other { min-height: 44px; }
+  .question-option { align-items: center; }
+  .question-option input { margin-top: 0; }
+}
 /* A slash command that answers outside the chat: what happened and where to look. */
 .composer-command-notice { border: 1px solid var(--line); border-radius: var(--r2, 8px); padding: var(--s2) var(--s3); margin-bottom: var(--s2); font-size: 13px; }
 .composer-command-notice p { margin: 0 0 var(--s2); }

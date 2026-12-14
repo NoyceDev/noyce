@@ -1854,7 +1854,7 @@ mod tests {
         assert!(prompt.contains("Calendar migration"));
         assert!(prompt.contains("Newest result: export still needs work"));
         assert!(!prompt.contains("sk-live-evalfixture0123456789"));
-        assert!(prompt.chars().count() <= 18000);
+        assert!(prompt.chars().count() <= 34000);
         assert_eq!(prompt.matches("Original goal:").count(), 1);
         events[0].content = format!(
             "Original goal: {} Preserve the tail constraint",
@@ -1864,7 +1864,7 @@ mod tests {
             super::continuation_prompt_with_title(&events, "Continue", Some("Calendar migration"));
         assert!(prompt.contains("Preserve the tail constraint"));
         assert!(prompt.contains("Newest result: export still needs work"));
-        assert!(prompt.chars().count() <= 18000);
+        assert!(prompt.chars().count() <= 34000);
     }
 
     #[test]

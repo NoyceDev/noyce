@@ -56,6 +56,10 @@ test('buildChatGallery builds whole-chat gallery and skips unloaded images', () 
     ],
     index: 1,
   });
+  assert.deepEqual(buildChatGallery(slots, loaded, 't1:0', 'reply'), {
+    items: [{ name: 't1.png', dataUrl: 'data:image/png;base64,t1', focusKey: 't1:0' }],
+    index: 0,
+  });
 });
 
 test('buildListGallery builds gallery for Sources and Artifacts image items and returns undefined if clicked item failed', () => {

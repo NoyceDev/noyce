@@ -503,7 +503,7 @@ async fn fetch_linear_tasks(
     if status.as_u16() == 401 || status.as_u16() == 403 || is_auth_revoked(&text) {
         return Err((
             true,
-            "Linear access was revoked or unauthorized. Update LINEAR_API_KEY to reconnect."
+            "Linear access was revoked or unauthorized. Update your key in Settings → Linear."
                 .to_owned(),
         ));
     }
@@ -630,7 +630,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     let Some(api_key) = api_key else {
                         let unavailable = if profile_id == noyce_core::profiles::DEFAULT_PROFILE_ID
                         {
-                            "Linear is not configured. Set LINEAR_API_KEY (read-only scope) in your environment to view Linear issues.".to_owned()
+                            "Linear is not configured. Save a personal API key in Settings → Linear to view issues.".to_owned()
                         } else {
                             noyce_core::profiles::fail_closed_error("Linear", &profile_name)
                         };

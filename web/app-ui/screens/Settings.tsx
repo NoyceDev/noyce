@@ -143,6 +143,7 @@ export function Group({ title, children }: { title?: string; children: ReactNode
 }
 
 const SearchQueryContext = createContext('');
+type LinearSetup = { profile_id: string; linear: { key_saved: boolean; env_key: boolean } };
 
 /** Collapsed Advanced area at the bottom of a Settings page for diagnostic or rarely changed rows. */
 export function AdvancedArea({ children }: { children: ReactNode }) {
@@ -166,7 +167,7 @@ export function AdvancedArea({ children }: { children: ReactNode }) {
 const INTEGRATION_GUIDES: Record<string, string> = { Slack: 'slack-integration', Discord: 'discord-integration', Jira: 'jira-integration', GitLab: 'gitlab-integration', Bitbucket: 'bitbucket-integration', 'MCP servers': 'mcp-servers' };
 
 /** Where each integration settles, read from the same settings the pages use; a failed read shows nothing. */
-function useIntegrationStatus(api: DesktopApi | null, section: Section | null, source?: Source): Partial<Record<Section, string>> {
+function useIntegrationStatus(api: DesktopApi | null, section: Section | null, source?: Source) {
   const [status, setStatus] = useState<Partial<Record<Section, string>>>({});
   useEffect(() => {
     if (!api) return;
@@ -181,7 +182,8 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
       read<JiraConfigPublic>('jira/config', (v) => Boolean(v?.site_url && v?.has_token)),
       read<{ has_secret?: boolean }>('settings/slack', (v) => Boolean(v?.has_secret)),
       read<{ connected?: boolean }>('spotify/config', (v) => Boolean(v?.connected)),
-    ]).then(([gitlab, bitbucket, jira, slack, spotify]) => { if (live) setStatus((prev) => ({ ...prev, GitLab: gitlab, Bitbucket: bitbucket, Jira: jira, Slack: slack, Spotify: spotify })); });
+      read<LinearSetup>('bots/setup', (v) => Boolean(v.linear?.key_saved || v.linear?.env_key)),
+    ]).then(([gitlab, bitbucket, jira, slack, spotify, linear]) => { if (live) setStatus((prev) => ({ ...prev, GitLab: gitlab, Bitbucket: bitbucket, Jira: jira, Slack: slack, Spotify: spotify, Linear: linear })); });
     return () => { live = false; };
   }, [api, section]);
   useEffect(() => {
@@ -193,7 +195,8 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
       .catch(() => undefined);
     return () => { live = false; };
   }, [source, section]);
-  return status;
+  const setLinearConnected = (connected: boolean) => setStatus((prev) => ({ ...prev, Linear: connected ? 'Connected' : 'Not connected' }));
+  return { status, setLinearConnected };
 }
 
 /** Loads a desktop setting and offers a save that reloads it; errors show inline. */
@@ -250,7 +253,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
   const api = source.desktop;
   const shown = matchSections(query, sections);
   const firstShown = sections.find((s) => shown.has(s));
-  const integrations = useIntegrationStatus(source.kind === 'account' ? null : api, section, source);
+  const { status: integrations, setLinearConnected } = useIntegrationStatus(source.kind === 'account' ? null : api, section, source);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -365,7 +368,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance source={source} />}
               {section === 'GitHub' && <ConnectionNote name="GitHub" how={<>Noyce reads issues and pull requests through the GitHub CLI, so there is no token to paste here. Sign in once with <code>gh auth login</code> in a terminal, on the computer or WSL distro the project lives in.</>} used="Used by the Tasks list, pull request panes and merging." />}
-              {section === 'Linear' && <ConnectionNote name="Linear" how={<>Noyce reads Linear tickets with a personal API key from the <code>LINEAR_API_KEY</code> environment variable (read-only scope is enough). Create one in Linear under Settings, Security and access, set the variable, then restart Noyce.</>} used="Used by the Tasks list. The key is never written to Noyce's files or logs." />}
+              {section === 'Linear' && api && <LinearSettings api={api} onKeyChanged={setLinearConnected} />}
               {section === 'GitLab' && api && <GitLabSettings api={api} />}
               {section === 'Jira' && api && <JiraSettings api={api} onOpenIssues={onOpenJira} />}
               {section === 'Spotify' && api && <SpotifySettings api={api} />}
@@ -1253,14 +1256,14 @@ function Advanced({ api }: { api: DesktopApi }) {
           }}>{busy === 'export' ? 'Exporting...' : 'Export'}</button>
         </Row>
       </Group>
-      <ChatAttachments api={api} />
-      <Group title="Plans">
-        {(planError || user.error) && <p className="error small" role="alert">{planError || user.error}</p>}
-        {plan('claude_plan_usd', 'Claude plan')}
-        {plan('openai_plan_usd', 'ChatGPT plan')}
-        {plan('google_plan_usd', 'Google AI plan')}
-      </Group>
       <AdvancedArea>
+        <Group title="Plans">
+          {(planError || user.error) && <p className="error small" role="alert">{planError || user.error}</p>}
+          {plan('claude_plan_usd', 'Claude plan')}
+          {plan('openai_plan_usd', 'ChatGPT plan')}
+          {plan('google_plan_usd', 'Google AI plan')}
+        </Group>
+        <ChatAttachments api={api} />
         <Group title="Diagnostics">
           <Row title="Re-read agent logs" desc="Use if numbers look stale.">
             <button type="button" className="btn outline" disabled={busy === 'reconcile'} onClick={() => { setBusy('reconcile'); api.post('reconcile').finally(() => setBusy('')); }}>{busy === 'reconcile' ? 'Reading...' : 'Re-read'}</button>
@@ -1688,7 +1691,54 @@ function FormResult({ error, notice }: { error?: string; notice?: string }) {
   );
 }
 
-/** GitHub and Linear have no token field: they use the person's own gh sign-in or environment key. */
+function LinearSettings({ api, onKeyChanged }: { api: DesktopApi; onKeyChanged: (connected: boolean) => void }) {
+  const setup = useSetting<LinearSetup>(api, 'bots/setup');
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState<'save' | 'test' | 'remove' | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const act = async (action: 'save' | 'test' | 'remove') => {
+    if (!setup.value || busy) return;
+    const { profile_id } = setup.value;
+    setBusy(action);
+    setResult(null);
+    try {
+      if (action === 'test') {
+        const reply = await api.post<{ ok: boolean; message: string; recovery?: string }>('bots/test', { kind: 'linear', profile_id });
+        setResult({ ok: reply.ok, message: [reply.message, reply.recovery].filter(Boolean).join(' ') });
+      } else {
+        const reply = await api.post<{ saved: boolean }>('bots/secret', { name: 'linear', profile_id, value: action === 'save' ? key.trim() : '' });
+        setup.setValue({ ...setup.value, linear: { ...setup.value.linear, key_saved: reply.saved } });
+        onKeyChanged(reply.saved || setup.value.linear.env_key);
+        setKey('');
+        setResult({ ok: true, message: reply.saved ? 'Key saved. Use Test connection to verify it.' : 'Saved key removed.' });
+      }
+    } catch (error) {
+      setResult({ ok: false, message: reason(error, 'Noyce did not answer. Try again.') });
+    } finally {
+      setBusy(null);
+    }
+  };
+  if (!setup.value) return <LoadingState loading={!setup.error} error={setup.loadReason} what="Linear settings" onRetry={setup.reload} skeleton={<SkSettings rows={1} />} />;
+  const { key_saved: saved, env_key: environmentKey } = setup.value.linear;
+  return <Group title="Linear connection">
+    <div className="set-form">
+      <p className="set-desc">Create a personal API key in Linear under Settings → Security and access. Read access is enough for Tasks. A bot that posts comments needs write access.</p>
+      <label htmlFor="linear-api-key">Personal API key</label>
+      <PasswordInput id="linear-api-key" autoComplete="off" value={key} disabled={Boolean(busy)} onChange={(event) => setKey(event.target.value)} />
+      <p className="set-desc">{saved ? 'A key is saved for this profile.' : environmentKey ? 'Using LINEAR_API_KEY from the environment.' : 'No key is saved for this profile.'}</p>
+      <div className="row-actions">
+        <button type="button" className="btn primary" disabled={Boolean(busy) || !key.trim()} onClick={() => void act('save')}>{busy === 'save' ? 'Saving…' : 'Save key'}</button>
+        <button type="button" className="btn outline" disabled={Boolean(busy) || !(saved || environmentKey) || Boolean(key.trim())} onClick={() => void act('test')}>{busy === 'test' ? 'Testing…' : 'Test connection'}</button>
+        {saved && <button type="button" className="btn danger" disabled={Boolean(busy)} onClick={() => setConfirmRemove(true)}>Remove key</button>}
+      </div>
+      {result && <p role={result.ok ? 'status' : 'alert'} className={result.ok ? 'set-desc' : 'error'}>{result.message}</p>}
+      {confirmRemove && <Confirm title="Remove the saved Linear key?" body={environmentKey ? 'This profile will fall back to LINEAR_API_KEY from the environment.' : 'Linear Tasks and bots that use this profile will lose access until you save another key.'} action="Remove key" onCancel={() => setConfirmRemove(false)} onConfirm={() => { setConfirmRemove(false); void act('remove'); }} />}
+    </div>
+  </Group>;
+}
+
+/** GitHub reuses the person's GitHub CLI sign-in. */
 function ConnectionNote({ name, how, used }: { name: string; how: ReactNode; used: string }) {
   return (
     <IntegrationCard title={`${name} connection`} intro={how}>

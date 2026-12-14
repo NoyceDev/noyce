@@ -35,6 +35,7 @@ test('settings list attachments older builds left in a project and move them onl
     await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Settings' }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button', { name: 'Advanced' }).click();
+    await dialog.locator('details.set-advanced > summary').click();
     const group = dialog.locator('.set-group').filter({ has: page.getByRole('heading', { name: 'Chat attachments' }) });
     await expect(group).toContainText('Kept outside your projects');
     await expect(group).toContainText('deleted with their chat, or 30 days after you attach them');
@@ -74,6 +75,7 @@ test('a failed move explains what went wrong and how to recover', async ({ page,
   await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Settings' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'Advanced' }).click();
+  await dialog.locator('details.set-advanced > summary').click();
   await dialog.getByRole('button', { name: 'Move to Noyce' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Move files' }).click();
   await expect(dialog.getByRole('alert')).toHaveText('Could not move the attachments in busy: 1 of 1 files could not be changed. Another app may have them open. Close it, then try again.');

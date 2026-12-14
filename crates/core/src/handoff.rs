@@ -6,15 +6,15 @@ use crate::{ChatEvent, ChatRole, redact};
 use serde::{Deserialize, Serialize};
 
 /// Character budget for the serialized conversation history inside `<spawnt_context>`.
-pub const HANDOFF_HISTORY_BUDGET_CHARS: usize = 16_000;
+pub const HANDOFF_HISTORY_BUDGET_CHARS: usize = 32_000;
 /// Maximum characters kept for any single recent message.
 pub const MAX_HANDOFF_MESSAGE_CHARS: usize = 4_000;
 /// Maximum characters reserved for middle highlights or a custom/AI summary.
-pub const MAX_HANDOFF_SUMMARY_CHARS: usize = 4_000;
+pub const MAX_HANDOFF_SUMMARY_CHARS: usize = 8_000;
 /// Maximum characters kept for the conversation title.
 pub const MAX_HANDOFF_TITLE_CHARS: usize = 256;
 /// Maximum characters of dropped middle transcript prepared for AI summarization.
-pub const MAX_AI_TRANSCRIPT_CHARS: usize = 12_000;
+pub const MAX_AI_TRANSCRIPT_CHARS: usize = 30_000;
 /// Approximate JSON wrapper overhead (`{"role":"assistant","content":""},`) per message.
 const MESSAGE_JSON_OVERHEAD: usize = 36;
 
@@ -259,9 +259,14 @@ fn build_dropped_transcript(
     max_chars: usize,
 ) -> String {
     let mut out = String::new();
+    // Share the budget across the whole dropped range instead of stopping at the oldest
+    // messages, so the newest dropped turns still reach the summarizer.
+    let per_message = (max_chars / dropped_indices.len().max(1))
+        .saturating_sub(16)
+        .clamp(200, 1_200);
     for &idx in dropped_indices {
         let event = &events[idx];
-        let content = take_chars(&redacted_event_content(event), 1_200);
+        let content = take_chars(&redacted_event_content(event), per_message);
         if content.trim().is_empty() {
             continue;
         }
@@ -295,6 +300,21 @@ pub fn middle_highlights(
 
     if let Some(plan) = extract_latest_plan(events, dropped_indices) {
         sections.push(format!("Latest plan:\n{plan}"));
+    }
+
+    let last_result = dropped_indices.iter().rev().find_map(|&idx| {
+        let event = &events[idx];
+        if event.role != ChatRole::Assistant {
+            return None;
+        }
+        let text = redacted_event_content(event);
+        let text = text.trim();
+        (text.chars().count() > 120).then(|| take_chars(text, 700))
+    });
+    if let Some(result) = last_result {
+        sections.push(format!(
+            "Last assistant result before the carried-over turns:\n{result}"
+        ));
     }
 
     let decisions = extract_decisions(events, dropped_indices);
@@ -602,5 +622,33 @@ mod tests {
         assert!(ctx.middle_summary.contains("Keep lock timeout under 250ms"));
         let total_chars: usize = ctx.messages.iter().map(|m| m.content.chars().count()).sum();
         assert!(total_chars <= HANDOFF_HISTORY_BUDGET_CHARS);
+    }
+
+    #[test]
+    fn dropped_transcript_covers_newest_dropped_turns_and_last_result() {
+        let mut events = vec![event(0, ChatRole::User, "Ship the release")];
+        for i in 1..120 {
+            let role = if i % 2 == 0 {
+                ChatRole::User
+            } else {
+                ChatRole::Assistant
+            };
+            events.push(event(
+                i,
+                role,
+                &format!("step {i} {}", "detail ".repeat(150)),
+            ));
+        }
+        events.push(event(
+            120,
+            ChatRole::Assistant,
+            &format!("FINAL-OUTCOME the build is green. {}", "ok ".repeat(60)),
+        ));
+        events.push(event(121, ChatRole::User, "next"));
+        events.push(event(122, ChatRole::Assistant, &"tail ".repeat(7000)));
+        let ctx = build_handoff_context(&events, None, &[], None);
+        assert!(ctx.trimmed);
+        assert!(ctx.dropped_middle_text.contains("step 90 "));
+        assert!(ctx.middle_summary.contains("Last assistant result"));
     }
 }

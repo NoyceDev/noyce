@@ -1,4 +1,4 @@
-import { buildListGallery, cacheBounded } from '../data/image-gallery';
+import { buildListGallery, cacheBounded, type ImageGallery } from '../data/image-gallery';
 import { agentTerminalAvailable, terminalNote } from './terminal-note';
 import { attachmentPreviewKind, collectSessionSources, splitAttachmentsText } from '../shell/sources';
 import { OpenExternalFile } from '../ui/OpenExternalFile';
@@ -451,7 +451,7 @@ function CodeView({ text, language, path }: { text: string; language: string; pa
   );
 }
 
-export interface Preview { path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean; /** The other images of the group this one was opened from, so the viewer can step through them. `focusKey` names the thumbnail that gets focus back on close. */ gallery?: { items: { name: string; dataUrl: string; focusKey: string }[]; index: number } }
+export interface Preview { path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean; /** Images in the opening scope, with keys that restore thumbnail focus. */ gallery?: ImageGallery; chatGallery?: ImageGallery }
 
 /** Only real web addresses become links: "AGENTS.md" and "README.md" are file names, not domains. */
 export function onlyWebLinks(md: MarkdownIt): void {
@@ -528,17 +528,25 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [diagnostics, setDiagnostics] = useState<MonacoDiagnostic[]>([]);
-  const gallery = preview.gallery && preview.gallery.items.length > 1 ? preview.gallery : null;
-  const [shownIndex, setShownIndex] = useState(preview.gallery?.index ?? 0);
+  const [scope, setScope] = useState<'reply' | 'chat'>('reply');
+  const [imageKey, setImageKey] = useState<string>();
+  const gallery = scope === 'chat' ? preview.chatGallery : preview.gallery;
+  const selectedIndex = gallery?.items.findIndex((item) => item.focusKey === imageKey) ?? -1;
+  const shownIndex = selectedIndex < 0 ? gallery?.index ?? 0 : selectedIndex;
   const prevPath = useRef(preview.path);
   useEffect(() => {
     if (prevPath.current !== preview.path) {
       prevPath.current = preview.path;
-      setShownIndex(preview.gallery?.index ?? 0);
+      setScope('reply');
+      setImageKey(undefined);
     }
   }, [preview]);
-  const shown = gallery ? gallery.items[Math.min(shownIndex, gallery.items.length - 1)] : null;
-  const step = (by: number) => gallery && setShownIndex((i) => (i + by + gallery.items.length) % gallery.items.length);
+  const shown = gallery?.items[shownIndex];
+  const step = (by: number) => {
+    if (!gallery?.items.length) return;
+    const next = (shownIndex + by + gallery.items.length) % gallery.items.length;
+    setImageKey(gallery.items[next]?.focusKey);
+  };
   const closeAndRefocus = () => {
     const key = shown?.focusKey ?? preview.gallery?.items[preview.gallery.index]?.focusKey;
     onClose();
@@ -624,6 +632,15 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
       <header className="diff-head">
         {layoutControl}
         <span className="grow ellipsis" title={shown?.name ?? preview.path}><b>{shown?.name ?? preview.name}</b>{!shown && preview.path !== preview.name && <span className="faint"> {preview.path}</span>}</span>
+        {preview.chatGallery && preview.chatGallery.items.length > (preview.gallery?.items.length ?? 0) && (
+          <Select aria-label="Image browsing scope" value={scope} onValueChange={(value) => {
+            setImageKey(shown?.focusKey);
+            setScope(value === 'chat' ? 'chat' : 'reply');
+          }}>
+            <SelectOption value="reply">Reply</SelectOption>
+            <SelectOption value="chat">Whole chat</SelectOption>
+          </Select>
+        )}
         {draft != null ? (
           <>
             {preview.inRepo && !isRemoteChat(chat) && preview.path.endsWith('.rs') && <button type="button" className="btn" onClick={checking ? cancelDiagnostics : checkDiagnostics}>{checking ? 'Cancel diagnostics' : 'Check diagnostics'}</button>}
@@ -635,7 +652,10 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
             {preview.kind === 'markdown' && saved != null && <button type="button" className="btn" aria-pressed={source_} onClick={() => setSource((v) => !v)}>{source_ ? 'Preview' : 'Source'}</button>}
             {canEdit && <button type="button" className="btn" onClick={() => { setDraft(saved ?? ''); setNote(''); }}>Edit</button>}
             {preview.inRepo && !isRemoteChat(chat) && <button type="button" className="btn" onClick={openIde}><Icon name="external" size={15} />Open in IDE</button>}
-            {(preview.dataUrl || saved != null) && <button type="button" className="icon-btn" aria-label="Save to device" title="Save to device" onClick={() => saveToDevice(preview.name, { dataUrl: preview.dataUrl, text: saved }).then((r) => setNote(r === 'failed' ? 'Could not save this file.' : r === 'shared' ? '' : `Saved ${preview.name}.`))}><Icon name="download" size={16} /></button>}
+            {(preview.dataUrl || saved != null) && <button type="button" className="icon-btn" aria-label="Save to device" title="Save to device" onClick={() => {
+              const name = shown?.name ?? preview.name;
+              void saveToDevice(name, { dataUrl: shown?.dataUrl ?? preview.dataUrl, text: saved }).then((r) => setNote(r === 'failed' ? 'Could not save this file.' : r === 'shared' ? '' : `Saved ${name}.`));
+            }}><Icon name="download" size={16} /></button>}
           </>
         )}
         <button type="button" className="icon-btn" aria-label="Close file" onClick={onClose}><Icon name="close" size={16} /></button>
@@ -654,7 +674,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
       {draft != null ? (
         <MonacoEditor value={draft} language={preview.language} path={preview.path} readOnly={busy} diagnostics={diagnostics} onChange={(value) => { diagnosticRequest.current = ''; setDiagnostics([]); setDraft(value); }} onSave={() => save()} />
       )
-        : shown ? <ImageViewer src={shown.dataUrl} alt={shown.name} autoFocus position={`${shownIndex + 1} of ${gallery!.items.length}`} onPrev={() => step(-1)} onNext={() => step(1)} onEscape={closeAndRefocus} />
+        : shown && gallery ? <ImageViewer src={shown.dataUrl} alt={shown.name} autoFocus position={gallery.items.length > 1 ? `${shownIndex + 1} of ${gallery.items.length}` : undefined} onPrev={gallery.items.length > 1 ? () => step(-1) : undefined} onNext={gallery.items.length > 1 ? () => step(1) : undefined} onEscape={closeAndRefocus} />
         : preview.dataUrl && (preview.kind === 'image' || preview.kind === 'svg') ? <ImageViewer src={preview.dataUrl} alt={preview.name} onEscape={preview.gallery ? closeAndRefocus : undefined} />
         : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
         : preview.kind === 'html' && saved != null ? <iframe className="file-frame" title={preview.name} srcDoc={saved} sandbox="" />

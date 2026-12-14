@@ -1,4 +1,6 @@
 import { test, expect } from './fixtures';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
 
 // Settings pages sit in groups; every page must stay reachable, and the search finds a page by a
 // setting on it, not only by its name.
@@ -108,11 +110,14 @@ test('diagnostic and rarely changed rows sit inside a collapsed Advanced area pe
   await toggles.nth(1).click();
   await expect(dialog.getByText('Arguments preview')).toBeVisible();
 
-  // Advanced: Plans stays visible outside Advanced; Re-read agent logs starts collapsed under Advanced.
+  // Plan price overrides, legacy attachments, and log diagnostics are collapsed.
   await nav.getByRole('button', { name: 'Advanced', exact: true }).click();
-  await expect(dialog.getByRole('heading', { name: 'Plans', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Plans', exact: true })).toBeHidden();
+  await expect(dialog.getByRole('heading', { name: 'Chat attachments', exact: true })).toBeHidden();
   await expect(dialog.getByRole('button', { name: 'Re-read', exact: true })).toBeHidden();
   await dialog.locator('details.set-advanced > summary').click();
+  await expect(dialog.getByRole('heading', { name: 'Plans', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Chat attachments', exact: true })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Re-read', exact: true })).toBeVisible();
 
   // Searching for a row inside Advanced opens the collapsed Advanced area on that page.
@@ -124,4 +129,48 @@ test('diagnostic and rarely changed rows sit inside a collapsed Advanced area pe
   await nav.getByRole('button', { name: 'Agents', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: 'Exact limits', exact: true })).toBeVisible();
   await expect(dialog.getByText('Arguments preview')).toBeHidden();
+});
+
+test('Linear settings save, verify, and remove the key for the loaded profile', async ({ page, openApp }) => {
+  let saved = false;
+  const calls: unknown[] = [];
+  await page.route('**/api/v1/bots/setup', (route) => route.fulfill({ json: {
+    profile_id: 'work', linear: { key_saved: saved, env_key: false },
+  } }));
+  await page.route('**/api/v1/bots/secret', (route) => {
+    const body = route.request().postDataJSON();
+    calls.push(body);
+    saved = Boolean(body.value);
+    return route.fulfill({ json: { saved } });
+  });
+  await page.route('**/api/v1/bots/test', (route) => {
+    calls.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ok: true, message: 'Connected to Linear as @work.' } });
+  });
+  await openApp('#settings');
+  const settings = page.getByRole('dialog');
+  await settings.getByRole('button', { name: 'Linear', exact: true }).click();
+  const key = settings.getByLabel('Personal API key', { exact: true });
+  await expect(key).toHaveAttribute('type', 'password');
+  await expect(settings.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+  await key.fill('lin_api_test');
+  await settings.getByRole('button', { name: 'Save key' }).click();
+  await expect(key).toHaveValue('');
+  await settings.getByRole('button', { name: 'Test connection' }).click();
+  await expect(settings.getByRole('status')).toContainText('Connected to Linear as @work.');
+  await expect(settings.getByRole('button', { name: 'Linear', exact: true })).toHaveAccessibleDescription('Connected');
+  const screenshotDir = process.env.NOYCE_LINEAR_QA_DIR;
+  if (screenshotDir) {
+    await mkdir(screenshotDir, { recursive: true });
+    await page.screenshot({ path: path.join(screenshotDir, 'linear-connected.png') });
+  }
+  await settings.getByRole('button', { name: 'Remove key' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove key' }).click();
+  await expect(settings.getByText('No key is saved for this profile.')).toBeVisible();
+  await expect(settings.getByRole('button', { name: 'Linear', exact: true })).toHaveAccessibleDescription('Not connected');
+  expect(calls).toEqual([
+    { name: 'linear', value: 'lin_api_test', profile_id: 'work' },
+    { kind: 'linear', profile_id: 'work' },
+    { name: 'linear', value: '', profile_id: 'work' },
+  ]);
 });
