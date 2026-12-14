@@ -16,9 +16,7 @@ public class WaitingWidgetProvider extends AppWidgetProvider {
         updateAll(context, mgr, ids);
     }
 
-    static void updateAll(Context context, AppWidgetManager mgr, int[] ids) {
-        if (ids == null) return;
-        JSONObject snap = WidgetData.load(context);
+    static RemoteViews buildViews(Context context, JSONObject snap) {
         JSONArray waiting = snap == null ? null : snap.optJSONArray("waiting");
         int n = waiting == null ? 0 : waiting.length();
         String scope = WidgetData.scopeBadge(snap);
@@ -54,15 +52,21 @@ public class WaitingWidgetProvider extends AppWidgetProvider {
                 detail = badge.isEmpty() ? core : "[" + badge + "] " + core;
             }
         }
+        RemoteViews v = new RemoteViews(context.getPackageName(), R.layout.widget_waiting);
+        v.setViewVisibility(R.id.scope, scope.isEmpty() ? View.GONE : View.VISIBLE);
+        v.setTextViewText(R.id.scope, scope);
+        v.setTextViewText(R.id.headline, headline);
+        v.setTextViewText(R.id.detail, detail);
+        v.setTextViewText(R.id.updated, WidgetData.updatedLabel(snap));
+        v.setOnClickPendingIntent(R.id.root, WidgetData.openApp(context));
+        return v;
+    }
+
+    static void updateAll(Context context, AppWidgetManager mgr, int[] ids) {
+        if (ids == null) return;
+        JSONObject snap = WidgetData.load(context);
         for (int id : ids) {
-            RemoteViews v = new RemoteViews(context.getPackageName(), R.layout.widget_waiting);
-            v.setViewVisibility(R.id.scope, scope.isEmpty() ? View.GONE : View.VISIBLE);
-            v.setTextViewText(R.id.scope, scope);
-            v.setTextViewText(R.id.headline, headline);
-            v.setTextViewText(R.id.detail, detail);
-            v.setTextViewText(R.id.updated, WidgetData.updatedLabel(snap));
-            v.setOnClickPendingIntent(R.id.root, WidgetData.openApp(context));
-            mgr.updateAppWidget(id, v);
+            mgr.updateAppWidget(id, buildViews(context, snap));
         }
     }
 }

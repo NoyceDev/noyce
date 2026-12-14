@@ -59,6 +59,16 @@ pub(super) async fn remote_device_action_handler(
                     "Phone access is off on this desktop, but your account still shows it as on."
                 }));
             }
+            {
+                let db = state.db.lock().await;
+                let _ = crate::remote_scope::apply_update(&db, &json!({ "enabled": on }));
+            }
+            if on {
+                state.remote.devices.notify_changed();
+            } else {
+                state.remote.devices.suspend_rooms().await;
+            }
+            crate::changes::notify(crate::changes::DEVICES, Vec::new());
         }
         Some("remove_device") => {
             let Some(device_id) = payload["device_id"]

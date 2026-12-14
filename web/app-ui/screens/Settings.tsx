@@ -2159,10 +2159,10 @@ function OfflineHistorySettings() {
   return (
     <Group title="Offline storage">
       <Row
-        title="Save encrypted chats on this device"
+        title="Save chats on this device"
         desc="Keep an encrypted local cache of Remote chats and viewed artifacts for instant cold boot and offline reading."
       >
-        <Switch on={enabled} label="Save encrypted chats on this device" disabled={busy} onChange={(next) => void toggle(next)} />
+        <Switch on={enabled} label="Save chats on this device" disabled={busy} onChange={(next) => void toggle(next)} />
       </Row>
       <Row
         title="Storage limit"
@@ -2185,7 +2185,7 @@ function OfflineHistorySettings() {
           <span className={pctUsed >= 90 ? 'warn' : undefined} style={{ width: `${pctUsed}%` }} />
         </div>
         <div className="set-desc" style={{ marginTop: 0, fontVariantNumeric: 'tabular-nums' }}>
-          {breakdown.chatCount} {breakdown.chatCount === 1 ? 'chat' : 'chats'} ({bytes(breakdown.chatBytes)}) · {breakdown.attachmentCount} {breakdown.attachmentCount === 1 ? 'artifact' : 'artifacts'} ({bytes(breakdown.attachmentBytes)})
+          {breakdown.chatCount} {breakdown.chatCount === 1 ? 'chat' : 'chats'} ({bytes(breakdown.totalBytes)} used) · {breakdown.attachmentCount} {breakdown.attachmentCount === 1 ? 'artifact' : 'artifacts'} ({bytes(breakdown.attachmentBytes)})
         </div>
         <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
           <button
@@ -2210,7 +2210,7 @@ function OfflineHistorySettings() {
             disabled={busy || (breakdown.totalBytes === 0 && breakdown.chatCount === 0)}
             onClick={() => void runAction(() => clearAllOfflineHistory())}
           >
-            {busy ? 'Clearing...' : 'Clear all'}
+            {busy ? 'Clearing...' : 'Clear saved chats'}
           </button>
         </div>
       </div>

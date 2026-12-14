@@ -21,9 +21,7 @@ public class ActivityWidgetProvider extends AppWidgetProvider {
         updateAll(context, mgr, new int[] {id});
     }
 
-    static void updateAll(Context context, AppWidgetManager mgr, int[] ids) {
-        if (ids == null) return;
-        JSONObject snap = WidgetData.load(context);
+    static RemoteViews buildViews(Context context, JSONObject snap, int widthDp, int heightDp) {
         JSONObject heat = snap == null ? null : snap.optJSONObject("heatmap");
         JSONObject stats = heat == null ? null : heat.optJSONObject("stats");
         JSONObject today = snap == null ? null : snap.optJSONObject("today");
@@ -36,22 +34,28 @@ public class ActivityWidgetProvider extends AppWidgetProvider {
         String todayLine = today == null ? "" : "Today " + WidgetData.compact(today.optLong("tokens")) + " · " + WidgetData.money(today.optDouble("cost_usd", 0), today.optString("basis"));
         String scope = WidgetData.scopeBadge(snap);
         float density = context.getResources().getDisplayMetrics().density;
+        float pitch = Math.max(8f, Math.min(18f, (heightDp - 96) / 7f));
+        int weeks = Math.max(8, (int) ((widthDp - 28) / pitch));
+        RemoteViews v = new RemoteViews(context.getPackageName(), R.layout.widget_activity);
+        v.setViewVisibility(R.id.scope, scope.isEmpty() ? View.GONE : View.VISIBLE);
+        v.setTextViewText(R.id.scope, scope);
+        v.setImageViewBitmap(R.id.heatmap, WidgetData.heatmap(heat == null ? null : heat.optJSONArray("days"), weeks, pitch, density));
+        v.setTextViewText(R.id.today, todayLine);
+        v.setTextViewText(R.id.stats, line);
+        v.setTextViewText(R.id.updated, WidgetData.updatedLabel(snap));
+        v.setOnClickPendingIntent(R.id.root, WidgetData.openApp(context));
+        return v;
+    }
+
+    static void updateAll(Context context, AppWidgetManager mgr, int[] ids) {
+        if (ids == null) return;
+        JSONObject snap = WidgetData.load(context);
         for (int id : ids) {
             Bundle o = mgr.getAppWidgetOptions(id);
             // Portrait home screens report the minimum width and maximum height.
             int widthDp = Math.max(160, o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250));
             int heightDp = Math.max(110, o.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 140));
-            float pitch = Math.max(8f, Math.min(18f, (heightDp - 96) / 7f));
-            int weeks = Math.max(8, (int) ((widthDp - 28) / pitch));
-            RemoteViews v = new RemoteViews(context.getPackageName(), R.layout.widget_activity);
-            v.setViewVisibility(R.id.scope, scope.isEmpty() ? View.GONE : View.VISIBLE);
-            v.setTextViewText(R.id.scope, scope);
-            v.setImageViewBitmap(R.id.heatmap, WidgetData.heatmap(heat == null ? null : heat.optJSONArray("days"), weeks, pitch, density));
-            v.setTextViewText(R.id.today, todayLine);
-            v.setTextViewText(R.id.stats, line);
-            v.setTextViewText(R.id.updated, WidgetData.updatedLabel(snap));
-            v.setOnClickPendingIntent(R.id.root, WidgetData.openApp(context));
-            mgr.updateAppWidget(id, v);
+            mgr.updateAppWidget(id, buildViews(context, snap, widthDp, heightDp));
         }
     }
 }

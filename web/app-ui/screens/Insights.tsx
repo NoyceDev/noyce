@@ -118,7 +118,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
             {data.days.length > 0 && (
               <section aria-label="Activity" className="heat-wrap">
                 <div className="heat-head"><h2>Activity</h2><Segmented label="Activity span" value={span} options={SPANS} onChange={setSpan} /></div>
-                <div className="heat-scroll">
+                <div className="heat-scroll" tabIndex={0} role="region" aria-label="Activity heatmap">
                 <div className="heat-frame" style={{ ['--weeks' as string]: Math.ceil(shown.length / 7) }}>
                   <div className="heat-months" aria-hidden="true">
                     {monthLabels(shown).map(([col, name]) => <span key={col} style={{ gridColumn: col + 1 }}>{name}</span>)}
@@ -135,7 +135,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
 
             <section aria-label="By agent">
               <h2>By agent</h2>
-              <div className="table-scroll">
+              <div className="table-scroll" tabIndex={0}>
               <table className="table">
                 <thead><tr><th scope="col">Agent</th><th scope="col">Spend at API prices</th><th scope="col">Your plan</th><th scope="col">Value</th></tr></thead>
                 <tbody>
@@ -152,7 +152,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
             {data.projects.length > 0 && (
               <section aria-label="Projects">
                 <h2>Projects</h2>
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0}>
                 <table className="table">
                   <thead><tr><th scope="col">Project</th><th scope="col">Chats</th><th scope="col">Tokens</th><th scope="col">Spend</th></tr></thead>
                   <tbody>
