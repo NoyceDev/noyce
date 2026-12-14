@@ -37,6 +37,7 @@ export interface TraySession {
 export type TrayAction =
   | { kind: 'focus-session'; id: string }
   | { kind: 'open-view'; view: 'usage' | 'sessions' | 'settings' }
+  | { kind: 'toggle-remote'; enabled: boolean }
   | { kind: 'restart-to-update' }
   | { kind: 'copy'; text: string }
   | { kind: 'open' }
@@ -55,11 +56,20 @@ export interface TrayUpdateStatus {
   available_version?: string | null;
 }
 
+export interface TrayRemoteStatus {
+  enabled: boolean;
+  effective_enabled?: boolean;
+  auto_on_lock?: boolean;
+  screen_locked?: boolean;
+}
+
 export interface TrayFormatOptions {
   /** IANA zone for reset times; the local zone when omitted. */
   timeZone?: string;
   /** Desktop update availability reported by the daemon. */
   update?: TrayUpdateStatus | null;
+  /** Desktop Remote toggle state reported by the daemon. */
+  remote?: TrayRemoteStatus | null;
 }
 
 const MAX_SESSIONS_PER_SECTION = 3;
@@ -286,6 +296,14 @@ export function formatTrayMenu(
     if (options.update.state === 'ready') {
       items.push(act('Restart to update', { kind: 'restart-to-update' }));
     }
+  }
+  if (options.remote) {
+    const remoteLabel = options.remote.enabled
+      ? 'Remote: ON'
+      : options.remote.effective_enabled
+        ? 'Remote: ON (Locked)'
+        : 'Remote: OFF';
+    items.push(act(remoteLabel, { kind: 'toggle-remote', enabled: !options.remote.enabled }));
   }
   items.push(act('New session', { kind: 'open-view', view: 'sessions' }), open, SEPARATOR, quit);
   return items;

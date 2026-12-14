@@ -371,7 +371,13 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         "approval" => APPROVALS,
         "trust_folder" | "set_project_trust" => PROJECTS,
         "activity_dismiss" | "activity_undo" => ACTIVITY,
-        "running" | "worktree_status" | "worktree_ports" | "worktree_setup_status" => NOTHING,
+        "running"
+        | "remote_toggle_get"
+        | "worktree_status"
+        | "worktree_ports"
+        | "worktree_setup_status" => NOTHING,
+        "remote_toggle_set" => DEVICES,
+        "set_chat_remote" => CHATS,
         kind if kind.starts_with("worktree_") => WORKTREES,
         "task_start_worktree" => TASKS,
         "orchestration_create"

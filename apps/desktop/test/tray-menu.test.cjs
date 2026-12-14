@@ -142,3 +142,29 @@ test('WSL sessions name their distro in the tray label', () => {
   const labels = JSON.stringify(formatTrayMenu([], [wsl], NOW, OPTIONS));
   assert.match(labels, /WSL: Ubuntu-22\.04/);
 });
+
+test('remote toggle renders ON, OFF, and auto-lock labels with toggle-remote action', () => {
+  const offMenu = formatTrayMenu([claude], [], NOW, {
+    ...OPTIONS,
+    remote: { enabled: false, effective_enabled: false, auto_on_lock: true },
+  });
+  const offItem = offMenu.find((item) => item.label === 'Remote: OFF');
+  assert.ok(offItem);
+  assert.deepEqual(offItem.action, { kind: 'toggle-remote', enabled: true });
+
+  const lockMenu = formatTrayMenu([claude], [], NOW, {
+    ...OPTIONS,
+    remote: { enabled: false, effective_enabled: true, auto_on_lock: true, screen_locked: true },
+  });
+  const lockItem = lockMenu.find((item) => item.label === 'Remote: ON (Locked)');
+  assert.ok(lockItem);
+  assert.deepEqual(lockItem.action, { kind: 'toggle-remote', enabled: true });
+
+  const onMenu = formatTrayMenu([claude], [], NOW, {
+    ...OPTIONS,
+    remote: { enabled: true, effective_enabled: true, auto_on_lock: true },
+  });
+  const onItem = onMenu.find((item) => item.label === 'Remote: ON');
+  assert.ok(onItem);
+  assert.deepEqual(onItem.action, { kind: 'toggle-remote', enabled: false });
+});

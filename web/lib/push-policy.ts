@@ -51,9 +51,18 @@ export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | 
   if(typeof raw.event!=='string' || !Object.prototype.hasOwnProperty.call(EVENT_LABELS,raw.event))return null;
   const eventLabel=EVENT_LABELS[raw.event];
   const agent=cleanPushField(raw.agent,32);
-  if(agent===null)return null;
-  const prefix=agent?`[${agent}] `:'';
-  const body=`${prefix}${eventLabel}`;
+  const hostName=cleanPushField(raw.host_name,32);
+  const profileName=cleanPushField(raw.profile_name,24);
+  if(agent===null || hostName===null || profileName===null)return null;
+  let body='';
+  if(hostName){
+    const scope=profileName?`[${hostName} · ${profileName}] `:`[${hostName}] `;
+    const actor=agent?`${agent}: `:'';
+    body=`${scope}${actor}${eventLabel}`;
+  }else{
+    const prefix=agent?`[${agent}] `:'';
+    body=`${prefix}${eventLabel}`;
+  }
   return {
     event_id:raw.event_id,
     title:'Noyce',

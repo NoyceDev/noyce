@@ -112,6 +112,17 @@ export interface Chat {
   nativeQueue?: { id: string; text: string }[];
   /** Number of pending scheduled/queued prompts on this chat. */
   queuedCount?: number;
+  /** Whether this chat is exposed to paired Remote/mobile devices when Desktop Remote is on. */
+  remoteExposed?: boolean;
+}
+
+export interface RemoteToggleState {
+  enabled: boolean;
+  auto_on_lock: boolean;
+  screen_locked: boolean;
+  effective_enabled: boolean;
+  headless: boolean;
+  host_name: string;
 }
 
 export interface HibernationSettings {
@@ -175,6 +186,8 @@ export interface Message {
   at: string;
   /** What the agent said while thinking: shown in a quieter style, between its replies. */
   thought?: boolean;
+  /** Monotonic SQLite row sequence for persistent Remote catch-up. */
+  seq?: number;
 }
 
 /** One option an agent offers in a question. */
@@ -538,6 +551,12 @@ export interface Source {
   hasMoreOfflineMessages?(chatId: string): boolean;
   /** Full-text searches messages across all non-deleted chats on the desktop. */
   searchMessages?(query: string, filters?: MessageSearchFilters): Promise<MessageSearchPage>;
+  /** Reads this host's Desktop Remote toggle settings. */
+  remoteToggle?(): Promise<RemoteToggleState>;
+  /** Updates this host's Desktop Remote toggle settings. */
+  setRemoteToggle?(patch: { enabled?: boolean; auto_on_lock?: boolean }): Promise<RemoteToggleState>;
+  /** Marks or unmarks a chat as exposed to paired Remote/mobile devices. */
+  setChatRemote?(id: string, exposed: boolean): Promise<boolean>;
   /** Null when the desktop is not reachable from here. */
   desktop: DesktopApi | null;
   /**

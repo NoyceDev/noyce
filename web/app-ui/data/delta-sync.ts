@@ -38,5 +38,9 @@ export function mergeMessagesDelta(
     if (!byId.has(m.id)) order.push(m.id);
     byId.set(m.id, m);
   }
-  return order.map((id) => byId.get(id)!).slice(-600);
+  const merged = order.map((id) => byId.get(id)!);
+  if (merged.every((m) => typeof m.seq === 'number')) {
+    merged.sort((a, b) => (a.seq as number) - (b.seq as number));
+  }
+  return merged.slice(-600);
 }

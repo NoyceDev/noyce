@@ -100,6 +100,106 @@ pub(super) async fn remote_status_handler(
     Ok(Json(json!(state.remote.status().await)))
 }
 
+pub(super) async fn remote_toggle_get_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<Json<Value>, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let db = state.db.lock().await;
+    Ok(Json(crate::remote_scope::status_json(&db)))
+}
+
+pub(super) async fn remote_toggle_post_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(payload): Json<Value>,
+) -> Result<axum::response::Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let result = {
+        let db = state.db.lock().await;
+        crate::remote_scope::apply_update(&db, &payload)
+    };
+    let status = match result {
+        Ok(status) => status,
+        Err(message) => {
+            return Ok((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": message })),
+            )
+                .into_response());
+        }
+    };
+    if status["effective_enabled"] == true {
+        state.remote.devices.notify_changed();
+    } else {
+        state.remote.devices.suspend_rooms().await;
+    }
+    crate::changes::notify(crate::changes::DEVICES, Vec::new());
+    Ok(Json(status).into_response())
+}
+
+pub(super) async fn session_remote_post_handler(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+    Json(payload): Json<Value>,
+) -> Result<axum::response::Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let Some(exposed) = payload
+        .get("remote_exposed")
+        .or_else(|| payload.get("exposed"))
+        .and_then(Value::as_bool)
+    else {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Provide boolean remote_exposed." })),
+        )
+            .into_response());
+    };
+    let (found, hidden, updated) = {
+        let db = state.db.lock().await;
+        let root = db.conversation_id(&id).unwrap_or_else(|_| id.clone());
+        let known = db.session_exists(&id).unwrap_or(false)
+            || db.session_exists(&root).unwrap_or(false)
+            || db.conversation_launch(&root).ok().flatten().is_some();
+        let is_hidden = db
+            .hidden_conversations()
+            .is_ok_and(|set| set.contains(&id) || set.contains(&root));
+        if !known || is_hidden {
+            (false, is_hidden, Err(root))
+        } else {
+            let res = db
+                .set_conversation_remote_exposed(&root, exposed)
+                .map(|()| root)
+                .map_err(|e| e.to_string());
+            (true, false, res)
+        }
+    };
+    if !found || hidden {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Conversation was not found." })),
+        )
+            .into_response());
+    }
+    match updated {
+        Ok(root) => {
+            crate::changes::notify(crate::changes::CHATS, Vec::new());
+            Ok(Json(json!({
+                "ok": true,
+                "session_id": root,
+                "remote_exposed": exposed,
+            }))
+            .into_response())
+        }
+        Err(err) => Ok((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Could not update Remote setting: {err}") })),
+        )
+            .into_response()),
+    }
+}
+
 pub(super) async fn remote_revoke_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -329,7 +429,44 @@ mod tests {
             .header("Authorization", "Bearer remote-token")
             .body(Body::empty())
             .expect("request");
-        let res_rev = app.oneshot(req_rev).await.expect("res");
+        let res_rev = app.clone().oneshot(req_rev).await.expect("res");
         assert_eq!(res_rev.status(), StatusCode::OK);
+
+        // 4. GET / POST /api/v1/remote/toggle works without signing in
+        let res_toggle = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/remote/toggle")
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", "Bearer remote-token")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("res");
+        assert_eq!(res_toggle.status(), StatusCode::OK);
+
+        let res_set = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/remote/toggle")
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", "Bearer remote-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"enabled":true,"auto_on_lock":false}"#))
+                    .expect("request"),
+            )
+            .await
+            .expect("res");
+        assert_eq!(res_set.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res_set.into_body(), 16 * 1024)
+            .await
+            .expect("body");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(body["enabled"], true);
+        assert_eq!(body["auto_on_lock"], false);
+        assert_eq!(body["effective_enabled"], true);
     }
 }

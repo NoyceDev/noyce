@@ -110,3 +110,12 @@ test('mergeMessagesDelta merges updated/new messages by id and falls back on ful
   const full = mergeMessagesDelta([m1, m2], [m3], false);
   assert.deepEqual(full.map((m) => m.id), ['e3']);
 });
+
+test('mergeMessagesDelta orders monotonically by seq when present', () => {
+  const m1 = { id: 'e1', role: 'user', text: '1', tool: null, at: '2026-12-10T00:00:01Z', seq: 10 };
+  const m3 = { id: 'e3', role: 'assistant', text: '3', tool: null, at: '2026-12-10T00:00:01Z', seq: 30 };
+  const m2 = { id: 'e2', role: 'assistant', text: '2', tool: null, at: '2026-12-10T00:00:01Z', seq: 20 };
+
+  const merged = mergeMessagesDelta([m1, m3], [m2], true);
+  assert.deepEqual(merged.map((m) => [m.id, m.seq]), [['e1', 10], ['e2', 20], ['e3', 30]]);
+});

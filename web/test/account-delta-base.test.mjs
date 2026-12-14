@@ -130,3 +130,91 @@ after(async () => {
   void supabase.auth.stopAutoRefresh();
   setTimeout(() => process.exit(0), 200).unref();
 });
+
+test('messages() sends after_seq from persisted offline lastSeq across reconnect', async () => {
+  const prevStorage = globalThis.localStorage;
+  const mem = new Map([['noyce-last-link', JSON.stringify({ owner: 'u1', desktopId: 'd1' })]]);
+  globalThis.localStorage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => mem.set(k, v),
+    removeItem: (k) => mem.delete(k),
+  };
+  const origGetChat = offlineChatStore.getChat.bind(offlineChatStore);
+  offlineChatStore.getChat = async () => ({
+    chat: { id: 'c-seq', title: 'Seq Chat', agent: 'codex', project: 'p', state: 'idle', lastAt: '2026-12-10T00:00:00Z', subagents: [] },
+    messages: [{ id: 'e1', role: 'user', text: 'one', tool: null, at: '2026-12-10T00:00:00Z', seq: 11 }],
+    hasMoreOnDesktop: false,
+    savedAt: '2026-12-10T00:00:00Z',
+    lastSeq: 11,
+  });
+  try {
+    const source = new AccountSource();
+    sources.push(source);
+    quiet(source.link);
+    source.link.state = 'ready';
+    source.link.desktopId = 'd1';
+
+    const requests = [];
+    source.link.request = async (req) => {
+      requests.push(req);
+      return {
+        type: 'chat',
+        session_id: 'c-seq',
+        delta: true,
+        after_seq: 11,
+        last_seq: 12,
+        events: [{ ...makeEvent('e2', 2, 'two'), seq: 12 }],
+        cursor: '9:2',
+      };
+    };
+
+    const msgs = await source.messages('c-seq');
+    assert.equal(requests[0].after_seq, 11);
+    assert.deepEqual(msgs.map((m) => [m.id, m.seq]), [['e1', 11], ['e2', 12]]);
+  } finally {
+    offlineChatStore.getChat = origGetChat;
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test('chats() returns cached offline sessions immediately at cold boot without blocking on supabase.from', async () => {
+  const prevStorage = globalThis.localStorage;
+  const mem = new Map([['noyce-last-link', JSON.stringify({ owner: 'u1', desktopId: 'd1' })]]);
+  globalThis.localStorage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => mem.set(k, v),
+    removeItem: (k) => mem.delete(k),
+  };
+  const origGetTopic = offlineChatStore.getTopic.bind(offlineChatStore);
+  const origFrom = supabase.from;
+  let fromCalled = 0;
+  supabase.auth.getSession = async () => ({ data: { session: null } });
+  supabase.from = () => {
+    fromCalled += 1;
+    return origFrom.call(supabase);
+  };
+  offlineChatStore.getTopic = async (_scope, topic) => (topic === 'sessions'
+    ? {
+        data: [{ id: 'c-cold', title: 'Cold Cached', agent: 'codex', project: 'p', state: 'running', lastAt: '2026-12-14T00:00:00Z', subagents: [] }],
+        cursor: '1:1',
+        savedAt: '2026-12-14T00:00:00Z',
+      }
+    : null);
+  try {
+    const source = new AccountSource();
+    sources.push(source);
+    quiet(source.link);
+    source.link.state = 'connecting';
+    source.link.desktopId = '';
+
+    const chats = await source.chats();
+    assert.equal(chats.length, 1);
+    assert.equal(chats[0].id, 'c-cold');
+    assert.equal(chats[0].state, 'idle');
+    assert.equal(fromCalled, 0);
+  } finally {
+    offlineChatStore.getTopic = origGetTopic;
+    supabase.from = origFrom;
+    globalThis.localStorage = prevStorage;
+  }
+});

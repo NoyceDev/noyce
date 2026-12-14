@@ -57,7 +57,7 @@ fn annotate_source_issues(views: &mut [QuotaPoolView]) {
     }
 }
 
-pub(super) fn quota_views_from_db(
+pub(crate) fn quota_views_from_db(
     db: &noyce_store::Database,
     snapshots: Vec<noyce_core::QuotaSnapshot>,
     now: chrono::DateTime<chrono::Utc>,

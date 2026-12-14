@@ -189,6 +189,7 @@ export type RawSession = {
   cost_basis?: string;
   subagents?: RawSession[];
   parent_session_id?: string | null;
+  remote_exposed?: boolean;
 };
 
 export type RawWindow = {
@@ -235,6 +236,7 @@ export function chatFromRow(raw: RawSession): Chat {
     parentSessionId: raw.parent_session_id || undefined,
     subagentDescription: rawTitle === 'Subagent' ? undefined : rawTitle,
     archived: raw.archived,
+    ...(typeof raw.remote_exposed === 'boolean' && { remoteExposed: raw.remote_exposed }),
     hibernated: Boolean(raw.hibernated),
     freedMemoryBytes: raw.freed_memory_bytes ?? null,
     ...((raw.send_now_mode || raw.live?.send_now_mode) && { sendNowMode: (raw.send_now_mode || raw.live?.send_now_mode) as string }),
@@ -423,7 +425,7 @@ export class LocalSource implements Source {
   }
 
   async messages(chatId: string, before?: string, limit = CHAT_PAGE): Promise<Message[]> {
-    const data = await get<{ event_id: string; role: string; content: string; tool_name: string | null; created_at: string; status?: string | null }[]>(`/api/v1/sessions/${enc(chatId)}/chat?limit=${limit}${before ? `&before=${enc(before)}` : ''}`);
+    const data = await get<{ event_id: string; role: string; content: string; tool_name: string | null; created_at: string; status?: string | null; seq?: number }[]>(`/api/v1/sessions/${enc(chatId)}/chat?limit=${limit}${before ? `&before=${enc(before)}` : ''}`);
     return data.map((e) => ({
       id: e.event_id,
       // A thought is stored as a system event marked "thinking"; it is shown, as the agent's reasoning.
@@ -432,6 +434,7 @@ export class LocalSource implements Source {
       tool: e.tool_name,
       at: e.created_at,
       thought: e.status === 'thinking' || undefined,
+      ...(typeof e.seq === 'number' ? { seq: e.seq } : {}),
     }));
   }
 
@@ -662,5 +665,18 @@ export class LocalSource implements Source {
     if (filters.limit != null) params.set('limit', String(filters.limit));
     if (filters.offset != null) params.set('offset', String(filters.offset));
     return get<import('./source').MessageSearchPage>(`/api/v1/search/messages?${params.toString()}`);
+  }
+
+  async remoteToggle(): Promise<import('./source').RemoteToggleState> {
+    return get<import('./source').RemoteToggleState>('/api/v1/remote/toggle');
+  }
+
+  async setRemoteToggle(patch: { enabled?: boolean; auto_on_lock?: boolean }): Promise<import('./source').RemoteToggleState> {
+    return send<import('./source').RemoteToggleState>('/api/v1/remote/toggle', 'POST', patch);
+  }
+
+  async setChatRemote(id: string, exposed: boolean): Promise<boolean> {
+    const res = await send<{ remote_exposed?: boolean }>(`/api/v1/sessions/${enc(id)}/remote`, 'POST', { remote_exposed: exposed });
+    return Boolean(res?.remote_exposed);
   }
 }

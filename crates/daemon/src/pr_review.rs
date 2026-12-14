@@ -2255,15 +2255,30 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             "No pull request number was given. Open the pull request again from Overview or the Git pane.",
         );
     };
+    let requested_profile_id = request
+        .get("profile_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let (workspace, (profile_id, profile_name)) = {
         let guard = db.lock().await;
         match crate::workspace_files::resolve_session_workspace(&guard, session) {
             Ok(path) => {
-                let resolved_profile = crate::profiles::session_or_workspace_profile(
-                    &guard,
-                    Some(session),
-                    Some(&path),
-                );
+                let resolved_profile = requested_profile_id
+                    .and_then(|pid| {
+                        guard
+                            .get_profile(pid)
+                            .ok()
+                            .flatten()
+                            .map(|p| (p.id, p.name))
+                    })
+                    .unwrap_or_else(|| {
+                        crate::profiles::session_or_workspace_profile(
+                            &guard,
+                            Some(session),
+                            Some(&path),
+                        )
+                    });
                 (path, resolved_profile)
             }
             Err(message) => {

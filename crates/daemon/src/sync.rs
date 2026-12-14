@@ -148,11 +148,46 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, noyce_store::Error> {
             })
         })
         .collect();
-    let sessions = crate::remote::snapshot_conversation_rows(db, sessions, &live_hosted);
-    let (_, ongoing_count) =
-        db.list_sessions_paginated_with_hosts(None, Some("ongoing"), &live_hosted, 0, 1)?;
-    let (_, active_count) =
-        db.list_sessions_paginated_with_hosts(None, Some("active"), &live_hosted, 0, 1)?;
+    let mut sessions = crate::remote::snapshot_conversation_rows(db, sessions, &live_hosted);
+    let (ongoing_count, active_count, total_count) = if crate::byovm::is_headless_mode() {
+        let (_, ongoing_count) =
+            db.list_sessions_paginated_with_hosts(None, Some("ongoing"), &live_hosted, 0, 1)?;
+        let (_, active_count) =
+            db.list_sessions_paginated_with_hosts(None, Some("active"), &live_hosted, 0, 1)?;
+        (ongoing_count, active_count, count)
+    } else {
+        let exposed = db.list_remote_exposed_conversations().unwrap_or_default();
+        sessions.retain(|row| row["id"].as_str().is_some_and(|id| exposed.contains(id)));
+        if count <= 200 {
+            let ongoing = sessions.iter().filter(|s| s["is_ongoing"] == true).count();
+            let active = sessions.iter().filter(|s| s["is_active"] == true).count();
+            (ongoing, active, sessions.len())
+        } else {
+            let (all_rows, _) =
+                db.list_sessions_paginated_with_hosts(None, None, &live_hosted, 0, count)?;
+            let all_json: Vec<Value> = all_rows
+                .into_iter()
+                .map(|s| {
+                    json!({
+                        "id": s.id,
+                        "surface": s.surface,
+                        "is_active": s.is_active,
+                        "is_ongoing": s.is_ongoing,
+                        "last_event_at": s.last_event_at,
+                    })
+                })
+                .collect();
+            let mut all_scoped =
+                crate::remote::snapshot_conversation_rows(db, all_json, &live_hosted);
+            all_scoped.retain(|row| row["id"].as_str().is_some_and(|id| exposed.contains(id)));
+            let ongoing = all_scoped
+                .iter()
+                .filter(|s| s["is_ongoing"] == true)
+                .count();
+            let active = all_scoped.iter().filter(|s| s["is_active"] == true).count();
+            (ongoing, active, all_scoped.len())
+        }
+    };
     let activity_heatmap = db.activity_heatmap(Utc::now().date_naive())?;
     // Per-range totals from the same report the desktop shows, so Remote never sums a partial list.
     let mut projects_by_timeline = serde_json::Map::new();
@@ -181,19 +216,66 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, noyce_store::Error> {
             })
         })
         .collect();
+    let host_name = noyce_platform::hostname();
+    let remote_enabled = crate::remote_scope::effective_enabled(db);
+    let active_profile_id = db
+        .active_profile_id()
+        .unwrap_or_else(|_| noyce_core::profiles::DEFAULT_PROFILE_ID.to_owned());
+    let active_profile = db.get_profile(&active_profile_id).ok().flatten();
+    let active_profile_name = active_profile.as_ref().map_or_else(
+        || crate::profiles::profile_display_name(db, &active_profile_id),
+        |p| p.name.clone(),
+    );
+    let mut quota_views = crate::api::quota::quota_views_from_db(
+        db,
+        synced_quota(db.get_latest_quota_snapshots()?),
+        Utc::now(),
+    )?;
+    if let Some(profile) = active_profile.as_ref() {
+        quota_views.retain(|view| profile.agent_config(&view.snapshot.provider).enabled);
+    }
+    let waiting: Vec<Value> = if remote_enabled {
+        let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
+        crate::approvals::global()
+            .pending()
+            .into_iter()
+            .filter(|item| crate::remote_scope::chat_visible_to_remote(db, &item.session_id))
+            .map(|item| {
+                let (_, prof_name) =
+                    crate::profiles::session_or_workspace_profile(db, Some(&item.session_id), None);
+                json!({
+                    "id": item.id,
+                    "agent": item.agent,
+                    "session_id": item.session_id,
+                    "expires_at": item.expires_at,
+                    "remaining_secs": item.expires_at.saturating_sub(now_secs),
+                    "host_name": host_name,
+                    "profile_name": prof_name,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     Ok(json!({
         "generated_at": Utc::now().to_rfc3339(),
+        "host_name": host_name,
+        "headless": crate::byovm::is_headless_mode(),
+        "remote_enabled": remote_enabled,
+        "active_profile_id": active_profile_id,
+        "active_profile_name": active_profile_name,
         "timeline": today,
         "roi_by_timeline":roi_by_timeline,
         "timelines": { "today": today, "7d": week, "30d": month, "month": calendar_month, "all": all },
         "activity_heatmap": activity_heatmap,
         "projects_by_timeline": projects_by_timeline,
         "sessions": sessions,
-        "quota": crate::api::quota_views(synced_quota(db.get_latest_quota_snapshots()?)),
+        "waiting": waiting,
+        "quota": quota_views,
         "profiles": profiles,
         "active_count": active_count,
         "ongoing_count": ongoing_count,
-        "total_count": count,
+        "total_count": total_count,
     }))
 }
 
@@ -360,7 +442,14 @@ async fn poll_devices(
     if let Some(auth) = read_cloud_auth(client, &path).await? {
         remote.devices.poll(client, &auth, db.clone()).await?;
         let devices = remote.devices.view().await;
-        if devices["account_access"] == true && devices["remote_enabled"] == true {
+        let desktop_remote_enabled = {
+            let guard = db.lock().await;
+            crate::remote_scope::effective_enabled(&guard)
+        };
+        if desktop_remote_enabled
+            && devices["account_access"] == true
+            && devices["remote_enabled"] == true
+        {
             push_notifications(client, db, &auth).await?;
         }
     } else {
@@ -386,12 +475,49 @@ async fn push_notifications_to_url(
     auth: &CloudAuth,
     base_url: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let shared = db.clone();
-    let pending = tokio::task::spawn_blocking(move || {
-        shared.blocking_lock().pending_push_notices_with_meta()
-    })
-    .await??;
-    for notice in pending {
+    let host_name = noyce_platform::hostname();
+    let (enabled, pending) = {
+        let shared = db.clone();
+        tokio::task::spawn_blocking(move || -> Result<_, noyce_store::Error> {
+            let guard = shared.blocking_lock();
+            if !crate::remote_scope::effective_enabled(&guard) {
+                return Ok((false, Vec::new()));
+            }
+            let notices = guard.pending_push_notices_with_meta()?;
+            let mut enriched = Vec::with_capacity(notices.len());
+            for notice in notices {
+                let profile_name = if notice.conversation_id.is_empty() {
+                    guard
+                        .active_profile_id()
+                        .ok()
+                        .map(|pid| crate::profiles::profile_display_name(&guard, &pid))
+                } else if let Ok(Some(pid)) = guard.conversation_profile(&notice.conversation_id) {
+                    Some(crate::profiles::profile_display_name(&guard, &pid))
+                } else if guard
+                    .session_exists(&notice.conversation_id)
+                    .unwrap_or(false)
+                {
+                    Some(
+                        crate::profiles::session_or_workspace_profile(
+                            &guard,
+                            Some(&notice.conversation_id),
+                            None,
+                        )
+                        .1,
+                    )
+                } else {
+                    None
+                };
+                enriched.push((notice, profile_name));
+            }
+            Ok((true, enriched))
+        })
+        .await??
+    };
+    if !enabled {
+        return Ok(());
+    }
+    for (notice, profile_name) in pending {
         let mut body = match notice.payload {
             Some(payload) => json!({
                 "event_id": notice.id,
@@ -401,13 +527,19 @@ async fn push_notifications_to_url(
             }),
             None => json!({"event_id": notice.id, "kind": "agent_event"}),
         };
-        if !notice.conversation_id.is_empty()
-            && let Some(obj) = body.as_object_mut()
-        {
-            obj.insert(
-                "conversation_id".to_owned(),
-                Value::String(notice.conversation_id),
-            );
+        if let Some(obj) = body.as_object_mut() {
+            if !notice.conversation_id.is_empty() {
+                obj.insert(
+                    "conversation_id".to_owned(),
+                    Value::String(notice.conversation_id),
+                );
+            }
+            if !host_name.trim().is_empty() {
+                obj.insert("host_name".to_owned(), Value::String(host_name.clone()));
+            }
+            if let Some(profile_name) = profile_name.filter(|s| !s.trim().is_empty()) {
+                obj.insert("profile_name".to_owned(), Value::String(profile_name));
+            }
         }
         let response = client
             .post(format!("{base_url}/api/push/send"))
@@ -1109,6 +1241,10 @@ mod tests {
         };
         db.commit_batch(&[project], &sessions, &[], &[], &[], &checkpoint)
             .expect("commit");
+        for i in 0..201 {
+            db.set_conversation_remote_exposed(&format!("codex:{i}"), true)
+                .expect("expose");
+        }
         let snapshot = super::build_remote_snapshot(&db).expect("snapshot");
         assert!(
             snapshot["roi_by_timeline"]["all"]["roi_by_provider"].is_array(),
@@ -1182,6 +1318,8 @@ mod tests {
         };
         db.commit_batch(&[project], &[session], &[usage], &[], &[quota], &checkpoint)
             .expect("commit");
+        db.set_conversation_remote_exposed("codex:test", true)
+            .expect("expose");
         let snapshot = super::build_remote_snapshot(&db).expect("snapshot");
         for range in ["today", "7d", "30d", "all"] {
             let rows = snapshot["projects_by_timeline"][range]
@@ -1209,17 +1347,23 @@ mod tests {
             keys,
             [
                 "active_count",
+                "active_profile_id",
+                "active_profile_name",
                 "activity_heatmap",
                 "generated_at",
+                "headless",
+                "host_name",
                 "ongoing_count",
                 "profiles",
                 "projects_by_timeline",
                 "quota",
+                "remote_enabled",
                 "roi_by_timeline",
                 "sessions",
                 "timeline",
                 "timelines",
-                "total_count"
+                "total_count",
+                "waiting"
             ]
         );
         let mut session_keys: Vec<_> = snapshot["sessions"][0]
@@ -1471,6 +1615,14 @@ mod tests {
             db.automation_notice_with_push("budget:p1", "sess-99", "Budget reached", &payload)
                 .expect("insert")
         );
+        crate::remote_scope::save_settings(
+            &db,
+            &crate::remote_scope::DesktopRemoteSettings {
+                enabled: true,
+                auto_on_lock: false,
+            },
+        )
+        .expect("enable remote scope");
         let shared = Arc::new(Mutex::new(db));
         let calls = Arc::new(AtomicUsize::new(0));
         let app = Router::new()
@@ -1555,5 +1707,125 @@ mod tests {
                 .is_empty()
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn desktop_remote_off_suppresses_push_notifications() {
+        use axum::{Json, Router, extract::State, routing::post};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let db = Database::open_in_memory().expect("db");
+        crate::remote_scope::save_settings(
+            &db,
+            &crate::remote_scope::DesktopRemoteSettings {
+                enabled: false,
+                auto_on_lock: false,
+            },
+        )
+        .expect("disable remote scope");
+        let payload = noyce_core::notifications::RedactedNotificationPayload {
+            event: noyce_core::notifications::NotificationEventKind::ApprovalWaiting,
+            agent: "codex".to_owned(),
+            session_title: "Secret".to_owned(),
+        };
+        assert!(
+            db.automation_notice_with_push("apr:1", "sess-hidden", "Approval waiting", &payload)
+                .expect("insert")
+        );
+        let shared = Arc::new(Mutex::new(db));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/api/push/send",
+                post(|State(calls): State<Arc<AtomicUsize>>| async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({"ok":true}))
+                }),
+            )
+            .with_state(calls.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+        let client = reqwest::Client::new();
+        let auth = CloudAuth {
+            user_id: "u1".to_owned(),
+            access_token: "tok".to_owned(),
+            base_url: format!("http://{addr}"),
+            public_key: "pk".to_owned(),
+        };
+
+        push_notifications_to_url(&client, &shared, &auth, &auth.base_url)
+            .await
+            .expect("suppressed push succeeds cleanly");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            shared
+                .lock()
+                .await
+                .pending_push_notices_with_meta()
+                .expect("pending")
+                .len(),
+            1
+        );
+        server.abort();
+    }
+
+    #[test]
+    fn remote_snapshot_excludes_unmarked_sessions_on_interactive_desktop() {
+        use chrono::Utc;
+        use noyce_core::{AgentId, Project, Session, SessionState, Surface};
+        use noyce_store::{Database, SourceCheckpoint};
+
+        let mut db = Database::open_in_memory().expect("db");
+        let project = Project::from_origin(None, "/repo/scoped", None);
+        let sessions = vec![
+            Session {
+                id: "codex:local-only".to_owned(),
+                agent: AgentId::Codex,
+                surface: Surface::Cli,
+                project_id: project.id.clone(),
+                parent_session_id: None,
+                model: None,
+                title: Some("Local only".to_owned()),
+                state: SessionState::Idle,
+                pid: None,
+                started_at: Utc::now(),
+                last_event_at: Utc::now(),
+            },
+            Session {
+                id: "codex:shared".to_owned(),
+                agent: AgentId::Codex,
+                surface: Surface::Cli,
+                project_id: project.id.clone(),
+                parent_session_id: None,
+                model: None,
+                title: Some("Shared chat".to_owned()),
+                state: SessionState::Idle,
+                pid: None,
+                started_at: Utc::now(),
+                last_event_at: Utc::now(),
+            },
+        ];
+        let cp = SourceCheckpoint {
+            file_path: "rollout.jsonl".to_owned(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fp".to_owned(),
+            last_ingested_at: Utc::now(),
+        };
+        db.commit_batch(&[project], &sessions, &[], &[], &[], &cp)
+            .expect("commit");
+        db.set_conversation_remote_exposed("codex:shared", true)
+            .expect("expose");
+
+        let snapshot = super::build_remote_snapshot(&db).expect("snapshot");
+        let listed = snapshot["sessions"].as_array().expect("sessions");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"], "codex:shared");
+        assert_eq!(snapshot["total_count"], 1);
     }
 }
