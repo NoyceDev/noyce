@@ -62,6 +62,7 @@ export function GitPane({
   onSendFeedback,
   onOpenPr,
   onStashesCount,
+  layoutControl,
   onToast,
   onClose,
 }: {
@@ -80,6 +81,7 @@ export function GitPane({
   /** Opens the pull request in its own workspace tab. */
   onOpenPr?: (number: number) => void;
   onStashesCount?: (count: number) => void;
+  layoutControl?: import('react').ReactNode;
   onToast: (m: string) => void;
   onClose: () => void;
 }) {
@@ -457,7 +459,7 @@ export function GitPane({
   return (
     <section className="panel git-pane" data-pane="git" style={position} aria-label="Git">
       <header className="diff-head">
-        <PaneDragHandle pane="git" />
+        {layoutControl || <PaneDragHandle pane="git" />}
         <Icon name="branch" size={14} />
         <strong className="grow ellipsis">Git{branch ? ` · ${branch}` : ''}</strong>
         <button type="button" className="icon-btn" aria-label="Refresh Git" title="Refresh Git" disabled={busy} onClick={() => { onRefresh(); void loadAll(); }}>

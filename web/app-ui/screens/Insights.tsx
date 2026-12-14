@@ -118,6 +118,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
             {data.days.length > 0 && (
               <section aria-label="Activity" className="heat-wrap">
                 <div className="heat-head"><h2>Activity</h2><Segmented label="Activity span" value={span} options={SPANS} onChange={setSpan} /></div>
+                <div className="heat-scroll">
                 <div className="heat-frame" style={{ ['--weeks' as string]: Math.ceil(shown.length / 7) }}>
                   <div className="heat-months" aria-hidden="true">
                     {monthLabels(shown).map(([col, name]) => <span key={col} style={{ gridColumn: col + 1 }}>{name}</span>)}
@@ -127,12 +128,14 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
                     {shown.map((d) => <span key={d.date} className={`cell l${d.level}`} title={`${d.date}: ${compact(d.tokens)} tokens`} />)}
                   </div>
                 </div>
+                </div>
                 <div className="heat-foot"><span>{data.activeDays} active days {'\u00b7'} {data.streak} day streak</span><span className="legend" aria-hidden="true">Less <i className="cell l0" /><i className="cell l1" /><i className="cell l2" /><i className="cell l3" /><i className="cell l4" /> More</span></div>
               </section>
             )}
 
             <section aria-label="By agent">
               <h2>By agent</h2>
+              <div className="table-scroll">
               <table className="table">
                 <thead><tr><th scope="col">Agent</th><th scope="col">Spend at API prices</th><th scope="col">Your plan</th><th scope="col">Value</th></tr></thead>
                 <tbody>
@@ -142,18 +145,21 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
                   ))}
                 </tbody>
               </table>
+              </div>
               <p className="faint small">Plan is the monthly price you set, whatever period is shown. Value compares API prices with the share of your plan for that period. Set your plan prices in Settings, Advanced.</p>
             </section>
 
             {data.projects.length > 0 && (
               <section aria-label="Projects">
                 <h2>Projects</h2>
+                <div className="table-scroll">
                 <table className="table">
                   <thead><tr><th scope="col">Project</th><th scope="col">Chats</th><th scope="col">Tokens</th><th scope="col">Spend</th></tr></thead>
                   <tbody>
                     {data.projects.map((p) => <tr key={p.name}><td>{p.name}</td><td>{p.chats}</td><td>{compact(p.tokens)}</td><td>{money(p.costUsd, 'estimated')}</td></tr>)}
                   </tbody>
                 </table>
+                </div>
               </section>
             )}
           </>

@@ -29,7 +29,18 @@ import { useBusy } from '../ui/busy';
 import { LoadingState, SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTabs';
-import { GRID_LIMIT, isToolPane, renamePane, type ToolName, type WorkspacePane } from '../ui/workspace-layout';
+import {
+  GRID_LIMIT,
+  PINNED_PANES_KEY,
+  isToolPane,
+  readPinnedPanes,
+  renamePane,
+  resolvePaneTarget,
+  togglePanePin,
+  type PinnedPaneTarget,
+  type ToolName,
+  type WorkspacePane,
+} from '../ui/workspace-layout';
 import { registerLinkHost } from '../ui/links';
 import { BrowserPane, desktopBrowser, useBrowserStatus, type BrowserReply, type BrowserRequest } from '../ui/BrowserPane';
 import { DevicePane } from '../ui/DevicePane';
@@ -1797,6 +1808,57 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       .finally(() => onDiffOpened?.());
   }, [openDiffRequest, chat.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const [pinnedPanes, setPinnedPanes] = useState<Record<string, PinnedPaneTarget>>(() => {
+    try { return readPinnedPanes(localStorage.getItem(PINNED_PANES_KEY)); } catch { return {}; }
+  });
+
+  const togglePin = (pane: string) => {
+    const label = chat.project || chat.title || 'Chat';
+    const next = togglePanePin(pinnedPanes, pane, {
+      chatId: chat.id,
+      ...(chat.workspace ? { workspace: chat.workspace } : {}),
+      label,
+    });
+    setPinnedPanes(next);
+    try { localStorage.setItem(PINNED_PANES_KEY, JSON.stringify(next)); } catch { /* ignore storage quota errors */ }
+  };
+
+  const targetChatFor = (pane: string): ChatT => {
+    const resolved = resolvePaneTarget(pane, chat.id, chat.workspace, pinnedPanes);
+    if (!resolved.pinned) return chat;
+    const match = chats?.find((c) => c.id === resolved.chatId)
+      || (resolved.workspace ? chats?.find((c) => c.workspace === resolved.workspace) : undefined);
+    if (match) return match;
+    return {
+      ...chat,
+      id: resolved.chatId,
+      title: resolved.label || chat.title,
+      project: resolved.label || chat.project,
+      ...(resolved.workspace !== undefined ? { workspace: resolved.workspace } : {}),
+    };
+  };
+
+  const pinControl = (pane: string) => {
+    const resolved = resolvePaneTarget(pane, chat.id, chat.workspace, pinnedPanes);
+    const label = resolved.label || chat.project || chat.title || 'Chat';
+    return (
+      <button
+        type="button"
+        className={`pane-pin-btn${resolved.pinned ? ' pinned' : ''}`}
+        data-pinned={resolved.pinned ? 'true' : undefined}
+        aria-pressed={resolved.pinned}
+        title={resolved.pinned ? `Pinned to ${label} - click to follow active chat` : `Pin pane to ${label}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          togglePin(pane);
+        }}
+      >
+        <Icon name="flag" size={12} />
+        <span>{resolved.pinned ? `Pinned · ${label}` : 'Pin'}</span>
+      </button>
+    );
+  };
+
   const titlebarSlot = typeof document === 'undefined' ? null : document.getElementById('titlebar-workspace-actions');
   // Tool layout: docks the open file, diff and terminal panes beside the chat, grouped or split.
   const toolPanes = panes.filter(isToolPane);
@@ -1926,7 +1988,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       {gitPaneOpen && (
         <GitPane
           source={source}
-          chat={chat}
+          chat={targetChatFor('git')}
           changes={sessionChanges}
           gitBranch={gitBranchInfo}
           worktreeBranch={worktreeBranch}
@@ -1939,6 +2001,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))}
           onOpenPr={openPrPane}
           onStashesCount={setStashCount}
+          layoutControl={<><PaneDragHandle pane="git" />{pinControl('git')}</>}
           onToast={setToast}
           onClose={() => setGitPaneOpen(false)}
         />
@@ -1972,11 +2035,12 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       {(terminal || preview || openDiff) && (() => {
         const opened = { terminal, file: preview, diff: openDiff };
         const visible = opened[activeTool] ? activeTool : toolOrder.find((name) => opened[name]) ?? activeTool;
+        const diffTarget = targetChatFor('diff');
         const tools = {
-          terminal: terminal && <TerminalPane key={terminal} source={source} chat={chat} onClose={() => setTerminalKind(null)} layoutControl={<><PaneDragHandle pane="terminal" />{toolControl}</>} />,
-          diff: openDiff && <DiffView key={chat.id} source={source} sessionId={chat.id} change={openDiff} changes={sessionChanges} onSelectChange={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} width={diffWidth} onClose={() => setOpenDiff(null)} targets={reviewTargetList} chatTitle={chat.title || chat.project}
+          terminal: terminal && <TerminalPane key={terminal} source={source} chat={targetChatFor('terminal')} onClose={() => setTerminalKind(null)} layoutControl={<><PaneDragHandle pane="terminal" />{pinControl('terminal')}{toolControl}</>} />,
+          diff: openDiff && <DiffView key={diffTarget.id} source={source} sessionId={diffTarget.id} change={openDiff} changes={sessionChanges} onSelectChange={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} width={diffWidth} onClose={() => setOpenDiff(null)} targets={reviewTargetList} chatTitle={diffTarget.title || diffTarget.project}
             onSendFeedback={(feedback, id, targetId) => act(() => deliverReview(targetId, feedback, id))} newChat={reviewNewChat} reviewNote={reviewNote}
-            layoutControl={<><PaneDragHandle pane="diff" />{toolControl}</>} />,
+            layoutControl={<><PaneDragHandle pane="diff" />{pinControl('diff')}{toolControl}</>} />,
         };
         return <>
           <Resizer width={toolIsVertical ? diffWidth : toolHeight} onChange={toolIsVertical ? setDiffWidth : setToolHeight}
@@ -1988,15 +2052,22 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         </>;
       })()}
       {previews.map((item) => <div key={item.path} className="workspace-tool-panel instance-pane" data-pane={`file:${item.path}`} style={splitPanes.positions[`file:${item.path}`]}>
-        <FileView source={source} chat={chat} preview={item} width={diffWidth} onClose={() => closePreview(item.path)} onOpenFile={openPreview} onOpenUrl={openBrowser} onDirtyChange={(dirty) => fileDirty(item.path, dirty)}
-          layoutControl={<><PaneDragHandle pane={`file:${item.path}`} />{toolControl}</>} />
+        <FileView source={source} chat={targetChatFor(`file:${item.path}`)} preview={item} width={diffWidth} onClose={() => closePreview(item.path)} onOpenFile={openPreview} onOpenUrl={openBrowser} onDirtyChange={(dirty) => fileDirty(item.path, dirty)}
+          layoutControl={<><PaneDragHandle pane={`file:${item.path}`} />{pinControl(`file:${item.path}`)}{toolControl}</>} />
       </div>)}
-      {terminalViews.map((view) => <div key={view.id} className="workspace-tool-panel instance-pane" data-pane={`terminal:${view.id}`} style={splitPanes.positions[`terminal:${view.id}`]}>
-        <TerminalPane source={source} chat={view.chat} workspace={view.workspace} terminalId={view.id} label={paneLabels[`terminal:${view.id}`]} onNew={(shell) => openTerminal('workspace', true, shell)}
-          onClose={() => setTerminalViews((views) => views.filter((item) => item.id !== view.id))}
-          onEnded={() => { setTerminalViews((views) => views.filter((item) => item.id !== view.id)); setToast(`${paneLabels[`terminal:${view.id}`]} ended.`); }}
-          layoutControl={<><PaneDragHandle pane={`terminal:${view.id}`} />{toolControl}</>} />
-      </div>)}
+      {terminalViews.map((view) => {
+        const termPane = `terminal:${view.id}` as WorkspacePane;
+        const termPinned = resolvePaneTarget(termPane, view.chat.id, view.chat.workspace, pinnedPanes);
+        const termChat = termPinned.pinned ? targetChatFor(termPane) : view.chat;
+        return (
+          <div key={view.id} className="workspace-tool-panel instance-pane" data-pane={termPane} style={splitPanes.positions[termPane]}>
+            <TerminalPane source={source} chat={termChat} workspace={view.workspace} terminalId={view.id} label={paneLabels[termPane]} onNew={(shell) => openTerminal('workspace', true, shell)}
+              onClose={() => setTerminalViews((views) => views.filter((item) => item.id !== view.id))}
+              onEnded={() => { setTerminalViews((views) => views.filter((item) => item.id !== view.id)); setToast(`${paneLabels[termPane]} ended.`); }}
+              layoutControl={<><PaneDragHandle pane={termPane} />{pinControl(termPane)}{toolControl}</>} />
+          </div>
+        );
+      })}
       {chatViews.map((id) => {
         const paneId: WorkspacePane = `chat:${id}`;
         const other = findPaneChat(id);
@@ -2054,8 +2125,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           onOpenGraph={openGraphPane} onOpenDiff={openGraphDiff} onToast={setToast} />
       ))}
       {prViews.map((n) => (
-        <PrTab key={n} source={source} chat={chat} number={n} paneId={`pr:${n}`} position={splitPanes.positions[`pr:${n}`]}
-          layoutControl={<PaneDragHandle pane={`pr:${n}`} />} onClose={() => closePane(`pr:${n}`)} onCreated={prCreated} onSendToAgent={sendPrPrompt} onToast={setToast} />
+        <PrTab key={n} source={source} chat={targetChatFor(`pr:${n}`)} number={n} paneId={`pr:${n}`} position={splitPanes.positions[`pr:${n}`]}
+          layoutControl={<><PaneDragHandle pane={`pr:${n}`} />{pinControl(`pr:${n}`)}</>} onClose={() => closePane(`pr:${n}`)} onCreated={prCreated} onSendToAgent={sendPrPrompt} onToast={setToast} />
       ))}
       {devicePaneOpen && (
         <div className="workspace-tool-panel instance-pane" data-pane="device" style={splitPanes.positions.device}>
@@ -2065,13 +2136,13 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       {/* A closed browser pane stays mounted but hidden, and its page views hide with it. */}
       {browserViews.map((view) => <div key={view.id} className="workspace-tool-panel instance-pane" data-pane={`browser:${view.id}`} hidden={view.hidden}
         style={view.hidden ? { display: 'none' } : splitPanes.positions[`browser:${view.id}`]}>
-        <BrowserPane paneId={view.id} initialUrl={view.url} request={view.request} hidden={view.hidden} source={source} chat={chat} onToast={setToast}
+        <BrowserPane paneId={view.id} initialUrl={view.url} request={view.request} hidden={view.hidden} source={source} chat={targetChatFor(`browser:${view.id}`)} onToast={setToast}
           agent={view === browserViews[0] ? browserAgent : null} onAgentReply={replyToBrowserAgent}
           onClose={() => {
             if (view === browserViews[0] && browserAgent) replyToBrowserAgent(browserAgent.id, { stopped: true });
             if (matchMedia('(max-width: 760px)').matches) activatePane('chat');
             else closeBrowser(`browser:${view.id}`);
-          }} layoutControl={<PaneDragHandle pane={`browser:${view.id}`} />} />
+          }} layoutControl={<><PaneDragHandle pane={`browser:${view.id}`} />{pinControl(`browser:${view.id}`)}</>} />
       </div>)}
       {dragToolDock && <div className="dock-targets tool-dock-targets" aria-hidden="true">
         {(['left', 'right', 'top', 'bottom'] as const).map((edge) => <div key={edge} data-edge={edge}

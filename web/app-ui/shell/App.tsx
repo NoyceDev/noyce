@@ -50,8 +50,124 @@ import { legacyLink } from '../ui/deep-link';
 import { linkBannerText, linkTone, linkWord } from '../ui/link-status';
 import { LinkMenu } from '../ui/LinkMenu';
 import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
+import { ProfileSwitcher } from '../ui/ProfileSwitcher';
+import { activateUnifiedProfile, listUnifiedProfiles, type UnifiedProfile } from '../data/profiles';
+import { MobilePrsLinear } from '../screens/MobilePrsLinear';
+import { MobileHosts } from '../screens/MobileHosts';
+import { Switch } from '../screens/Settings';
+import type { RemoteToggleState } from '../data/source';
 
-type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare'; chatId: string | null };
+function DesktopRemotePill({
+  source,
+  remoteToggle,
+  onUpdated,
+  onOpenSettings,
+}: {
+  source: Source;
+  remoteToggle: RemoteToggleState;
+  onUpdated: (next: RemoteToggleState) => void;
+  onOpenSettings: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); }
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open]);
+
+  const update = async (patch: { enabled?: boolean; auto_on_lock?: boolean }) => {
+    if (!source.setRemoteToggle) return;
+    setBusy(true);
+    try {
+      const next = await source.setRemoteToggle(patch);
+      onUpdated(next);
+      announceChange(source, ['devices']);
+    } catch {
+      // handled cleanly by live state
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const label = remoteToggle.effective_enabled
+    ? (remoteToggle.screen_locked && !remoteToggle.enabled ? 'Remote: Locked' : 'Remote: On')
+    : 'Remote: Off';
+
+  return (
+    <div className="desktop-remote-wrap bar-secondary" ref={wrapRef}>
+      <button
+        type="button"
+        className={`pill-btn desktop-remote-pill${remoteToggle.effective_enabled ? ' on' : ''}`}
+        data-testid="desktop-remote-toggle"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        title={remoteToggle.effective_enabled
+          ? 'Desktop Remote is active for exposed chats'
+          : 'Desktop Remote is paused - no remote access or phone push notifications'}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className={`host-dot ${remoteToggle.effective_enabled ? 'online' : 'offline'}`} aria-hidden="true" />
+        <span>{label}</span>
+      </button>
+      {open && (
+        <div className="menu desktop-remote-popover" role="dialog" aria-label="Remote access">
+          <div className="desktop-remote-row">
+            <div className="grow">
+              <strong>Remote access</strong>
+              <div className="set-desc">
+                {remoteToggle.effective_enabled
+                  ? 'Phone & web can reach exposed chats.'
+                  : 'Paused - zero phone pushes or remote access.'}
+              </div>
+            </div>
+            <Switch
+              on={remoteToggle.enabled}
+              disabled={busy}
+              label="Enable Remote access"
+              onChange={(enabled) => void update({ enabled })}
+            />
+          </div>
+          <div className="desktop-remote-row">
+            <div className="grow">
+              <strong>Auto on lock</strong>
+              <div className="set-desc">Temporarily enable Remote when you lock your screen.</div>
+            </div>
+            <Switch
+              on={remoteToggle.auto_on_lock}
+              disabled={busy}
+              label="Auto-enable Remote on screen lock"
+              onChange={(auto_on_lock) => void update({ auto_on_lock })}
+            />
+          </div>
+          <hr />
+          <button
+            type="button"
+            className="menu-item"
+            onClick={() => { setOpen(false); onOpenSettings(); }}
+          >
+            <Icon name="settings" size={14} />
+            <span className="grow">Devices &amp; Remote settings...</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare' | 'prs' | 'hosts'; chatId: string | null };
 
 const legacy = () => legacyLink(window.location.hash);
 
@@ -60,7 +176,7 @@ function readRoute(): Route {
   const [view, id] = hash.split('/');
   if (view === 'chat' && id) return { view: 'chat', chatId: decodeURIComponent(id) };
   if (view === 'compare' && id) return { view: 'compare', chatId: decodeURIComponent(id) };
-  if (view === 'insights' || view === 'automations') return { view, chatId: null };
+  if (view === 'insights' || view === 'automations' || view === 'prs' || view === 'hosts') return { view, chatId: null };
   return { view: 'home', chatId: null };
 }
 
@@ -388,10 +504,42 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     document.addEventListener('scroll', onScroll, true);
     return () => document.removeEventListener('scroll', onScroll, true);
   }, []);
+  const [profiles, setProfiles] = useState<UnifiedProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState('default');
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [remoteToggle, setRemoteToggle] = useState<RemoteToggleState | null>(null);
+
+  const loadProfilesAndRemote = () => {
+    listUnifiedProfiles(source)
+      .then((res) => {
+        setProfiles(res.profiles);
+        setActiveProfileId(res.activeProfileId);
+      })
+      .catch(() => { /* ignore when offline or unsupported */ });
+    if (source.remoteToggle) {
+      source.remoteToggle()
+        .then((next) => setRemoteToggle(next))
+        .catch(() => { /* ignore when unsupported */ });
+    }
+  };
+
+  useEffect(() => {
+    loadProfilesAndRemote();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source]);
+
+  useDataChanged(source, ['profiles', 'devices', 'settings'], loadProfilesAndRemote);
+
   useEffect(() => {
     // Ctrl+P is Quick open everywhere in the app. Taken first (capture on window) and stopped, so the
     // browser's Print dialog and the browser pane's own Ctrl+P never run as well.
     const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        e.stopPropagation();
+        setProfileMenuOpen((v) => !v);
+        return;
+      }
       const next = shortcutAction(e);
       if (next) {
         e.preventDefault();
@@ -618,6 +766,25 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             )}
           </div>
         )}
+        {profiles.length > 0 && (
+          <ProfileSwitcher
+            source={source}
+            profiles={profiles}
+            activeProfileId={activeProfileId}
+            open={profileMenuOpen}
+            onOpenChange={setProfileMenuOpen}
+            onActivated={(id) => { setActiveProfileId(id); refresh(); }}
+            onManageProfiles={() => { setSettingsInitial('Profiles'); setSettingsOpen(true); }}
+          />
+        )}
+        {source.kind === 'local' && remoteToggle && (
+          <DesktopRemotePill
+            source={source}
+            remoteToggle={remoteToggle}
+            onUpdated={setRemoteToggle}
+            onOpenSettings={() => { setSettingsInitial('Devices and phone'); setSettingsOpen(true); }}
+          />
+        )}
         {today && <span className="today">Today {money(today.costUsd, today.basis)} · {compact(today.tokens)} tokens</span>}
         <span id="titlebar-workspace-actions" className="titlebar-workspace-actions" />
         <button
@@ -647,8 +814,23 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           onSearchMessages={source.searchMessages ? (q, f) => source.searchMessages!(q, f) : undefined}
           commands={[
             { id: 'nav-home', title: 'New chat', detail: 'Navigation', action: () => go('home') },
+            { id: 'nav-prs', title: 'PRs & Linear', detail: 'Navigation', action: () => go('prs') },
+            { id: 'nav-hosts', title: 'Hosts', detail: 'Navigation', action: () => go('hosts') },
             { id: 'nav-insights', title: 'Insights', detail: 'Navigation', action: () => go('insights') },
             { id: 'nav-automations', title: 'Automations', detail: 'Navigation', action: () => go('automations') },
+            { id: 'nav-profiles', title: 'Manage profiles', detail: 'Settings', action: () => { setSettingsInitial('Profiles'); setSettingsOpen(true); } },
+            ...profiles.map((p) => ({
+              id: `profile-${p.id}`,
+              title: `Switch profile: ${p.name}`,
+              detail: p.id === activeProfileId ? 'Active profile' : 'Profile',
+              action: () => {
+                void activateUnifiedProfile(source, p.id).then((nextId) => {
+                  setActiveProfileId(nextId);
+                  announceChange(source, ['profiles', 'settings', 'chats']);
+                  refresh();
+                });
+              },
+            })),
             { id: 'nav-settings', title: 'Settings', detail: 'Navigation', action: () => setSettingsOpen(true) },
             { id: 'nav-sidebar', title: sidebarOpen ? 'Hide sidebar' : 'Show sidebar', detail: 'Navigation', action: toggleSidebar },
             { id: 'nav-activity', title: activityOpen ? 'Hide activity' : 'Show activity', detail: 'Layout', action: () => setActivityOpen((open) => !open) },
@@ -775,6 +957,26 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           )}</main>
         )}
         {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
+        {route.view === 'prs' && (
+          <MobilePrsLinear
+            source={source}
+            chats={chats}
+            onOpenChat={(id) => go('chat', id)}
+            onOpenSettings={(section) => { setSettingsInitial(section); setSettingsOpen(true); }}
+          />
+        )}
+        {route.view === 'hosts' && (
+          <MobileHosts
+            source={source}
+            hosts={source.connection?.hosts || []}
+            activeHostId={source.connection?.desktopId || ''}
+            linkState={source.connection?.state || 'ready'}
+            remoteToggle={remoteToggle}
+            onSelectHost={(id) => source.connection?.selectHost?.(id)}
+            onOpenDevicesSettings={() => { setSettingsInitial('Devices and phone'); setSettingsOpen(true); }}
+            onRemoteToggleUpdated={setRemoteToggle}
+          />
+        )}
         {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}
         {route.view === 'automations' && <Automations source={source} />}
         {activityOpen && (
@@ -796,12 +998,12 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
 
       {/* Inside a chat the phone gives the tabs' height to the conversation; Show sidebar brings them back. */}
       <nav className="tabs" aria-label="Main" data-in-chat={route.view === 'chat' && !sidebarOpen && !settingsOpen ? 'true' : undefined}>
-        <button type="button" className="tab" aria-current={route.view === 'home' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('home'); }}><Icon name="home" size={21} />Home</button>
-        <button type="button" className="tab" aria-current={(route.view === 'chat' || sidebarOpen) && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
-        <button type="button" className="tab" aria-current={route.view === 'insights' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('insights'); }}><Icon name="insights" size={21} />Insights</button>
-        <button type="button" className="tab" aria-current={settingsOpen ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
+        <button type="button" className="tab" aria-current={(route.view === 'home' || route.view === 'chat' || sidebarOpen) && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
+        <button type="button" className="tab" aria-current={route.view === 'prs' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); go('prs'); }}><Icon name="diff" size={21} />PRs &amp; Linear</button>
+        <button type="button" className="tab" aria-current={route.view === 'hosts' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
+        <button type="button" className="tab" aria-current={settingsOpen || route.view === 'insights' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
-      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenJira={() => { closeSettings(); setJiraPickerOpen(true); }} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
+      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setJiraPickerOpen(true); }} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
       {jiraPickerOpen && source.desktop && (
         <JiraPicker
           source={source}

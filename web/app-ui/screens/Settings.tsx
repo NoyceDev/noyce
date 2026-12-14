@@ -12,11 +12,15 @@ import { applyAccent, applyContrast, applyThemeMode, readAccent, readContrast, r
 import { usePref } from '../ui/prefs';
 import { AppLockSettings } from '../../components/AppLockGate';
 import {
+  OFFLINE_CAP_OPTIONS_MB,
   clearAllOfflineHistory,
+  getOfflineCapMb,
   isOfflineHistoryEnabled,
   offlineChatStore,
   onOfflineHistoryChange,
+  setOfflineCapMb,
   setOfflineHistoryEnabled,
+  type OfflineStorageBreakdown,
 } from '../data/offline-history';
 import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { bytes, reason } from '../ui/format';
@@ -33,6 +37,7 @@ import { ReportProblem } from './ReportProblem';
 import { AccountDevices } from './AccountDevices';
 import { SlackSettings } from './SlackSettings';
 import { DiscordSettings } from './DiscordSettings';
+import { ProfilesSettings } from './ProfilesSettings';
 import { McpServersSettings } from './McpServersSettings';
 import { ClaudeTokenSettings } from './ClaudeTokenSettings';
 import { LimitsSettings } from './LimitsSettings';
@@ -49,7 +54,7 @@ import { SpotifySettings } from './SpotifySettings';
 const PRIVACY_EMAIL = 'privacy@noyce.dev';
 /** Every settings page, in the groups the nav shows. A page belongs to exactly one group. */
 const GROUPS = [
-  { name: 'General', sections: ['General', 'Appearance', 'Notifications'] },
+  { name: 'General', sections: ['General', 'Profiles', 'Appearance', 'Notifications'] },
   { name: 'Agents', sections: ['Agents', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins'] },
   { name: 'Integrations', sections: ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'Spotify'] },
   { name: 'Phone and account', sections: ['Devices and phone', 'Account', 'Security'] },
@@ -60,10 +65,11 @@ export type SettingsSection = (typeof GROUPS)[number]['sections'][number];
 type Section = SettingsSection;
 const SECTIONS: readonly Section[] = GROUPS.flatMap((g) => g.sections);
 /** What the website and phone can change; the rest is set on the desktop itself. */
-const ACCOUNT_SECTIONS: Section[] = ['Account', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'Discord', 'About'];
+const ACCOUNT_SECTIONS: Section[] = ['Account', 'Profiles', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'Discord', 'About'];
 /** Words each page answers to in the settings search, besides its own and its group's name. */
 const SECTION_TERMS: Record<Section, string> = {
   General: 'phone model models limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary long chat switching agents ai summary tokens',
+  Profiles: 'profile workspace identity color rules repo folder isolate shared copy wizard unlink credentials browser partition',
   Appearance: 'theme mode light dark system high contrast accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
   Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce',
   Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop',
@@ -234,7 +240,7 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
   return { value, setValue, error, loadReason, saved, save, reload: load };
 }
 
-export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void; onOpenJira?: () => void }) {
+export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onOpenInsights }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void; onOpenJira?: () => void; onOpenInsights?: () => void }) {
   const sections = source.kind === 'account' ? ACCOUNT_SECTIONS : SECTIONS.filter((s) => s !== 'Security');
   const first = initial && sections.includes(initial) ? initial : sections[0];
   // On a phone the list is its own screen; a section opens from it with Back.
@@ -287,6 +293,15 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
             />
           </div>
           {shown.size === 0 && <p className="set-desc set-nav-note" id="settings-no-match" role="status">No settings match "{query.trim()}". Try a shorter word, like token or theme.</p>}
+          {onOpenInsights && !query.trim() && (
+            <div className="set-nav-group set-mobile-insights" role="group" aria-label="Usage and spend">
+              <h2>Usage</h2>
+              <button type="button" className="nav-row" onClick={() => { onClose(); onOpenInsights(); }}>
+                <span className="grow ellipsis">Insights &amp; spend</span>
+                <Icon name="chevronRight" size={14} />
+              </button>
+            </div>
+          )}
           {GROUPS.map((g) => {
             const list = (g.sections as readonly Section[]).filter((s) => sections.includes(s) && shown.has(s));
             if (list.length === 0) return null;
@@ -323,6 +338,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
             <button type="button" className="icon-btn set-close" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button>
           </div>
           {section === 'Account' && source.account && <AccountWeb source={source} />}
+          {section === 'Profiles' && <ProfilesSettings source={source} />}
           {section === 'Notifications' && source.kind === 'account' && <DevicePush />}
           {section === 'Security' && (source.kind === 'account' ? (
             <>
@@ -335,7 +351,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
           {section === 'Plugins' && <PluginsPanel source={source} />}
           {section === 'Discord' && <DiscordSettings source={source} />}
           {section === 'Notifications' && <Notifications source={source} />}
-          {['Security', 'Quick actions', 'Notifications', 'Plugins', 'Discord'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
+          {['Security', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
@@ -2099,63 +2115,105 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
 
 function OfflineHistorySettings() {
   const [enabled, setEnabled] = useState(() => isOfflineHistoryEnabled());
-  const [usage, setUsage] = useState<{ bytes: number; chatCount: number }>({ bytes: 0, chatCount: 0 });
+  const [capMb, setCapMb] = useState(() => getOfflineCapMb());
+  const [breakdown, setBreakdown] = useState<OfflineStorageBreakdown>(() => ({
+    totalBytes: 0,
+    chatBytes: 0,
+    attachmentBytes: 0,
+    capBytes: getOfflineCapMb() * 1024 * 1024,
+    chatCount: 0,
+    attachmentCount: 0,
+  }));
   const [busy, setBusy] = useState(false);
 
   const refreshUsage = useCallback(() => {
-    void offlineChatStore.storageUsage().then(setUsage).catch(() => undefined);
+    void offlineChatStore.storageBreakdown().then(setBreakdown).catch(() => undefined);
   }, []);
 
   useEffect(() => {
     refreshUsage();
     return onOfflineHistoryChange(() => {
       setEnabled(isOfflineHistoryEnabled());
+      setCapMb(getOfflineCapMb());
       refreshUsage();
     });
   }, [refreshUsage]);
 
-  const toggle = async (next: boolean) => {
+  const runAction = async (fn: () => Promise<void>) => {
     setBusy(true);
     try {
-      await setOfflineHistoryEnabled(next);
-      setEnabled(next);
+      await fn();
       refreshUsage();
     } finally {
       setBusy(false);
     }
   };
 
-  const clear = async () => {
-    setBusy(true);
-    try {
-      await clearAllOfflineHistory();
-      refreshUsage();
-    } finally {
-      setBusy(false);
-    }
-  };
+  const toggle = (next: boolean) => runAction(async () => {
+    await setOfflineHistoryEnabled(next);
+    setEnabled(next);
+  });
+
+  const pctUsed = breakdown.capBytes > 0 ? Math.min(100, Math.round((breakdown.totalBytes / breakdown.capBytes) * 100)) : 0;
 
   return (
-    <Group title="Offline chats">
+    <Group title="Offline storage">
       <Row
-        title="Save chats on this device"
-        desc="Keep an encrypted copy of your last 30 chats on this device so you can read them when your desktop is off."
+        title="Save encrypted chats on this device"
+        desc="Keep an encrypted local cache of Remote chats and viewed artifacts for instant cold boot and offline reading."
       >
-        <Switch on={enabled} label="Save chats on this device" disabled={busy} onChange={(next) => void toggle(next)} />
+        <Switch on={enabled} label="Save encrypted chats on this device" disabled={busy} onChange={(next) => void toggle(next)} />
       </Row>
       <Row
-        title="Saved chats"
-        desc={`${usage.chatCount} ${usage.chatCount === 1 ? 'chat' : 'chats'} (${bytes(usage.bytes)} used). Cleared automatically on sign-out or device removal.`}
+        title="Storage limit"
+        desc="When usage exceeds 90%, artifacts clear before chat text. Auto-evicts unpinned entries after 30 days."
       >
-        <button
-          type="button"
-          className="btn outline"
-          disabled={busy || (usage.bytes === 0 && usage.chatCount === 0)}
-          onClick={() => void clear()}
-        >
-          {busy ? 'Clearing...' : 'Clear saved chats'}
-        </button>
+        <Segmented
+          label="Offline storage limit"
+          value={String(capMb)}
+          options={OFFLINE_CAP_OPTIONS_MB.map((mb) => [String(mb), mb >= 1024 ? '1 GB' : `${mb} MB`] as [string, string])}
+          disabled={busy || !enabled}
+          onChange={(v) => void runAction(() => setOfflineCapMb(Number(v)))}
+        />
       </Row>
+      <div className="set-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+        <div className="row" style={{ justifyContent: 'space-between', fontVariantNumeric: 'tabular-nums' }}>
+          <span>Saved usage</span>
+          <span className="faint small">{bytes(breakdown.totalBytes)} of {capMb >= 1024 ? '1 GB' : `${capMb} MB`} ({pctUsed}%)</span>
+        </div>
+        <div className="meter" role="img" aria-label={`Offline cache usage ${pctUsed}%`}>
+          <span className={pctUsed >= 90 ? 'warn' : undefined} style={{ width: `${pctUsed}%` }} />
+        </div>
+        <div className="set-desc" style={{ marginTop: 0, fontVariantNumeric: 'tabular-nums' }}>
+          {breakdown.chatCount} {breakdown.chatCount === 1 ? 'chat' : 'chats'} ({bytes(breakdown.chatBytes)}) · {breakdown.attachmentCount} {breakdown.attachmentCount === 1 ? 'artifact' : 'artifacts'} ({bytes(breakdown.attachmentBytes)})
+        </div>
+        <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <button
+            type="button"
+            className="btn outline"
+            disabled={busy || breakdown.attachmentCount === 0}
+            onClick={() => void runAction(() => offlineChatStore.clearArtifactsOnly())}
+          >
+            Clear artifacts &amp; images
+          </button>
+          <button
+            type="button"
+            className="btn outline"
+            disabled={busy || breakdown.chatCount === 0}
+            onClick={() => void runAction(() => offlineChatStore.clearStaleChats(undefined, 30))}
+          >
+            Clear chats &gt; 30d
+          </button>
+          <button
+            type="button"
+            className="btn outline danger"
+            disabled={busy || (breakdown.totalBytes === 0 && breakdown.chatCount === 0)}
+            onClick={() => void runAction(() => clearAllOfflineHistory())}
+          >
+            {busy ? 'Clearing...' : 'Clear all'}
+          </button>
+        </div>
+      </div>
     </Group>
   );
 }

@@ -901,3 +901,64 @@ export function ensurePanes(layout: Layout, panes: readonly WorkspacePane[]): La
   }
   return next;
 }
+
+export interface PinnedPaneTarget {
+  chatId: string;
+  workspace?: string;
+  label: string;
+}
+
+export const PINNED_PANES_KEY = 'noyce-pinned-panes';
+
+/** Reads persisted pinned pane targets; drops malformed entries cleanly. */
+export function readPinnedPanes(raw: string | null | undefined): Record<string, PinnedPaneTarget> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, PinnedPaneTarget> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (!val || typeof val !== 'object') continue;
+      const item = val as Partial<PinnedPaneTarget>;
+      if (typeof item.chatId === 'string' && item.chatId && typeof item.label === 'string' && item.label) {
+        out[key] = {
+          chatId: item.chatId,
+          ...(typeof item.workspace === 'string' && item.workspace ? { workspace: item.workspace } : {}),
+          label: item.label,
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Toggles whether a pane stays pinned to its repository/chat or follows the active chat. */
+export function togglePanePin(
+  current: Record<string, PinnedPaneTarget>,
+  pane: string,
+  target: PinnedPaneTarget,
+): Record<string, PinnedPaneTarget> {
+  const next = { ...current };
+  if (next[pane]) {
+    delete next[pane];
+  } else {
+    next[pane] = target;
+  }
+  return next;
+}
+
+/** Resolves the effective `{ chatId, workspace, pinned }` target for a pane. */
+export function resolvePaneTarget(
+  pane: string,
+  activeChatId: string,
+  activeWorkspace: string | undefined,
+  pinned: Record<string, PinnedPaneTarget>,
+): { chatId: string; workspace?: string; pinned: boolean; label?: string } {
+  const entry = pinned[pane];
+  if (entry) {
+    return { chatId: entry.chatId, workspace: entry.workspace, pinned: true, label: entry.label };
+  }
+  return { chatId: activeChatId, workspace: activeWorkspace, pinned: false };
+}

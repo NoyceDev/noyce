@@ -3824,3 +3824,115 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 .order-controls .order-model { flex: 1 1 140px; max-width: none; min-width: 0; }
 @media (max-width: 900px) { .set-row .segmented-long { display: flex; flex-direction: column; width: 100%; border: 1px solid var(--line-strong); border-radius: 9px; } .set-row .segmented-long .segment-btn { width: 100%; text-align: left; } }
 @media (max-width: 480px) { .set-row .segmented { display: flex; flex-direction: column; width: 100%; border: 1px solid var(--line-strong); border-radius: 9px; } .set-row .segmented .segment-btn { width: 100%; text-align: left; } }
+
+/* Insights scroll wrappers and mobile safe-area responsiveness */
+.table-scroll,
+.heat-scroll { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
+.heat-scroll { padding-bottom: 4px; }
+
+/* Profile switcher and Settings profile management */
+.profile-switcher-wrap,
+.desktop-remote-wrap { position: relative; flex-shrink: 0; }
+.pill-btn.profile-pill,
+.pill-btn.desktop-remote-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--raised);
+  color: var(--text);
+  font-size: var(--t-small);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+.pill-btn.profile-pill { max-width: 156px; }
+.pill-btn.desktop-remote-pill { color: var(--muted); }
+.pill-btn.desktop-remote-pill.on { color: var(--text); border-color: color-mix(in srgb, var(--ok) 35%, var(--hairline)); }
+.pill-btn.profile-pill:hover,
+.pill-btn.desktop-remote-pill:hover { background: var(--hover); border-color: var(--line-strong); color: var(--text); }
+.profile-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14); }
+.profile-dot.lg { width: 11px; height: 11px; }
+.profile-popover { position: absolute; top: calc(100% + 6px); right: 0; min-width: 224px; z-index: 60; }
+.desktop-remote-popover { position: absolute; top: calc(100% + 6px); right: 0; width: 292px; max-width: calc(100vw - 24px); padding: 10px; z-index: 60; }
+.desktop-remote-row { display: flex; align-items: center; gap: 12px; padding: 8px 6px; }
+
+.profiles-settings { display: flex; flex-direction: column; gap: 16px; }
+.set-group-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.profile-editor { background: var(--raised); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+.profile-editor h3 { margin: 0; font-size: var(--t-body); font-weight: 600; }
+.profile-swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.profile-swatch { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; padding: 0; cursor: pointer; transition: transform var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out); }
+.profile-swatch:hover { transform: scale(1.08); }
+.profile-swatch.selected { border-color: var(--text); box-shadow: 0 0 0 2px var(--canvas); }
+.profile-copy-panel { padding: 10px 12px; border-radius: var(--r-sm); background: var(--panel); border: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 10px; }
+.profile-copy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.profile-copy-panel .check-item { display: flex; align-items: center; gap: 8px; font-size: var(--t-small); cursor: pointer; }
+.profile-agent-row { padding-left: 34px; }
+
+/* Remote badge on exposed local chat rows */
+.remote-chat-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ok) 24%, transparent);
+  flex-shrink: 0;
+}
+
+/* Pane pin control */
+.pane-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  max-width: 170px;
+  opacity: 0.72;
+  transition: opacity var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+}
+.pane-pin-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel:hover .pane-pin-btn,
+.workspace-tool-panel:hover .pane-pin-btn,
+.pane-pin-btn:hover,
+.pane-pin-btn:focus-visible,
+.pane-pin-btn.pinned { opacity: 1; }
+.pane-pin-btn:hover { background: var(--hover); color: var(--text); border-color: var(--hairline); }
+.pane-pin-btn.pinned { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: color-mix(in srgb, var(--accent) 28%, transparent); }
+
+/* Mobile PRs & Linear + Hosts hubs and offline meter warning */
+.mobile-hub-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
+.mobile-hub-section { margin-top: 18px; }
+.mobile-hub-section h2 { font-size: var(--t-small); font-weight: 600; color: var(--muted); margin: 0 0 8px; }
+.meter > span.warn { background: var(--danger); }
+
+@media (max-width: 760px) {
+  .insights .page-head { flex-direction: column; align-items: stretch; gap: 10px; }
+  .insights .segmented { width: 100%; display: grid; grid-template-columns: repeat(4, 1fr); }
+  .insights .heat-frame { min-width: 520px; }
+  .insights .page-inner,
+  .mobile-hub-page .page-inner { padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
+  .tabs .tab { min-height: 44px; min-width: 0; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-inline: 4px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pill-btn.profile-pill,
+  .pill-btn.desktop-remote-pill,
+  .profile-swatch,
+  .pane-pin-btn { transition: none; }
+}
