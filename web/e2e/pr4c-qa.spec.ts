@@ -32,8 +32,10 @@ for (const width of [1440, 960, 390]) {
       await page.reload();
       const card = page.getByRole('group', { name: 'The agent is asking' });
       await expect(card).toBeVisible();
-      if (width === 390) expect(await card.locator('.question-option').evaluateAll((labels) =>
-        labels.every((label) => label.getBoundingClientRect().height >= 44))).toBe(true);
+      if (width === 390) {
+        await expect.poll(() => card.locator('.question-option').evaluateAll((labels) =>
+          labels.every((label) => (label as HTMLElement).offsetHeight >= 44))).toBe(true);
+      }
       if (stress) {
         await card.getByRole('radio', { name: 'Current branch' }).check();
         await expect(card.getByRole('button', { name: 'Send answer' })).toBeDisabled();
