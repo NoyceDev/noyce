@@ -74,6 +74,56 @@ test('messages() does not set delta cursor from a short-limit read', async () =>
   }
 });
 
+test('chat, source, and artifact images stay available offline within their chat and host', async () => {
+  const save = offlineChatStore.saveAttachment;
+  const get = offlineChatStore.getAttachment;
+  const entries = new Map();
+  let acknowledge;
+  offlineChatStore.saveAttachment = async (scope, chatId, key, payload) => {
+    entries.set(JSON.stringify([scope, chatId, key]), payload);
+    acknowledge?.();
+  };
+  offlineChatStore.getAttachment = async (scope, chatId, key) => entries.get(JSON.stringify([scope, chatId, key]));
+  try {
+    const source = new AccountSource();
+    sources.push(source);
+    quiet(source.link);
+    source.link.state = 'ready';
+    source.link.desktopId = 'd-images';
+    supabase.auth.getSession = async () => ({ data: { session: { user: { id: 'u-images' } } } });
+    const request = { type: 'chat_image', session_id: 'chat', event_id: 'event', index: 1 };
+    const image = { type: 'chat_image', event_id: 'event', index: 1, data_url: 'data:image/png;base64,AAAA' };
+    const sourceImage = { type: 'repo_file', session_id: 'chat', path: 'source.png', name: 'source.png', kind: 'image', data_url: image.data_url };
+    const artifact = { path: 'artifact.png', title: 'Chart', kind: 'image', status: 'referenced', data_url: image.data_url };
+    const artifacts = { type: 'artifacts', session_id: 'chat', artifacts: [artifact, { path: 'notes.md', kind: 'markdown', status: 'referenced' }] };
+    source.link.request = async (req, _reply, matches) => {
+      if (req.type === 'repo_file') return sourceImage;
+      if (req.type === 'artifacts') return artifacts;
+      assert.equal(matches({ ...image, index: 0 }), false);
+      assert.equal(matches(image), true);
+      return image;
+    };
+    const sourceRequest = { type: 'repo_file', session_id: 'chat', path: 'source.png' };
+    const artifactRequest = { type: 'artifacts', session_id: 'chat' };
+    for (const req of [request, sourceRequest, artifactRequest]) {
+      const saved = new Promise((resolve) => { acknowledge = resolve; });
+      await source.command(req, req.type);
+      await saved;
+    }
+    source.link.state = 'connecting';
+    source.link.request = async () => { throw new Error('Unexpected network request'); };
+    assert.deepEqual(await source.command(request, 'chat_image'), image);
+    assert.equal((await source.command(sourceRequest, 'repo_file')).data_url, image.data_url);
+    assert.deepEqual((await source.command(artifactRequest, 'artifacts')).artifacts, [artifact]);
+    await assert.rejects(source.command({ ...request, session_id: 'other-chat' }, 'chat_image'), /Connect to your desktop/);
+    source.link.desktopId = 'other-host';
+    await assert.rejects(source.command(request, 'chat_image'), /Connect to your desktop/);
+  } finally {
+    offlineChatStore.saveAttachment = save;
+    offlineChatStore.getAttachment = get;
+  }
+});
+
 test('RemoteLink clears topic/offline store when forgetDevice runs on revoked request', async () => {
   const cleared = [];
   const origClearScope = offlineChatStore.clearScope.bind(offlineChatStore);

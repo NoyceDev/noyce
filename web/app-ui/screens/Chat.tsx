@@ -76,7 +76,7 @@ import { AgentGraphPane, AgentGraphRow } from '../ui/AgentGraphPane';
 import { WorktreeSetupPanel } from '../shell/WorktreeSetupPanel';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
-import { buildChatGallery, cacheBounded, collectChatImageSlots, type GalleryItem } from '../data/image-gallery';
+import { buildChatGallery, cacheBounded, collectChatImageSlots, type ImageGallery } from '../data/image-gallery';
 import { Attachments, followLink, hasNoFolder, onlyWebLinks, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, PlanModeToggle, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
 
 // html: false escapes any HTML in agent output, so rendering it is safe.
@@ -159,7 +159,7 @@ function toolLine(steps: Step[]): string {
 }
 
 /** What the agent called, one line each when opened, with the screenshots its tools returned. */
-function ToolGroup({ source, steps, images, onOpen, onImageLoaded, buildGallery }: { source: Source; steps: Step[]; images: { id: string; count: number }[]; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string) => { items: GalleryItem[]; index: number } | undefined }) {
+function ToolGroup({ source, chatId, steps, images, onOpen, onImageLoaded, buildGallery }: { source: Source; chatId: string; steps: Step[]; images: { id: string; count: number }[]; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="tool-group">
@@ -173,7 +173,7 @@ function ToolGroup({ source, steps, images, onOpen, onImageLoaded, buildGallery 
           {steps.map((s, i) => <li key={i}><b>{s.tool}</b>{s.text && <span className="ellipsis" title={s.text}>{s.text}</span>}</li>)}
         </ul>
       )}
-      {images.length > 0 && <HistoryImages source={source} entries={images.map((img) => ({ eventId: img.id, count: img.count }))} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} label={`Screenshot from ${steps[0]?.tool ? steps[0].tool : 'the agent'}`} left compact />}
+      {images.length > 0 && <HistoryImages source={source} chatId={chatId} entries={images.map((img) => ({ eventId: img.id, count: img.count }))} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} label={`Screenshot from ${steps[0]?.tool ? steps[0].tool : 'the agent'}`} left compact />}
     </div>
   );
 }
@@ -271,7 +271,7 @@ function ClampedBubble({ text }: { text: string }) {
 }
 
 /** Your message, with files attached in Noyce shown under it. */
-function UserMessage({ source, chat, m, onOpen, onImageLoaded, buildGallery }: { source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string) => { items: GalleryItem[]; index: number } | undefined }) {
+function UserMessage({ source, chat, m, onOpen, onImageLoaded, buildGallery }: { source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined }) {
   const { body, files, images, names, side } = useMemo(() => {
     // A side chat's first message: the brief the desktop sent with it folds into a chip.
     const side = splitSideContext(m.text);
@@ -293,7 +293,7 @@ function UserMessage({ source, chat, m, onOpen, onImageLoaded, buildGallery }: {
   return (
     <div className="bubble-wrap" data-ask={m.id} data-event-id={m.id}>
       {side && <SideContextChip context={side}><ReplyMarkdown text={side.brief} /></SideContextChip>}
-      {images > 0 && <HistoryImages source={source} eventId={m.id} count={images} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} names={names} label={`Pasted image, ${clock(m.at)}`} />}
+      {images > 0 && <HistoryImages source={source} chatId={chat.id} eventId={m.id} count={images} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} names={names} label={`Pasted image, ${clock(m.at)}`} />}
       {body.trim() && <ClampedBubble text={body} />}
       {files.length > 0 && <Attachments source={source} chat={chat} files={files} onOpen={onOpen} />}
     </div>
@@ -319,7 +319,7 @@ function imageName(eventId: string, index: number, base: string): string {
   return name;
 }
 
-function HistoryImages({ source, eventId, count = 0, entries, onOpen, onImageLoaded, buildGallery, names, label = 'Image', left = false, compact = false }: { source: Source; eventId?: string; count?: number; entries?: { eventId: string; count: number }[]; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string) => { items: GalleryItem[]; index: number } | undefined; names?: (string | null)[]; label?: string; left?: boolean; compact?: boolean }) {
+function HistoryImages({ source, chatId, eventId, count = 0, entries, onOpen, onImageLoaded, buildGallery, names, label = 'Image', left = false, compact = false }: { source: Source; chatId: string; eventId?: string; count?: number; entries?: { eventId: string; count: number }[]; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined; names?: (string | null)[]; label?: string; left?: boolean; compact?: boolean }) {
   const slotsKey = (entries ?? (eventId ? [{ eventId, count }] : [])).map((e) => `${e.eventId}:${e.count}`).join(',');
   const slots = slotsKey ? slotsKey.split(',').flatMap((part) => {
     const sep = part.lastIndexOf(':');
@@ -335,7 +335,7 @@ function HistoryImages({ source, eventId, count = 0, entries, onOpen, onImageLoa
     let alive = true;
     setUrls(Array(total).fill(undefined));
     slots.forEach((slot, flatIndex) => {
-      source.command({ type: 'chat_image', event_id: slot.eventId, index: slot.index }, 'chat_image', 30000)
+      source.command({ type: 'chat_image', session_id: chatId, event_id: slot.eventId, index: slot.index }, 'chat_image', 30000)
         .then((r) => {
           if (!alive) return;
           const dataUrl = String(r.data_url);
@@ -346,7 +346,7 @@ function HistoryImages({ source, eventId, count = 0, entries, onOpen, onImageLoa
     });
     return () => { alive = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, slotsKey]);
+  }, [source, chatId, slotsKey]);
   if (total === 0 || urls.every((u) => u === null)) return null;
   const ready = urls.flatMap((url, flatIndex) => {
     if (!url || !slots[flatIndex]) return [];
@@ -358,8 +358,8 @@ function HistoryImages({ source, eventId, count = 0, entries, onOpen, onImageLoa
     if (!slot) return;
     const focusKey = `${slot.eventId}:${slot.index}`;
     const at = ready.findIndex((r) => r.i === flatIndex);
-    const gallery = buildGallery?.(focusKey) ?? { items: ready.map(({ name, dataUrl, focusKey: k }) => ({ name, dataUrl, focusKey: k })), index: Math.max(0, at) };
-    onOpen({ path: nameOf(slot, flatIndex), name: nameOf(slot, flatIndex), kind: 'image', language: '', dataUrl: url, truncated: false, gallery });
+    const gallery = buildGallery?.(focusKey, 'reply') ?? { items: ready.map(({ name, dataUrl, focusKey: k }) => ({ name, dataUrl, focusKey: k })), index: Math.max(0, at) };
+    onOpen({ path: nameOf(slot, flatIndex), name: nameOf(slot, flatIndex), kind: 'image', language: '', dataUrl: url, truncated: false, gallery, chatGallery: buildGallery?.(focusKey, 'chat') });
   };
   // Arrow keys move between the pictures of the group (Home and End jump to the ends); Enter or Space opens one.
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -741,7 +741,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   const loadedImages = useRef(new Map<string, { name: string; dataUrl: string }>());
   useEffect(() => { loadedImages.current.clear(); }, [chat.id]);
   const onImageLoaded = useCallback((key: string, entry: { name: string; dataUrl: string }) => { cacheBounded(loadedImages.current, key, entry, 32); }, []);
-  const buildGallery = useCallback((clickedKey: string) => buildChatGallery(chatImageSlots, loadedImages.current, clickedKey), [chatImageSlots]);
+  const buildGallery = useCallback((clickedKey: string, scope: 'reply' | 'chat') => buildChatGallery(chatImageSlots, loadedImages.current, clickedKey, scope), [chatImageSlots]);
   const emptyNow = messages !== null && messages.length === 0;
   noMessages.current = emptyNow;
   // A chat that cannot be sent to stays that way when a network wobble reloads its row without the flag.
@@ -883,7 +883,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
           {view.map((b, i) => b.kind === 'tools' ? (
             <div key={`t${i}`} data-event-id={focusEventId && b.steps.some((s) => s.id === focusEventId) ? focusEventId : undefined}>
-              <ToolGroup source={source} steps={b.steps} images={b.images} onOpen={openPreview} onImageLoaded={onImageLoaded} buildGallery={buildGallery} />
+              <ToolGroup source={source} chatId={chat.id} steps={b.steps} images={b.images} onOpen={openPreview} onImageLoaded={onImageLoaded} buildGallery={buildGallery} />
             </div>
           ) : b.kind === 'thought' ? (
             <ReplyMarkdown key={b.m.id} text={b.m.text} thought />

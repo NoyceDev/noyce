@@ -108,11 +108,14 @@ test('diagnostic and rarely changed rows sit inside a collapsed Advanced area pe
   await toggles.nth(1).click();
   await expect(dialog.getByText('Arguments preview')).toBeVisible();
 
-  // Advanced: Plans stays visible outside Advanced; Re-read agent logs starts collapsed under Advanced.
+  // Plan price overrides, legacy attachments, and log diagnostics are collapsed.
   await nav.getByRole('button', { name: 'Advanced', exact: true }).click();
-  await expect(dialog.getByRole('heading', { name: 'Plans', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Plans', exact: true })).toBeHidden();
+  await expect(dialog.getByRole('heading', { name: 'Chat attachments', exact: true })).toBeHidden();
   await expect(dialog.getByRole('button', { name: 'Re-read', exact: true })).toBeHidden();
   await dialog.locator('details.set-advanced > summary').click();
+  await expect(dialog.getByRole('heading', { name: 'Plans', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Chat attachments', exact: true })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Re-read', exact: true })).toBeVisible();
 
   // Searching for a row inside Advanced opens the collapsed Advanced area on that page.

@@ -1253,14 +1253,14 @@ function Advanced({ api }: { api: DesktopApi }) {
           }}>{busy === 'export' ? 'Exporting...' : 'Export'}</button>
         </Row>
       </Group>
-      <ChatAttachments api={api} />
-      <Group title="Plans">
-        {(planError || user.error) && <p className="error small" role="alert">{planError || user.error}</p>}
-        {plan('claude_plan_usd', 'Claude plan')}
-        {plan('openai_plan_usd', 'ChatGPT plan')}
-        {plan('google_plan_usd', 'Google AI plan')}
-      </Group>
       <AdvancedArea>
+        <Group title="Plans">
+          {(planError || user.error) && <p className="error small" role="alert">{planError || user.error}</p>}
+          {plan('claude_plan_usd', 'Claude plan')}
+          {plan('openai_plan_usd', 'ChatGPT plan')}
+          {plan('google_plan_usd', 'Google AI plan')}
+        </Group>
+        <ChatAttachments api={api} />
         <Group title="Diagnostics">
           <Row title="Re-read agent logs" desc="Use if numbers look stale.">
             <button type="button" className="btn outline" disabled={busy === 'reconcile'} onClick={() => { setBusy('reconcile'); api.post('reconcile').finally(() => setBusy('')); }}>{busy === 'reconcile' ? 'Reading...' : 'Re-read'}</button>

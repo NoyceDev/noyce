@@ -11,6 +11,7 @@ import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type R
 import {
   isOfflineHistoryEnabled,
   offlineChatStore,
+  OFFLINE_ATTACHMENT_MAX_BYTES,
   OFFLINE_CHAT_LIMIT,
   type CachedAttachmentPayload,
   type OfflineScope,
@@ -19,6 +20,8 @@ import { attachmentPreviewKind } from '../shell/sources';
 import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { diffStats } from './local';
 import { mergeSnapshotChats } from './snapshot-chats';
+
+const ARTIFACT_IMAGES_KEY = '\u0000artifact-images';
 
 type Snapshot = {
   generated_at?: string;
@@ -631,17 +634,57 @@ export class AccountSource implements Source {
 
   async command(request: Record<string, unknown>, reply: string, timeoutMs = 30000): Promise<Reply> {
     const id = typeof request.session_id === 'string' ? request.session_id : null;
+    if (request.type === 'chat_image' && id && typeof request.event_id === 'string' && typeof request.index === 'number') {
+      const { event_id, index } = request;
+      const key = `\u0000chat-image:${event_id}:${index}`;
+      if (!this.live) {
+        const scope = this.resolveScopeSync();
+        const cached = scope && await offlineChatStore.getAttachment(scope, id, key).catch(() => null);
+        if (cached?.data_url) return { type: 'chat_image', event_id, index, data_url: cached.data_url };
+        throw new Error('Connect to your desktop to view this image.');
+      }
+      const image = await this.link.request(request, reply, (r) => r.event_id === event_id && r.index === index, timeoutMs);
+      if (typeof image.data_url === 'string' && isOfflineHistoryEnabled()) {
+        const data_url = image.data_url;
+        void this.resolveScope().then((scope) => scope && offlineChatStore.saveAttachment(scope, id, key, {
+          path: key, name: 'Chat image', kind: 'image', language: '', data_url,
+        })).catch(() => undefined);
+      }
+      return image;
+    }
     if (!this.live && request.type === 'repo_file' && id && typeof request.path === 'string') {
-      const scope = await this.resolveScope();
+      const scope = this.resolveScopeSync();
       if (scope) {
         const cached = await offlineChatStore.getAttachment(scope, id, request.path).catch(() => null);
         if (cached) return { type: 'repo_file', session_id: id, ...cached } as Reply;
       }
       throw new Error('Connect to your desktop to view this attachment.');
     }
+    if (!this.live && request.type === 'artifacts' && id) {
+      const scope = this.resolveScopeSync();
+      const saved = scope && await offlineChatStore.getAttachment(scope, id, ARTIFACT_IMAGES_KEY).catch(() => null);
+      return { type: 'artifacts', session_id: id, artifacts: saved && saved.content ? JSON.parse(saved.content) : [] };
+    }
     const res = (await this.link.request(request, reply, id ? (r) => r.session_id === undefined || r.session_id === id : undefined, timeoutMs)) as Reply;
     if (this.live && isOfflineHistoryEnabled() && id) {
-      if (request.type === 'repo_file' && res.attachment === true && typeof res.path === 'string') {
+      if (request.type === 'artifacts' && Array.isArray(res.artifacts)) {
+        const rows: string[] = [];
+        const encoder = new TextEncoder();
+        let budget = OFFLINE_ATTACHMENT_MAX_BYTES - 4096;
+        for (const row of res.artifacts as Reply[]) {
+          if (row.status !== 'referenced' || !['image', 'svg'].includes(String(row.kind)) || typeof row.data_url !== 'string') continue;
+          const { path, title, kind, status, data_url } = row;
+          const entry = JSON.stringify({ path, title, kind, status, data_url });
+          const bytes = encoder.encode(entry).byteLength + 1;
+          if (bytes > budget) continue;
+          rows.push(entry);
+          budget -= bytes;
+        }
+        void this.resolveScope().then((scope) => scope && offlineChatStore.saveAttachment(scope, id, ARTIFACT_IMAGES_KEY, {
+          path: ARTIFACT_IMAGES_KEY, name: 'Artifact images', kind: 'json', language: 'json', content: '[' + rows.join(',') + ']',
+        })).catch(() => undefined);
+      } else if (request.type === 'repo_file' && typeof res.path === 'string' && (res.attachment === true
+        || ((res.kind === 'image' || res.kind === 'svg') && typeof res.data_url === 'string'))) {
         void this.resolveScope().then((scope) => {
           if (!scope) return;
           const payload: CachedAttachmentPayload = {
@@ -651,7 +694,7 @@ export class AccountSource implements Source {
             language: String(res.language || ''),
             ...(typeof res.content === 'string' ? { content: res.content } : {}),
             ...(typeof res.data_url === 'string' ? { data_url: res.data_url } : {}),
-            attachment: true,
+            attachment: res.attachment === true,
             ...(typeof res.truncated === 'boolean' ? { truncated: res.truncated } : {}),
           };
           return offlineChatStore.saveAttachment(scope, id, String(request.path), payload);

@@ -7,6 +7,11 @@ export interface GalleryItem {
   focusKey: string;
 }
 
+export interface ImageGallery {
+  items: GalleryItem[];
+  index: number;
+}
+
 export interface ChatImageSlot {
   eventId: string;
   index: number;
@@ -64,14 +69,18 @@ export function cacheBounded<V>(map: Map<string, V>, key: string, value: V, max 
   }
 }
 
-/** Builds a whole-chat gallery for `clickedKey` from currently loaded images. */
+/** Builds a gallery for `clickedKey` from the currently loaded images in its scope. */
 export function buildChatGallery(
   slots: ChatImageSlot[],
   loaded: ReadonlyMap<string, { name: string; dataUrl: string }>,
   clickedKey: string,
-): { items: GalleryItem[]; index: number } | undefined {
+  scope: 'reply' | 'chat' = 'chat',
+): ImageGallery | undefined {
+  const clicked = slots.find((slot) => slot.focusKey === clickedKey);
+  if (!clicked) return undefined;
   const items: GalleryItem[] = [];
   for (const slot of slots) {
+    if (scope === 'reply' && (slot.replyIndex !== clicked.replyIndex || slot.isUser !== clicked.isUser)) continue;
     const entry = loaded.get(slot.focusKey);
     if (entry?.dataUrl) {
       items.push({ name: entry.name, dataUrl: entry.dataUrl, focusKey: slot.focusKey });
@@ -85,7 +94,7 @@ export function buildChatGallery(
 export function buildListGallery(
   items: { name: string; dataUrl?: string; focusKey: string }[],
   clickedKey: string,
-): { items: GalleryItem[]; index: number } | undefined {
+): ImageGallery | undefined {
   const ready: GalleryItem[] = [];
   for (const item of items) {
     if (item.dataUrl) ready.push({ name: item.name, dataUrl: item.dataUrl, focusKey: item.focusKey });

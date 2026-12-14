@@ -480,8 +480,27 @@ pub async fn request_daemon_answers(
     session_id: &str,
     req: &CodexQuestionRequest,
 ) -> QuestionOutcome {
+    request_question_card(
+        daemon_port,
+        bearer_token,
+        session_id,
+        "codex",
+        &req.questions,
+    )
+    .await
+}
+
+/// Shows questions in a hosted chat and waits for a validated answer or an explicit skip.
+pub async fn request_question_card(
+    daemon_port: u16,
+    bearer_token: &str,
+    session_id: &str,
+    agent: &str,
+    questions: &[Question],
+) -> QuestionOutcome {
     let Ok(client) = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_millis(50))
         .timeout(Duration::from_secs(95))
         .build()
@@ -493,11 +512,11 @@ pub async fn request_daemon_answers(
         .post(format!("http://127.0.0.1:{daemon_port}/api/v1/approvals"))
         .header("Authorization", &auth)
         .json(&json!({
-            "agent": "codex",
+            "agent": agent,
             "session_id": session_id,
             "tool": "Question",
             "summary": "",
-            "questions": req.questions,
+            "questions": questions,
         }))
         .send()
         .await
@@ -510,6 +529,12 @@ pub async fn request_daemon_answers(
     let Some(id) = created
         .get("id")
         .and_then(Value::as_str)
+        .filter(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
         .filter(|_| created.get("hold").and_then(Value::as_bool) == Some(true))
     else {
         return QuestionOutcome::NoDecision;
@@ -531,7 +556,7 @@ pub async fn request_daemon_answers(
         Some("allow") => waited
             .get("answers")
             .and_then(|a| serde_json::from_value::<Vec<Answer>>(a.clone()).ok())
-            .and_then(|a| noyce_core::question::validate(&req.questions, &a))
+            .and_then(|a| noyce_core::question::validate(questions, &a))
             .map_or(QuestionOutcome::NoDecision, QuestionOutcome::Answered),
         Some("deny") => QuestionOutcome::Skipped,
         _ => QuestionOutcome::NoDecision,
