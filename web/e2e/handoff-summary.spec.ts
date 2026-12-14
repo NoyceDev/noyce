@@ -211,6 +211,8 @@ test('quota warning opens the editable handoff without using outgoing AI quota',
   await page.locator('.chat-row').first().click();
   await page.getByRole('button', { name: 'Switch to Codex' }).click();
   const modal = page.getByRole('dialog', { name: 'Carry over long chat' });
+  await expect(modal.getByRole('button', { name: /AI summary/ })).toBeEnabled();
+  await modal.getByRole('button', { name: /Noyce summary/ }).click();
   const editor = modal.getByRole('textbox', { name: 'Summary for Codex' });
   await expect(editor).toHaveValue('Carry over the existing plan.');
   await editor.fill('Resume PR #661 and wait for green CI.');

@@ -803,7 +803,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
               targetAgent: provider,
               targetAgentName: agentName(provider),
               targetModel,
-              prep: quotaWarning ? { ...prep, mode: 'noyce' } : prep,
+              prep: quotaWarning && prep.mode === 'ai' ? { ...prep, mode: 'ask' } : prep,
             });
             return;
           }
