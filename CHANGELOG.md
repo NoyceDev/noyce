@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.2.3 - 2026-12-14
+
+### New
+
+- Profiles keep work and personal agent accounts, integrations, bots, and browser data separate. Bots can run on a selected primary host.
+- Headless Linux hosts can pair with Remote, import a profile, and report Docker and Kubernetes activity. Linux ARM64 builds are available.
+- The phone app adds dedicated Chats, PRs & Linear, Hosts, and Settings tabs. Remote sync sends only new chat events, and the encrypted cache keeps recent chats readable offline.
+- Android adds Activity, Limits, Today, and Waiting widgets. The Device pane has clearer controls for Android and iOS previews.
+- The Browser adds persistent tabs, bookmark and history suggestions, local dev server shortcuts, and themed recovery pages. Browser commands can run in headless Chromium when no desktop pane is available.
+- Settings > Linear saves and tests a personal API key for the current profile. Linear Tasks only needs read access.
+
+### Fixes
+
+- Codex, Claude Code, and Antigravity can switch using the provider default when the catalog is unavailable. Codex keeps using its last valid cached model list after 24 hours.
+- Hosted Antigravity chats show a question card when the agent calls Noyce's `ask_question` tool.
+- Image browsing starts within the reply, can expand to the whole chat, and supports Sources and Artifacts. Image previews are available through the phone's encrypted cache.
+- The phone's Overview back button closes the active pane. The device screenshot, tap, crash-check, and idle tools handle common Android edge cases.
+- Switching agents from a quota warning now offers the Noyce or AI summary choice. Handoffs carry up to 32,000 characters of history, summarize the newest dropped turns, and include the last assistant result.
+
 ## 2.2.0 - 2026-12-10
 
 The phone app opens in half a second and keeps up while agents work, Spotify plays from inside Noyce, agents can see and drive an Android phone or iOS Simulator, and the whole interface has been reworked.

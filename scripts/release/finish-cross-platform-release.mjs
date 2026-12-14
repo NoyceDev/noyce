@@ -38,7 +38,7 @@
 //      can click through — it waits, same as a human running the command
 //      would, and the person must approve it in their browser.
 //
-// Usage: node scripts/release/finish-cross-platform-release.mjs [--no-publish] [--dry-run]
+// Usage: node scripts/release/finish-cross-platform-release.mjs [--android-apk <file>] [--no-publish] [--dry-run]
 //
 // Safe to re-run: every step checks what already exists/was already done
 // (published versions, existing PRs/releases/deployments) before acting, so
@@ -58,6 +58,7 @@ const skipPublish = process.argv.includes('--no-publish');
 const argValue = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
 const givenPackageRun = argValue('--package-run');
 const givenNpmRun = argValue('--npm-run');
+const androidApk = argValue('--android-apk');
 if (Boolean(givenPackageRun) !== Boolean(givenNpmRun)) throw new Error('Pass both --package-run and --npm-run, or neither.');
 
 function log(step, message) {
@@ -137,6 +138,10 @@ async function main() {
 version = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
 log('setup', `targeting v${version}`);
+const androidName = `noyce-android-${version}.apk`;
+if (process.argv.includes('--android-apk') && (!androidApk || path.basename(androidApk) !== androidName || !statSync(androidApk, { throwIfNoEntry: false })?.isFile())) {
+  throw new Error(`Pass the signed ${androidName} to --android-apk.`);
+}
 
 // --- Precondition: the signed Windows installer set must already exist ---
 const downloads = path.join(root, 'web/public/downloads');
@@ -324,6 +329,7 @@ if (!dryRun) {
   for (const name of ['latest.json', 'LICENSE', 'THIRD_PARTY_NOTICES.html', 'Noyce-Setup.exe', 'noyce.exe', `Noyce-v${version}-windows-x64.zip`]) {
     cpSync(path.join(downloads, name), path.join(final, name));
   }
+  if (androidApk) cpSync(androidApk, path.join(final, androidName));
   mkdirSync(path.join(stage, 'npm-tarballs'), { recursive: true });
   for (const dir of ['noyce', ...readdirSync(path.join(root, 'npm/platform')).map((p) => `platform/${p}`)]) {
     run('npm', ['pack', '--silent', '--pack-destination', path.join(stage, 'npm-tarballs'), `./${dir}`], { cwd: path.join(root, 'npm') });
@@ -333,7 +339,9 @@ if (!dryRun) {
   }
   for (const name of readdirSync(path.join(stage, 'npm-tarballs'))) cpSync(path.join(stage, 'npm-tarballs', name), path.join(final, name));
 
-  for (const name of readdirSync(final)) cpSync(path.join(final, name), path.join(downloads, name));
+  for (const name of readdirSync(final)) {
+    if (name !== androidName) cpSync(path.join(final, name), path.join(downloads, name));
+  }
 
   const crypto = await import('node:crypto');
   const checksumLines = readdirSync(final)
@@ -343,6 +351,8 @@ if (!dryRun) {
     .join('\n') + '\n';
   writeFileSync(path.join(downloads, 'SHA256SUMS'), checksumLines);
   writeFileSync(path.join(downloads, `SHA256SUMS-v${version}.txt`), checksumLines);
+  writeFileSync(path.join(final, 'SHA256SUMS'), checksumLines);
+  writeFileSync(path.join(final, `SHA256SUMS-v${version}.txt`), checksumLines);
   log('assemble', 'regenerated SHA256SUMS over the complete asset set');
 
   // Gates: never proceed past this point on failure.
@@ -355,7 +365,7 @@ if (!dryRun) {
   const branch = `chore/v${version}-checksums`;
   run('git', ['checkout', '-b', branch]);
   run('git', ['add', 'web/public/downloads/SHA256SUMS', `web/public/downloads/SHA256SUMS-v${version}.txt`]);
-  run('git', ['commit', '-m', `chore(release): v${version} checksums\n\nRecord SHA-256 checksums for all release assets.`], { mutates: true });
+  run('git', ['commit', '-s', '-m', `chore(release): v${version} checksums\n\nRecord SHA-256 checksums for all release assets.`], { mutates: true });
   run('git', ['push', 'origin', branch], { mutates: true });
   const prUrl = run('gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', `chore(release): v${version} checksums`,
     '--body', 'Record SHA-256 checksums for all release assets.'], { mutates: true }).trim();

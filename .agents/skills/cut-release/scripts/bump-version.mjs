@@ -158,12 +158,13 @@ if (unixInstaller) {
 // Keep the public landing badge and npm lock root metadata synchronized.
 let landing = read("web/app/page.tsx");
 if (landing) write("web/app/page.tsx", landing.replace(/Noyce v[0-9.]+ Production Release/g, `Noyce v${newVersion} Production Release`));
-let lockText = read("web/package-lock.json");
-if (lockText) {
+for (const lockPath of ['web/package-lock.json', 'apps/desktop/package-lock.json', 'mobile/package-lock.json']) {
+  const lockText = read(lockPath);
+  if (!lockText) continue;
   const lock = JSON.parse(lockText);
   lock.version = newVersion;
   if (lock.packages?.[""]) lock.packages[""].version = newVersion;
-  write("web/package-lock.json", JSON.stringify(lock, null, 2) + "\n");
+  write(lockPath, JSON.stringify(lock, null, 2) + "\n");
 }
 
 // Keep local workspace packages synchronized without changing dependency resolution.
@@ -172,14 +173,6 @@ if (cargoLock) {
   cargoLock = cargoLock.replace(/(name = "noyce(?:-[^"]+)?"\nversion = ")[^"]+(")/g, `$1${newVersion}$2`);
   write("Cargo.lock", cargoLock);
 }
-let desktopLockText = read("apps/desktop/package-lock.json");
-if (desktopLockText) {
-  const lock = JSON.parse(desktopLockText);
-  lock.version = newVersion;
-  if (lock.packages?.[""]) lock.packages[""].version = newVersion;
-  write("apps/desktop/package-lock.json", JSON.stringify(lock, null, 2) + "\n");
-}
-
 // 7. web/app/downloads/page.tsx
 const downloadsPagePath = "web/app/downloads/page.tsx";
 let downloadsPage = read(downloadsPagePath);
