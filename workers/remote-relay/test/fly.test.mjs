@@ -85,3 +85,34 @@ test('bot leases: one computer holds it, another is refused and told who', async
   assert.equal((await refused.json()).label, 'sealed');
   assert.equal((await fetch(`http://127.0.0.1:${PORT}/lease/short`, { method: 'POST' })).status, 404);
 });
+
+test('a receiver that stops reading is dropped once its queue passes the budget, and the sender is told', { timeout: 30000 }, async (t) => {
+  await relay(t, { MAX_PEER_BUFFER_BYTES: String(256 * 1024) });
+  const desktop = await open('desktop');
+  const phone = await open('phone');
+  // The phone stops reading from its connection, like a throttled or frozen device.
+  phone._socket.pause();
+  const told = new Promise((resolve) => desktop.on('close', (code, why) => resolve({ code, why: String(why) })));
+  const frame = Buffer.alloc(60 * 1024, 7);
+  let sent = 0;
+  // Enough to fill the operating system's socket buffers and then the relay's own budget.
+  while (desktop.readyState === Peer.OPEN && sent < 4000) {
+    desktop.send(frame);
+    sent++;
+    if (sent % 50 === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const { code, why } = await told;
+  assert.equal(code, 1013);
+  assert.equal(why, 'Peer too slow');
+  assert.ok(sent < 4000, `the relay stopped the room after ${sent} frames`);
+  phone._socket.resume();
+  await phone.closed;
+  // The room is free again: both devices can reconnect.
+  const again = await open('desktop');
+  const back = await open('phone');
+  const got = new Promise((resolve) => again.once('message', (data) => resolve(String(data))));
+  back.send('resent');
+  assert.equal(await got, 'resent');
+  again.close();
+  back.close();
+});
