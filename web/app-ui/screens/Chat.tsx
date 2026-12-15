@@ -76,6 +76,7 @@ import { AgentGraphPane, AgentGraphRow } from '../ui/AgentGraphPane';
 import { WorktreeSetupPanel } from '../shell/WorktreeSetupPanel';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
+import { sendNowReceipt } from '../ui/queue';
 import { buildChatGallery, cacheBounded, collectChatImageSlots, type ImageGallery } from '../data/image-gallery';
 import { Attachments, followLink, hasNoFolder, onlyWebLinks, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, PlanModeToggle, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
 
@@ -1078,7 +1079,10 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
                     if (sendNow) {
                       try {
                         const action = await source.command({ type: 'send_now', session_id: chat.id, id: receipt.id ?? messageId }, 'send_now_ack');
-                        setToast(action.send_now_mode === 'steer' ? 'Sent to the running agent.' : 'Sending at the next available turn boundary.');
+                        // Words follow what actually happened to the message, from the desktop's receipt.
+                        const sent = sendNowReceipt(action);
+                        setToast(sent.text);
+                        if (sent.needsInterrupt) window.dispatchEvent(new CustomEvent('noyce:queue-interrupt-offer', { detail: receipt.id ?? messageId }));
                       } catch (cause) {
                         setToast(`Message queued. Send now could not be confirmed: ${cause instanceof Error ? cause.message : 'the agent did not respond'}`);
                       }

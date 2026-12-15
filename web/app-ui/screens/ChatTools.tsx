@@ -24,7 +24,7 @@ import { MonacoEditor, type MonacoDiagnostic } from '../ui/MonacoEditor';
 import { saveToDevice } from '../ui/save';
 import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 import { unwrapWholePaste } from '../ui/side-chat';
-import { normalizeNativeQueue, sendAllQueued, sendNowLabel, type NativeQueueItem } from '../ui/queue';
+import { normalizeNativeQueue, sendAllQueued, sendNowLabel, sendNowReceipt, type NativeQueueItem } from '../ui/queue';
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
 
@@ -925,13 +925,19 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   const [draftAt, setDraftAt] = useState('');
   const [sendingAll, setSendingAll] = useState(false);
   const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  // The message whose Send now found the agent busy with no way to add it without stopping.
+  const [offer, setOffer] = useState<string | null>(null);
   const load = useCallback(() => {
     if (source.connection && source.connection.state !== 'ready') return Promise.resolve();
     const sequence = ++loadSequence.current;
     return source.command({ type: 'schedules', session_id: chat.id }, 'schedules')
       .then((r) => {
         if (sequence !== loadSequence.current) return;
-        setItems(((r.messages as Scheduled[]) || []).filter((m) => m.status === 'pending' || m.status === 'queued').reverse());
+        // Waiting messages, plus any whose delivery could not be confirmed: those keep their text
+        // until the person sends them again or dismisses them.
+        setItems(((r.messages as Scheduled[]) || []).filter((m) => m.status === 'pending' || m.status === 'queued'
+          || ((m.status === 'uncertain' || m.status === 'failed') && m.text)).reverse());
         if (typeof r.send_now_mode === 'string') setSendNowMode(r.send_now_mode);
         else if (chat.sendNowMode) setSendNowMode(chat.sendNowMode);
         setNativeItems(normalizeNativeQueue(r.native_queue ?? chat.nativeQueue));
@@ -942,6 +948,11 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   useEffect(() => {
     setNativeItems(chat.nativeQueue ?? []);
   }, [chat.nativeQueue]);
+  useEffect(() => {
+    const offered = (event: Event) => { const id = (event as CustomEvent<unknown>).detail; if (typeof id === 'string') setOffer(id); };
+    window.addEventListener('noyce:queue-interrupt-offer', offered);
+    return () => window.removeEventListener('noyce:queue-interrupt-offer', offered);
+  }, []);
   useEffect(() => {
     const refresh = () => { void load(); };
     window.addEventListener('noyce:queue-changed', refresh);
@@ -956,24 +967,30 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   }, [load, chat.lastAt]);
   const run = (req: Record<string, unknown>, reply: string) => {
     setError('');
+    setNote('');
     source.command(req, reply).then((r) => {
       setEditing(null);
       load();
-      // Send now reorders first, then stops the turn; say so when the stop did not happen.
-      if (req.type === 'send_now' && r.interrupted === false && chat.state === 'running') {
-        setError('Moved to the front, but the agent did not stop. It sends when the current turn ends; use Stop to end the turn now.');
+      if (req.type === 'send_now') {
+        const receipt = sendNowReceipt(r);
+        setNote(receipt.text);
+        setOffer(receipt.needsInterrupt ? String(req.id) : null);
+      } else if (req.type === 'cancel_schedule' || req.type === 'dismiss_message') {
+        setOffer((id) => (id === req.id ? null : id));
       }
     }).catch((e: Error) => setError(
       // A computer on an older Noyce does not know Send now yet.
       req.type === 'send_now' && /unsupported/i.test(e.message) ? 'Update Noyce on your computer to use Send now.' : e.message,
     ));
   };
+  const waiting = items?.filter((q) => q.status === 'pending' || q.status === 'queued') ?? [];
   const handleSendAll = () => {
-    if (!items || items.length < 2 || sendingAll) return;
+    if (waiting.length < 2 || sendingAll) return;
     setError('');
+    setNote('');
     setSendingAll(true);
-    void sendAllQueued((req, reply) => source.command(req, reply), chat.id, items)
-      .then(() => load())
+    void sendAllQueued((req, reply) => source.command(req, reply), chat.id)
+      .then((result) => { setNote(result.text); return load(); })
       .catch((e: Error) => setError(e.message))
       .finally(() => setSendingAll(false));
   };
@@ -982,12 +999,12 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
     <>
       <div className="ov-label-row">
         <div className="ov-label">Queued</div>
-        {items && items.length > 1 && (
+        {waiting.length > 1 && (
           <button
             type="button"
             className="btn outline sm"
             disabled={sendingAll}
-            title="Send all queued messages one by one as separate turns"
+            title="Send every queued message in order, one per turn, without stopping work"
             onClick={handleSendAll}
           >
             {sendingAll ? 'Sending...' : 'Send all'}
@@ -1004,6 +1021,18 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
       />
       {!loadFailed && items?.length === 0 && nativeItems.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
       {items?.map((q) => {
+        if (q.status === 'uncertain' || q.status === 'failed') {
+          return (
+            <div key={q.id} className="ov-queued">
+              <p className="meta">Not confirmed. Check the chat before sending again</p>
+              <p>{q.text}</p>
+              <div className="row-actions" role="group" aria-label="Unconfirmed message actions">
+                <button type="button" className="btn outline sm" onClick={() => run({ type: 'requeue_message', session_id: chat.id, id: q.id }, 'requeue_message_ack')}>Send again</button>
+                <button type="button" className="btn ghost sm" onClick={() => run({ type: 'dismiss_message', session_id: chat.id, id: q.id }, 'dismiss_message_ack')}>Dismiss</button>
+              </div>
+            </div>
+          );
+        }
         const timed = scheduledLater(q);
         const at = Date.parse(draftAt);
         return editing === q.id ? (
@@ -1024,6 +1053,9 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
           <p>{q.text}</p>
           <div className="row-actions" role="group" aria-label="Queued message actions">
             <button type="button" className="btn outline sm" title={sendNow.title} onClick={() => run({ type: 'send_now', session_id: chat.id, id: q.id }, 'send_now_ack')}>{sendNow.label}</button>
+            {offer === q.id && (
+              <button type="button" className="btn ghost sm" title="Stop the agent's current turn, then send this" onClick={() => run({ type: 'send_now', session_id: chat.id, id: q.id, interrupt: true }, 'send_now_ack')}>Interrupt and send</button>
+            )}
             <button type="button" className="btn ghost sm" onClick={() => { setEditing(q.id); setDraft(q.text); setDraftAt(timed ? localInput(q.due_at) : ''); }}>Edit</button>
             <button type="button" className="btn ghost sm" onClick={() => run({ type: 'cancel_schedule', session_id: chat.id, id: q.id }, 'cancel_schedule_ack')}>Remove</button>
           </div>
@@ -1036,6 +1068,7 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
           <p>{q.text}</p>
         </div>
       ))}
+      {note && !error && <p className="ov-empty" role="status">{note}</p>}
       {error && <p className="ov-empty" role="alert">{error}</p>}
     </>
   );

@@ -4,21 +4,27 @@ import {
   normalizeNativeQueue,
   sendAllQueued,
   sendNowLabel,
+  sendNowReceipt,
 } from '../app-ui/ui/queue.ts';
 
-test('sendNowLabel uses Interrupt and send when host mode is interrupt', () => {
-  assert.deepEqual(sendNowLabel('interrupt'), {
-    label: 'Interrupt and send',
-    title: 'Interrupt the current turn and send this now',
-  });
-  assert.deepEqual(sendNowLabel('steer'), {
-    label: 'Send now',
-    title: 'Send this message now',
-  });
-  assert.deepEqual(sendNowLabel(undefined), {
-    label: 'Send now',
-    title: 'Stop the current turn and send this next',
-  });
+test('Send now never offers to stop work from its label', () => {
+  for (const mode of ['interrupt', 'queue', undefined, 'steer', 'background', 'native_queue']) {
+    const { label, title } = sendNowLabel(mode);
+    assert.equal(label, 'Send now');
+    assert.doesNotMatch(title, /\bstop the\b|interrupt/i, String(mode));
+  }
+});
+
+test('sendNowReceipt follows the delivery receipt, not the stop result', () => {
+  assert.deepEqual(sendNowReceipt({ send_now_mode: 'background', delivery: 'delivered', interrupted: false, message: 'Moved the running command to the background and sent.' }),
+    { text: 'Moved the running command to the background and sent.', needsInterrupt: false, uncertain: false, delivered: true });
+  const queued = sendNowReceipt({ send_now_mode: 'queue', delivery: 'queued', needs_interrupt: true, message: 'Queued for when the agent finishes. Interrupt and send to stop it now.' });
+  assert.equal(queued.needsInterrupt, true);
+  assert.equal(queued.delivered, false);
+  assert.equal(sendNowReceipt({ delivery: 'uncertain', message: 'x' }).uncertain, true);
+  // Older desktops: background mode is not described as waiting, interrupt only when it happened.
+  assert.equal(sendNowReceipt({ send_now_mode: 'steer' }).text, 'Added to the running turn.');
+  assert.equal(sendNowReceipt({ send_now_mode: 'interrupt', interrupted: true }).text, 'Stopped the turn. The message goes next.');
 });
 
 test('normalizeNativeQueue handles strings and objects cleanly', () => {
@@ -29,31 +35,19 @@ test('normalizeNativeQueue handles strings and objects cleanly', () => {
   ]);
 });
 
-test('sendAllQueued calls send_all when supported and falls back to sequential send_now', async () => {
+test('sendAllQueued asks the desktop for one ordered batch and never sends per-item stops', async () => {
   const calls = [];
-  await sendAllQueued(
-    async (req, reply) => {
-      calls.push([req, reply]);
-      return { type: 'send_all_ack', sent: 2 };
-    },
-    's1',
-    [{ id: 'q1' }, { id: 'q2' }],
-  );
+  const result = await sendAllQueued(async (req, reply) => {
+    calls.push([req, reply]);
+    return { type: 'send_all_ack', total: 3, remaining: 2, message: 'Sending 3 messages in order, one per turn as the agent finishes each.' };
+  }, 's1');
   assert.deepEqual(calls, [[{ type: 'send_all', session_id: 's1' }, 'send_all_ack']]);
+  assert.equal(result.remaining, 2);
 
-  const fallbackCalls = [];
-  await sendAllQueued(
-    async (req, reply) => {
-      fallbackCalls.push([req, reply]);
-      if (req.type === 'send_all') throw new Error('Unsupported command: send_all');
-      return { type: 'send_now_ack' };
-    },
-    's1',
-    [{ id: 'q1' }, { id: 'q2' }],
-  );
-  assert.deepEqual(fallbackCalls, [
-    [{ type: 'send_all', session_id: 's1' }, 'send_all_ack'],
-    [{ type: 'send_now', session_id: 's1', id: 'q1' }, 'send_now_ack'],
-    [{ type: 'send_now', session_id: 's1', id: 'q2' }, 'send_now_ack'],
-  ]);
+  const old = [];
+  await assert.rejects(sendAllQueued(async (req) => {
+    old.push(req.type);
+    throw new Error('Unsupported command: send_all');
+  }, 's1'), /Update Noyce/);
+  assert.deepEqual(old, ['send_all']);
 });
