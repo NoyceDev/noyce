@@ -28,18 +28,25 @@ export interface PendingMark {
 }
 
 /**
- * Whether the agent has saved a message you sent. The words match; or, since some agents store
- * your words changed (attachments rewritten, a wrapper added), enough new user messages have
- * appeared since it was sent to account for it and every pending one ahead of it.
+ * Whether the agent has saved a message you sent. The words match a message saved since it was
+ * sent; or, since some agents store your words changed (attachments rewritten, a wrapper added),
+ * enough new user messages have appeared since it was sent to account for it and every pending one
+ * ahead of it. A message sent before the chat loaded has no mark: then only matching words saved
+ * within two minutes of the send count, as when the message shown at the send has since gone.
  */
 export function pendingArrived(saved: Message[], pending: Message, mark?: PendingMark): boolean {
   const sentAt = Date.parse(pending.at);
-  if (saved.some((m) => m.role === 'user' && isSentMessage(m.text, pending.text) && Date.parse(m.at) >= sentAt - 120000)) return true;
-  if (!mark) return false;
-  // Only messages after the one that was newest at the send count: older history loaded later
-  // by scrolling up is not new.
+  const byWords = () => saved.some((m) => m.role === 'user' && isSentMessage(m.text, pending.text) && Date.parse(m.at) >= sentAt - 120000);
+  if (!mark) return byWords();
+  // Only messages after the one that was newest at the send count: an older message with the
+  // same words (you sent "continue" before) is not this one, and history loaded later by
+  // scrolling up is not new.
   const from = mark.last === null ? 0 : saved.findIndex((m) => m.id === mark.last) + 1;
-  if (from === 0 && mark.last !== null) return false;
-  const fresh = saved.slice(from).filter((m) => m.role === 'user').length;
-  return fresh > mark.ahead;
+  // The newest message at the send is no longer shown (the page was reloaded): fall back to words.
+  if (from === 0 && mark.last !== null) return byWords();
+  const fresh = saved.slice(from).filter((m) => m.role === 'user');
+  return fresh.some((m) => isSentMessage(m.text, pending.text)) || fresh.length > mark.ahead;
 }
+
+/** How long a sent message may go unseen in the agent's history before the chat says so. */
+export const UNSEEN_AFTER_MS = 120000;

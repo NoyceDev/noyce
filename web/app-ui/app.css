@@ -259,6 +259,13 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
   .sidebar-shell[data-collapsed='true'] .nav-label,
   .sidebar-shell[data-collapsed='true'] .sidebar-tree-wrap { display: none; }
   .sidebar-shell > .sidebar { height: 100%; padding-top: 6px; }
+  /* Unpinned rail opened by pointing or focus: it floats over the workspace at the pinned width
+     and keeps the rail's 56px in the layout, so the transcript never reflows. */
+  .sidebar-shell[data-peek='true'] { width: 56px; overflow: visible; position: relative; z-index: 40; }
+  .sidebar-shell[data-peek='true'] > .sidebar { position: absolute; inset: 0 auto 0 0; width: var(--sidebar-width, 300px) !important; background: var(--canvas); box-shadow: var(--shadow-float); border-radius: 0 var(--r-md) var(--r-md) 0; }
+}
+@media (min-width: 761px) and (prefers-reduced-motion: reduce) {
+  .sidebar-shell { transition: none; }
 }
 .panel { background: var(--panel); border: 1px solid var(--hairline); border-radius: 16px; box-shadow: var(--shadow-panel); min-width: 0; }
 
@@ -595,7 +602,9 @@ a.btn { text-decoration: none; cursor: pointer; }
   );
 }
 .chat-composer > div { max-width: 780px; margin: 0 auto; }
-.chat-composer > .chat-toast { margin-bottom: var(--s2); }
+/* Floats above the composer so a routine confirmation never pushes the transcript or the box. */
+.chat-composer > .chat-toast { position: absolute; left: 50%; bottom: calc(100% + var(--s2)); transform: translateX(-50%); z-index: 3; display: flex; align-items: center; width: max-content; max-width: min(560px, calc(100% - 32px)); margin: 0; padding: 6px 12px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-floating); box-shadow: var(--shadow-float); color: var(--text); font-size: var(--t-small); }
+.chat-composer > .chat-toast.notice { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
 .chat-composer > .composer-notice:not(:empty) { margin-bottom: var(--s2); }
 .send.stop { background: var(--text); }
 .stop-square { width: 11px; height: 11px; border-radius: 2px; background: var(--panel); }
@@ -932,6 +941,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 .browser-start-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
 .browser-start-head h3 { margin: 0; font-size: var(--t-small); font-weight: 600; color: var(--text-2); }
 .browser-start-empty { margin: 0; font-size: var(--t-small); color: var(--muted); }
+.browser-start-other { margin-top: 10px; font-size: var(--t-small); }
+.browser-start-other summary { cursor: pointer; color: var(--muted); }
+.browser-start-other ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
 .browser-start-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 8px; }
 .browser-start-card-wrap { position: relative; display: flex; align-items: stretch; }
 .browser-start-card { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 10px 12px; border-radius: var(--r-sm); border: 1px solid var(--hairline); background: var(--panel); color: var(--text); text-align: left; cursor: pointer; font: inherit; transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out); }
@@ -1351,11 +1363,19 @@ span.diff-ln { cursor: default; }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
-/* Every scrolling pane fades out under its top edge once it is scrolled, like the chat. */
+/* Every scrolling pane fades out under its top edge once it is scrolled, like the chat. The fade
+   covers only the inside (padding box): a second layer keeps the border ring fully opaque, so pane
+   outlines, rounded corners and dividers stay crisp. A focused scroller drops the fade so its
+   focus ring is never faded either. */
 .is-scrolled:is(.tree, .overview, .page, .diff-body, .search-results, .model-list, .set-body, .set-nav, .file-edit) {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 20px), linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 20px), linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  -webkit-mask-clip: padding-box, border-box, padding-box;
+  mask-clip: padding-box, border-box, padding-box;
+  -webkit-mask-composite: source-over, xor;
+  mask-composite: add, exclude;
 }
+.is-scrolled:is(.tree, .overview, .page, .diff-body, .search-results, .model-list, .set-body, .set-nav, .file-edit):focus-visible { -webkit-mask-image: none; mask-image: none; }
 
 /* Working: dots that breathe, a verb that changes, and the latest step in words. */
 .working { display: flex; align-items: flex-start; gap: 12px; padding: 4px 2px; color: var(--muted); }
@@ -2751,6 +2771,8 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .status-bar { flex: 0 0 auto; display: flex; align-items: center; gap: var(--s4); height: 30px; padding: 0 var(--s3) 0 var(--s3); margin-top: calc(var(--s3) * -0.5); color: var(--muted); font-size: var(--t-small); font-variant-numeric: tabular-nums; }
 .status-usage { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s4); flex-wrap: nowrap; white-space: nowrap; }
 .status-usage > * { flex: 0 0 auto; }
+.status-browser { flex: 0 1 auto; max-width: 220px; min-width: 0; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border: 1px solid var(--hairline); border-radius: var(--r-sm); background: none; color: var(--text-2); font: inherit; cursor: pointer; }
+.status-browser:hover { background: var(--hover); }
 .status-more { flex: 0 0 auto; border: 0; background: none; color: var(--muted); font: inherit; padding: 0 var(--s1); border-radius: var(--r-sm, 4px); cursor: pointer; }
 .status-more:hover, .status-more:focus-visible { color: var(--text); }
 .status-agent { display: inline-flex; align-items: center; gap: 8px; height: 24px; padding: 0 6px; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; font: inherit; cursor: pointer; }
@@ -3727,7 +3749,8 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 
 /* Live activity pill + modal above chat composer */
 .live-activity-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); margin-bottom: var(--s2); }
-.live-activity-pill { display: inline-flex; align-items: center; gap: 7px; height: 28px; max-width: 100%; padding: 0 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--raised); color: var(--text-2); font: inherit; font-size: var(--t-small); cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
+/* A quiet status row, not a pill: lifecycle plus a way to the details, nothing louder. */
+.live-activity-pill { display: inline-flex; align-items: center; gap: 7px; height: 24px; max-width: 100%; padding: 0 6px; border: 1px solid transparent; border-radius: var(--r-sm); background: none; color: var(--muted); font: inherit; font-size: var(--t-small); cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
 .live-activity-pill:hover { background: var(--hover); border-color: var(--line-strong); color: var(--text); }
 .live-activity-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .live-activity-pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -4173,3 +4196,21 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 .file-choice-list { display: flex; flex-wrap: wrap; gap: 4px; flex: 1 1 auto; min-width: 0; }
 .file-choice-list .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 520px) { .file-choice { flex-wrap: wrap; } }
+
+/* Image lightbox: a disposable overlay; the pane viewer stays available through Open in pane. */
+.lightbox-backdrop { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; padding: var(--s5); background: color-mix(in srgb, var(--canvas) 72%, transparent); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.lightbox { display: flex; flex-direction: column; width: min(1200px, 100%); height: min(860px, 100%); border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--panel); box-shadow: var(--shadow-float); overflow: hidden; }
+.lightbox-head { display: flex; align-items: center; gap: var(--s2); min-height: 40px; padding: 4px 6px 4px var(--s3); border-bottom: 1px solid var(--line); font-size: var(--t-small); }
+.lightbox-stage { flex: 1; min-height: 0; display: flex; }
+.lightbox-stage > * { flex: 1; min-width: 0; }
+@media (max-width: 760px) { .lightbox-backdrop { padding: 0; } .lightbox { border-radius: 0; height: 100%; } }
+
+/* The device toolbar's dense 22-28px controls are for a mouse. On touch, or at 899px and below,
+   they keep the 44px minimum every other control has (declared last so it wins). */
+@media (pointer: coarse), (max-width: 899px) {
+  .device-toolbar-target .control-select,
+  .device-platform.segmented,
+  .device-platform .segment-btn,
+  .device-use-fg { height: auto; min-height: 44px; }
+  .device-toolbar-actions .icon-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+}

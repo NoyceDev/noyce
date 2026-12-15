@@ -232,3 +232,33 @@ export function applyPluginTheme(theme: PluginThemeChoice | null) {
 }
 
 if (typeof window !== "undefined" && !readAccent()) paintPluginTheme(readPluginTheme());
+
+/** Whether the console currently shows the light theme: an explicit choice, else the OS. */
+export function effectiveLight(): boolean {
+  const chosen = document.documentElement.dataset.theme;
+  if (chosen === "light") return true;
+  if (chosen === "dark") return false;
+  return Boolean(window.matchMedia?.("(prefers-color-scheme: light)").matches);
+}
+
+/** The Monaco theme that matches the console, high contrast included. */
+export function monacoTheme(): "vs" | "vs-dark" | "hc-light" | "hc-black" {
+  const high = document.documentElement.dataset.contrast === "high";
+  const light = effectiveLight();
+  return high ? (light ? "hc-light" : "hc-black") : light ? "vs" : "vs-dark";
+}
+
+/**
+ * Calls `onChange` whenever the effective theme can have changed: the Appearance choice, high
+ * contrast, or the OS switching between light and dark while Appearance is System.
+ */
+export function watchEffectiveTheme(onChange: () => void): () => void {
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-contrast"] });
+  const media = window.matchMedia?.("(prefers-color-scheme: light)");
+  media?.addEventListener?.("change", onChange);
+  return () => {
+    observer.disconnect();
+    media?.removeEventListener?.("change", onChange);
+  };
+}

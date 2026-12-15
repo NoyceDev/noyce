@@ -1,4 +1,5 @@
 import { planWorkspaceShells, workspaceShellFailure } from './workspace-shell';
+import { Lightbox, type LightboxImage } from '../ui/Lightbox';
 import { LiveActivityPill } from '../ui/LiveActivityPill';
 // A conversation: readable centred column, quiet tool activity, approvals and the
 // run-out switch inline, and the overview panel on the right.
@@ -23,7 +24,7 @@ import { ExportChatMenu } from '../ui/ExportChat';
 import { revealActiveTab } from '../ui/tabStrip';
 import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import { useDataChanged, wasDeleted } from '../data/changes';
-import { CHAT_TAIL, mergeTail, pendingArrived, type PendingMark } from '../data/chat-tail';
+import { CHAT_TAIL, mergeTail, pendingArrived, UNSEEN_AFTER_MS, type PendingMark } from '../data/chat-tail';
 import { hasMessagesFor } from '../data/message-news';
 import { useBusy } from '../ui/busy';
 import { LoadingState, SkChat, SkInline } from '../ui/Skeleton';
@@ -390,6 +391,11 @@ function HistoryImages({ source, chatId, eventId, count = 0, entries, onOpen, on
 
 type AgentExit = { reason: 'stopped' | 'interrupted' | 'exited' | 'host_lost'; at: string; resumed?: boolean; resume_error?: string; exit_code?: number };
 
+/** Routine confirmations are a quiet neutral toast; only a failure or refusal keeps warning colours. */
+export function toastIsProblem(text: string): boolean {
+  return /\b(could not|cannot|can't|failed|not confirmed|refused|nowhere)\b/i.test(text);
+}
+
 /** Says why the chat's agent ended, in plain words, so a stopped chat never looks broken. */
 export function describeExit(exit: AgentExit): string {
   const why = {
@@ -532,6 +538,19 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     return () => window.clearTimeout(timer);
   }, [loaded, sentAt, chat.state]);
   const messages = useMemo(() => (loaded === null ? null : [...loaded, ...pending.filter((p) => !arrived(p))]), [loaded, pending, arrived]);
+  // A sent message the agent's history still does not show after a while, once the agent is idle:
+  // the chat says so instead of showing it as sent forever.
+  const [unseen, setUnseen] = useState<Message | null>(null);
+  useEffect(() => {
+    const waiting = loaded === null ? [] : pending.filter((p) => !arrived(p) && !p.text.startsWith('!'));
+    const oldest = waiting[0];
+    if (!oldest || chat.state === 'running') { setUnseen(null); return; }
+    const due = Date.parse(oldest.at) + UNSEEN_AFTER_MS - Date.now();
+    if (due <= 0) { setUnseen(oldest); return; }
+    setUnseen(null);
+    const timer = window.setTimeout(() => setUnseen(oldest), due);
+    return () => window.clearTimeout(timer);
+  }, [loaded, pending, arrived, chat.state]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [approveScope, setApproveScope] = useState<Approval | null>(null);
   const [endingApprovalSession, setEndingApprovalSession] = useState(false);
@@ -823,7 +842,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     toastFading, setup, settled, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
     pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState,
-    onImageLoaded, buildGallery,
+    onImageLoaded, buildGallery, unseen,
   };
 }
 
@@ -856,11 +875,17 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     onImageLoaded, buildGallery,
     pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState, settled,
+    unseen,
   } = conv;
   const offlineAt = isOffline ? source.dataAsOf?.(chat.id) : undefined;
   const offlineStamp = offlineAt ? stamp(offlineAt) : '';
   const offlineCopy = cachedChatBanner(linkState, offlineStamp);
-  const openPreview = onOpenPreview;
+  // Images open in a lightbox over the chat; Open in pane hands the same picture to a pane.
+  const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
+  const openPreview = (p: Preview) => {
+    if (p.kind === 'image' && p.dataUrl) setLightbox({ name: p.name, dataUrl: p.dataUrl, gallery: p.gallery, chatGallery: p.chatGallery });
+    else onOpenPreview(p);
+  };
   const pluginPrompts = usePluginContributions(source).commands;
   const openBrowser = onOpenBrowser;
   const openTerminal = () => onOpenTerminal();
@@ -921,6 +946,33 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           ))}
 
           {(chat.state === 'running' || sentAt !== null) && !settled && approvals.length === 0 && !setup?.blocker && messages !== null && <Working source={source} chat={chat} messages={messages} />}
+          {unseen && sentAt === null && (
+            <div className="inline-ask" role="status">
+              <span className="grow">The agent has not shown your last message yet. It may not have reached the agent. Resend it, or dismiss this if the agent already has it.</span>
+              <button className="btn sm" type="button" onClick={() => {
+                const text = unseen.text;
+                setPending((list) => list.filter((p) => p.id !== unseen.id));
+                void act(async () => {
+                  const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text, tool: null, at: new Date().toISOString() };
+                  if (loaded !== null) pendingMarks.current.set(local.id, { last: loaded.length ? loaded[loaded.length - 1].id : null, ahead: 0 });
+                  setPending((list) => [...list, local]);
+                  try {
+                    const receipt = source.sendWithReceipt ? await source.sendWithReceipt(chat.id, text, `ui-${crypto.randomUUID()}`) : (await source.send(chat.id, text), null);
+                    if (receipt?.status === 'queued') {
+                      setPending((list) => list.filter((p) => p.id !== local.id));
+                      setToast('Queued for the next turn.');
+                      window.dispatchEvent(new Event('noyce:queue-changed'));
+                    }
+                  } catch (e) {
+                    setPending((list) => list.filter((p) => p.id !== local.id));
+                    throw e;
+                  }
+                  load(true);
+                });
+              }}>Resend</button>
+              <button className="btn sm ghost" type="button" onClick={() => setPending((list) => list.filter((p) => p.id !== unseen.id))}>Dismiss</button>
+            </div>
+          )}
           {approvals.map((a) => a.questions?.length ? (
             <QuestionCard key={a.id} approval={a} busy={deciding.has(a.id)} onAnswer={(answers) => answer(a.id, answers)}
               onSkip={() => decide(a.id, false, false)} />
@@ -971,8 +1023,10 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             reloadSetup();
           });
         }} />}
+      {lightbox && <Lightbox image={lightbox} onClose={() => setLightbox(null)}
+        onOpenInPane={(shown) => onOpenPreview({ path: shown.name, name: shown.name, kind: 'image', language: '', dataUrl: shown.dataUrl, truncated: false, gallery: shown.gallery, chatGallery: lightbox.chatGallery })} />}
       <div className="chat-composer">
-        {toast && <p className="notice transient-notice chat-toast" data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
+        {toast && <p className={`transient-notice chat-toast${toastIsProblem(toast) ? ' notice' : ''}`} data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
         <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
         {/* A card above answers the agent here, so a banner sending you to its terminal would ask twice. */}
         {setup && !(approvals.length > 0 && (setup.blocker === 'permission' || setup.blocker === 'setup')) && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}

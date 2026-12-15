@@ -185,41 +185,43 @@ function hashGo(view: string, id?: string) {
 }
 
 /**
- * Says when an agent is using the browser in a chat the person is not looking at, and takes
- * them there. The action itself runs whether or not its pane is on screen, so this is how a
- * person still sees that it is happening and can go and watch or stop it.
+ * Says, quietly in the status bar, when an agent is using the browser in a chat the person is
+ * not looking at, and takes them there to watch or stop it. The action runs whether or not its
+ * pane is on screen; this replaced a full-width banner that pushed every pane down.
  */
-function BrowserUseBar({ source, chats, activeChat, onOpen }: { source: Source; chats: ChatItem[] | null; activeChat: string | null; onOpen: (id: string) => void }) {
+function BrowserUseChip({ source, chats, activeChat, onOpen }: { source: Source; chats: ChatItem[] | null; activeChat: string | null; onOpen: (id: string) => void }) {
   const [busy, setBusy] = useState<{ session_id: string; action?: string }[]>([]);
   useEffect(() => {
     if (source.kind !== 'local' || !desktopBrowser()) return;
     let live = true;
-    const load = () => source.command({ type: 'browser_waiting' }, 'browser_waiting', 3000)
-      .then((reply) => { if (live) setBusy(Array.isArray(reply.waiting) ? reply.waiting as { session_id: string }[] : []); })
-      .catch(() => { /* The pane keeps working while the daemon reconnects. */ });
-    void load();
+    let inFlight = false;
+    const load = () => {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
+      source.command({ type: 'browser_waiting' }, 'browser_waiting', 3000)
+        .then((reply) => { if (live) setBusy(Array.isArray(reply.waiting) ? reply.waiting as { session_id: string }[] : []); })
+        .catch(() => { /* The pane keeps working while the daemon reconnects. */ })
+        .finally(() => { inFlight = false; });
+    };
+    load();
     const timer = window.setInterval(load, 2000);
     return () => { live = false; window.clearInterval(timer); };
   }, [source]);
-  // The chat being looked at shows the agent on its own pane already.
-  const elsewhere = busy.filter((job) => job.session_id !== activeChat
-    && !chats?.some((chat) => chat.id === activeChat && chat.hostedId === job.session_id));
+  // The chat being looked at shows the agent on its own pane already, under any of its ids.
+  const active = chats?.find((chat) => chat.id === activeChat);
+  const elsewhere = busy.filter((job) => job.session_id !== activeChat && job.session_id !== active?.hostedId);
   if (!elsewhere.length) return null;
+  const first = elsewhere[0];
+  const chat = chats?.find((c) => c.id === first.session_id || c.hostedId === first.session_id);
+  const title = chat?.title || 'another chat';
+  const label = elsewhere.length === 1
+    ? `An agent is using the browser in ${title}. Open that chat to watch or stop it.`
+    : `Agents are using the browser in ${elsewhere.length} other chats. Open ${title} to watch or stop it.`;
   return (
-    <section className="approval-bar" aria-label="Browser in use by an agent">
-      {elsewhere.slice(0, 3).map((job) => {
-        const chat = chats?.find((c) => c.id === job.session_id || c.hostedId === job.session_id);
-        return (
-          <div key={job.session_id} className="approval-row" role="group">
-            <div className="grow">
-              <b>An agent is using the browser in {chat?.title || 'another chat'}</b>
-              <div className="set-desc ellipsis">Open the chat to watch what it does, or to stop it.</div>
-            </div>
-            <button type="button" className="btn" onClick={() => onOpen(chat?.id || job.session_id)}>Open</button>
-          </div>
-        );
-      })}
-    </section>
+    <button type="button" className="status-browser" aria-label={label} title={label} onClick={() => onOpen(chat?.id || first.session_id)}>
+      <Icon name="globe" size={13} />
+      <span className="ellipsis">{elsewhere.length === 1 ? title : `${elsewhere.length} chats`}</span>
+    </button>
   );
 }
 
@@ -441,6 +443,22 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   }, []);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const sidebarShellRef = useRef<HTMLDivElement>(null);
+  // Unpinned on desktop, the rail opens over the workspace while the pointer rests on it or focus
+  // is inside it, and closes when both leave. Nothing reflows: pinning is what takes the space.
+  const [sidebarPeek, setSidebarPeek] = useState(false);
+  const peekTimer = useRef<number | undefined>(undefined);
+  const schedulePeek = (open: boolean, delay: number) => {
+    window.clearTimeout(peekTimer.current);
+    peekTimer.current = window.setTimeout(() => {
+      const shell = sidebarShellRef.current;
+      // A menu or field inside keeps it open until focus leaves too.
+      if (!open && shell && (shell.matches(':hover') || shell.contains(document.activeElement))) return;
+      setSidebarPeek(open);
+    }, delay);
+  };
+  useEffect(() => () => window.clearTimeout(peekTimer.current), []);
+  useEffect(() => { if (sidebarOpen) setSidebarPeek(false); }, [sidebarOpen]);
+  const canPeek = () => !phone() && window.matchMedia?.('(hover: hover) and (pointer: fine)').matches;
   const toggleSidebar = () => {
     if (phone() && Boolean(current) && route.view === 'chat' && panelOpen && !sidebarOpen) {
       setPanelOpen(false);
@@ -760,7 +778,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           overflow menu; search and the computer move into that menu (see .titlebar[data-chat]). */}
       <header className="titlebar" data-chat={Boolean(current && route.view === 'chat')} data-settings={settingsOpen ? 'true' : undefined}>
         <Mark />
-        {!settingsOpen && <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={phoneOverviewOpen ? 'Back to chat' : backToChats ? 'Back to chats' : sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /></button>}
+        {!settingsOpen && <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={phoneOverviewOpen ? 'Back to chat' : backToChats ? 'Back to chats' : isPhone ? (sidebarOpen ? 'Hide sidebar' : 'Show sidebar') : (sidebarOpen ? 'Unpin sidebar' : 'Pin sidebar open')} title={isPhone ? undefined : sidebarOpen ? 'Unpin sidebar: it opens when you point at it' : 'Pin sidebar open'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /></button>}
         <button type="button" className="icon-btn history-button" style={settingsOpen ? { marginLeft: 12 } : undefined} aria-label={settingsOpen ? 'Close settings' : 'Back'} onClick={() => (settingsOpen ? closeSettings() : embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && !settingsOpen && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
@@ -871,7 +889,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
               },
             })),
             { id: 'nav-settings', title: 'Settings', detail: 'Navigation', action: () => setSettingsOpen(true) },
-            { id: 'nav-sidebar', title: sidebarOpen ? 'Hide sidebar' : 'Show sidebar', detail: 'Navigation', action: toggleSidebar },
+            { id: 'nav-sidebar', title: isPhone ? (sidebarOpen ? 'Hide sidebar' : 'Show sidebar') : (sidebarOpen ? 'Unpin sidebar' : 'Pin sidebar open'), detail: 'Navigation', action: toggleSidebar },
             { id: 'nav-activity', title: activityOpen ? 'Hide activity' : 'Show activity', detail: 'Layout', action: toggleActivity },
             ...(current ? [{
               id: 'nav-overview',
@@ -948,7 +966,6 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
         </section>
       )}
       {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
-      {link === 'ready' && <BrowserUseBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
       {(() => {
         const banner = link !== 'ready' ? linkBannerText(link, hostSnap.name, hostSnap.step, source.connection?.reason) : '';
         if (!banner) return null;
@@ -963,9 +980,14 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
         );
       })()}
       <div className="body" data-sidebar-open={sidebarOpen}>
-        <div id="app-sidebar-shell" ref={sidebarShellRef} className="sidebar-shell" data-collapsed={!sidebarOpen}
-          style={{ '--sidebar-width': sidebarWidth + 'px' } as CSSProperties}>
-          <Sidebar collapsed={!sidebarOpen} conflicts={conflicts} source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
+        <div id="app-sidebar-shell" ref={sidebarShellRef} className="sidebar-shell" data-collapsed={!sidebarOpen && !sidebarPeek} data-peek={!sidebarOpen && sidebarPeek ? 'true' : undefined}
+          style={{ '--sidebar-width': sidebarWidth + 'px' } as CSSProperties}
+          onPointerEnter={() => { if (!sidebarOpen && canPeek()) schedulePeek(true, 220); }}
+          onPointerLeave={() => { if (!sidebarOpen) schedulePeek(false, 280); }}
+          onFocus={() => { if (!sidebarOpen && !phone()) schedulePeek(true, 0); }}
+          onBlur={(event) => { if (!sidebarOpen && !event.currentTarget.contains(event.relatedTarget as Node | null)) schedulePeek(false, 120); }}
+          onKeyDown={(event) => { if (event.key === 'Escape' && sidebarPeek && !sidebarOpen) { setSidebarPeek(false); sidebarToggleRef.current?.focus(); } }}>
+          <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
             onNewChatIn={(p) => { setStartIn(p); go('home'); }}
             onArchive={(p, archived) => void projectBusy.run(`archive:${p.id}`, () => source.archiveProject(p.id, archived).then(() => announceChange(source, ['projects', 'chats'])).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(`Could not ${archived ? 'archive' : 'restore'} ${p.name}: ${reason(e, 'the computer did not answer')}. Nothing changed; try again.`)))}
             onDeleteChats={(list, options) => void deleteChats(list, options)} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => openSettings()} onOpenJira={() => setJiraPickerOpen(true)} />
@@ -1050,7 +1072,8 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           </>
         )}
       </div>
-      <StatusBar source={source} spotify={spotify} limits={limits} onOpenInsights={() => { setSettingsOpen(false); go('insights'); }} onReport={() => openSettings('Report a problem')} />
+      <StatusBar source={source} spotify={spotify} limits={limits} onOpenInsights={() => { setSettingsOpen(false); go('insights'); }} onReport={() => openSettings('Report a problem')}
+        extra={link === 'ready' ? <BrowserUseChip source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} /> : null} />
 
       {/* Inside a chat the phone gives the tabs' height to the conversation; Show sidebar brings them back. */}
       <nav className="tabs" aria-label="Main" data-in-chat={route.view === 'chat' && !sidebarOpen && !settingsOpen ? 'true' : undefined}>

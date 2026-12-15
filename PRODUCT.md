@@ -14,11 +14,11 @@ Developers who already run one or more AI coding agents (Claude Code, Codex, Ant
 
 ## Product Purpose
 
-Noyce, the open-source Agentic Development Environment, is an Apache-2.0, local-first desktop app that runs the user's existing agent CLIs side by side. The Rust daemon owns product logic; the console is a workspace of chats, terminals, editor, diffs, Git and browser panes, with usage and limits that carry an explicit trust level on every number. Success is a developer who keeps their agents' work, review and limits in one place without leaving their flow.
+Noyce, the open-source Agentic Development Environment, is an Apache-2.0, local-first desktop app that runs the user's existing agent CLIs side by side. The Rust daemon owns product logic; the console is a workspace of chats, terminals, editor, diffs, Git and browser panes, with usage and limits whose every number keeps its trust level, shown as plain words only when a number is not exact. Success is a developer who keeps their agents' work, review and limits in one place without leaving their flow.
 
 ## Positioning
 
-One local workspace across agents, with a worktree per agent, diff and pull request review, redacted continuity for model handoffs, numeric provenance (exact, estimated, api, unknown) and encrypted Remote, with no telemetry.
+One local workspace across agents, with a worktree per agent, diff and pull request review, redacted continuity for model handoffs, numeric provenance kept for every number (estimates read as "~" or "about", never as badges) and encrypted Remote, with no telemetry.
 
 ## Operating Context
 
@@ -26,7 +26,7 @@ Used alongside an editor and terminal on Windows, macOS and Linux, inside an Ele
 
 ## Capabilities and Constraints
 
-See [docs/PRODUCT.md](docs/PRODUCT.md) and [AGENTS.md](AGENTS.md). Binding for design: business logic stays in Rust; every number declares its trust level; no emojis anywhere; no telemetry or remote font requests; loopback only; never escalate agent permissions; support is not uniform across agents and must not be overclaimed. Call the product Noyce, never with IDE or ADE appended.
+See [docs/PRODUCT.md](docs/PRODUCT.md) and [AGENTS.md](AGENTS.md). Binding for design: business logic stays in Rust; every number keeps its trust level and an estimate never looks exact (no confidence badges); no emojis anywhere; no telemetry or remote font requests; loopback only; never escalate agent permissions; support is not uniform across agents and must not be overclaimed. Call the product Noyce, never with IDE or ADE appended.
 
 ## Brand Commitments
 

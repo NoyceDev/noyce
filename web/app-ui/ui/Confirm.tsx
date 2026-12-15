@@ -1,9 +1,12 @@
 // A small confirmation dialog for destructive actions. Cancel is focused first.
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useFocusTrap } from './focus-trap';
 
 export function Confirm({ title, body, action, onConfirm, onCancel, tone = 'danger', children, disabled, busyAction }: { title: string; body: string; action: string; /** Return the work's promise to keep the dialog's action pressed once until it settles. */ onConfirm: () => void | Promise<unknown>; onCancel: () => void; /** What the action button says while that work runs, such as "Merging...". */ busyAction?: string; /** Danger fills the action red; use primary for a change that loses nothing. */ tone?: 'danger' | 'primary'; /** Extra fields, such as typing a name to confirm. */ children?: ReactNode; /** Holds the action until the fields are right or the work is done. */ disabled?: boolean }) {
   const cancel = useRef<HTMLButtonElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  useFocusTrap(box);
   // A second press (or Enter) while the confirmed work runs does nothing.
   const pressed = useRef(false);
   const [working, setWorking] = useState(false);
@@ -16,15 +19,20 @@ export function Confirm({ title, body, action, onConfirm, onCancel, tone = 'dang
     void Promise.resolve(work).catch(() => undefined).finally(() => { pressed.current = false; setWorking(false); });
   };
   useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
     cancel.current?.focus();
     // Captured first and stopped, so Escape closes only this dialog, not the one beneath it.
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onCancel(); } };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      // Focus goes back to whatever opened the dialog, if it is still on the page.
+      if (before && before.isConnected) before.focus({ preventScroll: true });
+    };
   }, [onCancel]);
   return createPortal(
     <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
-      <div className="modal confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+      <div ref={box} className="modal confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-body">
         <h2 id="confirm-title">{title}</h2>
         <p id="confirm-body">{body}</p>
         {children}

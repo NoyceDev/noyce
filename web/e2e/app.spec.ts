@@ -143,7 +143,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) {
       await expect(approvals).toHaveAccessibleName('Approval settings');
     }
     await page.screenshot({ path: test.info().outputPath(`phone-chat-${size.width}.png`) });
-    await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
+    await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
     await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
   });
 
@@ -355,7 +355,7 @@ test('on a phone the chat list and overview open as full-width sheets', async ({
   await list.locator('.chat-row').first().click();
   await expect(list).toBeHidden();
   // Inside a chat the tabs are hidden; Show sidebar opens the list again.
-  await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
+  await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
   await list.locator('.chat-row[aria-current="page"]').click();
   await expect(list).toBeHidden();
   await page.getByRole('button', { name: 'Show overview' }).click();
@@ -1958,14 +1958,20 @@ test('responsive 9x9 grid supports independent per-row ratios, state-preserving 
   await expect(page.locator('[data-pane^="file"]')).toContainText('// draft-1');
 
   // 3. Explicit sidebar collapse: focus restores to toggle, width persists across reload
-  const sidebarToggle = page.getByRole('button', { name: 'Hide sidebar' });
+  const sidebarToggle = page.getByRole('button', { name: /^(Hide sidebar|Unpin sidebar)$/ });
   await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'New chat', exact: true }).focus();
   await sidebarToggle.click();
-  await expect(page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('#app-sidebar-shell')).toHaveCSS('width', '56px');
+  // Unpinned: pointing at the rail opens it over the workspace without taking layout space.
+  await page.locator('#app-sidebar-shell').hover();
+  await expect(page.locator('#app-sidebar-shell')).toHaveAttribute('data-peek', 'true');
+  await expect(page.locator('#app-sidebar-shell')).toHaveCSS('width', '56px');
+  await page.mouse.move(900, 400);
+  await expect(page.locator('#app-sidebar-shell')).not.toHaveAttribute('data-peek', 'true');
 
   await page.reload();
-  await expect(page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');
 
   // 4. Light theme at 1280px
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -2893,7 +2899,7 @@ test('mobile companion: narrow viewport layout, host capabilities, and axe pass'
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp();
   await expect(page.locator('.titlebar')).toBeVisible();
-  await page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
+  await page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
   const firstChat = page.locator('.chat-row').first();
   await expect(firstChat).toBeVisible();
   await firstChat.click();

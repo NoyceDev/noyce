@@ -194,7 +194,7 @@ test('a narrow window shows the graph as a list with the same statuses', async (
   await page.setViewportSize({ width: 390, height: 844 });
   await answerGraph(page);
   await openApp();
-  await page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
+  await page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
   await page.locator('.chat-row:visible').first().click();
   await page.getByRole('button', { name: 'Show overview' }).click();
   await page.getByRole('button', { name: /^Agent graph/ }).click();

@@ -737,11 +737,26 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
           />
           {entries?.length === 0 && !error && <p className="ov-empty">This folder is empty.</p>}
           {entries && entries.length > 80 ? (
-            <div className="ov-tree-window" onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}>
+            <div className="ov-tree-window" onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+              // Only the rows on screen exist, so Tab alone cannot reach the rest: arrows, Page
+              // Up/Down, Home and End move through every row and scroll it into view.
+              onKeyDown={(event) => {
+                const at = Number((document.activeElement as HTMLElement | null)?.dataset.row ?? -1);
+                const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : event.key === 'PageDown' ? 10 : event.key === 'PageUp' ? -10 : 0;
+                const next = event.key === 'Home' ? 0 : event.key === 'End' ? entries.length - 1 : step && at >= 0 ? Math.min(entries.length - 1, Math.max(0, at + step)) : -1;
+                if (next < 0) return;
+                event.preventDefault();
+                const box = event.currentTarget;
+                const top = next * 32;
+                if (top < box.scrollTop) box.scrollTop = top;
+                else if (top + 32 > box.scrollTop + box.clientHeight) box.scrollTop = top + 32 - box.clientHeight;
+                setScrollTop(box.scrollTop);
+                requestAnimationFrame(() => box.querySelector<HTMLElement>(`[data-row="${next}"]`)?.focus({ preventScroll: true }));
+              }}>
               <div style={{ height: entries.length * 32, position: 'relative' }}>
                 {entries.slice(Math.max(0, Math.floor(scrollTop / 32) - 5), Math.min(entries.length, Math.ceil((scrollTop + 320) / 32) + 5)).map((e, offset) => {
                   const index = Math.max(0, Math.floor(scrollTop / 32) - 5) + offset;
-                  return <button key={e.path} type="button" className="ov-file" style={{ position: 'absolute', top: index * 32, width: '100%', height: 32 }} onClick={() => (e.kind === 'dir' ? setPath(e.path) : read(e.path))}>
+                  return <button key={e.path} type="button" className="ov-file" data-row={index} style={{ position: 'absolute', top: index * 32, width: '100%', height: 32 }} onClick={() => (e.kind === 'dir' ? setPath(e.path) : read(e.path))}>
                     <Icon name={e.kind === 'dir' ? 'folder' : 'file'} size={14} /><span className="grow ellipsis">{e.name}</span>
                   </button>;
                 })}

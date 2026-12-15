@@ -48,3 +48,18 @@ test('two sends in a row: the first saved copy clears only the first', () => {
   assert.equal(pendingArrived(saved, { ...sent, text: 'other' }, second), false);
   assert.equal(pendingArrived([...saved, msg('u2', 'user', 'changed two')], { ...sent, text: 'other' }, second), true);
 });
+
+test('an older message with the same words is not the one just sent', () => {
+  // You sent "continue" a minute ago and again now: the earlier copy must not clear the new one.
+  const again = msg('local-2', 'user', 'continue', '2026-12-06T10:01:00Z');
+  const mark = { last: 'a1', ahead: 0 };
+  const saved = [msg('u0', 'user', 'continue', '2026-12-06T10:00:30Z'), msg('a1', 'assistant', 'done', '2026-12-06T10:00:40Z')];
+  assert.equal(pendingArrived(saved, again, mark), false);
+  assert.equal(pendingArrived([...saved, msg('u1', 'user', 'continue', '2026-12-06T10:01:02Z')], again, mark), true);
+});
+
+test('when the message shown at the send is gone, matching words still clear it', () => {
+  const mark = { last: 'gone', ahead: 0 };
+  assert.equal(pendingArrived([msg('u1', 'user', 'fix the build', '2026-12-06T10:00:06Z')], sent, mark), true);
+  assert.equal(pendingArrived([msg('u1', 'user', 'other', '2026-12-06T10:00:06Z')], sent, mark), false);
+});

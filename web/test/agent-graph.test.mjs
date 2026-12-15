@@ -163,7 +163,7 @@ test('the summary counts what needs the person, errors and working', () => {
 test('stats and session detail parse and format cleanly', () => {
   const s1 = sample().nodes.find((node) => node.id === 's1');
   assert.equal(formatDuration(90000), '1m');
-  assert.equal(formatStatsLine(s1.stats), '4 turns · 8 tools · 1 skill · 1 MCP · 2 files · 1m · ~$0.42 est.');
+  assert.equal(formatStatsLine(s1.stats), '4 turns · 8 tools · 1 skill · 1 MCP · 2 files · 1m · ~$0.42');
   const detail = parseSessionDetail({
     session_id: 'cc-1',
     hidden_turns: 0,

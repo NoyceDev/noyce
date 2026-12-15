@@ -1,5 +1,7 @@
 // Settings: a modal over the app on desktop and web, a pushed screen on phone. Each row is a
 // title, one line of description and one control. Risky actions sit at the end, never first.
+import { onRovingKey } from '../ui/roving';
+import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { DesktopApi, Source } from '../data/source';
@@ -119,8 +121,8 @@ export function Switch({ on, label, onChange, disabled }: { on: boolean; label: 
 
 export function Segmented<T extends string>({ value, options, label, onChange, disabled }: { value: T; options: [T, string][]; label: string; onChange: (v: T) => void; disabled?: boolean }) {
   return (
-    <div role="radiogroup" aria-label={label} className={`segmented${options.reduce((n, [, text]) => n + text.length, 0) > 28 ? ' segmented-long' : ''}`}>
-      {options.map(([v, text]) => <button key={v} type="button" className="segment-btn" role="radio" aria-checked={value === v} disabled={disabled} onClick={() => onChange(v)}>{text}</button>)}
+    <div role="radiogroup" aria-label={label} className={`segmented${options.reduce((n, [, text]) => n + text.length, 0) > 28 ? ' segmented-long' : ''}`} onKeyDown={(e) => onRovingKey(e, (i) => onChange(options[i][0]))}>
+      {options.map(([v, text]) => <button key={v} type="button" className="segment-btn" role="radio" aria-checked={value === v} tabIndex={value === v || !options.some(([o]) => o === value) ? 0 : -1} disabled={disabled} onClick={() => onChange(v)}>{text}</button>)}
     </div>
   );
 }
@@ -263,6 +265,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
     return () => mq.removeEventListener?.('change', onChange);
   }, [first]);
 
+  useFocusTrap(dialog);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     dialog.current?.focus();
@@ -276,12 +279,12 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
 
   return (
     <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`modal settings${section ? ' has-section' : ''}`} role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog} tabIndex={-1}>
+      <div className={`modal settings${section ? ' has-section' : ''}`} role="dialog" aria-modal="true" aria-labelledby={section ? 'settings-title' : 'settings-nav-title'} ref={dialog} tabIndex={-1}>
         <div className="set-side">
         <button type="button" className="set-exit" onClick={onClose}><Icon name="back" size={16} />Back</button>
         <nav className="set-nav" aria-label="Settings sections">
           <div className="set-nav-label">Settings</div>
-          <div className="set-nav-head"><h1>Settings</h1><button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button></div>
+          <div className="set-nav-head"><h1 id="settings-nav-title">Settings</h1><button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button></div>
           <div className="set-search">
             <Icon name="search" size={14} />
             <input

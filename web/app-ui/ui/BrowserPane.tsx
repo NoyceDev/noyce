@@ -29,7 +29,8 @@ type Navigation = {
 };
 type Visit = { id: string; url: string; title: string; favicon: string; time: number };
 type Bookmark = { url: string; title: string; favicon: string; time: number };
-type LocalServer = { port: number; url: string; process?: string | null; trust: string };
+/** A local port. `project` names the Noyce project whose chat or terminal started it; `other` marks a listener Noyce did not start, which may not be a web page. */
+type LocalServer = { port: number; url: string; process?: string | null; project?: string; other?: boolean };
 type Download = { id: string; name: string; path: string; received: number; total: number; state: string; time: number };
 type TabInfo = { title: string; favicon: string; loading?: boolean };
 type Library = (request: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -192,7 +193,10 @@ export function BrowserPane({
   const loadLocalServers = () => {
     setServersLoading(true);
     source.command({ type: 'local_ports' }, 'local_ports', 4000)
-      .then((reply) => setLocalServers(Array.isArray(reply.servers) ? reply.servers as LocalServer[] : []))
+      .then((reply) => setLocalServers([
+        ...(Array.isArray(reply.servers) ? reply.servers as LocalServer[] : []),
+        ...(Array.isArray(reply.other) ? (reply.other as LocalServer[]).map((srv) => ({ ...srv, other: true })) : []),
+      ]))
       .catch(() => setLocalServers([]))
       .finally(() => setServersLoading(false));
   };
@@ -989,6 +993,8 @@ function BrowserStartPage({
   onSearch: (input: string) => void;
 }) {
   const [query, setQuery] = useState('');
+  const previews = localServers.filter((srv) => !srv.other);
+  const others = localServers.filter((srv) => srv.other);
   return (
     <div className="browser-start-page">
       <div className="browser-start-inner">
@@ -1016,28 +1022,42 @@ function BrowserStartPage({
           </button>
         </form>
 
-        <section className="browser-start-section" aria-label="Local dev servers">
+        <section className="browser-start-section" aria-label="Project previews">
           <div className="browser-start-head">
-            <h3>Dev servers</h3>
-            <button type="button" className="icon-btn" aria-label="Refresh dev servers" title="Refresh dev servers" disabled={serversLoading} onClick={onRefreshServers}>
+            <h3>Project previews</h3>
+            <button type="button" className="icon-btn" aria-label="Refresh project previews" title="Refresh project previews" disabled={serversLoading} onClick={onRefreshServers}>
               <Icon name="refresh" size={13} />
             </button>
           </div>
-          {localServers.length === 0 ? (
-            <p className="browser-start-empty">No local dev servers detected right now.</p>
+          {previews.length === 0 ? (
+            <p className="browser-start-empty">No project previews running. Start a dev server from a chat or terminal in Noyce and it shows up here.</p>
           ) : (
             <div className="browser-start-grid">
-              {localServers.map((srv) => (
+              {previews.map((srv) => (
                 <button key={srv.port} type="button" className="browser-start-card" onClick={() => onOpen(srv.url)}>
                   <span className="browser-srv-dot" aria-hidden="true" />
                   <span className="grow">
-                    <span className="browser-start-title">localhost:{srv.port}</span>
-                    <span className="browser-start-sub">{srv.process || 'Listening TCP'} · {srv.trust.toUpperCase()}</span>
+                    <span className="browser-start-title">{srv.project || `localhost:${srv.port}`}</span>
+                    <span className="browser-start-sub">localhost:{srv.port}{srv.process ? ` · ${srv.process}` : ''}</span>
                   </span>
                   <Icon name="forward" size={13} />
                 </button>
               ))}
             </div>
+          )}
+          {others.length > 0 && (
+            <details className="browser-start-other">
+              <summary>Other local ports ({others.length})</summary>
+              <p className="browser-start-empty">Started outside Noyce. Many of these are not web pages.</p>
+              <ul>
+                {others.map((srv) => (
+                  <li key={srv.port}>
+                    <button type="button" className="link-btn" onClick={() => onOpen(srv.url)}>localhost:{srv.port}</button>
+                    {srv.process && <span className="faint small"> {srv.process}</span>}
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
         </section>
 
