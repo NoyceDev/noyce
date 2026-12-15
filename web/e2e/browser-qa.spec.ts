@@ -155,7 +155,7 @@ test('PR 4B-UI QA: Normal Browser Start Page (1440px Dark & Light, WCAG AA)', as
   await openApp();
   await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Browser', exact: true }).click();
   const pane = page.getByRole('region', { name: 'Browser preview' });
-  await expect(pane.getByRole('region', { name: 'Local dev servers' }).getByRole('button', { name: /localhost:3000/ })).toBeVisible();
+  await expect(pane.getByRole('region', { name: 'Project previews' }).getByRole('button', { name: /localhost:3000/ })).toBeVisible();
   await expect(pane.getByRole('region', { name: 'Pinned bookmarks' }).getByRole('button', { name: /^Noyce Documentation/ })).toBeVisible();
 
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });

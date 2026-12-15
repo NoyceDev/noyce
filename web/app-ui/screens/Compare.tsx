@@ -116,7 +116,7 @@ export function Compare({ source, ids, chats, onOpenChat, onChanged, onDone }: {
                 )}
                 <div className="compare-actions">
                   <button type="button" className="btn" onClick={() => onOpenChat(ids[i])}>Open chat</button>
-                  <button type="button" className="btn primary" disabled={busy || !side || !chat || chat.state === 'running' || Boolean(loadError)} title={!chat ? 'This chat is still starting.' : chat.state === 'running' ? 'Wait for this agent to finish before keeping its result.' : loadError ? 'Refresh the comparison before keeping a result.' : undefined} onClick={() => setConfirm(i)}>Keep this one</button>
+                  <button type="button" className="btn primary" disabled={busy || !side || chat?.state === 'running' || Boolean(loadError)} title={chat?.state === 'running' ? 'Wait for this agent to finish before keeping its result.' : loadError ? 'Refresh the comparison before keeping a result.' : undefined} onClick={() => setConfirm(i)}>Keep this one</button>
                 </div>
               </section>
             );

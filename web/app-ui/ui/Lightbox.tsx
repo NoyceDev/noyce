@@ -41,8 +41,10 @@ export function Lightbox({ image, onClose, onOpenInPane }: {
     });
   };
 
+  // The picture takes focus, so the arrow keys browse and zoom at once, as in a pane.
   useEffect(() => {
-    dialog.current?.querySelector<HTMLElement>('.lightbox-close')?.focus({ preventScroll: true });
+    const root = dialog.current;
+    (root?.querySelector<HTMLElement>('.img-stage') ?? root?.querySelector<HTMLElement>('.lightbox-close'))?.focus({ preventScroll: true });
   }, []);
 
   useFocusTrap(dialog);

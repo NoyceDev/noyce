@@ -6,6 +6,7 @@ pub mod agent_habits;
 pub mod approval;
 pub mod branding;
 pub mod byovm;
+pub mod capabilities;
 pub mod chat_meta;
 mod claude_folder;
 pub use claude_folder::{claude_folder_key, claude_start_folder};

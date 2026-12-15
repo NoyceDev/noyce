@@ -84,18 +84,18 @@ async function openPullRequest(page: Page, openApp: (hash?: string) => Promise<v
   if ((page.viewportSize()?.width ?? 1280) < 600) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
   await page.locator('.chat-row').first().click();
   const git = page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn');
-  if (!(await git.waitFor({ timeout: 8000 }).then(() => true, () => false))) return false;
+  // A missing Git button is a failure, never a skip: the seeded chat always has a repository.
+  await expect(git).toBeVisible({ timeout: 8000 });
   await git.click();
   const remote = page.locator('[data-pane="git"]').getByRole('region', { name: 'Remote and pull request' });
   if (await remote.getByRole('button', { name: /Pull request\.\.\./ }).isVisible().catch(() => false)) await remote.getByRole('button', { name: /Pull request\.\.\./ }).click();
   await remote.getByRole('button', { name: 'Open in tab' }).click();
   await expect(page.locator('[data-pane="pr:42"]').getByText('Adds the widget list.')).toBeVisible();
-  return true;
 }
 
 test('Merge is the primary button only while checks are not failing', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  test.skip(!(await openPullRequest(page, openApp, [PASSED])), 'No Git button');
+  await openPullRequest(page, openApp, [PASSED]);
   const merge = page.getByRole('button', { name: 'Merge', exact: true });
   await expect(merge).toBeEnabled();
   await expect(merge).toHaveClass(/\bprimary\b/);
@@ -103,7 +103,7 @@ test('Merge is the primary button only while checks are not failing', async ({ p
 
 test('Merge is an outline button while a check fails, but stays enabled by the merge capability', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  test.skip(!(await openPullRequest(page, openApp, [PASSED, FAILED])), 'No Git button');
+  await openPullRequest(page, openApp, [PASSED, FAILED]);
   const merge = page.getByRole('button', { name: 'Merge', exact: true });
   await expect(merge).toBeEnabled();
   await expect(merge).toHaveClass(/\boutline\b/);
@@ -136,8 +136,10 @@ for (const width of WIDTHS) {
       { key: 'ENG-43', summary: 'Add a settings page', description: '', status: 'Done', project_key: 'ENG', url: 'https://acme.atlassian.net/browse/ENG-43' },
     ] } }));
     await openApp();
+    // On a phone the Jira entry sits in the chats list, behind Chats in the bottom bar.
+    if (width < 600) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
     const open = page.getByRole('button', { name: 'Jira issues' });
-    test.skip(!(await open.isVisible().catch(() => false)), 'The Jira button is not in the header at this width');
+    await expect(open).toBeVisible();
     await open.click();
     const dialog = page.getByRole('dialog', { name: 'Jira issues' });
     await expect(dialog.getByRole('complementary', { name: 'Issue preview' })).toBeVisible();
@@ -149,7 +151,7 @@ for (const width of WIDTHS) {
 
   test(`the pull request tab fits a ${width} px window`, async ({ page, openApp }) => {
     await page.setViewportSize({ width, height: width < 500 ? 812 : 900 });
-    test.skip(!(await openPullRequest(page, openApp, [PASSED, FAILED])), 'No Git button at this width');
+    await openPullRequest(page, openApp, [PASSED, FAILED]);
     await expect(page.getByRole('button', { name: 'Merge', exact: true })).toBeVisible();
     expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
     await page.screenshot({ path: `test-results/ui-pass/pr-${width}.png` });

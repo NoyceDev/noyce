@@ -462,6 +462,38 @@ test('the composer Send now button and Alt+Enter prioritize the current draft', 
   expect(drafts).toEqual(['first', 'second']);
 });
 
+test('a sent message shows at once while the computer has not answered, then stays one row', async ({ page, openApp }) => {
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const session of body.sessions ?? []) session.managed = true;
+    await route.fulfill({ response, json: body });
+  });
+  // Hold the delivery: the row must not wait for the computer, the agent or its transcript.
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/api/v1/sessions/*/prompt', async (route) => {
+    await held;
+    await route.fulfill({ json: { status: 'sent', id: 'held-1' } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const composer = page.locator('[data-pane="chat"] .chat-composer');
+  await composer.locator('textarea').fill('measure the first render');
+  const started = Date.now();
+  await composer.locator('textarea').press('Enter');
+  // The transcript only: the composer keeps its draft until the send settles.
+  const row = page.locator('[data-pane="chat"] .bubble').filter({ hasText: 'measure the first render' });
+  await expect(row).toHaveCount(1, { timeout: 1000 });
+  const shownAfter = Date.now() - started;
+  expect(shownAfter).toBeLessThan(1000);
+  console.log(`R2 submit-to-row ms: ${shownAfter}`);
+  release();
+  // Answered: still exactly one row (no duplicate when the delivery settles).
+  await page.waitForTimeout(800);
+  await expect(row).toHaveCount(1);
+});
+
 test('a chat says why its agent ended and offers Resume; an automatic restart is reported once', async ({ page, openApp }) => {
   let exit: Record<string, unknown> | null = { reason: 'interrupted', at: '2026-12-02T10:00:00Z' };
   let resumed: Record<string, unknown> | null = null;
@@ -1036,8 +1068,14 @@ test('images from different messages open in their own panes with their own name
   const second = (await thumbs.nth(1).getAttribute('aria-label')) ?? '';
   expect(first).not.toBe('');
   expect(second).not.toBe(first);
-  await thumbs.nth(0).click();
-  await thumbs.nth(1).click();
+  // A picture opens in the lightbox first; Open in pane gives it its own pane.
+  for (const index of [0, 1]) {
+    await thumbs.nth(index).click();
+    const box = page.getByRole('dialog', { name: index === 0 ? first : second, exact: true });
+    await expect(box).toBeVisible();
+    await box.getByRole('button', { name: 'Open in pane' }).click();
+    await expect(box).toHaveCount(0);
+  }
   await expect(page.getByRole('region', { name: `File ${first}`, exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: `File ${second}`, exact: true })).toBeVisible();
 });
@@ -1129,8 +1167,8 @@ test('images can be browsed across a whole reply, whole chat, Sources and Artifa
   await expect(firstThumb).toBeVisible();
   await firstThumb.click();
   await expect(page.locator('.img-position')).toHaveText('1 of 3');
-  await page.getByRole('combobox', { name: 'Image browsing scope' }).click();
-  await page.getByRole('option', { name: 'Whole chat' }).click();
+  // The lightbox widens from this reply to the whole chat, keeping the picture shown.
+  await page.getByRole('dialog').getByRole('button', { name: 'Whole chat' }).click();
   await expect(page.locator('.img-position')).toHaveText('2 of 4');
   await page.locator('.img-stage').focus();
   await page.keyboard.press('ArrowRight');

@@ -1014,8 +1014,8 @@ pub(crate) async fn conversation_accepts_prompt(
     let conversation = id.to_owned();
     let (host, transcript_ready, blocked) = tokio::task::spawn_blocking(move || {
         let guard = database.blocking_lock();
-        let sessions = guard.list_active_sessions(usize::MAX)?;
         let hosted = noyce_pty::list_active_sessions();
+        let sessions = remote::binding_sessions(&guard, &[conversation.as_str()], &hosted)?;
         let native = remote::active_conversation_id(&guard, &conversation, &sessions, &hosted)?;
         let host = remote::conversation_host(&guard, &conversation, &sessions, &hosted)?.cloned();
         let observed = sessions.iter().find(|session| session.id == native);
@@ -1074,8 +1074,8 @@ pub(crate) async fn deliver_conversation_prompt_locked(
             let id = conversation.as_str();
             let text = message.as_str();
             let guard = database.blocking_lock();
-            let sessions = guard.list_active_sessions(usize::MAX)?;
             let hosted = noyce_pty::list_active_sessions();
+            let sessions = remote::binding_sessions(&guard, &[id], &hosted)?;
             let record = remote::conversation_host(&guard, id, &sessions, &hosted)?
                 .ok_or(HandoffError::MissingSession)?
                 .clone();

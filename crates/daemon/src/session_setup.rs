@@ -82,6 +82,9 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
         "send_now_mode": controls.as_ref().map_or("queue", |c| c.send_now_mode.as_str()),
         // How this agent's prompts reach a card, and why the rest stay in its terminal.
         "route": noyce_core::question::route_for(&record.agent, protocol == Some(true)),
+        // The shared capability contract for this chat; the fields above add what only the
+        // running agent can report.
+        "capabilities": noyce_core::capabilities::capabilities(&record.agent, protocol == Some(true)),
         // Present only when the agent offers a plan mode: the composer shows its toggle then.
         "plan_mode": noyce_pty::plan_mode(&record).await.map(|on| json!({"on": on})),
     })

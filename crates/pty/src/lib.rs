@@ -3362,14 +3362,11 @@ pub async fn send_prompt(record: &SessionRecord, text: &str) -> Result<(), Error
 ///
 /// OpenCode is deliberately absent: nothing it reports shows a compact command, and it runs as
 /// a terminal agent, so `/compact` would be typed into its composer as plain text. Offering the
-/// button for it put a control in front of people that quietly did nothing. Add an agent here
+/// button for it put a control in front of people that quietly did nothing. Add an agent in `noyce_core::capabilities`
 /// once a fixture shows its CLI offering the command, never on the assumption that it does.
 #[must_use]
 pub fn supports_compact(agent: &str) -> bool {
-    matches!(
-        agent,
-        "claude" | "claude-code" | "codex" | "antigravity" | "agy"
-    )
+    noyce_core::capabilities::supports_compact(agent)
 }
 
 /// Submits the agent's native compact command without pasting it as a user message.

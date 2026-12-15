@@ -2832,6 +2832,36 @@ pub(crate) fn sync_conversation_bindings(
     Ok(())
 }
 
+/// The sessions a send needs to resolve `ids` and bind the live hosts: what
+/// [`session_bindings`] can match (named, child process or active since a host started) plus
+/// the conversations' recorded targets. Everything else stays in the database.
+pub(crate) fn binding_sessions(
+    db: &Database,
+    ids: &[&str],
+    hosted: &[noyce_pty::SessionRecord],
+) -> Result<Vec<Session>, noyce_store::Error> {
+    let mut wanted: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+    for id in ids {
+        if let Some((host, native, _)) = db.conversation_target(id)? {
+            wanted.push(host);
+            wanted.extend(native);
+        }
+    }
+    for record in hosted {
+        wanted.push(record.session_id.clone());
+        wanted.extend(record.native_id.clone());
+    }
+    wanted.sort();
+    wanted.dedup();
+    let pids: Vec<u32> = hosted.iter().map(|record| record.child_pid).collect();
+    let since = hosted
+        .iter()
+        .filter_map(|record| chrono::DateTime::parse_from_rfc3339(&record.started_at).ok())
+        .map(|at| at.with_timezone(&chrono::Utc))
+        .min();
+    db.list_binding_candidates(&wanted, &pids, since)
+}
+
 pub(crate) fn active_conversation_id(
     db: &Database,
     id: &str,
