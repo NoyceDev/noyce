@@ -4,7 +4,6 @@ import type { Source } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { SectionHelp } from '../ui/SectionHelp';
-import { SshPanel } from './RemoteSession';
 
 interface AndroidDevice {
   serial: string;
@@ -20,20 +19,18 @@ interface IosSimulator {
   runtime: string;
 }
 
-type Platform = 'android' | 'ios' | 'ssh';
+type Platform = 'android' | 'ios';
 
 /** One line per tab: what the target is and what it needs, in plain words. */
 const PLATFORMS: { id: Platform; label: string; what: string; help: string }[] = [
   { id: 'android', label: 'Android', what: 'Android devices', help: 'Read recent logs and the on-screen layout from an Android phone or emulator. Needs adb (Android platform tools) and USB debugging turned on.' },
   { id: 'ios', label: 'iOS', what: 'iOS Simulators', help: "Launch your app and read its logs in an iOS Simulator. Needs a Mac with Xcode and your app's bundle ID." },
-  { id: 'ssh', label: 'SSH', what: 'SSH targets', help: 'Run agents on a machine you reach over SSH: add it, press Test, then pick it under Runs on in the message box. Noyce uses your own SSH config and keys. You can also forward a port to open a dev server running there.' },
 ];
 
 export function DeviceSection({ source, onOpenDevice, deviceOpen = false }: { source: Source; onOpenDevice?: () => void; deviceOpen?: boolean }) {
   const uid = useId();
   const [open, setOpen] = useState(false);
   const [platform, setPlatform] = useState<Platform>('android');
-  const [sshRefresh, setSshRefresh] = useState(0);
   const [devices, setDevices] = useState<AndroidDevice[] | null>(null);
   const [serial, setSerial] = useState('');
   const [bundleId, setBundleId] = useState('');
@@ -71,7 +68,7 @@ export function DeviceSection({ source, onOpenDevice, deviceOpen = false }: { so
           setDevices((prev) => prev ?? []);
         })
         .finally(() => setLoading(false));
-    } else if (platform === 'ios') {
+    } else {
       source.command({ type: 'ios_simulators' }, 'ios_simulators', 10000)
         .then((reply) => {
           if (reply.supported === false && typeof reply.unavailable === 'string') {
@@ -92,9 +89,6 @@ export function DeviceSection({ source, onOpenDevice, deviceOpen = false }: { so
           setSims((prev) => prev ?? []);
         })
         .finally(() => setLoading(false));
-    } else {
-      // The SSH panel loads its own list and reports while it loads.
-      setSshRefresh((n) => n + 1);
     }
   }, [source, platform]);
 
@@ -168,14 +162,14 @@ export function DeviceSection({ source, onOpenDevice, deviceOpen = false }: { so
         </button>
       )}
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <Icon name="apps" /><span className="grow">SSH &amp; targets</span>
+        <Icon name="apps" /><span className="grow">Devices</span>
         <span className="meta">{current.label}</span>
         <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
       </button>
       {open && (
         <div className="ov-sec-body">
           <SectionHelp doc="devices-and-targets" topic="Devices">
-            Let agents test on things outside this window: phones, simulators and remote machines. Pick a type to see what it needs.
+            Let agents test on phones and simulators. Pick a type to see what it needs. Machines that agents run on are in Settings, Machines.
           </SectionHelp>
           <div className="dev-tabs-row">
             <div className="dev-tabs" role="tablist" aria-label="Device type">
@@ -263,7 +257,6 @@ export function DeviceSection({ source, onOpenDevice, deviceOpen = false }: { so
                 )}
               </>
             )}
-            {platform === 'ssh' && <SshPanel source={source} refreshKey={sshRefresh} onLoading={setLoading} />}
             {output && <pre className="dev-output" tabIndex={0} role="region" aria-label="Device output">{output}</pre>}
           </div>
         </div>

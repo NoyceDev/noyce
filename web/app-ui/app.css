@@ -685,6 +685,24 @@ a.btn { text-decoration: none; cursor: pointer; }
 .ssh-facts dd { margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
 .ssh-error { color: var(--danger); }
 .ssh-list { display: grid; gap: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--line); }
+/* Machines: status is a word with its own icon; colour only repeats it. */
+.machine-state { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); }
+.machine-state > svg { flex: none; }
+.machine-state[data-state='online'] > svg { color: var(--ok); }
+.machine-state[data-state='offline'] > svg { color: var(--danger); }
+.machines-settings { display: grid; gap: var(--s3); min-width: 0; }
+.ov-machine { cursor: default; }
+.ov-machine:hover { background: transparent; }
+.overview .ov-machine > .grow { display: grid; gap: 2px; padding-block: 6px; }
+.ov-machine .link-btn { flex: none; }
+.machine-item .grow { display: grid; gap: 2px; }
+.menu-item .menu-reason { color: var(--faint); font-size: 12px; line-height: 1.4; }
+.menu-item[aria-disabled='true'] { cursor: not-allowed; }
+.menu-item[aria-disabled='true']:hover { background: transparent; }
+.chat-row:has(.chat-machine) { height: auto; flex-wrap: wrap; padding-block: 6px; }
+.chat-row .chat-machine { flex-basis: 100%; min-width: 0; display: flex; align-items: center; gap: 4px; margin-left: 20px; color: var(--faint); font-size: var(--t-small); }
+.chat-row .chat-machine > svg { flex: none; }
+.chat-row .chat-machine[data-disconnected] { color: var(--warn); }
 .remote-bar .error { color: var(--danger); }
 .git-collapse-h { margin: 0; font: inherit; }
 .git-collapse { box-sizing: border-box; width: 100%; min-height: var(--control-height); display: flex; align-items: center; gap: 6px; padding: 0 var(--s2) 0 4px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); text-align: left; min-width: 0; }

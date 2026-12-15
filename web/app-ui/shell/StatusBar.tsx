@@ -175,7 +175,7 @@ export function StatusBar({ source, spotify, limits, onOpenInsights, onReport, e
                   <span className="sub">{h.detail}</span>
                 </div>
               ))}
-              <p className="status-host-note">Choose one under Runs on in the message box. Add SSH machines and press Test in a chat's Overview, under Devices.</p>
+              <p className="status-host-note">Choose one under Runs on in the message box. Add SSH machines and press Test in Settings, Machines.</p>
             </div>
           )}
         </div>

@@ -35,6 +35,7 @@ import { remoteTiming } from '../data/remote-timing';
 import { GenericCliSettings } from './GenericCliSettings';
 import { PluginsPanel, PluginThemes } from './PluginsSettings';
 import { WorkersSettings } from './WorkersSettings';
+import { MachinesSettings } from './MachinesSettings';
 import { ReportProblem } from './ReportProblem';
 import { AccountDevices } from './AccountDevices';
 import { SlackSettings } from './SlackSettings';
@@ -57,7 +58,7 @@ const PRIVACY_EMAIL = 'privacy@noyce.dev';
 /** Every settings page, in the groups the nav shows. A page belongs to exactly one group. */
 const GROUPS = [
   { name: 'General', sections: ['General', 'Profiles', 'Appearance', 'Notifications'] },
-  { name: 'Agents', sections: ['Agents', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins'] },
+  { name: 'Agents', sections: ['Agents', 'Machines', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins'] },
   { name: 'Integrations', sections: ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'Spotify'] },
   { name: 'Phone and account', sections: ['Devices and phone', 'Account', 'Security'] },
   { name: 'Advanced', sections: ['Advanced', 'Diagnostics'] },
@@ -75,6 +76,7 @@ const SECTION_TERMS: Record<Section, string> = {
   Appearance: 'theme mode light dark system high contrast accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
   Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce',
   Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop',
+  Machines: 'ssh remote server host computer machine runs on vm devbox test rename port forward tunnel tmux worktrees',
   'Agent habits': 'instructions check limits attach proof pull request project overrides',
   'Quick actions': 'saved prompts slash commands review',
   'MCP servers': 'mcp tools servers',
@@ -354,10 +356,11 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
           ) : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
           {section === 'Devices and phone' && source.kind === 'account' && <AccountDevices source={source} />}
           {section === 'Quick actions' && <QuickActions source={source} />}
+          {section === 'Machines' && <MachinesSettings source={source} />}
           {section === 'Plugins' && <PluginsPanel source={source} />}
           {section === 'Discord' && <DiscordSettings source={source} />}
           {section === 'Notifications' && <Notifications source={source} />}
-          {['Security', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
+          {['Security', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord', 'Machines'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
           ) : (
             <>

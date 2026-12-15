@@ -2857,7 +2857,7 @@ test('android device: defaults to emulator, runs logs, and passes axe', async ({
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /SSH & targets/i }).click();
+  await overview.getByRole('button', { name: /^Devices/ }).click();
   await expect(overview.getByRole('combobox', { name: 'Device' })).toContainText('emulator-5554');
   await overview.getByRole('button', { name: 'Show recent logs' }).click();
   await expect(overview.getByText(/Displayed dev\.gnomcode\.app/)).toBeVisible();
@@ -2891,7 +2891,7 @@ test('ios simulator: non-macOS capability fallback and simulator picker', async 
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /SSH & targets/i }).click();
+  await overview.getByRole('button', { name: /^Devices/ }).click();
   await overview.getByRole('tab', { name: 'iOS', exact: true }).click();
   await expect(overview.getByText(/paired Mac host in Remote/i)).toBeVisible();
 
@@ -2911,7 +2911,7 @@ test('devices: no Desktop tab, since window capture is not available', async ({ 
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /SSH & targets/i }).click();
+  await overview.getByRole('button', { name: /^Devices/ }).click();
   await expect(overview.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
   await expect(overview.getByRole('tab', { name: 'Desktop', exact: true })).toHaveCount(0);
   await expect(overview.getByRole('button', { name: 'Capture window' })).toHaveCount(0);
@@ -2946,24 +2946,37 @@ test('mobile companion: narrow viewport layout, host capabilities, and axe pass'
   expect(axe.violations).toEqual([]);
 });
 
-test('ssh workspaces: save target against real daemon and axe pass', async ({ page, openApp }) => {
+test('ssh workspaces: save target in Settings > Machines against real daemon and axe pass', async ({ page, openApp }) => {
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /SSH & targets/i }).click();
-  await overview.getByRole('tab', { name: 'SSH', exact: true }).click();
-  const addTarget = overview.getByRole('form', { name: 'Add SSH target' }).getByRole('button', { name: 'Add and test' });
+  // The Overview names the machine and links to Settings; it no longer administers machines.
+  await expect(overview.getByRole('group', { name: 'Machine' })).toContainText('Runs on This computer');
+  await overview.getByRole('button', { name: /^Devices/ }).click();
+  await expect(overview.getByRole('tab', { name: 'SSH', exact: true })).toHaveCount(0);
+  await overview.getByRole('button', { name: 'Manage machine' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { level: 1, name: 'Machines', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('group', { name: 'This computer' })).toContainText('Online');
+  const form = dialog.getByRole('form', { name: 'Add SSH machine' });
+  const addTarget = form.getByRole('button', { name: 'Add and test' });
   await expect(addTarget).toBeDisabled();
-  await expect(overview.getByText('Enter the host name or an alias from your SSH config.')).toBeVisible();
-  await overview.getByLabel('Host', { exact: true }).fill('buildbox.internal');
-  await overview.getByLabel('User (optional)').fill('dev');
-  await overview.getByLabel('Project folder on that machine').fill('/srv/repo');
+  await expect(dialog.getByText('Enter the host name or an alias from your SSH config.')).toBeVisible();
+  await form.getByLabel('Host', { exact: true }).fill('buildbox.internal');
+  await form.getByLabel('User (optional)').fill('dev');
+  await form.getByLabel('Project folder on that machine').fill('/srv/repo');
   await expect(addTarget).toBeEnabled();
   await addTarget.click();
-  // The target is saved and listed, then tested at once; the host is not reachable here.
-  await expect(overview.getByRole('button', { name: /^Remove .*buildbox\.internal/ })).toBeVisible();
+  // The machine is saved and listed, then tested at once; the host is not reachable here.
+  await expect(dialog.getByRole('button', { name: /^Remove .*buildbox\.internal/ })).toBeVisible();
+  // Renaming keeps the address.
+  await dialog.getByRole('button', { name: /^Edit .*buildbox\.internal/ }).click();
+  const edit = dialog.getByRole('form', { name: /^Edit / });
+  await edit.getByLabel('Name (optional)').fill('Build box');
+  await edit.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog.getByRole('group', { name: 'Build box' })).toContainText('dev@buildbox.internal');
 
-  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  const axe = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 });
 
@@ -2971,8 +2984,8 @@ test('devices: no cloud sandbox tab is offered, since none can be started', asyn
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /SSH & targets/i }).click();
-  await expect(overview.getByRole('tab', { name: 'SSH', exact: true })).toBeVisible();
+  await overview.getByRole('button', { name: /^Devices/ }).click();
+  await expect(overview.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
   await expect(overview.getByRole('tab', { name: 'Cloud', exact: true })).toHaveCount(0);
   await expect(overview.getByRole('button', { name: 'Start sandbox' })).toHaveCount(0);
   await expect(overview.getByText(/Estimated \$/)).toHaveCount(0);
@@ -2982,8 +2995,8 @@ test('devices: no MCP approvals tab, MCP servers live in Settings', async ({ pag
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /SSH & targets/i }).click();
-  await expect(overview.getByRole('tab', { name: 'SSH', exact: true })).toBeVisible();
+  await overview.getByRole('button', { name: /^Devices/ }).click();
+  await expect(overview.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
   await expect(overview.getByRole('tab', { name: 'MCP', exact: true })).toHaveCount(0);
 });
 

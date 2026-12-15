@@ -1,6 +1,6 @@
-// Agents on SSH targets: the saved targets with what their last Test found, the bar a remote
-// chat shows (connection, tmux, reattach) and the Devices panel that adds and tests targets,
-// lists agents still running there and removes worktrees. Rust does the work (ssh_remote.rs).
+// Agents on SSH targets: the bar a remote chat shows (connection, tmux, reattach) and the panel
+// in Settings > Machines that adds, tests, renames, edits and removes targets, lists agents still
+// running there and removes worktrees. Rust does the work (ssh.rs, ssh_remote.rs).
 import { useCallback, useEffect, useId, useState } from 'react';
 import type { Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
@@ -11,21 +11,10 @@ import { SkRows } from '../ui/Skeleton';
 import { Select, SelectOption } from '../ui/Select';
 import { ago, reason } from '../ui/format';
 
-export interface SshTarget { id: string; host: string; user?: string | null; port?: number | null; cwd: string }
-export interface SshCheck {
-  reachable: boolean;
-  checked_at: string;
-  agents: { id: string; path: string }[];
-  tmux?: string | null;
-  git: boolean;
-  folder?: string | null;
-  folder_exists: boolean;
-  git_repo: boolean;
-  system?: string | null;
-  error_code?: string | null;
-  error?: string | null;
-}
-interface SshTunnel { id: string; target_id: string; host: string; local_port: number; remote_port: number; status: 'active' | 'stale' }
+import { loadMachines, machineName, machineStatus, REMOTE_AGENTS, STATUS_TEXT, targetLabel, type RemoteState, type SshCheck, type SshTarget, type SshTunnel } from '../data/machines';
+
+export { REMOTE_AGENTS, isRemoteChat, machineName, startable, targetLabel } from '../data/machines';
+export type { SshCheck, SshTarget } from '../data/machines';
 export interface RemoteChat {
   session_id: string;
   target_id: string;
@@ -34,49 +23,14 @@ export interface RemoteChat {
   tmux: string | null;
   worktree?: { path: string; branch: string } | null;
   title: string;
-  state: 'connected' | 'reconnecting' | 'detached' | 'disconnected' | 'ended';
+  state: RemoteState;
   note?: string | null;
   attempts: number;
 }
 
-/**
- * Agents Noyce can start on a remote host, by the CLI the check finds there (same list as
- * AGENTS in ssh_remote.rs). `resume` says whether End can be undone with Resume.
- */
-export const REMOTE_AGENTS: { agent: string; cli: string; name: string; resume: boolean }[] = [
-  { agent: 'claude-code', cli: 'claude', name: 'Claude Code', resume: true },
-  { agent: 'codex', cli: 'codex', name: 'Codex', resume: true },
-  { agent: 'antigravity', cli: 'agy', name: 'Antigravity', resume: false },
-  { agent: 'opencode', cli: 'opencode', name: 'OpenCode', resume: false },
-  { agent: 'generic-cli:aider', cli: 'aider', name: 'Aider', resume: false },
-  { agent: 'generic-cli:goose', cli: 'goose', name: 'Goose', resume: false },
-  { agent: 'generic-cli:cline', cli: 'cline', name: 'Cline', resume: false },
-  { agent: 'generic-cli:gemini', cli: 'gemini', name: 'Gemini CLI', resume: false },
-];
-
-/** A chat whose agent runs on an SSH target (ids made by ssh_remote.rs). */
-export function isRemoteChat(chat: { id: string; hostedId?: string; agent: string }): boolean {
-  return chat.agent === 'generic-cli' && /^ssh-\d+$/.test(chat.hostedId || chat.id);
-}
-
-export function targetLabel(t: SshTarget): string {
-  const who = t.user ? `${t.user}@${t.host}` : t.host;
-  return t.port && t.port !== 22 ? `${who}:${t.port}` : who;
-}
-
-/** Remote agents this target can start, from its last Test. */
-export function startable(check: SshCheck | undefined): string[] {
-  if (!check?.reachable || !check.folder_exists) return [];
-  return REMOTE_AGENTS.filter((a) => check.agents.some((found) => found.id === a.cli)).map((a) => a.agent);
-}
-
 export async function loadTargets(source: Source): Promise<{ targets: SshTarget[]; checks: Record<string, SshCheck>; tunnels: SshTunnel[] }> {
-  const r = await source.command({ type: 'ssh_targets' }, 'ssh_targets', 10000);
-  return {
-    targets: Array.isArray(r.targets) ? r.targets as SshTarget[] : [],
-    checks: r.checks && typeof r.checks === 'object' ? r.checks as Record<string, SshCheck> : {},
-    tunnels: Array.isArray(r.tunnels) ? r.tunnels as SshTunnel[] : [],
-  };
+  const { targets, checks, tunnels } = await loadMachines(source);
+  return { targets, checks, tunnels };
 }
 
 const STATE_TEXT: Record<RemoteChat['state'], string> = {
@@ -151,17 +105,72 @@ export function RemoteChatBar({ source, sessionId, onOpenTerminal, onChanged }: 
 interface RunningAgent { name: string; session_id: string; title?: string | null; state?: string | null; attached: boolean; known: boolean }
 interface Worktree { path: string; branch?: string | null; main: boolean; noyce: boolean; session_id?: string | null }
 
-/** The SSH tab of Devices: targets with Test, running remote agents, worktrees and port forwards. */
-export function SshPanel({ source, refreshKey, onLoading }: { source: Source; refreshKey: number; onLoading?: (loading: boolean) => void }) {
+/** What the add and edit forms hold; strings as typed. */
+interface TargetDraft { name: string; host: string; user: string; port: string; cwd: string }
+const EMPTY_DRAFT: TargetDraft = { name: '', host: '', user: '', port: '', cwd: '' };
+
+function draftProblem(d: TargetDraft): string {
+  const portOk = !d.port.trim() || (/^\d+$/.test(d.port.trim()) && Number(d.port) >= 1 && Number(d.port) <= 65535);
+  return !d.host.trim() ? 'Enter the host name or an alias from your SSH config.'
+    : !d.cwd.trim() ? 'Enter the project folder on that machine, for example ~/code/app.'
+      : !portOk ? 'The port is a number from 1 to 65535.' : '';
+}
+
+/** Name, address and folder fields, shared by Add a machine and Edit. */
+function TargetFields({ uid, draft, onChange }: { uid: string; draft: TargetDraft; onChange: (d: TargetDraft) => void }) {
+  const set = (key: keyof TargetDraft) => (e: { target: { value: string } }) => onChange({ ...draft, [key]: e.target.value });
+  return (
+    <>
+      <div className="ov-field">
+        <label className="ov-field-label" htmlFor={`${uid}-name`}>Name <span className="faint">(optional)</span></label>
+        <input id={`${uid}-name`} type="text" value={draft.name} onChange={set('name')} placeholder="Build server" maxLength={64} />
+      </div>
+      <div className="ov-field">
+        <label className="ov-field-label" htmlFor={`${uid}-host`}>Host</label>
+        <input id={`${uid}-host`} type="text" value={draft.host} onChange={set('host')} placeholder="devbox.example.com or an SSH config alias" spellCheck={false} autoCapitalize="off" />
+      </div>
+      <div className="ov-field-pair ov-field-pair-wide">
+        <div className="ov-field">
+          <label className="ov-field-label" htmlFor={`${uid}-user`}>User <span className="faint">(optional)</span></label>
+          <input id={`${uid}-user`} type="text" value={draft.user} onChange={set('user')} placeholder="From your SSH config" spellCheck={false} autoCapitalize="off" />
+        </div>
+        <div className="ov-field">
+          <label className="ov-field-label" htmlFor={`${uid}-port`}>Port <span className="faint">(optional)</span></label>
+          <input id={`${uid}-port`} type="text" inputMode="numeric" value={draft.port} onChange={set('port')} placeholder="22" />
+        </div>
+      </div>
+      <div className="ov-field">
+        <label className="ov-field-label" htmlFor={`${uid}-cwd`}>Project folder on that machine</label>
+        <input id={`${uid}-cwd`} type="text" value={draft.cwd} onChange={set('cwd')} placeholder="~/code/app" spellCheck={false} autoCapitalize="off" />
+      </div>
+    </>
+  );
+}
+
+/** A machine's status in words with its own icon shape, so it never depends on colour. */
+export function MachineState({ status, checkedAt }: { status: 'online' | 'offline' | 'untested'; checkedAt?: string | null }) {
+  const when = checkedAt ? ago(checkedAt) : '';
+  return (
+    <span className="machine-state" data-state={status}>
+      <Icon name={status === 'online' ? 'check' : status === 'offline' ? 'wifi-off' : 'info'} size={13} />
+      {STATUS_TEXT[status]}
+      {when && <span className="faint">{when === 'now' ? ', checked just now' : `, checked ${when} ago`}</span>}
+    </span>
+  );
+}
+
+/**
+ * The SSH machines in Settings > Machines: each target with Test, Edit (which also renames it)
+ * and Remove, running remote agents, worktrees and port forwards.
+ */
+export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source; refreshKey?: number; onLoading?: (loading: boolean) => void }) {
   const uid = useId();
   const [targets, setTargets] = useState<SshTarget[] | null>(null);
   const [checks, setChecks] = useState<Record<string, SshCheck>>({});
   const [tunnels, setTunnels] = useState<SshTunnel[]>([]);
   const [testing, setTesting] = useState<string[]>([]);
-  const [host, setHost] = useState('');
-  const [user, setUser] = useState('');
-  const [port, setPort] = useState('');
-  const [cwd, setCwd] = useState('');
+  const [draft, setDraft] = useState<TargetDraft>(EMPTY_DRAFT);
+  const [editing, setEditing] = useState<{ id: string; draft: TargetDraft } | null>(null);
   const [error, setError] = useState('');
   const [output, setOutput] = useState('');
   const [open, setOpen] = useState<{ id: string; kind: 'agents' | 'worktrees' } | null>(null);
@@ -177,13 +186,12 @@ export function SshPanel({ source, refreshKey, onLoading }: { source: Source; re
     onLoading?.(true);
     return loadTargets(source)
       .then((r) => { setTargets(r.targets); setChecks(r.checks); setTunnels(r.tunnels); setForwardTarget((v) => v || r.targets[0]?.id || ''); })
-      .catch((e: Error) => { setError(`Could not load SSH targets: ${reason(e, 'no answer')}.`); setTargets((t) => t ?? []); })
+      .catch((e: Error) => { setError(`Could not load your machines: ${reason(e, 'no answer')}.`); setTargets((t) => t ?? []); })
       .finally(() => onLoading?.(false));
   }, [source, onLoading]);
   useEffect(() => { void load(); }, [load, refreshKey]);
   // A target saved or removed on another device shows here at once.
   useDataChanged(source, ['ssh'], () => void load());
-
   const test = (id: string) => {
     setTesting((list) => [...list, id]);
     setError('');
@@ -194,30 +202,53 @@ export function SshPanel({ source, refreshKey, onLoading }: { source: Source; re
   };
 
   // Adding or removing a target runs once per press; a double click never saves it twice.
-  const busy = useBusy();
-  const add = () => busy.run('add', async () => {
+  const actions = useBusy();
+  const saveTarget = (d: TargetDraft, id?: string) => source.command({
+    type: 'ssh_target_save', ...(id ? { id } : {}), name: d.name.trim(), host: d.host.trim(), user: d.user.trim() || undefined,
+    port: d.port.trim() ? Number(d.port) : undefined, cwd: d.cwd.trim(),
+  }, 'ssh_target_saved', 20000);
+  const add = () => actions.run('add', async () => {
     setError('');
     setOutput('');
     try {
-      const portNumber = port.trim() ? Number(port) : undefined;
-      const r = await source.command({ type: 'ssh_target_save', host: host.trim(), user: user.trim() || undefined, port: portNumber, cwd: cwd.trim() }, 'ssh_target_saved', 20000);
+      const r = await saveTarget(draft);
       const saved = r.target as SshTarget | undefined;
       setTargets(Array.isArray(r.targets) ? r.targets as SshTarget[] : []);
-      setHost(''); setUser(''); setPort('');
+      setDraft({ ...EMPTY_DRAFT, cwd: draft.cwd });
       if (saved) { setForwardTarget((v) => v || saved.id); test(saved.id); }
     } catch (e) {
-      setError(`Could not add the target: ${reason(e, 'no answer')}. Nothing was saved; check the address and try again.`);
+      setError(`Could not add the machine: ${reason(e, 'no answer')}. Nothing was saved; check the address and try again.`);
+    }
+  });
+  const startEdit = (t: SshTarget) => setEditing({ id: t.id, draft: { name: t.name || '', host: t.host, user: t.user || '', port: t.port ? String(t.port) : '', cwd: t.cwd } });
+  const saveEdit = () => actions.run('edit', async () => {
+    if (!editing) return;
+    const before = targets?.find((t) => t.id === editing.id);
+    setError('');
+    setOutput('');
+    try {
+      const r = await saveTarget(editing.draft, editing.id);
+      const saved = r.target as SshTarget | undefined;
+      setTargets(Array.isArray(r.targets) ? r.targets as SshTarget[] : []);
+      setEditing(null);
+      // A new address or folder makes the last Test stale, so test again; a new name alone does not.
+      if (saved && before && (saved.host !== before.host || (saved.user || '') !== (before.user || '') || (saved.port || 22) !== (before.port || 22) || saved.cwd !== before.cwd)) {
+        setChecks((c) => { const next = { ...c }; delete next[saved.id]; return next; });
+        test(saved.id);
+      }
+    } catch (e) {
+      setError(`Could not save the changes: ${reason(e, 'no answer')}. The machine keeps its old details.`);
     }
   });
 
   const remove = (t: SshTarget) => setConfirm({
-    title: `Remove ${targetLabel(t)}?`,
-    body: 'Noyce forgets this target and closes its port forwards. Agents already running there keep running; nothing on that machine is deleted.',
-    action: 'Remove target',
+    title: `Remove ${machineName(t)}?`,
+    body: 'Noyce forgets this machine and closes its port forwards. Agents already running there keep running, your chats and their history stay in Noyce, and nothing on that machine is deleted: its repositories and worktrees stay where they are.',
+    action: 'Remove machine',
     run: () => {
-      void busy.run(`remove:${t.id}`, () => source.command({ type: 'ssh_target_delete', id: t.id }, 'ssh_target_deleted', 5000)
+      void actions.run(`remove:${t.id}`, () => source.command({ type: 'ssh_target_delete', id: t.id }, 'ssh_target_deleted', 5000)
         .then(() => load())
-        .catch((e: Error) => setError(`Could not remove the target: ${reason(e, 'no answer')}. It is still listed; try again.`)));
+        .catch((e: Error) => setError(`Could not remove the machine: ${reason(e, 'no answer')}. It is still listed; try again.`)));
     },
   });
 
@@ -278,32 +309,45 @@ export function SshPanel({ source, refreshKey, onLoading }: { source: Source; re
   };
   const closeTunnel = (id: string) => source.command({ type: 'ssh_tunnel_close', id }, 'ssh_tunnel_closed', 5000).then(() => load()).catch((e: Error) => setError(`Could not close the forward: ${reason(e, 'no answer')}.`));
 
-  const portOk = !port.trim() || (/^\d+$/.test(port.trim()) && Number(port) >= 1 && Number(port) <= 65535);
-  const missing = !host.trim() ? 'Enter the host name or an alias from your SSH config.' : !cwd.trim() ? 'Enter the project folder on that machine, for example ~/code/app.' : !portOk ? 'The port is a number from 1 to 65535.' : '';
+  const missing = draftProblem(draft);
+  const editMissing = editing ? draftProblem(editing.draft) : '';
   const portsValid = [localPort, remotePort].every((v) => /^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 65535);
 
   return (
     <>
       {error && <p className="error" role="alert">{error}</p>}
       {targets === null && <SkRows n={2} />}
-      {targets?.length === 0 && <p className="dev-note">No SSH targets yet. Add a machine below; Noyce connects with your own SSH config, keys and ssh-agent.</p>}
+      {targets?.length === 0 && <p className="dev-note">No SSH machines yet. Add one below; Noyce connects with your own SSH config, keys and ssh-agent.</p>}
       {(targets || []).map((t) => {
         const c = checks[t.id];
         const busy = testing.includes(t.id);
         const found = c?.agents.map((a) => REMOTE_AGENTS.find((r) => r.cli === a.id)?.name || a.id) || [];
         return (
-          <div key={t.id} className="dev-card ssh-card">
+          <div key={t.id} className="dev-card ssh-card" aria-label={machineName(t)} role="group">
             <div className="dev-item">
-              <Icon name="terminal" size={16} />
-              <span className="grow"><strong>{targetLabel(t)}</strong><br /><span className="faint small">{c?.folder || t.cwd}</span></span>
+              <Icon name="server" size={16} />
+              <span className="grow">
+                <strong>{machineName(t)}</strong><br />
+                <span className="faint small">{t.name ? `${targetLabel(t)} · ` : ''}{c?.folder || t.cwd}</span><br />
+                <span className="small">{busy ? <span className="machine-state" data-state="testing"><Icon name="refresh" size={13} />Testing</span> : <MachineState status={machineStatus(c)} checkedAt={c?.checked_at} />}</span>
+              </span>
               <button type="button" className="btn sm outline" disabled={busy} onClick={() => test(t.id)}>{busy ? 'Testing...' : 'Test'}</button>
-              <button type="button" className="icon-btn" aria-label={`Remove ${targetLabel(t)}`} title="Remove target" onClick={() => remove(t)}><Icon name="trash" size={14} /></button>
+              <button type="button" className="btn sm outline" aria-label={`Edit ${machineName(t)}`} aria-expanded={editing?.id === t.id} onClick={() => (editing?.id === t.id ? setEditing(null) : startEdit(t))}>Edit</button>
+              <button type="button" className="icon-btn" aria-label={`Remove ${machineName(t)}`} title="Remove machine" onClick={() => remove(t)}><Icon name="trash" size={14} /></button>
             </div>
+            {editing?.id === t.id && (
+              <form className="ov-form" aria-label={`Edit ${machineName(t)}`} onSubmit={(e) => { e.preventDefault(); if (!editMissing) void saveEdit(); }}>
+                <TargetFields uid={`${uid}-edit`} draft={editing.draft} onChange={(d) => setEditing({ id: t.id, draft: d })} />
+                <div className="ov-actions">
+                  <button type="submit" className="btn sm primary" disabled={Boolean(editMissing) || actions.busy('edit')} aria-describedby={editMissing ? `${uid}-edit-hint` : undefined}>{actions.busy('edit') ? 'Saving...' : 'Save'}</button>
+                  <button type="button" className="btn sm outline" onClick={() => setEditing(null)}>Cancel</button>
+                </div>
+                {editMissing && <p className="ov-field-hint" id={`${uid}-edit-hint`}>{editMissing}</p>}
+              </form>
+            )}
             {!c && !busy && <p className="dev-note">Not tested yet. Press Test to check the connection and what is installed there.</p>}
             {c && (
               <dl className="ssh-facts">
-                <dt>Connection</dt>
-                <dd><span className="remote-state" data-state={c.reachable ? 'connected' : 'disconnected'}><span className="remote-dot" aria-hidden="true" />{c.reachable ? 'Reachable' : 'Not reachable'}</span> <span className="faint">checked {ago(c.checked_at) === 'now' ? 'just now' : `${ago(c.checked_at)} ago`}</span></dd>
                 {c.reachable && <>
                   <dt>Agents</dt>
                   <dd>{found.length ? found.join(', ') : 'None found. Install Claude Code or Codex there, then press Test.'}</dd>
@@ -350,28 +394,11 @@ export function SshPanel({ source, refreshKey, onLoading }: { source: Source; re
         );
       })}
 
-      <form className="ov-form ov-form-sep" aria-label="Add SSH target" onSubmit={(e) => { e.preventDefault(); if (!missing) void add(); }}>
+      <form className="ov-form ov-form-sep" aria-label="Add SSH machine" onSubmit={(e) => { e.preventDefault(); if (!missing) void add(); }}>
         <p className="ov-subhead">Add a machine</p>
-        <div className="ov-field">
-          <label className="ov-field-label" htmlFor={`${uid}-host`}>Host</label>
-          <input id={`${uid}-host`} type="text" value={host} onChange={(e) => setHost(e.target.value)} placeholder="devbox.example.com or an SSH config alias" spellCheck={false} autoCapitalize="off" />
-        </div>
-        <div className="ov-field-pair ov-field-pair-wide">
-          <div className="ov-field">
-            <label className="ov-field-label" htmlFor={`${uid}-user`}>User <span className="faint">(optional)</span></label>
-            <input id={`${uid}-user`} type="text" value={user} onChange={(e) => setUser(e.target.value)} placeholder="From your SSH config" spellCheck={false} autoCapitalize="off" />
-          </div>
-          <div className="ov-field">
-            <label className="ov-field-label" htmlFor={`${uid}-port`}>Port <span className="faint">(optional)</span></label>
-            <input id={`${uid}-port`} type="text" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} placeholder="22" />
-          </div>
-        </div>
-        <div className="ov-field">
-          <label className="ov-field-label" htmlFor={`${uid}-cwd`}>Project folder on that machine</label>
-          <input id={`${uid}-cwd`} type="text" value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~/code/app" spellCheck={false} autoCapitalize="off" />
-        </div>
+        <TargetFields uid={uid} draft={draft} onChange={setDraft} />
         <div className="ov-actions">
-          <button type="submit" className="btn sm primary" disabled={Boolean(missing) || busy.busy('add')} aria-describedby={missing ? `${uid}-hint` : undefined}>{busy.busy('add') ? 'Adding...' : 'Add and test'}</button>
+          <button type="submit" className="btn sm primary" disabled={Boolean(missing) || actions.busy('add')} aria-describedby={missing ? `${uid}-hint` : undefined}>{actions.busy('add') ? 'Adding...' : 'Add and test'}</button>
         </div>
         {missing && <p className="ov-field-hint" id={`${uid}-hint`}>{missing}</p>}
       </form>
@@ -383,7 +410,7 @@ export function SshPanel({ source, refreshKey, onLoading }: { source: Source; re
           <div className="ov-field">
             <label className="ov-field-label" htmlFor={`${uid}-target`}>Machine</label>
             <Select id={`${uid}-target`} aria-label="Machine" value={forwardTarget} onValueChange={setForwardTarget}>
-              {targets.map((t) => <SelectOption key={t.id} value={t.id}>{targetLabel(t)}</SelectOption>)}
+              {targets.map((t) => <SelectOption key={t.id} value={t.id}>{machineName(t)}</SelectOption>)}
             </Select>
           </div>
           <div className="ov-field-pair">

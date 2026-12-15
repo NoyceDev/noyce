@@ -15,7 +15,8 @@ import { mergeProviderCommands, shouldSendSlashOnEnter } from '../ui/slash-comma
 import { leftWithWindow } from '../ui/status-usage';
 import { usePluginContributions } from '../data/plugins';
 import { useConnectionRevision } from '../ui/live';
-import { loadTargets, REMOTE_AGENTS, startable, targetLabel, type SshTarget } from './RemoteSession';
+import { REMOTE_AGENTS } from './RemoteSession';
+import { loadMachines, type Machine } from '../data/machines';
 import { COMPOSER_HANDOFF, type ComposerHandoff } from '../ui/annotate';
 import { insertQuote } from '../ui/side-chat';
 import { Confirm } from '../ui/Confirm';
@@ -243,9 +244,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [slashActive, setSlashActive] = useState(-1);
   const [slashDismissed, setSlashDismissed] = useState<string | null>(null);
   const slashId = useId();
+  const machineIds = useId();
   const [mentions, setMentions] = useState<string[]>([]);
   const [distros, setDistros] = useState<{ name: string; label: string }[] | null>(null);
-  const [sshHosts, setSshHosts] = useState<{ ready: { target: SshTarget; agents: string[]; folder: string }[]; notReady: number } | null>(null);
+  const [sshMachines, setSshMachines] = useState<Machine[] | null>(null);
   const [later, setLater] = useState('');
   const [models, setModels] = useState<Model[]>([]);
   const [modelNotes, setModelNotes] = useState<Record<string, string>>({});
@@ -655,12 +657,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     if (menu === 'target' && distros === null) {
       source.command({ type: 'wsl_distros' }, 'wsl_distros').then((r) => setDistros((r.distros as { name: string; label: string }[]) || [])).catch(() => setDistros([]));
     }
-    // SSH targets are read each time the menu opens: a Test in Devices may have just passed.
+    // Machines are read each time the menu opens: a Test in Settings may have just passed.
     if (menu === 'target') {
-      loadTargets(source).then(({ targets, checks }) => {
-        const ready = targets.map((t) => ({ target: t, agents: startable(checks[t.id]), folder: checks[t.id]?.folder || t.cwd })).filter((t) => t.agents.length > 0);
-        setSshHosts({ ready, notReady: targets.length - ready.length });
-      }).catch(() => setSshHosts({ ready: [], notReady: 0 }));
+      loadMachines(source).then(({ machines }) => setSshMachines(machines.filter((m) => m.kind === 'ssh'))).catch(() => setSshMachines([]));
     }
   }, [menu, distros, source]);
 
@@ -746,7 +745,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             const sub = missing ? `Not found on ${target?.label}` : p ? leftText(p) : noLimitsText(card.name, runWhere);
             return (
             <button key={card.provider} type="button" role="menuitemradio" aria-checked={card.provider === agent} className="menu-item" data-active={card.provider === agent} disabled={missing}
-              title={missing ? `Install it on ${target?.label}, then press Test for that machine in Devices.` : undefined} onClick={() => { onAgent(card.provider, null); if (card.provider === agent) setMenu(null); }}>
+              title={missing ? `Install it on ${target?.label}, then press Test for that machine in Settings, Machines.` : undefined} onClick={() => { onAgent(card.provider, null); if (card.provider === agent) setMenu(null); }}>
               <span className="grow">{card.name}{p?.plan && <span className="sub"> {p.plan}</span>}</span>
               {sub && <span className={`sub left ${leftTone(p?.headline?.leftPct ?? null)}`} title={sub}>{missing || /% left$/.test(sub) ? sub : 'No reading yet'}</span>}
               <span style={{ width: 16, color: 'var(--accent)' }}>{card.provider === agent && !model && <Icon name="check" />}</span>
@@ -857,7 +856,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           <div className="menu" role="menu" aria-label="Folder" style={{ ...menuStyle, width: 320, maxWidth: 'calc(100vw - 32px)', display: 'flex', flexDirection: 'column', maxHeight: 'min(360px, calc(100dvh - 16px))', overflowY: 'hidden' }}>
             <div className="label" style={{ flex: '0 0 auto' }}>Run in</div>
             <div style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
-              {target?.ssh && <div className="foot">On {target.label} the agent runs in {target.ssh.folder}, the folder saved for that machine. To use another folder, add the machine again with it in a chat's Overview, under Devices.</div>}
+              {target?.ssh && <div className="foot">On {target.label} the agent runs in {target.ssh.folder}, the folder saved for that machine. To use another folder, edit the machine in Settings, Machines.</div>}
               {!target?.ssh && recentProjects.length === 0 && <div className="foot">No recent project folders.</div>}
               {recentProjects.map((p) => (
                 <button key={p.folder} type="button" role="menuitemradio" aria-checked={p.folder === project} className="menu-item" data-active={p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
@@ -888,14 +887,21 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </button>
           ))}
           {distros?.length === 0 && <div className="foot">No WSL distributions on this computer.</div>}
-          {sshHosts?.ready.map(({ target: t, agents: ready, folder }) => (
-            <button key={t.id} type="button" role="menuitemradio" aria-checked={target?.ssh?.id === t.id} className="menu-item" data-active={target?.ssh?.id === t.id} title={`${targetLabel(t)}:${folder}`}
-              onClick={() => { onTarget?.({ distro: null, label: targetLabel(t), ssh: { id: t.id, folder, agents: ready } }); setMenu(null); }}>
-              <Icon name="terminal" /><span className="grow ellipsis">{targetLabel(t)}</span><span className="sub">SSH</span>
+          {sshMachines === null && <SkRows n={1} icon={false} />}
+          {sshMachines?.map((m) => (
+            // A saved machine that cannot take a chat now stays listed with its status and the reason.
+            <button key={m.id} type="button" role="menuitemradio" aria-checked={target?.ssh?.id === m.id} aria-disabled={m.blocked ? true : undefined} className="menu-item machine-item" data-active={target?.ssh?.id === m.id} title={`${m.address}:${m.folder}`}
+              aria-describedby={m.blocked ? `${machineIds}-why-${m.id}` : undefined}
+              onClick={() => { if (m.blocked) return; onTarget?.({ distro: null, label: m.name, ssh: { id: m.id, folder: m.folder || '', agents: m.agents } }); setMenu(null); }}>
+              <Icon name={m.status === 'offline' ? 'wifi-off' : 'server'} />
+              <span className="grow">
+                <span className="ellipsis">{m.name}</span>
+                {m.blocked && <span className="menu-reason" id={`${machineIds}-why-${m.id}`}>{m.blocked}</span>}
+              </span>
+              <span className="sub">{m.statusText}</span>
             </button>
           ))}
-          {sshHosts && sshHosts.notReady > 0 && <div className="foot">{sshHosts.notReady === 1 ? '1 SSH machine is' : `${sshHosts.notReady} SSH machines are`} not ready. Press Test on it in a chat's Overview, under Devices.</div>}
-          {sshHosts && sshHosts.ready.length + sshHosts.notReady === 0 && <div className="foot">To run agents on another machine over SSH, add it in a chat's Overview, under Devices.</div>}
+          {sshMachines?.length === 0 && <div className="foot">To run agents on another machine over SSH, add it in Settings, Machines.</div>}
         </div>
       )}
 

@@ -6,7 +6,7 @@ import path from 'node:path';
 // setting on it, not only by its name.
 const GROUPS: [string, string[]][] = [
   ['General', ['General', 'Profiles', 'Appearance', 'Notifications']],
-  ['Agents', ['Agents', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins']],
+  ['Agents', ['Agents', 'Machines', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins']],
   ['Integrations', ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'Spotify']],
   ['Phone and account', ['Devices and phone', 'Account']],
   ['Advanced', ['Advanced', 'Diagnostics']],

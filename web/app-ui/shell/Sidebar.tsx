@@ -13,6 +13,8 @@ import { openProjectTrust } from '../ui/ProjectTrust';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { usePref } from '../ui/prefs';
 import { badgeLabel, badgeTitle, type ConflictEntry } from '../ui/conflicts';
+import { chatMachine, chatMachineLine, isRemoteChat } from '../data/machines';
+import { useMachines } from '../data/use-machines';
 
 const PER_PROJECT = 5;
 const PROJECT_PAGE = 12;
@@ -80,6 +82,9 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
     return () => { live = false; window.clearTimeout(timer); };
   }, [query, searchContent]);
   const byName = useMemo(() => new Map(projects.map((p) => [p.name, p])), [projects]);
+  // Chats on an SSH machine name it under their title; the list is read only when there are some.
+  const anyRemote = useMemo(() => (chats || []).some((c) => isRemoteChat(c)), [chats]);
+  const { inventory: machines } = useMachines(source, { enabled: anyRemote, pollMs: anyRemote ? 15000 : undefined });
 
   const { groups, hiddenTemp, hiddenArchived } = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -183,19 +188,28 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
                   </div>
                 )}
               </div>
-              {isOpen && list.map((c) => (
-                <div className="chat-row-wrap" key={c.id}><button type="button" className="chat-row" aria-current={chatId === c.id || (chatId && chatId === c.hostedId) ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
+              {isOpen && list.map((c) => {
+                const where = chatMachine(c, machines);
+                const line = where ? chatMachineLine(where) : null;
+                return (
+                <div className="chat-row-wrap" key={c.id}><button type="button" className="chat-row" data-machine={where ? 'remote' : undefined} aria-current={chatId === c.id || (chatId && chatId === c.hostedId) ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
                   <span className={`dot ${dotState(c)}`} aria-label={dotState(c) === 'none' ? undefined : dotState(c) === 'running' ? 'Running' : 'Needs you'} />
                   <span className="title">{c.title}</span>
                   {source.kind === 'local' && c.remoteExposed && <span className="remote-chat-badge" title="Shared with Remote">Remote</span>}
                   {(() => { const cf = conflicts?.get(c.id) ?? (c.hostedId ? conflicts?.get(c.hostedId) : undefined); return cf ? <span className="cf-badge" title={badgeTitle(cf)}>{badgeLabel(cf)}</span> : null; })()}
                   {c.hibernated && <span className="hibernated-badge">Hibernated</span>}
                   <span className="when">{ago(c.lastAt)}</span>
+                  {where && line && (
+                    <span className="chat-machine" data-disconnected={where.disconnected || undefined} title={line.title}>
+                      <Icon name={where.disconnected ? 'wifi-off' : 'server'} size={12} /><span className="ellipsis">{line.text}</span>
+                    </span>
+                  )}
                   {found.get(c.id) && <span className="hit">{found.get(c.id)}</span>}
                 </button>
                   <ChatActions chat={c} source={source} onChanged={onChanged} />
                 </div>
-              ))}
+                );
+              })}
               {isOpen && g.chats.length > PER_PROJECT && !expanded[g.project] && (
                 <button type="button" className="hidden-note" style={{ paddingLeft: 40 }} onClick={() => setExpanded({ ...expanded, [g.project]: true })}>
                   Show {g.chats.length - PER_PROJECT} more

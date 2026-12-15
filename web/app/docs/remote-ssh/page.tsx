@@ -27,15 +27,15 @@ export default function Page() {
       <section>
         <h2>{"Add a machine"}</h2>
         <ol>
-          <li>{"Open a chat, open Overview, expand Devices and pick the SSH tab."}</li>
+          <li>{"Open Settings and choose Machines, or select Manage machine in a chat's Overview."}</li>
           <li>{"Under Add a machine, fill in Host (a name from your SSH config works), User and Port if your config does not set them, and the Project folder on that machine. Select Add and test."}</li>
-          <li>{"The card shows Connection, Agents, tmux and Folder, with the time of the last test. Press Test again any time to look again."}</li>
+          <li>{"The card shows the status in words (Online, Offline or Not tested) with the time of the last test, and the Agents, tmux and Folder it found. Press Test again any time to look again. Edit changes the address or folder, or gives the machine a name; Remove forgets it without deleting anything on it."}</li>
         </ol>
       </section>
       <section>
         <h2>{"Start an agent there"}</h2>
         <ol>
-          <li>{"On the new chat screen, open Runs on and pick the machine. Only machines whose last Test passed and found an agent are listed."}</li>
+          <li>{"On the new chat screen, open Runs on and pick the machine. Machines whose last Test did not pass, or found no agent, stay listed with their status and the reason a chat cannot start there."}</li>
           <li>{"Pick the agent. Agents the Test did not find on that machine are marked Not found on it; other agent CLIs it found are listed under Also found on, followed by the machine name."}</li>
           <li>{"Turn on Isolate in worktree to give the agent its own git worktree on that machine, then send your first message."}</li>
         </ol>
@@ -54,7 +54,7 @@ export default function Page() {
       <section>
         <h2>{"Connection drops, Detach and Reattach"}</h2>
         <p>{"When the connection drops, the bar says Reconnecting and Noyce tries again, waiting longer between tries, for up to 30 minutes. If the tmux session is still there it reattaches and the terminal picks up where it was. Detach closes the connection on purpose and leaves the agent running. Reattach connects again. End agent stops the agent and closes its tmux session; files and worktrees stay on the machine."}</p>
-        <p>{"After Noyce restarts, open the chat and it reconnects on its own. The machine's card in Devices also lists Running agents, the tmux sessions Noyce started there, with Reattach and End."}</p>
+        <p>{"After Noyce restarts, open the chat and it reconnects on its own. The machine's card in Settings, Machines also lists Running agents, the tmux sessions Noyce started there, with Reattach and End."}</p>
       </section>
       <section>
         <h2>{"Changes, Git and Files"}</h2>

@@ -1,0 +1,35 @@
+// The Overview's machine row: where this chat runs, whether that machine is connected, and a
+// link to Settings > Machines. Machine administration itself lives in Settings.
+import type { Chat, Source } from '../data/source';
+import { chatMachine, isRemoteChat } from '../data/machines';
+import { useMachines } from '../data/use-machines';
+import { Icon } from '../ui/Icon';
+
+const CONNECTION: Record<string, { text: string; state: 'online' | 'offline' | 'untested' }> = {
+  connected: { text: 'Connected', state: 'online' },
+  reconnecting: { text: 'Disconnected, reconnecting', state: 'offline' },
+  detached: { text: 'Detached, agent keeps running there', state: 'untested' },
+  disconnected: { text: 'Disconnected', state: 'offline' },
+  ended: { text: 'Agent ended', state: 'untested' },
+  unknown: { text: 'Connection not known', state: 'untested' },
+};
+
+export function MachineRow({ source, chat, onManage }: { source: Source; chat: Chat; onManage?: () => void }) {
+  const remote = isRemoteChat(chat);
+  const { inventory, error } = useMachines(source, { enabled: remote, pollMs: remote ? 10000 : undefined });
+  const where = chatMachine(chat, inventory);
+  const name = where ? where.name : source.kind === 'local' ? 'This computer' : 'Your desktop';
+  // Away from the desktop, this console cannot vouch for the desktop's own connection.
+  const status = where ? (inventory ? CONNECTION[where.connection] : { text: error ? 'Could not read the connection' : 'Checking the connection', state: 'untested' as const })
+    : source.kind === 'local' ? { text: 'Online', state: 'online' as const } : null;
+  return (
+    <div className="ov-row ov-machine" role="group" aria-label="Machine">
+      <Icon name={where ? (where.disconnected ? 'wifi-off' : 'server') : 'computer'} />
+      <span className="grow">
+        <span className="ellipsis">Runs on {name}</span>
+        {status && <span className="machine-state small" data-state={status.state}>{status.text}</span>}
+      </span>
+      {onManage && <button type="button" className="link-btn small" onClick={onManage}>Manage machine</button>}
+    </div>
+  );
+}

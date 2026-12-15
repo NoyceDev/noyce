@@ -166,7 +166,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       const name = remote?.name ?? AGENT_NAMES[agent] ?? agent;
       if (compareWith && !target.ssh.agents.includes(compareWith)) { setError(`${AGENT_NAMES[compareWith] ?? compareWith} was not found on ${target.label} at the last Test. Compare with an agent found there, or turn Compare off.`); return false; }
       if (!remote) { setError(`Noyce cannot start ${name} on another machine. Pick an agent listed under ${target.label} in the agent menu.`); return false; }
-      if (!target.ssh.agents.includes(agent)) { setError(`${name} was not found on ${target.label} at the last Test. Install ${remote.cli} there and press Test in Devices, or pick an agent the menu lists as found there.`); return false; }
+      if (!target.ssh.agents.includes(agent)) { setError(`${name} was not found on ${target.label} at the last Test. Install ${remote.cli} there and press Test in Settings, Machines, or pick an agent the menu lists as found there.`); return false; }
       return startRemote(text, true, files);
     }
     if (!folder) {
