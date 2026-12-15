@@ -115,6 +115,40 @@ fn send_now_ack(
 /// running turn, or type into the agent's own queue), else deliver if idle, else keep it queued
 /// and report `needs_interrupt` so the person can choose Interrupt and send. Unknown capability
 /// never becomes a stop. Runs outside the conversation lock because the interrupt takes it.
+/// Chats whose queued messages wait because the person pressed Stop. The agents' own CLIs keep
+/// queued messages unsent after Esc; Noyce sent them about two seconds after the turn ended,
+/// so Stop could not stop the work the person had lined up. Keyed by conversation root and
+/// released by the person's next message, Send now or Send all. Kept in memory: a restarted
+/// daemon delivers the queue as before.
+static HELD_AFTER_STOP: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Holds a chat's queue after the person stopped its turn.
+pub(crate) fn hold_after_stop(root: &str) {
+    if let Ok(mut held) = HELD_AFTER_STOP.lock() {
+        held.insert(root.to_owned());
+    }
+}
+
+/// Lets a chat's queue deliver again.
+pub(crate) fn release_hold(root: &str) {
+    if let Ok(mut held) = HELD_AFTER_STOP.lock() {
+        held.remove(root);
+    }
+}
+
+fn held_after_stop(root: &str) -> bool {
+    HELD_AFTER_STOP.lock().is_ok_and(|held| held.contains(root))
+}
+
+/// Lets a chat's queue deliver again after the person acted in it.
+pub(crate) async fn release_hold_for(db: &Arc<Mutex<Database>>, conversation: &str) {
+    let id = conversation.to_owned();
+    if let Ok(root) = store(db, move |db| db.conversation_id(&id)).await {
+        release_hold(&root);
+    }
+}
+
 async fn send_now(
     db: &Arc<Mutex<Database>>,
     conversation: String,
@@ -122,6 +156,7 @@ async fn send_now(
 ) -> Result<Value, String> {
     let id = schedule_id(request)?;
     let interrupt = request["interrupt"].as_bool() == Some(true);
+    release_hold_for(db, &conversation).await;
     let moved = store(db, {
         let conversation = conversation.clone();
         let id = id.clone();
@@ -320,7 +355,7 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
         None => return Err("Choose a conversation".into()),
     };
     if kind == "schedules" {
-        let (messages, armed) = store(db, {
+        let (messages, armed, held) = store(db, {
             let id = conversation.clone();
             move |db| {
                 let root = db.conversation_id(&id)?;
@@ -331,12 +366,12 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
                         break;
                     }
                 }
-                Ok((db.scheduled_messages(&id)?, armed))
+                Ok((db.scheduled_messages(&id)?, armed, held_after_stop(&root)))
             }
         })
         .await?;
         return Ok(
-            json!({"type":"schedules","session_id":conversation,"messages":messages,"reset_armed":armed}),
+            json!({"type":"schedules","session_id":conversation,"messages":messages,"reset_armed":armed,"held_after_stop":held}),
         );
     }
     if kind == "schedule" || (kind == "resume_on_reset" && request["enabled"] != false) {
@@ -349,6 +384,7 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
         return send_now(db, conversation, &request).await;
     }
     if kind == "send_all" {
+        release_hold_for(db, &conversation).await;
         // The batch is durable: every waiting message becomes due now in its order, the first
         // goes through Send now (never stopping work), and the queue delivers the rest one per
         // turn as the agent finishes each. Nothing is interrupted between messages.
@@ -1136,6 +1172,16 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
         }
     }
     for (conversation, batch) in batches {
+        // Stop held this chat's queue; only the person's own action sends it now.
+        if forced.is_none() {
+            let id = conversation.clone();
+            if store(db, move |db| db.conversation_id(&id))
+                .await
+                .is_ok_and(|root| held_after_stop(&root))
+            {
+                continue;
+            }
+        }
         let Ok(_control) = crate::CONVERSATION_CONTROL.try_lock() else {
             break;
         };
@@ -2817,6 +2863,31 @@ mod tests {
         let messages = guard.scheduled_messages("conversation").expect("list");
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].text, "hello");
+    }
+
+    /// Stop held the queue (live run: a queued message went out two seconds after Stop). The
+    /// queue panel says so, and the person's own Send all lets it go again.
+    #[tokio::test]
+    async fn a_stop_holds_the_queue_until_the_person_sends_it() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let root = {
+            let guard = db.lock().await;
+            guard
+                .reattach_conversation("held-chat", "held-host", None)
+                .expect("bind");
+            guard
+                .save_conversation_launch("held-host", "codex", "fixture", None)
+                .expect("launch");
+            guard.conversation_id("held-chat").expect("root")
+        };
+        let listed = command(&db, json!({"type":"schedules","session_id":"held-chat"})).await;
+        assert_eq!(listed["held_after_stop"], false, "{listed}");
+        hold_after_stop(&root);
+        assert!(held_after_stop(&root));
+        let listed = command(&db, json!({"type":"schedules","session_id":"held-chat"})).await;
+        assert_eq!(listed["held_after_stop"], true, "{listed}");
+        let _ = command(&db, json!({"type":"send_all","session_id":"held-chat"})).await;
+        assert!(!held_after_stop(&root));
     }
 
     #[tokio::test]

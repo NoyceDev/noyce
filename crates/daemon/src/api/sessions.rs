@@ -1133,6 +1133,10 @@ pub(super) async fn prompt_session_handler(
         guard.done = true;
         crate::settle_prompt_id(&id, &guard.id, delivered.is_ok().then_some("sent"));
     }
+    // The person wrote again after a Stop: the messages they had queued may follow.
+    if delivered.is_ok() {
+        crate::automation::release_hold_for(&state.db, &id).await;
+    }
     match delivered {
         Ok(()) => Ok(Json(json!({
             "ok": true,

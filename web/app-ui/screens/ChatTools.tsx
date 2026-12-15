@@ -958,6 +958,8 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   const [note, setNote] = useState('');
   // The message whose Send now found the agent busy with no way to add it without stopping.
   const [offer, setOffer] = useState<string | null>(null);
+  // Stop held the queue: nothing goes out until the person writes again or sends a message.
+  const [held, setHeld] = useState(false);
   const load = useCallback(() => {
     if (source.connection && source.connection.state !== 'ready') return Promise.resolve();
     const sequence = ++loadSequence.current;
@@ -968,6 +970,7 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
         // until the person sends them again or dismisses them.
         setItems(((r.messages as Scheduled[]) || []).filter((m) => m.status === 'pending' || m.status === 'queued'
           || ((m.status === 'uncertain' || m.status === 'failed') && m.text)).reverse());
+        setHeld(r.held_after_stop === true);
         if (typeof r.send_now_mode === 'string') setSendNowMode(r.send_now_mode);
         else if (chat.sendNowMode) setSendNowMode(chat.sendNowMode);
         setNativeItems(normalizeNativeQueue(r.native_queue ?? chat.nativeQueue));
@@ -1049,6 +1052,9 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
         compact
         skeleton={<SkRows n={2} icon={false} />}
       />
+      {held && waiting.length > 0 && (
+        <p className="meta" role="status">Paused because you pressed Stop. Send a message or use {sendNow.label} to continue.</p>
+      )}
       {!loadFailed && items?.length === 0 && nativeItems.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
       {items?.map((q) => {
         if (q.status === 'uncertain' || q.status === 'failed') {

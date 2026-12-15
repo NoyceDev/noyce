@@ -2248,6 +2248,10 @@ async fn dispatch_request(
                 guard.done = true;
                 crate::settle_prompt_id(session_id, &guard.id, delivered.is_ok().then_some("sent"));
             }
+            // The person wrote again after a Stop: the messages they had queued may follow.
+            if delivered.is_ok() {
+                crate::automation::release_hold_for(db, session_id).await;
+            }
             match delivered {
                 Ok(()) => json!({
                     "type": "prompt_ack",
