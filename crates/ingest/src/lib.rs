@@ -6,7 +6,10 @@ mod antigravity;
 pub mod live;
 pub mod watcher;
 
-pub use agent_writer::{AGENT_WRITER_MARKER, agent_writer_folder};
+pub use agent_writer::{
+    AGENT_WRITER_MARKER, agent_writer_folder, agent_writer_runs_folder, register_writer_run,
+    register_writer_run_in,
+};
 
 use chrono::Utc;
 use noyce_adapters::{
@@ -19,7 +22,7 @@ use noyce_adapters::{
 use noyce_core::{AgentId, Project, Session, Surface};
 use noyce_platform::{
     AgentRoot, detect_local_subscriptions, discover_agent_roots, read_antigravity_fallback_model,
-    read_from_offset,
+    read_from_offset, read_from_offset_limited,
 };
 use noyce_store::{Database, SourceCheckpoint};
 use std::fs;
@@ -215,6 +218,46 @@ fn decompress_archive(bytes: &[u8]) -> Option<Vec<u8>> {
     (out.len() as u64 <= MAX_ARCHIVE_BYTES).then_some(out)
 }
 
+/// Most bytes of one log read and parsed at a time. A longer unread part is read in several
+/// pieces, each ending at a complete line and committed with its own checkpoint, and other
+/// files get a turn in between. This is also the longest line ingest accepts: a longer one is
+/// skipped as malformed rather than held in memory.
+const MAX_READ_BYTES: u64 = 64 * 1024 * 1024;
+
+#[cfg(not(test))]
+fn read_limit() -> u64 {
+    MAX_READ_BYTES
+}
+
+// Tests lower the limit on their own thread only, so parallel tests keep the real one.
+#[cfg(test)]
+thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)]
+    static READ_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(MAX_READ_BYTES) };
+}
+
+#[cfg(test)]
+fn read_limit() -> u64 {
+    READ_LIMIT.with(std::cell::Cell::get)
+}
+
+/// The offset just past the next newline at or after `from`, reading 1 MiB at a time; `None`
+/// when the file ends first (the line is still being written).
+fn offset_after_next_newline(path: &Path, from: u64) -> Option<u64> {
+    const STEP: u64 = 1024 * 1024;
+    let mut at = from;
+    loop {
+        let chunk = read_from_offset_limited(path, at, STEP).ok()?;
+        if chunk.effective_start_offset != at || chunk.bytes.is_empty() {
+            return None;
+        }
+        if let Some(i) = chunk.bytes.iter().position(|b| *b == b'\n') {
+            return Some(at + i as u64 + 1);
+        }
+        at += chunk.bytes.len() as u64;
+    }
+}
+
 fn complete_jsonl_prefix_len(bytes: &[u8]) -> usize {
     bytes
         .iter()
@@ -238,7 +281,11 @@ fn resolve_full_transcript(path: &Path, bytes: &[u8]) -> Vec<u8> {
     {
         return bytes.to_vec();
     }
-    let Ok(full) = read_from_offset(&path.with_file_name("transcript_full.jsonl"), 0) else {
+    let Ok(full) = read_from_offset_limited(
+        &path.with_file_name("transcript_full.jsonl"),
+        0,
+        read_limit(),
+    ) else {
         return bytes.to_vec();
     };
     let full: std::collections::HashMap<_, _> = full.bytes
@@ -696,9 +743,15 @@ fn ingest_file_list(
         None
     };
 
-    for file in discovered {
+    // A file with more unread bytes than one read takes goes back in the queue after each
+    // piece, so other files (and the live follower) get the lock in between.
+    let mut queue: std::collections::VecDeque<&DiscoveredFile> = discovered.iter().collect();
+    // Where the next piece of a file being repaired starts (repairs keep no checkpoint).
+    let mut repair_offsets: std::collections::HashMap<&Path, u64> =
+        std::collections::HashMap::new();
+    while let Some(file) = queue.pop_front() {
         // From the checkpoint read to its commit, so a sweep and the live follower never both
-        // read the same new bytes; either waits for one file at most.
+        // read the same new bytes; either waits for one piece of one file at most.
         let _one_file = ONE_FILE_AT_A_TIME
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -745,16 +798,34 @@ fn ingest_file_list(
             continue;
         }
 
-        let read_offset = if archived || repair_chat_format {
+        let read_offset = if archived {
             0
+        } else if repair_chat_format {
+            repair_offsets
+                .get(file.path.as_path())
+                .copied()
+                .unwrap_or(0)
         } else {
             start_offset
         };
-        let Ok(mut read_result) = read_from_offset(&file.path, read_offset) else {
+        // An archive is decompressed whole (capped below), so its compressed size is capped too.
+        let limit = if archived {
+            MAX_ARCHIVE_BYTES + 1
+        } else {
+            read_limit()
+        };
+        let Ok(mut read_result) = read_from_offset_limited(&file.path, read_offset, limit) else {
             repair_complete = false;
             report.unread.push(file.path.clone());
             continue;
         };
+        if archived && read_result.bytes.len() as u64 > MAX_ARCHIVE_BYTES {
+            tracing::warn!("skipping a Codex archive larger than 256 MiB");
+            continue;
+        }
+        let chunk_end = read_result.effective_start_offset + read_result.bytes.len() as u64;
+        // More bytes remain after this piece (never for an archive, read whole).
+        let more = !archived && chunk_end < read_result.file_size;
         if archived {
             let Some(bytes) = decompress_archive(&read_result.bytes) else {
                 tracing::warn!("skipping unreadable Codex archive");
@@ -825,8 +896,38 @@ fn ingest_file_list(
             complete_jsonl_prefix_len(&read_result.bytes)
         };
         if parsed_len == 0 {
+            // A full piece with no line end is a line longer than ingest accepts: skip it as
+            // malformed once it is complete, instead of reading it again on every pass.
+            if more
+                && !repair_chat_format
+                && let Some(next) =
+                    offset_after_next_newline(&file.path, read_result.effective_start_offset)
+            {
+                tracing::warn!("skipping a log line longer than 64 MiB");
+                let skipped = SourceCheckpoint {
+                    file_path: path_str.clone(),
+                    last_read_offset: next,
+                    file_size: next,
+                    fingerprint: format!("{next}:{next}"),
+                    last_ingested_at: Utc::now(),
+                };
+                if db
+                    .commit_batch_with_chat(&[], &[], &[], &[], &[], &skipped, &[])
+                    .is_ok()
+                {
+                    queue.push_back(file);
+                }
+            }
             continue;
         }
+        let piece_end = read_result.effective_start_offset + parsed_len as u64;
+        // The size this read accounts for: the whole file once it is read to the end, else the
+        // end of this piece, so the next pass does not mistake the rest for already read.
+        let seen_size = if more {
+            piece_end
+        } else {
+            read_result.file_size
+        };
         let parse_bytes = if file.agent == AgentId::Antigravity {
             resolve_full_transcript(&file.path, &read_result.bytes[..parsed_len])
         } else {
@@ -855,6 +956,10 @@ fn ingest_file_list(
             db.repair_chat_contents(&batch.chat_events)?;
             db.repair_session_metadata(&batch.projects, &batch.sessions)?;
             record_cwds(db, &cwds, &fallback_cwds);
+            if more {
+                repair_offsets.insert(file.path.as_path(), piece_end);
+                queue.push_back(file);
+            }
             continue;
         }
         if archived
@@ -866,13 +971,12 @@ fn ingest_file_list(
         }
         total_records_ingested += batch.usage_records.len() as u64;
 
-        let new_offset = read_result.effective_start_offset + parsed_len as u64;
+        let new_offset = piece_end;
         let new_checkpoint = SourceCheckpoint {
             file_path: path_str.clone(),
             last_read_offset: new_offset,
-            file_size: read_result.file_size,
-            fingerprint: file_fingerprint
-                .unwrap_or_else(|| format!("{}:{}", read_result.file_size, new_offset)),
+            file_size: seen_size,
+            fingerprint: file_fingerprint.unwrap_or_else(|| format!("{seen_size}:{new_offset}")),
             last_ingested_at: Utc::now(),
         };
 
@@ -905,9 +1009,10 @@ fn ingest_file_list(
             }
             if !archived {
                 let modified = fs::metadata(&file.path).and_then(|m| m.modified()).ok();
-                report
-                    .grown
-                    .push((file.clone(), read_result.file_size, modified));
+                report.grown.push((file.clone(), seen_size, modified));
+            }
+            if more {
+                queue.push_back(file);
             }
         }
         import_native_titles(db, file.agent, &read_result.bytes[..parsed_len])?;
@@ -1410,5 +1515,77 @@ mod full_transcript_tests {
         let resolved = resolve_full_transcript(&path, compact);
         assert!(String::from_utf8_lossy(&resolved).contains("complete answer"));
         assert!(!String::from_utf8_lossy(&resolved).contains("wrong step"));
+    }
+}
+
+#[cfg(test)]
+mod bounded_read_tests {
+    use super::*;
+
+    fn message(text: &str, second: usize) -> String {
+        serde_json::json!({
+            "type": "response_item",
+            "timestamp": format!("2026-11-02T00:{:02}:{:02}Z", second / 60, second % 60),
+            "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_log_larger_than_one_read_is_ingested_in_pieces_and_skips_an_overlong_line() {
+        READ_LIMIT.with(|limit| limit.set(1000));
+        let dir = tempfile::tempdir().expect("dir");
+        let id = "0199a000-0000-7000-8000-00000000b08a";
+        let path = dir
+            .path()
+            .join(format!("rollout-2026-11-02T00-00-00-{id}.jsonl"));
+        let mut log = serde_json::json!({"type":"session_meta","timestamp":"2026-11-02T00:00:00Z","payload":{"id":id,"cwd":"/workspace"}}).to_string();
+        log.push('\n');
+        for i in 0..20 {
+            log.push_str(&message(&format!("before {i}"), i + 1));
+            log.push('\n');
+        }
+        // One line longer than a whole read: skipped as malformed, never held whole.
+        log.push_str(&message(&"x".repeat(5000), 30));
+        log.push('\n');
+        for i in 0..20 {
+            log.push_str(&message(&format!("after {i}"), i + 40));
+            log.push('\n');
+        }
+        // A partial last line waits for the rest.
+        let complete = log.len() as u64;
+        log.push_str("{\"type\":\"response_item\"");
+        fs::write(&path, &log).expect("log");
+
+        let mut db = Database::open_in_memory().expect("db");
+        let discovered = [DiscoveredFile {
+            agent: AgentId::Codex,
+            path: path.clone(),
+        }];
+        let agy = antigravity::Catalog::scan(&[]);
+        ingest_file_list(
+            &mut db,
+            &agy,
+            &discovered,
+            &ListedSizes::new(),
+            false,
+            &mut PassReport::default(),
+        )
+        .expect("ingest");
+
+        let chat = db
+            .get_session_chat(&format!("codex:{id}"), None)
+            .expect("chat");
+        let texts: Vec<&str> = chat.iter().map(|event| event.content.as_str()).collect();
+        assert_eq!(texts.len(), 40, "{texts:?}");
+        assert_eq!(texts[0], "before 0");
+        assert_eq!(texts[39], "after 19");
+        assert!(!texts.iter().any(|text| text.starts_with("xxx")));
+        let checkpoint = db
+            .get_checkpoint(&path.to_string_lossy())
+            .expect("checkpoint")
+            .expect("saved");
+        assert_eq!(checkpoint.last_read_offset, complete);
+        assert_eq!(checkpoint.file_size, log.len() as u64);
     }
 }
