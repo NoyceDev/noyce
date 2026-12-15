@@ -923,3 +923,127 @@ fn mcp_servers_from_enabled_plugins_are_listed_for_the_mcp_settings() {
     );
     assert!(store::mcp_servers(&root).is_empty());
 }
+
+fn stage_folder_review(root: &Path, name: &str) -> String {
+    let review = command(
+        root,
+        json!({"type": "plugin_stage", "source": "folder", "path": example(name).to_string_lossy()}),
+    );
+    assert_eq!(review["type"], "plugin_review", "{review}");
+    review["stage_id"].as_str().expect("stage id").to_owned()
+}
+
+#[test]
+fn a_failed_list_save_keeps_the_previous_version_and_the_review() {
+    let home = tempfile::tempdir().expect("tmp");
+    let root = home.path().join("plugins");
+    install_folder(&root, "dusk-theme", true);
+    let marker = root.join("dusk-theme").join("previous-version.txt");
+    fs::write(&marker, "v1").expect("marker");
+    let before = fs::read(root.join("plugins.json")).expect("state");
+
+    let stage_id = stage_folder_review(&root, "dusk-theme");
+    // The list can't be written (a folder sits where its temporary file goes).
+    fs::create_dir(root.join("plugins.json.tmp")).expect("block save");
+    let failed = command(
+        &root,
+        json!({"type": "plugin_install", "stage_id": stage_id, "enable": true}),
+    );
+    assert_eq!(failed["type"], "error", "{failed}");
+    assert!(marker.is_file(), "the previous version stays installed");
+    assert_eq!(fs::read(root.join("plugins.json")).expect("state"), before);
+
+    // Once the disk problem is gone the same review installs.
+    fs::remove_dir(root.join("plugins.json.tmp")).expect("unblock");
+    let installed = command(
+        &root,
+        json!({"type": "plugin_install", "stage_id": stage_id, "enable": true}),
+    );
+    assert_eq!(installed["type"], "plugin_installed", "{installed}");
+    assert!(!marker.exists());
+    assert!(root.join("dusk-theme").join("noyce-plugin.json").is_file());
+}
+
+#[test]
+fn a_damaged_plugin_list_is_never_replaced_by_a_change() {
+    let home = tempfile::tempdir().expect("tmp");
+    let root = home.path().join("plugins");
+    fs::create_dir_all(&root).expect("root");
+    fs::write(root.join("plugins.json"), "{damaged").expect("damaged");
+    let stage_id = stage_folder_review(&root, "dusk-theme");
+    let refused = command(
+        &root,
+        json!({"type": "plugin_install", "stage_id": stage_id, "enable": true}),
+    );
+    assert_eq!(refused["type"], "error");
+    assert!(
+        refused["message"]
+            .as_str()
+            .expect("message")
+            .contains("damaged"),
+        "{refused}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("plugins.json")).expect("kept"),
+        "{damaged"
+    );
+    assert!(!root.join("dusk-theme").exists());
+    let toggled = command(
+        &root,
+        json!({"type": "plugin_enable", "id": "dusk-theme", "enabled": false}),
+    );
+    assert_eq!(toggled["type"], "error");
+}
+
+#[test]
+fn an_install_interrupted_before_the_list_was_saved_is_undone_on_the_next_action() {
+    let home = tempfile::tempdir().expect("tmp");
+    let root = home.path().join("plugins");
+    install_folder(&root, "dusk-theme", true);
+    let marker = root.join("dusk-theme").join("previous-version.txt");
+    fs::write(&marker, "v1").expect("marker");
+    let stage_id = stage_folder_review(&root, "dusk-theme");
+
+    // A crash after both moves and before the list was saved.
+    let base = root.join(".staging");
+    fs::write(
+        base.join(format!("{stage_id}.commit")),
+        json!({"plugin": "dusk-theme", "installed_at": "never-saved"}).to_string(),
+    )
+    .expect("journal");
+    fs::rename(
+        root.join("dusk-theme"),
+        base.join(format!("{stage_id}-old")),
+    )
+    .expect("old");
+    fs::rename(base.join(&stage_id), root.join("dusk-theme")).expect("new");
+
+    let listed = command(&root, json!({"type": "plugin_list"}));
+    assert_eq!(listed["plugins"][0]["id"], "dusk-theme", "{listed}");
+    assert!(marker.is_file(), "the previous version is back");
+    assert!(
+        base.join(&stage_id).is_dir(),
+        "the review can still be installed"
+    );
+    assert!(!base.join(format!("{stage_id}.commit")).exists());
+
+    // A crash after the list was saved keeps the new version and drops the old copy.
+    let installed = command(
+        &root,
+        json!({"type": "plugin_install", "stage_id": stage_id, "enable": true}),
+    );
+    assert_eq!(installed["type"], "plugin_installed", "{installed}");
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("plugins.json")).expect("state")).expect("json");
+    let saved_at = state["plugins"]["dusk-theme"]["installed_at"].clone();
+    let leftover = base.join("00000000000000000000000000000000-old");
+    fs::create_dir_all(&leftover).expect("leftover");
+    fs::write(
+        base.join("00000000000000000000000000000000.commit"),
+        json!({"plugin": "dusk-theme", "installed_at": saved_at}).to_string(),
+    )
+    .expect("journal");
+    command(&root, json!({"type": "plugin_list"}));
+    assert!(!leftover.exists());
+    assert!(root.join("dusk-theme").join("noyce-plugin.json").is_file());
+}
