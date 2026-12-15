@@ -1279,11 +1279,14 @@ pub(crate) async fn activate_unified_handler(
     }
     let guard = state.db.lock().await;
     match guard.set_active_profile_id(&id) {
-        Ok(()) => Json(json!({
+        Ok(()) => {
+            crate::connections::use_profile_for_gh(&id);
+            Json(json!({
             "ok": true,
             "active_profile_id": id,
-        }))
-        .into_response(),
+            }))
+            .into_response()
+        }
         Err(noyce_store::Error::InvalidInput(msg)) => json_error(StatusCode::NOT_FOUND, msg),
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     }
@@ -1475,10 +1478,13 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             };
             let guard = db.lock().await;
             match guard.set_active_profile_id(id) {
-                Ok(()) => json!({
+                Ok(()) => {
+                    crate::connections::use_profile_for_gh(id);
+                    json!({
                     "type": "unified_profile_activate_ack",
                     "active_profile_id": id,
-                }),
+                    })
+                }
                 Err(err) => json!({"type": "error", "message": err.to_string()}),
             }
         }

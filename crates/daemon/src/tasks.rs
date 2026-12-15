@@ -616,7 +616,21 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 }
                 TaskProvider::Linear => {
                     let pid_for_secret = profile_id.clone();
+                    // A Linear sign-in in Noyce comes first (renewed here when it has expired,
+                    // say after the computer slept), then a pasted key.
+                    let signed_in = crate::connections::access_token(
+                        db,
+                        &profile_id,
+                        crate::connections::Provider::Linear,
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|bearer| format!("Bearer {}", bearer.token));
                     let api_key = tokio::task::spawn_blocking(move || {
+                        if signed_in.is_some() {
+                            return signed_in;
+                        }
                         let env_val = std::env::var("LINEAR_API_KEY").ok();
                         resolve_linear_api_key_with(
                             &crate::profiles::OsProfileSecretStore,

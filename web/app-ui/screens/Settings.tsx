@@ -1,5 +1,6 @@
 // Settings: a modal over the app on desktop and web, a pushed screen on phone. Each row is a
 // title, one line of description and one control. Risky actions sit at the end, never first.
+import { ConnectionSignIn } from './ConnectionSignIn';
 import { onRovingKey } from '../ui/roving';
 import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
@@ -150,9 +151,11 @@ const SearchQueryContext = createContext('');
 type LinearSetup = { profile_id: string; linear: { key_saved: boolean; env_key: boolean } };
 
 /** Collapsed Advanced area at the bottom of a Settings page for diagnostic or rarely changed rows. */
-export function AdvancedArea({ children }: { children: ReactNode }) {
+export function AdvancedArea({ children, label = 'Advanced', open = false }: { children: ReactNode; label?: string; open?: boolean }) {
   const query = useContext(SearchQueryContext);
   const ref = useRef<HTMLDetailsElement>(null);
+  // Opens once something inside it is in use (a saved token), and stays as the person left it.
+  useEffect(() => { if (open && ref.current) ref.current.open = true; }, [open]);
   useEffect(() => {
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length || !ref.current) return;
@@ -161,7 +164,7 @@ export function AdvancedArea({ children }: { children: ReactNode }) {
   }, [query]);
   return (
     <details ref={ref} className="set-advanced">
-      <summary className="set-advanced-toggle"><Icon name="chevronRight" size={14} /><span>Advanced</span></summary>
+      <summary className="set-advanced-toggle"><Icon name="chevronRight" size={14} /><span>{label}</span></summary>
       <div className="set-advanced-body">{children}</div>
     </details>
   );
@@ -173,6 +176,8 @@ const INTEGRATION_GUIDES: Record<string, string> = { Slack: 'slack-integration',
 /** Where each integration settles, read from the same settings the pages use; a failed read shows nothing. */
 function useIntegrationStatus(api: DesktopApi | null, section: Section | null, source?: Source) {
   const [status, setStatus] = useState<Partial<Record<Section, string>>>({});
+  // Which sections should show their token form open: a token is saved, or sign-in is unavailable.
+  const [pasted, setPasted] = useState<Partial<Record<Section, boolean>>>({});
   useEffect(() => {
     if (!api) return;
     let live = true;
@@ -187,7 +192,18 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
       read<{ has_secret?: boolean }>('settings/slack', (v) => Boolean(v?.has_secret)),
       read<{ connected?: boolean }>('spotify/config', (v) => Boolean(v?.connected)),
       read<LinearSetup>('bots/setup', (v) => Boolean(v.linear?.key_saved || v.linear?.env_key)),
-    ]).then(([gitlab, bitbucket, jira, slack, spotify, linear]) => { if (live) setStatus((prev) => ({ ...prev, GitLab: gitlab, Bitbucket: bitbucket, Jira: jira, Slack: slack, Spotify: spotify, Linear: linear })); });
+      api.get<{ items: { provider: string; connection: { status: string } | null; sign_in_available: boolean | null }[] }>('connections').catch(() => null),
+    ]).then(([gitlab, bitbucket, jira, slack, spotify, linear, connections]) => {
+      if (!live) return;
+      // The token form opens on its own when a token is saved, or when signing in cannot be used
+      // right now (the desktop or the sign-in service did not answer, or it is not set up).
+      const noSignIn = (provider: string) => !connections || connections.items.find((i) => i.provider === provider)?.sign_in_available !== true;
+      const pastedNow: Partial<Record<Section, boolean>> = { GitLab: gitlab === 'Connected' || noSignIn('gitlab'), Bitbucket: bitbucket === 'Connected' || noSignIn('bitbucket'), Jira: jira === 'Connected' || noSignIn('jira'), Linear: linear === 'Connected' || noSignIn('linear') };
+      const signedIn = (provider: string) => connections?.items.some((i) => i.provider === provider && i.connection?.status === 'ok') ?? false;
+      const either = (pastedState: string | undefined, provider: string) => (signedIn(provider) ? 'Connected' : pastedState);
+      setPasted(pastedNow);
+      setStatus((prev) => ({ ...prev, GitHub: signedIn('github') ? 'Connected' : prev.GitHub, GitLab: either(gitlab, 'gitlab'), Bitbucket: either(bitbucket, 'bitbucket'), Jira: either(jira, 'jira'), Slack: slack, Spotify: spotify, Linear: either(linear, 'linear') }));
+    });
     return () => { live = false; };
   }, [api, section]);
   useEffect(() => {
@@ -200,7 +216,7 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
     return () => { live = false; };
   }, [source, section]);
   const setLinearConnected = (connected: boolean) => setStatus((prev) => ({ ...prev, Linear: connected ? 'Connected' : 'Not connected' }));
-  return { status, setLinearConnected };
+  return { status, pasted, setLinearConnected };
 }
 
 /** Loads a desktop setting and offers a save that reloads it; errors show inline. */
@@ -257,7 +273,9 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
   const api = source.desktop;
   const shown = matchSections(query, sections);
   const firstShown = sections.find((s) => shown.has(s));
-  const { status: integrations, setLinearConnected } = useIntegrationStatus(source.kind === 'account' ? null : api, section, source);
+  // On the phone the sign-in cannot come back to this computer's local address.
+  const remote = source.kind === 'account';
+  const { status: integrations, pasted, setLinearConnected } = useIntegrationStatus(source.kind === 'account' ? null : api, section, source);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -369,14 +387,15 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
               {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}{source.kind === 'local' && <WorkersSettings source={source} />}</>}
               {section === 'Slack' && api && <SlackSettings api={api} />}
               {section === 'MCP servers' && api && <McpServersSettings api={api} source={source} />}
-              {section === 'Bitbucket' && api && <BitbucketSettings api={api} />}
+              {section === 'Bitbucket' && api && <><ConnectionSignIn api={api} provider="bitbucket" name="Bitbucket" remote={remote} /><AdvancedArea label="Use an API token instead" open={remote || pasted.Bitbucket}><BitbucketSettings api={api} /></AdvancedArea></>}
               {section === 'Devices and phone' && api && <Devices api={api} source={source} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance source={source} />}
-              {section === 'GitHub' && <ConnectionNote name="GitHub" how={<>Noyce reads issues and pull requests through the GitHub CLI, so there is no token to paste here. Sign in once with <code>gh auth login</code> in a terminal, on the computer or WSL distro the project lives in.</>} used="Used by the Tasks list, pull request panes and merging." />}
-              {section === 'Linear' && api && <LinearSettings api={api} onKeyChanged={setLinearConnected} />}
-              {section === 'GitLab' && api && <GitLabSettings api={api} />}
-              {section === 'Jira' && api && <JiraSettings api={api} onOpenIssues={onOpenJira} />}
+              {section === 'GitHub' && api && <ConnectionSignIn api={api} provider="github" name="GitHub" remote={remote} />}
+              {section === 'GitHub' && <ConnectionNote name="GitHub CLI" how={<>Without a sign-in here, Noyce uses the GitHub CLI&apos;s own login. Run <code>gh auth login</code> in a terminal on the computer or WSL distro the project lives in.</>} used="Used by the Tasks list, pull request panes and merging." />}
+              {section === 'Linear' && api && <><ConnectionSignIn api={api} provider="linear" name="Linear" remote={remote} onChange={(on) => { if (on) setLinearConnected(true); }} /><AdvancedArea label="Use an API key instead" open={remote || pasted.Linear}><LinearSettings api={api} onKeyChanged={setLinearConnected} /></AdvancedArea></>}
+              {section === 'GitLab' && api && <><ConnectionSignIn api={api} provider="gitlab" name="GitLab" remote={remote} /><AdvancedArea label="Use a token or self-hosted GitLab instead" open={remote || pasted.GitLab}><GitLabSettings api={api} /></AdvancedArea></>}
+              {section === 'Jira' && api && <><ConnectionSignIn api={api} provider="jira" name="Jira" remote={remote} /><AdvancedArea label="Use an API token instead" open={remote || pasted.Jira}><JiraSettings api={api} onOpenIssues={onOpenJira} /></AdvancedArea></>}
               {section === 'Spotify' && api && <SpotifySettings api={api} />}
               {section === 'Advanced' && api && <Advanced api={api} />}
               {section === 'Diagnostics' && api && <Diagnostics api={api} />}

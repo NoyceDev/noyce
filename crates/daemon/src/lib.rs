@@ -32,6 +32,7 @@ mod claude_token;
 mod cloud_worktree;
 mod commit_writer;
 mod conflicts;
+pub(crate) mod connections;
 mod continue_here;
 mod desktop_control;
 mod device;
@@ -713,13 +714,14 @@ pub(crate) async fn prepare_model_change(
     if resume_same_agent {
         let _ = ensure_conversation_running(db, id).await?;
     }
-    let (host_unblocked, current_is_protocol, was_planning, busy_now) =
+    let (host_unblocked, current_is_protocol, was_planning, busy_now, terminal_mode) =
         if let Some(record) = current_host.as_ref() {
-            let (limit, busy, protocol, planning) = tokio::join!(
+            let (limit, busy, protocol, planning, terminal_mode) = tokio::join!(
                 noyce_pty::limit_message(record),
                 noyce_pty::turn_busy(record),
                 noyce_pty::is_protocol(record),
                 noyce_pty::plan_mode(record),
+                noyce_pty::terminal_mode(record),
             );
             let busy_now = limit.is_none() && busy == Some(true);
             let protocol = protocol == Some(true);
@@ -729,9 +731,10 @@ pub(crate) async fn prepare_model_change(
                 protocol,
                 planning,
                 busy_now,
+                terminal_mode,
             )
         } else {
-            (false, false, None, false)
+            (false, false, None, false, None)
         };
     let mut prepared = prepare_switch_with_host_state(
         &*db.lock().await,
@@ -755,6 +758,12 @@ pub(crate) async fn prepare_model_change(
         prepared
             .env_overrides
             .push((noyce_pty::RESUME_KEEPS_MODE_ENV.to_owned(), "1".to_owned()));
+    } else if prepared.resume_native.is_some()
+        && let Some(mode) = terminal_mode
+    {
+        prepared
+            .env_overrides
+            .push((noyce_pty::RESUME_MODE_ENV.to_owned(), mode));
     }
     Ok(prepared)
 }
@@ -971,6 +980,11 @@ fn first_prompt_tools_note(
         noyce_pty::mcp_servers::read_record(&noyce_platform::noyce_home(), &record.session_id)
             .map_or(tools_enabled, |r| r.noyce_tools);
     noyce_pty::agent_tools::first_prompt_note(&record.agent, tools_attached)
+}
+
+/// Keeps signed-in GitHub, GitLab, Linear, Jira and Bitbucket tokens renewed ahead of expiry.
+pub fn spawn_connection_refresher(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
+    connections::spawn_refresher(db)
 }
 
 pub(crate) async fn deliver_conversation_prompt(

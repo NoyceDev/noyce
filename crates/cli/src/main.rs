@@ -1479,6 +1479,7 @@ async fn cmd_daemon(
     let _cloud_sync_handle =
         noyce_daemon::sync::spawn_cloud_sync(orchestrator.db(), remote.clone());
     let _update_handle = noyce_daemon::update::spawn(orchestrator.db());
+    let _connections_handle = noyce_daemon::spawn_connection_refresher(orchestrator.db());
     noyce_daemon::model_catalog::warm();
 
     let state = noyce_daemon::api::AppState {

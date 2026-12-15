@@ -382,6 +382,23 @@ pub fn build_router(state: AppState) -> Router {
                 .post(slack_settings_post_handler)
                 .delete(slack_settings_delete_handler),
         )
+        .route("/api/v1/connections", get(crate::connections::list_handler))
+        .route(
+            "/api/v1/connections/flow/{id}",
+            get(crate::connections::flow_handler),
+        )
+        .route(
+            "/api/v1/connections/{provider}/start",
+            post(crate::connections::start_handler),
+        )
+        .route(
+            "/api/v1/connections/{provider}",
+            axum::routing::delete(crate::connections::delete_handler),
+        )
+        .route(
+            "/oauth/{provider}/finish",
+            get(crate::connections::finish_handler),
+        )
         .route("/api/v1/bots/setup", get(bot_setup_handler))
         .route("/api/v1/bots/secret", post(bot_secret_handler))
         .route("/api/v1/bots/test", post(bot_test_handler))

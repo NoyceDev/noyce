@@ -2890,7 +2890,9 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .sp-meta-text { flex: 1; min-width: 0; }
 .sp-title { color: var(--text); font-weight: 600; }
 .sp-like { flex: none; }
+/* Outline when the song is not liked, a filled heart when it is: the color alone was too subtle. */
 .sp-like[aria-pressed='true'] { color: var(--accent); }
+.sp-like[aria-pressed='true'] svg { fill: currentColor; }
 .sp-volume, .sp-device { display: flex; align-items: center; gap: var(--s2); color: var(--muted); min-width: 0; }
 .sp-volume > svg, .sp-device > svg { flex: none; }
 .sp-volume input { flex: 1; min-width: 0; accent-color: var(--accent); }

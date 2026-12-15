@@ -259,6 +259,12 @@ pub(crate) async fn run(program: &str, dir: &Path, args: &[&str]) -> Result<Outp
     run_env(program, dir, args, &[]).await
 }
 
+fn is_gh(program: &str) -> bool {
+    std::path::Path::new(program)
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("gh"))
+}
+
 /// Like [`run`], with extra environment variables for this one command.
 pub(crate) async fn run_env(
     program: &str,
@@ -278,6 +284,16 @@ pub(crate) async fn run_env(
     let native = noyce_platform::executables::workspace_command(program, dir, args)
         .map_err(|error| WorktreeError::Io(error.to_string()))?;
     let mut command = tokio::process::Command::from(native);
+    // Signed in to GitHub in Noyce: `gh` works as that account. A GH_TOKEN the caller or the
+    // environment already chose wins.
+    if is_gh(program)
+        && !envs.iter().any(|(key, _)| *key == "GH_TOKEN")
+        && std::env::var_os("GH_TOKEN").is_none()
+        && std::env::var_os("GITHUB_TOKEN").is_none()
+        && let Some(token) = crate::connections::github_token_for_gh()
+    {
+        command.env("GH_TOKEN", token);
+    }
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_MERGE_AUTOEDIT", "no")
