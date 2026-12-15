@@ -156,6 +156,14 @@ pub(crate) fn forget_hibernated(db: &Database, ids: &[&str]) {
 }
 
 /// Stops a hosted agent. An agent that is already gone counts as stopped.
+/// Whether the hosted agent is in plan mode right now, when its host can say.
+async fn host_planning(target: &str) -> Option<bool> {
+    let record = noyce_pty::list_active_sessions()
+        .into_iter()
+        .find(|record| record.session_id == target)?;
+    noyce_pty::plan_mode(&record).await
+}
+
 async fn stop_hosted(target: &str) -> Result<(), noyce_pty::Error> {
     match noyce_pty::stop_session(target).await {
         Ok(()) | Err(noyce_pty::Error::SessionNotFound(_)) => Ok(()),
@@ -339,6 +347,7 @@ pub(crate) async fn hibernate_session_handler(
     };
 
     let freed_memory_bytes = child_pid.and_then(measure_process_rss_bytes);
+    let planning = host_planning(target).await;
 
     crate::approvals::global().revoke(target);
     if let Err(err) = stop_hosted(target).await {
@@ -362,6 +371,7 @@ pub(crate) async fn hibernate_session_handler(
         scrollback: prepare_scrollback(req.scrollback.as_deref().unwrap_or("")),
         freed_memory_bytes,
         manual: true,
+        planning,
     };
 
     {
@@ -388,6 +398,48 @@ pub(crate) async fn hibernate_session_handler(
         "state": saved,
     }))
     .into_response())
+}
+
+/// The effort and environment a woken chat starts with: the chat's profile (its sign-ins and
+/// settings), its saved effort for the model, and, when it was not planning before it slept,
+/// the override that keeps a resumed agent out of plan mode. Without these a woken chat ran
+/// under the default profile and reopened in plan mode with the agent's default model.
+async fn wake_launch(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+    saved: &HibernatedSessionState,
+) -> Result<(Option<String>, Vec<(String, String)>), String> {
+    let (effort, mut env_overrides) = {
+        let guard = db.lock().await;
+        let profile_id = guard
+            .conversation_profile(id)
+            .map_err(|error| error.to_string())?;
+        let (_, env_overrides) = crate::profiles::resolve_profile_env(
+            &guard,
+            &saved.agent,
+            std::path::Path::new(&saved.repo_path),
+            profile_id.as_deref(),
+        )?;
+        let effort = match saved.model.as_deref() {
+            Some(model) => guard
+                .chat_effort(id, &saved.agent, model)
+                .map_err(|error| error.to_string())?,
+            None => None,
+        };
+        (effort, env_overrides)
+    };
+    let effort = match effort {
+        Some(effort)
+            if crate::api::allows_effort(&saved.agent, saved.model.as_deref(), &effort).await =>
+        {
+            Some(effort)
+        }
+        _ => None,
+    };
+    if saved.planning == Some(false) {
+        env_overrides.push((noyce_pty::RESUME_KEEPS_MODE_ENV.to_owned(), "1".to_owned()));
+    }
+    Ok((effort, env_overrides))
 }
 
 /// Wakes a hibernated session, returning `(fresh_start, notice, scrollback)` on success
@@ -480,16 +532,36 @@ pub(crate) async fn wake_session_inner(
                 .as_deref()
                 .and_then(noyce_core::hibernation::clean_native_id)
                 .filter(|_| !plan.fresh_start);
-            match native_id {
-                Some(native_id) => {
-                    noyce_pty::resume_session(id, &saved.agent, repo, native_id).await
+            match wake_launch(db, id, &saved).await {
+                Ok((effort, env_overrides)) => match native_id {
+                    Some(native_id) => {
+                        noyce_pty::resume_session_with_model_and_env(
+                            id,
+                            &saved.agent,
+                            repo,
+                            native_id,
+                            saved.model.as_deref(),
+                            effort.as_deref(),
+                            &env_overrides,
+                        )
+                        .await
+                    }
+                    None => {
+                        noyce_pty::launch_session_with_env(
+                            id,
+                            &saved.agent,
+                            repo,
+                            saved.model.as_deref(),
+                            effort.as_deref(),
+                            &env_overrides,
+                        )
+                        .await
+                    }
                 }
-                None => {
-                    noyce_pty::launch_session(id, &saved.agent, repo, saved.model.as_deref()).await
-                }
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
+                Err(error) => Err(error),
             }
-            .map(|_| ())
-            .map_err(|error| error.to_string())
         };
 
         if let Err(err) = spawn_result {
@@ -659,6 +731,7 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
     let _guard = crate::CONVERSATION_CONTROL.lock().await;
     for (root, record, native_id) in candidates {
         let freed_memory_bytes = measure_process_rss_bytes(record.child_pid);
+        let planning = noyce_pty::plan_mode(&record).await;
         crate::approvals::global().revoke(&record.session_id);
         if let Err(err) = stop_hosted(&record.session_id).await {
             tracing::warn!(
@@ -678,6 +751,7 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
             scrollback: String::new(),
             freed_memory_bytes,
             manual: false,
+            planning,
         };
         let guard = db.lock().await;
         let mut map = load_hibernated(&guard);
@@ -768,6 +842,7 @@ mod tests {
             scrollback: String::new(),
             freed_memory_bytes: None,
             manual: true,
+            planning: None,
         }
     }
 

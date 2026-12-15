@@ -319,6 +319,10 @@ pub struct HibernatedSessionState {
     /// True when triggered manually by the user; false when triggered by idle policy.
     #[serde(default)]
     pub manual: bool,
+    /// Whether the agent was in plan mode when it stopped, when its host could say. Waking
+    /// reopens it the same way instead of always in plan mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning: Option<bool>,
 }
 
 /// Redacts secrets from scrollback and caps it to [`MAX_SCROLLBACK_BYTES`], keeping the tail.
@@ -558,6 +562,7 @@ mod tests {
             scrollback: prepared,
             freed_memory_bytes: Some(128 * 1024 * 1024),
             manual: true,
+            planning: Some(false),
         };
         let encoded = encode_state(&state).expect("encode");
         let decoded = decode_state(&encoded).expect("decode");
