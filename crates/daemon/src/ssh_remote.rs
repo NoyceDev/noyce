@@ -675,6 +675,107 @@ pub(crate) fn mux_options(dir: &Path) -> Vec<String> {
     ]
 }
 
+/// Most bytes of standard output one remote command may return (file reads, diffs).
+const MAX_REMOTE_STDOUT: usize = 64 * 1024 * 1024;
+/// Most bytes of error output kept from one remote command; the rest is read and dropped.
+const MAX_REMOTE_STDERR: usize = 256 * 1024;
+
+/// Why [`run_piped`] stopped.
+#[derive(Debug)]
+pub(crate) enum PipeError {
+    /// Starting the program or reading its output failed.
+    Io(std::io::Error),
+    /// Standard output passed its cap; the program was stopped.
+    TooLarge,
+}
+
+/// What a piped run produced.
+#[derive(Debug)]
+pub(crate) struct PipedOutput {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Reads `reader` to its end, keeping at most `max` bytes. Past `max`, `stop` ends the read
+/// with [`PipeError::TooLarge`]; otherwise the rest is read and dropped so the writer never
+/// blocks on a full pipe.
+async fn collect_capped<R: tokio::io::AsyncRead + Unpin>(
+    reader: Option<R>,
+    max: usize,
+    stop: bool,
+) -> Result<Vec<u8>, PipeError> {
+    use tokio::io::AsyncReadExt as _;
+    let mut out = Vec::new();
+    let Some(mut reader) = reader else {
+        return Ok(out);
+    };
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf).await.map_err(PipeError::Io)?;
+        if n == 0 {
+            return Ok(out);
+        }
+        let room = max.saturating_sub(out.len());
+        if n > room {
+            if stop {
+                return Err(PipeError::TooLarge);
+            }
+            out.extend_from_slice(&buf[..room]);
+        } else {
+            out.extend_from_slice(&buf[..n]);
+        }
+    }
+}
+
+/// Starts `command` with piped output, writes `stdin` while reading stdout and stderr at the
+/// same time (a program that prints a lot before it reads its input can't deadlock), and
+/// keeps at most `max_stdout` and `max_stderr` bytes. The child is killed when this future is
+/// dropped, so a caller's time limit also stops it.
+pub(crate) async fn run_piped(
+    mut command: tokio::process::Command,
+    stdin: Option<Vec<u8>>,
+    max_stdout: usize,
+    max_stderr: usize,
+) -> Result<PipedOutput, PipeError> {
+    use tokio::io::AsyncWriteExt as _;
+    command
+        .stdin(if stdin.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(PipeError::Io)?;
+    let input = child.stdin.take();
+    let feed = async move {
+        if let (Some(bytes), Some(mut pipe)) = (stdin, input) {
+            // A program may exit without reading all of its input; its exit code says how it went.
+            match pipe.write_all(&bytes).await {
+                Ok(()) => {
+                    let _ = pipe.shutdown().await;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+                Err(error) => return Err(PipeError::Io(error)),
+            }
+        }
+        Ok(())
+    };
+    let (_, stdout, stderr) = tokio::try_join!(
+        feed,
+        collect_capped(child.stdout.take(), max_stdout, true),
+        collect_capped(child.stderr.take(), max_stderr, false),
+    )?;
+    let status = child.wait().await.map_err(PipeError::Io)?;
+    Ok(PipedOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// Runs one remote script over the shared connection, feeding it `stdin`, and returns its
 /// raw output. Only a failed connection is an error; the script's own exit code is in `Ran`.
 pub(crate) async fn run_raw(
@@ -684,7 +785,6 @@ pub(crate) async fn run_raw(
     stdin: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<Ran, RunError> {
-    use tokio::io::AsyncWriteExt as _;
     let Some(program) = ssh_program() else {
         return Err(RunError::Missing);
     };
@@ -692,32 +792,27 @@ pub(crate) async fn run_raw(
     ssh_args.extend(build_ssh_args(target));
     ssh_args.push(remote_sh(script, args));
     let mut command = std::process::Command::new(program);
-    command
-        .args(&ssh_args)
-        .stdin(if stdin.is_some() {
-            std::process::Stdio::piped()
-        } else {
-            std::process::Stdio::null()
-        })
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    command.args(&ssh_args);
     hide_window(&mut command);
-    let mut command = tokio::process::Command::from(command);
-    command.kill_on_drop(true);
-    let work = async {
-        let mut child = command.spawn()?;
-        if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            pipe.write_all(&bytes).await?;
-            pipe.shutdown().await?;
-        }
-        child.wait_with_output().await
-    };
+    // `run_piped` sets up the pipes; dropping the run (time limit, cancelled request) stops ssh.
+    let command = tokio::process::Command::from(command);
+    let work = run_piped(command, stdin, MAX_REMOTE_STDOUT, MAX_REMOTE_STDERR);
     let output = match tokio::time::timeout(timeout, work).await {
         Ok(Ok(output)) => output,
-        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+        Ok(Err(PipeError::TooLarge)) => {
+            return Err(RunError::Connection(
+                "output_too_large",
+                format!(
+                    "{} sent more than {} MiB of output for one command, so Noyce stopped it. Open a smaller file or folder, or run the command in a terminal on that machine.",
+                    label(target),
+                    MAX_REMOTE_STDOUT / (1024 * 1024)
+                ),
+            ));
+        }
+        Ok(Err(PipeError::Io(error))) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(RunError::Missing);
         }
-        Ok(Err(error)) => {
+        Ok(Err(PipeError::Io(error))) => {
             return Err(RunError::Connection(
                 "ssh_failed",
                 format!(
@@ -2642,5 +2737,79 @@ mod tests {
                 .script_args()
                 .is_none()
         );
+    }
+
+    /// A local stand-in for ssh: `node -e <script>`, or `None` when node is not installed.
+    fn stand_in(script: &str) -> Option<tokio::process::Command> {
+        let node_ok = std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !node_ok {
+            eprintln!("node is not installed; the piped run tests need it");
+            return None;
+        }
+        let mut command = tokio::process::Command::new("node");
+        command.arg("-e").arg(script);
+        Some(command)
+    }
+
+    #[tokio::test]
+    async fn output_is_drained_while_a_large_input_is_still_being_written() {
+        // Prints far more than a pipe holds before it reads any input.
+        let Some(command) = stand_in(
+            "process.stdout.write('b'.repeat(4 << 20), () => { let n = 0; process.stdin.on('data', d => n += d.length); process.stdin.on('end', () => { process.stderr.write('read ' + n); process.exit(0); }); });",
+        ) else {
+            return;
+        };
+        let input = vec![b'i'; 4 << 20];
+        let output = tokio::time::timeout(
+            Duration::from_secs(60),
+            run_piped(command, Some(input), MAX_REMOTE_STDOUT, MAX_REMOTE_STDERR),
+        )
+        .await
+        .expect("no deadlock")
+        .expect("ran");
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 4 << 20);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("read {}", 4 << 20)
+        );
+    }
+
+    #[tokio::test]
+    async fn output_past_its_cap_stops_the_run_and_stderr_is_kept_short() {
+        let Some(command) = stand_in("process.stdout.write('o'.repeat(1 << 20));") else {
+            return;
+        };
+        let refused = run_piped(command, None, 64 * 1024, 1024).await;
+        assert!(matches!(refused, Err(PipeError::TooLarge)), "{refused:?}");
+
+        let Some(command) =
+            stand_in("process.stderr.write('e'.repeat(1 << 20)); process.stdout.write('done');")
+        else {
+            return;
+        };
+        let output = run_piped(command, None, 64 * 1024, 1024)
+            .await
+            .expect("ran");
+        assert_eq!(output.stdout, b"done");
+        assert_eq!(output.stderr.len(), 1024);
+    }
+
+    #[tokio::test]
+    async fn a_time_limit_ends_a_run_that_never_finishes() {
+        let Some(command) = stand_in("setTimeout(() => {}, 120000);") else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        let timed_out = tokio::time::timeout(
+            Duration::from_secs(2),
+            run_piped(command, Some(b"x".to_vec()), 1024, 1024),
+        )
+        .await;
+        assert!(timed_out.is_err());
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }
