@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// Protocol version Noyce asks for; servers answer with the one they speak.
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -16,6 +16,63 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 const MAX_PAGES: usize = 20;
 /// Last stderr lines kept for an error.
 const STDERR_LINES: usize = 8;
+/// Longest single message (a stdout line, an event, a JSON body) a test accepts.
+const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Most bytes of answers one test accepts in total.
+const MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+/// Longest stderr line kept; the rest of a longer line is read past without being stored.
+const MAX_STDERR_LINE_BYTES: usize = 4096;
+
+/// One line read with a size cap.
+#[derive(Debug, PartialEq, Eq)]
+enum Line {
+    /// A line (without its line end); `cut` when it was longer than the cap and shortened.
+    Text { bytes: Vec<u8>, cut: bool },
+    /// The stream ended with nothing more.
+    End,
+    /// The line passed the cap and the caller asked to stop there.
+    TooLong,
+}
+
+/// Reads one line, storing at most `max` bytes of it. With `stop_when_long`, a longer line
+/// returns [`Line::TooLong`] as soon as the cap is passed; otherwise the rest of the line is
+/// read past (without being stored) and the line comes back shortened.
+async fn read_line_capped<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max: usize,
+    stop_when_long: bool,
+) -> std::io::Result<Line> {
+    let mut bytes = Vec::new();
+    let mut cut = false;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(if bytes.is_empty() && !cut {
+                Line::End
+            } else if cut && stop_when_long {
+                Line::TooLong
+            } else {
+                Line::Text { bytes, cut }
+            });
+        }
+        let newline = available.iter().position(|b| *b == b'\n');
+        let part = &available[..newline.unwrap_or(available.len())];
+        let room = max.saturating_sub(bytes.len());
+        bytes.extend_from_slice(&part[..part.len().min(room)]);
+        cut |= part.len() > room;
+        let used = newline.map_or(available.len(), |i| i + 1);
+        reader.consume(used);
+        if cut && stop_when_long {
+            return Ok(Line::TooLong);
+        }
+        if newline.is_some() {
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+            return Ok(Line::Text { bytes, cut });
+        }
+    }
+}
 
 /// What a test found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -56,6 +113,8 @@ enum Failure {
     Rpc(String, String),
     /// The answer was not MCP.
     BadReply(String),
+    /// The server sent more than a test accepts: one message or all answers together.
+    TooLarge(&'static str),
 }
 
 fn initialize_params() -> Value {
@@ -81,8 +140,12 @@ fn rpc_result(message: &Value, method: &str) -> Result<Value, Failure> {
         .ok_or_else(|| Failure::BadReply(format!("its answer to {method} has no result")))
 }
 
+/// What the handshake learned: the server's name, its tools, and whether the tool list was read
+/// to its end (false when it had more than [`MAX_PAGES`] pages).
+type Found = (Option<String>, Vec<String>, bool);
+
 /// Runs the handshake over `conn`: initialize, initialized, then every `tools/list` page.
-async fn handshake<C: Conn>(conn: &mut C) -> Result<(Option<String>, Vec<String>), Failure> {
+async fn handshake<C: Conn>(conn: &mut C) -> Result<Found, Failure> {
     let init = conn.request(1, "initialize", initialize_params()).await?;
     let init = rpc_result(&init, "initialize")?;
     let server = init
@@ -96,6 +159,7 @@ async fn handshake<C: Conn>(conn: &mut C) -> Result<(Option<String>, Vec<String>
     conn.notify("notifications/initialized").await?;
     let mut tools = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut cursors = std::collections::HashSet::new();
     for page in 0..MAX_PAGES {
         let params = cursor
             .as_ref()
@@ -119,11 +183,18 @@ async fn handshake<C: Conn>(conn: &mut C) -> Result<(Option<String>, Vec<String>
             .and_then(Value::as_str)
             .filter(|c| !c.is_empty())
             .map(str::to_owned);
-        if cursor.is_none() {
-            break;
+        match &cursor {
+            None => return Ok((server, tools, true)),
+            Some(next) if !cursors.insert(next.clone()) => {
+                return Err(Failure::BadReply(format!(
+                    "its tools/list pages point back to a page it already sent (after {} tools), so the list never ends",
+                    tools.len()
+                )));
+            }
+            Some(_) => {}
         }
     }
-    Ok((server, tools))
+    Ok((server, tools, false))
 }
 
 trait Conn {
@@ -138,7 +209,9 @@ trait Conn {
 
 struct StdioConn {
     stdin: tokio::process::ChildStdin,
-    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    stdout: BufReader<tokio::process::ChildStdout>,
+    /// Bytes of output read so far, checked against [`MAX_TOTAL_BYTES`].
+    received: usize,
 }
 
 impl StdioConn {
@@ -158,11 +231,20 @@ impl Conn for StdioConn {
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
             .await?;
         loop {
-            let Some(line) = self.lines.next_line().await.map_err(|_| Failure::Closed)? else {
-                return Err(Failure::Closed);
+            let line = read_line_capped(&mut self.stdout, MAX_MESSAGE_BYTES, true)
+                .await
+                .map_err(|_| Failure::Closed)?;
+            let line = match line {
+                Line::Text { bytes, .. } => bytes,
+                Line::End => return Err(Failure::Closed),
+                Line::TooLong => return Err(Failure::TooLarge("a single line of output")),
             };
+            self.received += line.len() + 1;
+            if self.received > MAX_TOTAL_BYTES {
+                return Err(Failure::TooLarge("output"));
+            }
             // Lines that are not JSON (a banner printed to stdout) are passed over.
-            let Ok(message) = serde_json::from_str::<Value>(line.trim()) else {
+            let Ok(message) = serde_json::from_slice::<Value>(line.trim_ascii()) else {
                 continue;
             };
             if message.get("id").and_then(Value::as_u64) == Some(id)
@@ -256,19 +338,26 @@ async fn test_stdio(
     let collector = {
         let tail = Arc::clone(&tail);
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut stderr = BufReader::new(stderr);
+            while let Ok(Line::Text { bytes, cut }) =
+                read_line_capped(&mut stderr, MAX_STDERR_LINE_BYTES, false).await
+            {
+                let mut line: String = String::from_utf8_lossy(&bytes).chars().take(400).collect();
+                if cut {
+                    line.push_str(" [line shortened]");
+                }
                 let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
                 if tail.len() == STDERR_LINES {
                     tail.pop_front();
                 }
-                tail.push_back(line.chars().take(400).collect());
+                tail.push_back(line);
             }
         })
     };
     let mut conn = StdioConn {
         stdin,
-        lines: BufReader::new(stdout).lines(),
+        stdout: BufReader::new(stdout),
+        received: 0,
     };
     let result = tokio::time::timeout(limit, handshake(&mut conn)).await;
     drop(conn);
@@ -290,7 +379,7 @@ async fn test_stdio(
         .map(|line| redact(line, &secrets))
         .collect();
     match result {
-        Ok(Ok((server, tools))) => success(server, tools),
+        Ok(Ok((server, tools, complete))) => success(server, tools, complete),
         Ok(Err(Failure::Closed)) => {
             let ended = match exit.and_then(|status| status.code()) {
                 Some(code) => {
@@ -358,6 +447,8 @@ fn connect_failure(error: &reqwest::Error) -> Failure {
 struct Events {
     response: reqwest::Response,
     buffer: String,
+    /// Bytes read from the stream so far, checked against [`MAX_TOTAL_BYTES`].
+    received: usize,
 }
 
 impl Events {
@@ -382,8 +473,17 @@ impl Events {
                 }
                 continue;
             }
+            if self.buffer.len() > MAX_MESSAGE_BYTES {
+                return Err(Failure::TooLarge("a single event"));
+            }
             match self.response.chunk().await {
-                Ok(Some(chunk)) => self.buffer.push_str(&String::from_utf8_lossy(&chunk)),
+                Ok(Some(chunk)) => {
+                    self.received += chunk.len();
+                    if self.received > MAX_TOTAL_BYTES {
+                        return Err(Failure::TooLarge("event stream data"));
+                    }
+                    self.buffer.push_str(&String::from_utf8_lossy(&chunk));
+                }
                 Ok(None) => return Err(Failure::Closed),
                 Err(error) => return Err(connect_failure(&error)),
             }
@@ -464,12 +564,20 @@ impl Conn for HttpConn {
             return Events {
                 response,
                 buffer: String::new(),
+                received: 0,
             }
             .answer(id)
             .await;
         }
-        let text = response.text().await.map_err(|e| connect_failure(&e))?;
-        serde_json::from_str(&text)
+        let mut response = response;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| connect_failure(&e))? {
+            if body.len() + chunk.len() > MAX_MESSAGE_BYTES {
+                return Err(Failure::TooLarge("a single answer"));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body)
             .map_err(|_| Failure::BadReply(format!("its answer to {method} is not JSON")))
     }
 
@@ -519,6 +627,7 @@ impl SseConn {
         let mut events = Events {
             response,
             buffer: String::new(),
+            received: 0,
         };
         loop {
             let (event, data) = events.next().await?;
@@ -604,7 +713,7 @@ async fn test_remote(
         }
     };
     match tokio::time::timeout(limit, work).await {
-        Ok(Ok((server, tools))) => success(server, tools),
+        Ok(Ok((server, tools, complete))) => success(server, tools, complete),
         Ok(Err(failure)) => Outcome::failed(remote_message(&failure, url, sse, &secrets)),
         Err(_) => Outcome::failed(format!(
             "The server did not finish answering within {} seconds. Check that it is running and reachable, then test again.",
@@ -661,15 +770,26 @@ fn describe(failure: &Failure, secrets: &[&str]) -> String {
         ),
         Failure::Status(code) => format!("The server answered with HTTP {code}."),
         Failure::Connect(reason) => format!("Could not connect: {}.", redact(reason, secrets)),
+        Failure::TooLarge(what) => format!(
+            "The server sent {what} larger than a test accepts ({} MiB for one message, {} MiB in all), so Noyce stopped the test. Check that the command or address is an MCP server; a server that prints its logs to standard output instead of standard error also causes this.",
+            MAX_MESSAGE_BYTES / (1024 * 1024),
+            MAX_TOTAL_BYTES / (1024 * 1024)
+        ),
     }
 }
 
-fn success(server: Option<String>, tools: Vec<String>) -> Outcome {
+fn success(server: Option<String>, tools: Vec<String>, complete: bool) -> Outcome {
     let count = tools.len();
-    let message = match count {
-        0 => "Connected. The server offers no tools.".to_owned(),
-        1 => "Connected. The server offers 1 tool.".to_owned(),
-        n => format!("Connected. The server offers {n} tools."),
+    let message = if complete {
+        match count {
+            0 => "Connected. The server offers no tools.".to_owned(),
+            1 => "Connected. The server offers 1 tool.".to_owned(),
+            n => format!("Connected. The server offers {n} tools."),
+        }
+    } else {
+        format!(
+            "Connected. The server offers at least {count} tools: Noyce read the first {MAX_PAGES} pages of its tool list and stopped, so the list below may be incomplete. Agents still get every tool the server offers."
+        )
     };
     Outcome {
         ok: true,
@@ -704,5 +824,157 @@ pub async fn test(
         }
         Transport::Http { url, .. } => test_remote(url, false, &values.headers, limit).await,
         Transport::Sse { url, .. } => test_remote(url, true, &values.headers, limit).await,
+    }
+}
+
+#[cfg(test)]
+mod bound_tests {
+    use super::*;
+
+    /// A server whose `tools/list` answers come from `pages` (tool count, next cursor).
+    struct Paged {
+        pages: Vec<(usize, Option<&'static str>)>,
+        asked: usize,
+    }
+
+    impl Conn for Paged {
+        async fn request(&mut self, id: u64, method: &str, _: Value) -> Result<Value, Failure> {
+            if method == "initialize" {
+                return Ok(json!({"id": id, "result": {"serverInfo": {"name": "paged"}}}));
+            }
+            let (count, next) = self.pages[self.asked.min(self.pages.len() - 1)];
+            let tools: Vec<Value> = (0..count)
+                .map(|i| json!({"name": format!("p{}t{i}", self.asked)}))
+                .collect();
+            self.asked += 1;
+            Ok(json!({"id": id, "result": {"tools": tools, "nextCursor": next}}))
+        }
+        async fn notify(&mut self, _: &str) -> Result<(), Failure> {
+            Ok(())
+        }
+    }
+
+    const CURSORS: [&str; 25] = [
+        "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "c12", "c13", "c14",
+        "c15", "c16", "c17", "c18", "c19", "c20", "c21", "c22", "c23", "c24", "c25",
+    ];
+
+    fn pages(total: usize) -> Vec<(usize, Option<&'static str>)> {
+        (0..total)
+            .map(|i| (2, (i + 1 < total).then(|| CURSORS[i])))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn exactly_the_page_budget_is_a_complete_list() {
+        let mut conn = Paged {
+            pages: pages(MAX_PAGES),
+            asked: 0,
+        };
+        let (server, tools, complete) = handshake(&mut conn).await.expect("handshake");
+        assert_eq!(server.as_deref(), Some("paged"));
+        assert_eq!(tools.len(), 2 * MAX_PAGES);
+        assert!(complete);
+        assert!(
+            success(server, tools, complete)
+                .message
+                .starts_with("Connected. The server offers 40 tools.")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_longer_than_the_page_budget_is_reported_as_partial() {
+        let mut conn = Paged {
+            pages: pages(MAX_PAGES + 1),
+            asked: 0,
+        };
+        let (server, tools, complete) = handshake(&mut conn).await.expect("handshake");
+        assert!(!complete);
+        assert_eq!(conn.asked, MAX_PAGES);
+        let outcome = success(server, tools, complete);
+        assert!(outcome.ok);
+        assert!(
+            outcome.message.contains("at least 40 tools"),
+            "{}",
+            outcome.message
+        );
+        assert!(outcome.message.contains("may be incomplete"));
+    }
+
+    #[tokio::test]
+    async fn empty_pages_are_followed_and_a_repeating_cursor_is_an_error() {
+        let mut empty = Paged {
+            pages: vec![(0, Some("a")), (0, Some("b")), (3, None)],
+            asked: 0,
+        };
+        let (_, tools, complete) = handshake(&mut empty).await.expect("handshake");
+        assert_eq!(tools.len(), 3);
+        assert!(complete);
+
+        let mut looping = Paged {
+            pages: vec![(1, Some("a")), (1, Some("b")), (1, Some("a"))],
+            asked: 0,
+        };
+        let failure = handshake(&mut looping).await.expect_err("loops");
+        let message = describe(&failure, &[]);
+        assert!(message.contains("already sent"), "{message}");
+        assert_eq!(looping.asked, 3);
+    }
+
+    #[tokio::test]
+    async fn lines_are_read_within_their_cap() {
+        let mut ok = tokio::io::BufReader::with_capacity(4, &b"short\r\nnext\nlast"[..]);
+        assert_eq!(
+            read_line_capped(&mut ok, 10, true).await.expect("read"),
+            Line::Text {
+                bytes: b"short".to_vec(),
+                cut: false
+            }
+        );
+        assert_eq!(
+            read_line_capped(&mut ok, 10, true).await.expect("read"),
+            Line::Text {
+                bytes: b"next".to_vec(),
+                cut: false
+            }
+        );
+        assert_eq!(
+            read_line_capped(&mut ok, 10, true).await.expect("read"),
+            Line::Text {
+                bytes: b"last".to_vec(),
+                cut: false
+            }
+        );
+        assert_eq!(
+            read_line_capped(&mut ok, 10, true).await.expect("end"),
+            Line::End
+        );
+
+        // An unterminated flood stops at the cap instead of growing.
+        let flood = vec![b'x'; 1_000_000];
+        let mut stop = tokio::io::BufReader::with_capacity(64, &flood[..]);
+        assert_eq!(
+            read_line_capped(&mut stop, 100, true).await.expect("read"),
+            Line::TooLong
+        );
+
+        // stderr keeps the start of a long line and reads past the rest.
+        let mut long = flood.clone();
+        long.extend_from_slice(b"\nafter\n");
+        let mut keep = tokio::io::BufReader::with_capacity(64, &long[..]);
+        assert_eq!(
+            read_line_capped(&mut keep, 100, false).await.expect("read"),
+            Line::Text {
+                bytes: vec![b'x'; 100],
+                cut: true
+            }
+        );
+        assert_eq!(
+            read_line_capped(&mut keep, 100, false).await.expect("read"),
+            Line::Text {
+                bytes: b"after".to_vec(),
+                cut: false
+            }
+        );
     }
 }

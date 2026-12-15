@@ -1056,6 +1056,33 @@ async fn handshake_times_out() {
 }
 
 #[tokio::test]
+async fn handshake_stops_an_endless_output_line_before_the_time_limit() {
+    let Some((node, script)) = fixture() else {
+        return;
+    };
+    let server = fixture_server(&node, &script, &["TINY_MCP_MODE"]);
+    let given = env_values(&[("TINY_MCP_MODE", "flood")]);
+    let dir = tempfile::tempdir().expect("dir");
+    let started = std::time::Instant::now();
+    let outcome = handshake::test(&server, &given, dir.path(), Duration::from_secs(60)).await;
+    assert!(!outcome.ok);
+    assert!(
+        outcome.message.contains("larger than a test accepts"),
+        "{}",
+        outcome.message
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(50),
+        "it did not wait for the limit"
+    );
+    assert!(
+        outcome.details.iter().all(|line| line.len() < 1000),
+        "stderr lines are kept short: {:?}",
+        outcome.details.iter().map(String::len).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
 async fn handshake_reports_a_missing_program_and_missing_values() {
     let server = McpServer {
         transport: Transport::Stdio {

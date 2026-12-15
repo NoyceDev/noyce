@@ -6,7 +6,8 @@
 //   TINY_MCP_LOG    append a line per event to this file (never secret values, only lengths)
 //   TINY_MCP_CHECK  name of a variable whose presence and length are logged at start
 //   TINY_MCP_MODE   "exit" prints to stderr and exits with code 3 before answering,
-//                   "hang" never answers, anything else behaves normally
+//                   "hang" never answers, "flood" writes one endless line to stdout and a
+//                   very long line to stderr without answering, anything else behaves normally
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
@@ -21,6 +22,16 @@ if (mode === 'exit') {
   process.stderr.write('starting tiny server\n');
   process.stderr.write(`could not sign in with token ${process.env.TINY_MCP_SECRET || 'none'}\n`);
   process.exit(3);
+}
+
+if (mode === 'flood') {
+  process.stderr.write(`${'e'.repeat(1 << 20)}\n`);
+  const block = 'x'.repeat(1 << 16);
+  const pump = () => {
+    while (process.stdout.write(block)) { /* keep the pipe full */ }
+    process.stdout.once('drain', pump);
+  };
+  pump();
 }
 
 const tools = [
