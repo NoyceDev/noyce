@@ -626,6 +626,11 @@ async fn run_connection(
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 return json!({"type":"test_slow_done"});
             }
+            if kind == "terminal_input"
+                && let Some(refusal) = remote_scope_refusal(&db, &value).await
+            {
+                return refusal;
+            }
             if kind == "terminal_input" {
                 let queued = crate::remote_terminal::enqueue_input(&router, &db, &value).await;
                 return match queued {
@@ -848,7 +853,14 @@ async fn run_connection(
                         .map_or(0, |id| terminal_subs.begin(id));
                     let ready = prepared_tx.clone();
                     tokio::spawn(async move {
-                        let prepared = crate::remote_terminal::prepare_subscribe(&database, &value).await;
+                        let prepared = match remote_scope_refusal(&database, &value).await {
+                            Some(reply) => crate::remote_terminal::PreparedSubscribe {
+                                reply,
+                                stream: None,
+                                session: value.get("session_id").and_then(Value::as_str).map(|id| id.trim().to_owned()),
+                            },
+                            None => crate::remote_terminal::prepare_subscribe(&database, &value).await,
+                        };
                         let _ = ready.send((prepared, token, request_type, request_id));
                     });
                     continue;
@@ -1313,13 +1325,36 @@ pub(crate) async fn dispatch_with_origin(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
+    if origin == CommandOrigin::Remote
+        && let Some(refusal) = remote_scope_refusal(db, &request).await
+    {
+        return refusal;
+    }
     let deleted = crate::changes::command_deleted(&request);
     let topics = crate::changes::request_topics(&kind, &request);
-    let response = Box::pin(dispatch_request(db, request, origin)).await;
+    let mut response = Box::pin(dispatch_request(db, request, origin)).await;
     if response.get("type").and_then(Value::as_str) != Some("error") {
         crate::changes::notify(topics, deleted);
     }
+    if origin == CommandOrigin::Remote && crate::remote_scope::needs_remote_filter(&kind) {
+        response = crate::reads::read(db, move |guard| {
+            crate::remote_scope::filter_remote_reply(guard, &mut response);
+            response
+        })
+        .await
+        .unwrap_or_else(|| json!({"type":"error","request_type":kind,"message":"Could not check which chats are shared with Remote. Try again."}));
+    }
     response
+}
+
+/// Refuses a Remote request about a chat that is not shared (see `remote_scope::remote_refusal`).
+async fn remote_scope_refusal(db: &Arc<Mutex<Database>>, request: &Value) -> Option<Value> {
+    let request = request.clone();
+    crate::reads::read(db, move |guard| {
+        crate::remote_scope::remote_refusal(guard, &request)
+    })
+    .await
+    .unwrap_or_else(|| Some(json!({"type":"error","message":"Could not check which chats are shared with Remote. Try again."})))
 }
 
 async fn dispatch_request(
@@ -1840,12 +1875,15 @@ async fn dispatch_request(
                 .get("offset")
                 .and_then(Value::as_u64)
                 .map(|v| v as usize);
-            let (needle, filters) = match crate::api::validate_search_params(
+            let (needle, mut filters) = match crate::api::validate_search_params(
                 raw_query, project, agent, from, to, limit, offset,
             ) {
                 Ok(valid) => valid,
                 Err(message) => return json!({"type":"error","message":message}),
             };
+            // A paired phone finds only what it may open: chats shared with Remote.
+            filters.remote_exposed_only =
+                origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode();
             let outcome = crate::reads::read(db, move |guard| {
                 guard
                     .search_chat_messages(&needle, &filters)
@@ -2197,7 +2235,7 @@ async fn dispatch_request(
                 guard.done = true;
                 crate::settle_prompt_id(session_id, &guard.id, delivered.is_ok().then_some("sent"));
             }
-            let reply = match delivered {
+            match delivered {
                 Ok(()) => json!({
                     "type": "prompt_ack",
                     "session_id": session_id,
@@ -2219,15 +2257,7 @@ async fn dispatch_request(
                 Err(_) => {
                     json!({"type":"error","message":"Delivery could not be confirmed. Check the conversation before retrying; your draft is saved."})
                 }
-            };
-            if origin == CommandOrigin::Remote && reply["type"] != "error" {
-                let db = db.lock().await;
-                let root = db
-                    .conversation_id(session_id)
-                    .unwrap_or_else(|_| session_id.to_owned());
-                let _ = db.set_conversation_remote_exposed(&root, true);
             }
-            reply
         }
         Some("continue_here") => crate::continue_here::remote_command(db, &request).await,
         Some(
@@ -3374,7 +3404,16 @@ fn build_sessions_page(
         }
     }
     nest_subagents(&mut visible);
+    // How many chats exist but are not shared, so a phone can say why its list is short.
+    let mut unshared = None;
     if origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode() {
+        unshared = Some(
+            visible
+                .iter()
+                .filter(|row| row["parent_session_id"].as_str().is_none_or(str::is_empty))
+                .filter(|row| row["remote_exposed"] != true)
+                .count(),
+        );
         let exposed_parents: std::collections::HashSet<String> = visible
             .iter()
             .filter(|row| row["remote_exposed"] == true)
@@ -3407,12 +3446,18 @@ fn build_sessions_page(
         page["deleted"] = json!(deleted_ids);
         page["cursor"] = json!(cursor);
         page["delta"] = json!(true);
+        if let Some(count) = unshared {
+            page["unshared_count"] = json!(count);
+        }
         Ok(page)
     } else {
         let mut page = conversation_page(visible, request);
         page["type"] = json!("sessions");
         page["cursor"] = json!(cursor);
         page["delta"] = json!(false);
+        if let Some(count) = unshared {
+            page["unshared_count"] = json!(count);
+        }
         Ok(page)
     }
 }
@@ -4713,6 +4758,11 @@ mod tests {
             std::sync::Weak::new(),
         ));
         let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+        // Remote reaches only shared chats; the slow subscribe below must get past that check.
+        db.lock()
+            .await
+            .set_conversation_remote_exposed("slow-resolve", true)
+            .expect("share");
         let base = format!("ws://127.0.0.1:{port}/relay");
         let status = manager
             .start_with_url(db, base.clone())
@@ -4961,6 +5011,10 @@ mod tests {
         let sessions = next_packet(&mut phone_socket, &mut phone_channel).await;
         assert_eq!(sessions["type"], "sessions");
         assert_eq!(sessions["sessions"], json!([]));
+        db.lock()
+            .await
+            .set_conversation_remote_exposed("fixture-host", true)
+            .expect("share");
         let registry = crate::approvals::global();
         let scoped = registry
             .create_scoped(
@@ -6834,6 +6888,289 @@ mod stable_identity_tests {
         let toggle_get = dispatch(&db, json!({ "type": "remote_toggle_get" })).await;
         assert_eq!(toggle_get["enabled"], true);
         assert_eq!(toggle_get["auto_on_lock"], false);
+    }
+}
+
+#[cfg(test)]
+mod remote_sharing_tests {
+    use super::{CommandOrigin, dispatch, dispatch_with_origin};
+    use crate::remote_scope::{NOT_SHARED, SHARE_FROM_REMOTE, TOGGLE_FROM_REMOTE};
+    use noyce_store::Database;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    fn session(id: &str, project: &str, parent: Option<&str>) -> noyce_core::Session {
+        let now = chrono::Utc::now();
+        noyce_core::Session {
+            id: id.into(),
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.into(),
+            parent_session_id: parent.map(Into::into),
+            model: None,
+            title: Some(format!("Title {id}")),
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        }
+    }
+
+    /// Two chats, one shared with Remote, each with a searchable message, a queued message and a
+    /// notice; the shared one has a subagent.
+    fn fixture() -> Arc<Mutex<Database>> {
+        let now = chrono::Utc::now();
+        let mut db = Database::open_in_memory().expect("db");
+        let project = noyce_core::Project::from_origin(None, "/repo/share", None);
+        let sessions = vec![
+            session("codex:shared", &project.id, None),
+            session("codex:private", &project.id, None),
+            session("codex:helper", &project.id, Some("codex:shared")),
+        ];
+        let cp = noyce_store::SourceCheckpoint {
+            file_path: "fixture-share".into(),
+            last_read_offset: 1,
+            file_size: 1,
+            fingerprint: "fp-share".into(),
+            last_ingested_at: now,
+        };
+        db.commit_batch(&[project], &sessions, &[], &[], &[], &cp)
+            .expect("commit");
+        for (idx, id) in ["codex:shared", "codex:private", "codex:helper"]
+            .iter()
+            .enumerate()
+        {
+            db.insert_chat_event(&noyce_core::ChatEvent {
+                event_id: format!("ev-{id}"),
+                session_id: (*id).into(),
+                turn_index: i64::try_from(idx).unwrap_or(0) + 1,
+                role: noyce_core::ChatRole::Assistant,
+                content: format!("deploy notes from {id}"),
+                tool_name: None,
+                status: None,
+                created_at: now,
+            })
+            .expect("event");
+            db.enqueue_message(&noyce_store::QueuedMessage {
+                id: format!("q-{idx}"),
+                session_id: (*id).into(),
+                text: "later".into(),
+                created_at: now.to_rfc3339(),
+            })
+            .expect("queue");
+            db.automation_notice(&format!("n-{idx}"), id, "Finished.")
+                .expect("notice");
+        }
+        db.set_conversation_remote_exposed("codex:shared", true)
+            .expect("share");
+        Arc::new(Mutex::new(db))
+    }
+
+    async fn remote(db: &Arc<Mutex<Database>>, request: Value) -> Value {
+        dispatch_with_origin(db, request, CommandOrigin::Remote).await
+    }
+
+    fn refused(reply: &Value, message: &str) -> bool {
+        reply["type"] == "error" && reply["message"] == message
+    }
+
+    /// One request per command family, naming `id` the way that family names a chat.
+    fn families(id: &str) -> Vec<Value> {
+        let queued = if id == "codex:private" { "q-1" } else { "q-0" };
+        vec![
+            json!({"type":"chat","session_id":id,"limit":10}),
+            json!({"type":"prompt","session_id":id,"text":"hello"}),
+            json!({"type":"repo_files","session_id":id}),
+            json!({"type":"repo_file","session_id":id,"path":"README.md"}),
+            json!({"type":"changes","session_id":id}),
+            json!({"type":"artifacts","session_id":id}),
+            json!({"type":"terminal_screen","session_id":id}),
+            json!({"type":"terminal_input","session_id":id,"data":"ls"}),
+            json!({"type":"interrupt","session_id":id}),
+            json!({"type":"switch","session_id":id,"model":"gpt-5"}),
+            json!({"type":"resume_session","session_id":id}),
+            json!({"type":"export_chat","session_id":id}),
+            json!({"type":"chat_controls","session_id":id}),
+            json!({"type":"chat_presentation","session_id":id,"action":"rename","title":"x"}),
+            json!({"type":"schedules","session_id":id}),
+            json!({"type":"send_now","session_id":id,"id":"m1"}),
+            json!({"type":"running","session_id":id}),
+            json!({"type":"conflicts","session_id":"codex:shared","with_session_id":id}),
+            json!({"type":"side_chat_link","session_id":"codex:shared","main_id":id}),
+            json!({"type":"git_log","session_id":id}),
+            json!({"type":"chat_queue_list","session_id":id}),
+            json!({"type":"chat_queue_update","id":queued,"text":"edited"}),
+            json!({"type":"chat_queue_delete","id":queued}),
+            json!({"type":"chat_image","event_id":format!("ev-{id}"),"index":0}),
+        ]
+    }
+
+    #[tokio::test]
+    async fn remote_commands_refuse_chats_that_are_not_shared() {
+        let db = fixture();
+        for request in families("codex:private") {
+            let reply = remote(&db, request.clone()).await;
+            assert!(refused(&reply, NOT_SHARED), "{request} -> {reply}");
+        }
+        // The queued message of the private chat is untouched.
+        let queue = db
+            .lock()
+            .await
+            .list_queued_messages("codex:private")
+            .expect("queue");
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].text, "later");
+        // The computer itself is never limited by Remote sharing. Reads only: writes here would
+        // announce changes that other tests' delta cursors see.
+        for request in families("codex:private").into_iter().filter(|request| {
+            matches!(
+                request["type"].as_str(),
+                Some(
+                    "chat" | "repo_files" | "changes" | "schedules" | "chat_queue_list" | "running"
+                )
+            )
+        }) {
+            let local = dispatch(&db, request.clone()).await;
+            assert!(!refused(&local, NOT_SHARED), "{request} -> {local}");
+        }
+        for request in families("codex:shared") {
+            let reply = remote(&db, request.clone()).await;
+            assert!(!refused(&reply, NOT_SHARED), "{request} -> {reply}");
+        }
+        // A subagent of a shared chat is shared with it.
+        let helper = remote(
+            &db,
+            json!({"type":"chat","session_id":"codex:helper","limit":10}),
+        )
+        .await;
+        assert!(!refused(&helper, NOT_SHARED), "{helper}");
+        let unshare = remote(
+            &db,
+            json!({"type":"set_chat_remote","session_id":"codex:private","remote_exposed":false}),
+        )
+        .await;
+        assert!(refused(&unshare, NOT_SHARED), "{unshare}");
+    }
+
+    #[tokio::test]
+    async fn remote_prompt_never_shares_a_chat() {
+        let db = fixture();
+        let _ = remote(
+            &db,
+            json!({"type":"prompt","session_id":"codex:private","text":"hello"}),
+        )
+        .await;
+        let _ = remote(
+            &db,
+            json!({"type":"prompt","session_id":"codex:shared","text":"hello"}),
+        )
+        .await;
+        let guard = db.lock().await;
+        assert!(
+            !guard
+                .is_conversation_remote_exposed("codex:private")
+                .expect("read")
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_cannot_share_chats_or_switch_remote_access() {
+        let db = fixture();
+        let share = remote(
+            &db,
+            json!({"type":"set_chat_remote","session_id":"codex:private","remote_exposed":true}),
+        )
+        .await;
+        assert!(refused(&share, SHARE_FROM_REMOTE), "{share}");
+        let share_shared = remote(
+            &db,
+            json!({"type":"set_chat_remote","session_id":"codex:shared","exposed":true}),
+        )
+        .await;
+        assert!(refused(&share_shared, SHARE_FROM_REMOTE), "{share_shared}");
+        assert!(
+            !db.lock()
+                .await
+                .is_conversation_remote_exposed("codex:private")
+                .expect("read")
+        );
+        let before = crate::remote_scope::load_settings(&*db.lock().await);
+        let toggle = remote(
+            &db,
+            json!({"type":"remote_toggle_set","enabled":!before.enabled}),
+        )
+        .await;
+        assert!(refused(&toggle, TOGGLE_FROM_REMOTE), "{toggle}");
+        assert_eq!(
+            crate::remote_scope::load_settings(&*db.lock().await),
+            before
+        );
+        // Reading the state stays allowed, and a shared chat can still be unshared from the phone.
+        let status = remote(&db, json!({"type":"remote_toggle_get"})).await;
+        assert_eq!(status["type"], "remote_toggle");
+        let unshare = remote(
+            &db,
+            json!({"type":"set_chat_remote","session_id":"codex:shared","remote_exposed":false}),
+        )
+        .await;
+        assert_eq!(unshare["type"], "chat_remote_ack", "{unshare}");
+    }
+
+    #[tokio::test]
+    async fn remote_search_lists_and_counts_only_shared_chats() {
+        let db = fixture();
+        let local = dispatch(&db, json!({"type":"search","query":"deploy"})).await;
+        assert_eq!(local["total"], 3, "{local}");
+        let found = remote(&db, json!({"type":"search","query":"deploy"})).await;
+        assert_eq!(found["total"], 2, "{found}");
+        let chats: Vec<&str> = found["hits"]
+            .as_array()
+            .expect("hits")
+            .iter()
+            .filter_map(|hit| hit["chat_id"].as_str())
+            .collect();
+        assert!(!chats.contains(&"codex:private"), "{found}");
+
+        let notices = remote(&db, json!({"type":"notices"})).await;
+        let ids: Vec<&str> = notices["notices"]
+            .as_array()
+            .expect("notices")
+            .iter()
+            .filter_map(|notice| notice["conversation_id"].as_str())
+            .collect();
+        assert!(!ids.is_empty(), "{notices}");
+        assert!(!ids.contains(&"codex:private"), "{notices}");
+
+        let registry = crate::approvals::global();
+        let private = registry
+            .create("codex", "codex:private", "Bash", "ls", 60)
+            .expect("approval");
+        let shared = registry
+            .create("codex", "codex:shared", "Bash", "ls", 60)
+            .expect("approval");
+        let waiting = remote(&db, json!({"type":"approvals"})).await;
+        let ids: Vec<&str> = waiting["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert!(ids.contains(&shared.id.as_str()), "{waiting}");
+        assert!(!ids.contains(&private.id.as_str()), "{waiting}");
+        let decide = remote(
+            &db,
+            json!({"type":"approval","id":private.id,"decision":"approve"}),
+        )
+        .await;
+        assert!(refused(&decide, NOT_SHARED), "{decide}");
+        registry.cancel(&private.id);
+        registry.cancel(&shared.id);
+
+        let list = remote(&db, json!({"type":"sessions","limit":50})).await;
+        assert_eq!(list["unshared_count"], 1, "{list}");
+        let local_list = dispatch(&db, json!({"type":"sessions","limit":50})).await;
+        assert!(local_list.get("unshared_count").is_none(), "{local_list}");
     }
 }
 

@@ -119,6 +119,7 @@ pub(crate) fn validate_search_params(
             to,
             limit,
             offset,
+            remote_exposed_only: false,
         },
     ))
 }

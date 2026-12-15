@@ -73,6 +73,8 @@ pub struct ChatSearchFilters {
     pub limit: usize,
     /// Zero-based pagination offset.
     pub offset: usize,
+    /// Only chats shared with Remote (a subagent follows its parent chat).
+    pub remote_exposed_only: bool,
 }
 
 /// A single full-text search hit across chat messages.
@@ -332,6 +334,14 @@ impl Database {
             let idx = bind_values.len() + 1;
             where_clauses.push(format!("ce.created_at <= ?{idx}"));
             bind_values.push(to.to_owned().into());
+        }
+
+        if filters.remote_exposed_only {
+            where_clauses.push(format!(
+                "({} OR (s.parent_session_id IS NOT NULL AND {}))",
+                crate::conversation::REMOTE_EXPOSED_SQL.replace("{id}", "s.id"),
+                crate::conversation::REMOTE_EXPOSED_SQL.replace("{id}", "s.parent_session_id"),
+            ));
         }
 
         let where_sql = where_clauses.join(" AND ");
@@ -972,6 +982,21 @@ impl crate::Database {
         Ok(changed > 0)
     }
 
+    /// The chat a queued message belongs to, if it exists.
+    ///
+    /// # Errors
+    /// Returns an error if the queue cannot be read.
+    pub fn queued_message_session(&self, id: &str) -> Result<Option<String>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT session_id FROM queued_message WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Deletes a queued message by id.
     pub fn delete_queued_message(&self, id: &str) -> Result<bool, Error> {
         let changed = self
@@ -1431,6 +1456,61 @@ mod tests {
     }
 
     #[test]
+    fn remote_search_and_queue_lookup_stay_inside_shared_chats() {
+        use crate::{ChatSearchFilters, QueuedMessage};
+        let db = Database::open_in_memory().expect("in-memory db");
+        db.conn
+            .execute_batch(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES ('p1','k1','/repo/alpha','Alpha');
+                 INSERT INTO session(id,agent,surface,project_id,parent_session_id,title,state,started_at,last_event_at) VALUES
+                    ('shared','claude','cli','p1',NULL,'Shared','idle','2026-11-01T10:00:00Z','2026-11-01T10:05:00Z'),
+                    ('private','claude','cli','p1',NULL,'Private','idle','2026-11-01T10:00:00Z','2026-11-01T10:05:00Z'),
+                    ('helper','claude','cli','p1','shared','Sub','idle','2026-11-01T10:00:00Z','2026-11-01T10:05:00Z');
+                 INSERT INTO chat_event(event_id,session_id,turn_index,role,content,status,created_at) VALUES
+                    ('e1','shared',1,'user','deploy the widget',NULL,'2026-11-01T10:01:00Z'),
+                    ('e2','private',1,'user','deploy the secret widget',NULL,'2026-11-01T10:02:00Z'),
+                    ('e3','helper',1,'assistant','deploy step from the helper',NULL,'2026-11-01T10:03:00Z');",
+            )
+            .expect("seed");
+        db.set_conversation_remote_exposed("shared", true)
+            .expect("share");
+        assert!(db.is_conversation_remote_exposed("helper").expect("sub"));
+        assert!(
+            !db.is_conversation_remote_exposed("private")
+                .expect("private")
+        );
+
+        let every = db
+            .search_chat_messages("deploy", &ChatSearchFilters::default())
+            .expect("all");
+        assert_eq!(every.total, 3);
+        let shared = db
+            .search_chat_messages(
+                "deploy",
+                &ChatSearchFilters {
+                    remote_exposed_only: true,
+                    ..Default::default()
+                },
+            )
+            .expect("shared");
+        assert_eq!(shared.total, 2);
+        assert!(shared.hits.iter().all(|hit| hit.chat_id != "private"));
+
+        db.enqueue_message(&QueuedMessage {
+            id: "q1".into(),
+            session_id: "private".into(),
+            text: "later".into(),
+            created_at: "2026-11-01T10:00:00Z".into(),
+        })
+        .expect("queue");
+        assert_eq!(
+            db.queued_message_session("q1").expect("lookup").as_deref(),
+            Some("private")
+        );
+        assert_eq!(db.queued_message_session("nope").expect("lookup"), None);
+    }
+
+    #[test]
     fn fts_search_indexes_updates_deletes_and_filters() {
         use crate::ChatSearchFilters;
         let db = Database::open_in_memory().expect("in-memory db");
@@ -1491,6 +1571,7 @@ mod tests {
                     to: Some("2026-11-01T10:05:00Z".to_owned()),
                     limit: 10,
                     offset: 0,
+                    remote_exposed_only: false,
                 },
             )
             .expect("filtered");
