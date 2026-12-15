@@ -15,6 +15,10 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::Mutex;
 
 pub(crate) const MAX_LIST_ENTRIES: usize = 200;
+/// Most directories one recursive listing reads before it reports truncation.
+const MAX_RECURSIVE_DIRS: usize = 5_000;
+/// Most directory entries one recursive listing examines before it reports truncation.
+const MAX_RECURSIVE_ITEMS: usize = 50_000;
 static SAVE_LOCK: StdMutex<()> = StdMutex::new(());
 
 /// Query parameters for listing a directory inside a workspace.
@@ -327,14 +331,32 @@ fn list_workspace_files_recursive(
         return Err(FileAccessError::BadPath("Target is not a directory"));
     }
     let mut entries = Vec::new();
+    // Directory links may point back at an ancestor or alias a sibling, so a
+    // canonical directory is listed once (under the first path reaching it),
+    // and the total number of directories and entries examined is capped so a
+    // directory-only tree cannot keep this blocking worker busy.
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(canonical_dir.clone());
     let mut queue = std::collections::VecDeque::new();
     queue.push_back((canonical_dir, rel.to_string_lossy().replace('\\', "/")));
     let mut truncated = false;
+    let mut dirs_read = 0usize;
+    let mut items_seen = 0usize;
     while let Some((dir_path, dir_rel)) = queue.pop_front() {
+        dirs_read += 1;
+        if dirs_read > MAX_RECURSIVE_DIRS {
+            truncated = true;
+            break;
+        }
         let Ok(read_dir) = std::fs::read_dir(&dir_path) else {
             continue;
         };
         for item in read_dir.flatten() {
+            items_seen += 1;
+            if items_seen > MAX_RECURSIVE_ITEMS {
+                truncated = true;
+                break;
+            }
             let name = item.file_name().to_string_lossy().into_owned();
             if matches!(
                 name.as_str(),
@@ -357,7 +379,9 @@ fn list_workspace_files_recursive(
                 format!("{dir_rel}/{name}")
             };
             if metadata.is_dir() {
-                queue.push_back((canonical_entry, entry_rel));
+                if visited.insert(canonical_entry.clone()) {
+                    queue.push_back((canonical_entry, entry_rel));
+                }
             } else if metadata.is_file() {
                 if entries.len() >= MAX_LIST_ENTRIES {
                     truncated = true;
@@ -1609,5 +1633,91 @@ mod tests {
         )
         .await;
         assert_eq!(read["type"], "error");
+    }
+
+    /// Links `link` to the directory `target`: a symlink on Unix, a junction on
+    /// Windows (junctions need no extra privilege). Returns false when the OS
+    /// refuses, so the caller can skip instead of failing for the environment.
+    fn link_dir(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::process::Command::new("cmd")
+                .arg("/C")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(target)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        }
+    }
+
+    fn run_with_deadline<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+            .expect("recursive listing finished in time")
+    }
+
+    #[test]
+    fn recursive_listing_survives_self_ancestor_and_alias_directory_links() {
+        let root = tempfile::tempdir().expect("workspace");
+        let src = root.path().join("src");
+        std::fs::create_dir_all(src.join("deep")).expect("dirs");
+        std::fs::write(root.path().join("README.md"), "hi").expect("readme");
+        std::fs::write(src.join("lib.rs"), "x").expect("lib");
+        std::fs::write(src.join("deep").join("mod.rs"), "y").expect("mod");
+        if !link_dir(root.path(), &root.path().join("self"))
+            || !link_dir(root.path(), &src.join("deep").join("up"))
+            || !link_dir(&src, &root.path().join("alias"))
+        {
+            eprintln!("directory links unavailable here; skipping");
+            return;
+        }
+        let path = root.path().to_path_buf();
+        let listing =
+            run_with_deadline(move || list_workspace_files_recursive(&path, "")).expect("listing");
+        let mut paths: Vec<_> = listing.entries.iter().map(|e| e.path.clone()).collect();
+        paths.sort();
+        // Each real file appears once, under the first path that reached it.
+        assert_eq!(paths.len(), 3, "{paths:?}");
+        assert!(paths.contains(&"README.md".to_string()));
+        assert!(paths.iter().any(|p| p.ends_with("lib.rs")));
+        assert!(paths.iter().any(|p| p.ends_with("mod.rs")));
+        assert!(!listing.truncated);
+    }
+
+    #[test]
+    fn recursive_listing_of_a_root_holding_only_a_self_link_terminates() {
+        let root = tempfile::tempdir().expect("workspace");
+        if !link_dir(root.path(), &root.path().join("loop")) {
+            eprintln!("directory links unavailable here; skipping");
+            return;
+        }
+        let path = root.path().to_path_buf();
+        let listing =
+            run_with_deadline(move || list_workspace_files_recursive(&path, "")).expect("listing");
+        assert!(listing.entries.is_empty());
+    }
+
+    #[test]
+    fn recursive_listing_bounds_a_large_directory_only_tree() {
+        let root = tempfile::tempdir().expect("workspace");
+        for i in 0..(MAX_RECURSIVE_DIRS + 10) {
+            std::fs::create_dir(root.path().join(format!("d{i}"))).expect("dir");
+        }
+        std::fs::write(root.path().join("top.txt"), "t").expect("file");
+        let listing = list_workspace_files_recursive(root.path(), "").expect("listing");
+        assert!(listing.truncated, "a capped walk must say it is partial");
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(listing.entries[0].path, "top.txt");
     }
 }
