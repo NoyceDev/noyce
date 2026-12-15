@@ -3523,6 +3523,25 @@ fn restore_model_key(text: &str, previous: Option<&str>) -> Option<String> {
 }
 
 /// Waits briefly for Claude to save the new default, then puts each file's previous value back.
+/// Writes Claude's settings file back after a model switch. Windows permissions cannot be set on
+/// a file inside WSL (`\\wsl.localhost\...`), so the owner-only write failed there and the
+/// person's default model stayed changed. The settings file holds no credentials: when the
+/// owner-only write is refused, replace it atomically with the folder's own permissions.
+fn write_settings_back(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if noyce_platform::write_private_file(path, bytes).is_ok() {
+        return Ok(());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("settings file has no folder"))?;
+    let pending = parent.join(format!(".noyce-settings-{}.tmp", std::process::id()));
+    let result = std::fs::write(&pending, bytes).and_then(|()| std::fs::rename(&pending, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&pending);
+    }
+    result
+}
+
 async fn restore_claude_default_model(saved: Vec<(PathBuf, Option<String>)>) {
     for _ in 0..10 {
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -3532,8 +3551,8 @@ async fn restore_claude_default_model(saved: Vec<(PathBuf, Option<String>)>) {
                 continue;
             };
             if let Some(restored) = restore_model_key(&text, previous.as_deref()) {
-                if let Err(error) = noyce_platform::write_private_file(path, restored.as_bytes()) {
-                    tracing::warn!(%error, "could not restore Claude's default model");
+                if let Err(error) = write_settings_back(path, restored.as_bytes()) {
+                    tracing::warn!(%error, path = %path.display(), "could not restore Claude's default model");
                 }
             } else {
                 pending = true;
