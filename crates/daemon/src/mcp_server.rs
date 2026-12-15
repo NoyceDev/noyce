@@ -64,7 +64,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "session_id": { "type": "string", "description": "Optional. ID of the Noyce chat whose browser to use; defaults to the chat that started this agent." },
                     "profile_id": { "type": "string", "description": "Optional. Profile ID whose isolated browser storage to use; defaults to the chat's profile or active profile." },
-                    "action": { "type": "string", "enum": crate::browser_commands::ACTIONS, "description": "open a URL in a new tab; list tabs; text reads a tab; snapshot lists interactive elements with refs; screenshot; console reads recent errors; click, type, press, scroll and select act on the page; wait waits for an element or text." },
+                    "action": { "type": "string", "enum": crate::browser_commands::ACTIONS, "description": "open a URL in a new tab; list tabs; text reads a tab; snapshot lists interactive elements with refs; screenshot; console reads recent errors; click, type, press, scroll and select act on the page; wait waits for an element or text; layout reports the browser pane's visible size and the page's size; viewport sets the page to width x height (for example 390 x 844 for a phone), scaled to fit the pane, or reset: true to undo it." },
                     "url": { "type": "string", "description": "HTTP or HTTPS address for open." },
                     "tab_id": { "type": "string", "description": "Tab ID from open or list; every action but open and list needs it." },
                     "ref": { "type": "string", "description": "Element ref from the latest snapshot, such as e12. Refs change when the page changes; take a new snapshot if one is not found." },
@@ -75,7 +75,10 @@ pub fn tool_definitions() -> Value {
                     "direction": { "type": "string", "enum": crate::browser_commands::DIRECTIONS, "description": "For scroll without an element." },
                     "value": { "type": "string", "description": "For select: the option's value or visible label." },
                     "full_page": { "type": "boolean", "description": "For screenshot: capture the whole page, not only what is visible." },
-                    "timeout_ms": { "type": "integer", "description": "For wait: up to 15000, default 5000." }
+                    "timeout_ms": { "type": "integer", "description": "For wait: up to 15000, default 5000." },
+                    "width": { "type": "integer", "description": "For viewport: page width in CSS pixels, 200 to 4000." },
+                    "height": { "type": "integer", "description": "For viewport: page height in CSS pixels, 200 to 4000." },
+                    "reset": { "type": "boolean", "description": "For viewport: go back to the pane's own size." }
                 },
                 "additionalProperties": false
             }

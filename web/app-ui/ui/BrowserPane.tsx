@@ -42,9 +42,9 @@ const EMPTY_STANDALONE_CHAT: Chat = {
   id: 'standalone', title: 'Browser', agent: 'claude-code', project: '', state: 'idle', lastAt: '', subagents: [], managed: false,
 };
 export type BrowserRequest = {
-  id: string; action: 'open' | 'list' | 'text' | 'snapshot' | 'screenshot' | 'console' | 'click' | 'type' | 'press' | 'scroll' | 'select' | 'wait';
+  id: string; action: 'open' | 'list' | 'text' | 'snapshot' | 'screenshot' | 'console' | 'click' | 'type' | 'press' | 'scroll' | 'select' | 'wait' | 'layout' | 'viewport';
   url?: string; tab_id?: string; target?: { ref?: string; selector?: string }; text?: string; submit?: boolean; key?: string;
-  direction?: string; value?: string; full_page?: boolean; timeout_ms?: number;
+  direction?: string; value?: string; full_page?: boolean; timeout_ms?: number; width?: number; height?: number; reset?: boolean;
 };
 export type BrowserReply = { stopped: true } | { error: string } | { result: unknown };
 type BrowserBridge = AnnotateBridge & {
@@ -88,6 +88,8 @@ export function describeAgentAction(agent: BrowserRequest, tabUrl?: string): str
     case 'scroll': return agent.target ? `scroll to ${element}` : `scroll ${agent.direction}`;
     case 'select': return `choose an option in ${element}`;
     case 'wait': return agent.target ? `wait for ${element}` : 'wait for text on the page';
+    case 'layout': return `check the size of the browser pane and ${page}`;
+    case 'viewport': return agent.reset ? `show ${page} at the pane's own size` : `show ${page} at ${agent.width} by ${agent.height} pixels`;
     default: return 'an unknown action';
   }
 }
@@ -573,6 +575,8 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
   const [note, setNote] = useState('');
   // An information notice (not a problem) shows in quiet text instead of the error colour.
   const [noteInfo, setNoteInfo] = useState(false);
+  // A page size an agent set with the viewport action, shown with a way back to the pane's size.
+  const [agentSize, setAgentSize] = useState<{ width: number; height: number } | null>(null);
   const [failedUrl, setFailedUrl] = useState('');
   const [menu, setMenu] = useState(false);
   const menuRef = useViewportMenu<HTMLDivElement>(menu);
@@ -794,7 +798,9 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       }
       if (!bridge.act) throw new Error('Could not run the agent action because this Noyce Desktop is too old to control the browser pane. Update Noyce and retry.');
       const { id: _id, tab_id: _tab, url: _url, ...job } = agent;
-      return { tab_id: tab.id, ...await bridge.act(job, nativeId) };
+      const result = { tab_id: tab.id, ...await bridge.act(job, nativeId) };
+      if (agent.action === 'viewport') setAgentSize(agent.reset ? null : { width: agent.width ?? 0, height: agent.height ?? 0 });
+      return result;
     };
     void run().then(
       (result) => executeAgent.current(agent.id, { result }),
@@ -939,6 +945,12 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
     </div>}
     {chat && <AnnotateBar annotate={annotate} />}
     {slow && <SlowNotice what="the page" hint="The site may be slow to respond." compact />}
+    {agentSize && (
+      <p className="browser-info browser-message" role="status">
+        The agent shows this page at {agentSize.width} by {agentSize.height} pixels.{' '}
+        <button type="button" className="btn sm" onClick={() => void act(async () => { await bridge?.act?.({ action: 'viewport', reset: true }, nativeId); setAgentSize(null); })}>Show at pane size</button>
+      </p>
+    )}
     {note && <p className={`${noteInfo ? 'browser-info' : 'error'} browser-message`} role={noteInfo ? 'status' : 'alert'}>{note} <button type="button" className="btn sm" onClick={() => setNote('')}>Dismiss</button></p>}
     {error && (
       <BrowserErrorPage

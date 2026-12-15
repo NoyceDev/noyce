@@ -19,6 +19,28 @@ export interface AgentJob {
   value?: string;
   full_page?: boolean;
   timeout_ms?: number;
+  width?: number;
+  height?: number;
+  reset?: boolean;
+}
+
+export interface Size { width: number; height: number }
+
+/**
+ * Electron device emulation that shows a page at `want` CSS pixels inside a pane of `pane` pixels:
+ * the page lays out at the asked size and is scaled down to fit when the pane is smaller, so a
+ * phone or wide layout can be checked without the person dragging the pane.
+ */
+export function viewportEmulation(pane: Size, want: Size) {
+  const fit = Math.min(1, pane.width / want.width, pane.height / want.height);
+  return {
+    screenPosition: (want.width < 768 ? 'mobile' : 'desktop') as 'mobile' | 'desktop',
+    screenSize: want,
+    viewSize: want,
+    viewPosition: { x: 0, y: 0 },
+    deviceScaleFactor: 0,
+    scale: Math.max(0.1, Math.round(fit * 1000) / 1000),
+  };
 }
 
 /** Why typing into a field was refused. Agents are told to hand these fields to the user. */

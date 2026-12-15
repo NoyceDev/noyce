@@ -496,6 +496,17 @@ async function handleRequest(req) {
       await writeFile(outPath, png, { mode: 0o600 });
       return { tab_id: tab.id, path: outPath, url: page.url() };
     }
+    case 'layout': {
+      const size = page.viewportSize() ?? { width: 1280, height: 800 };
+      // A headless browser has no pane: the page size is the whole visible area.
+      return { tab_id: tab.id, pane: null, viewport: size, emulated: size.width !== 1280 || size.height !== 800, url: page.url() };
+    }
+    case 'viewport': {
+      const size = job.reset ? { width: 1280, height: 800 } : { width: Number(job.width), height: Number(job.height) };
+      await page.setViewportSize(size);
+      const seen = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+      return { tab_id: tab.id, pane: null, viewport: seen, emulated: !job.reset, url: page.url() };
+    }
     default:
       throw new Error('Could not run the agent action because it is unknown.');
   }

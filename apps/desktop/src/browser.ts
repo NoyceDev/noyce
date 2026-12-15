@@ -1,6 +1,6 @@
 import { classifyLoadError, contextMenuItems, partitionForProfile, shortcutFor, type BrowserErrorCategory, type MenuItem, type ZoomStore } from './browser-profile';
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, WebContentsView as WebContentsViewType } from 'electron';
-import { AGENT_WORLD, CONTROL_CSS, PageLog, SENSITIVE_FIELD, agentScript, keyInput, type AgentJob } from './browser-agent';
+import { AGENT_WORLD, CONTROL_CSS, PageLog, SENSITIVE_FIELD, agentScript, keyInput, viewportEmulation, type AgentJob, type Size } from './browser-agent';
 import { ANNOTATE_WORLD, MAX_NOTES, annotateCall, annotateColors, annotateScript, captureRect, type AnnotateColors, type Rect } from './annotate';
 
 export interface BrowserBounds {
@@ -130,6 +130,8 @@ export function sanitizeAnnotation(raw: unknown, url: string): AnnotationNote | 
 
 export class EmbeddedBrowserController {
   private view: WebContentsViewType | null = null;
+  /** The page size an agent set with the viewport action, until reset. */
+  private emulated: Size | null = null;
   private workspaceKey = 'default';
   private profileId = 'default';
   private partition = workspacePartition();
@@ -513,6 +515,25 @@ export class EmbeddedBrowserController {
       switch (job.action) {
         case 'snapshot': return { url: contents.getURL(), ...await page('snapshot') };
         case 'console': return { url: contents.getURL(), messages: this.log.list() };
+        case 'layout':
+        case 'viewport': {
+          const bounds = this.view?.getBounds();
+          const pane = { width: bounds?.width ?? 0, height: bounds?.height ?? 0 };
+          if (job.action === 'viewport') {
+            if (job.reset) {
+              contents.disableDeviceEmulation();
+              this.emulated = null;
+            } else {
+              const want = { width: Number(job.width), height: Number(job.height) };
+              if (!pane.width || !pane.height) throw new Error('Could not size the page because the browser pane is hidden. Ask the user to show the browser pane, then retry.');
+              contents.enableDeviceEmulation(viewportEmulation(pane, want));
+              this.emulated = want;
+            }
+            await settle();
+          }
+          const viewport = await contents.executeJavaScript('({ width: innerWidth, height: innerHeight })') as Size;
+          return { pane, viewport, emulated: this.emulated !== null, url: contents.getURL() };
+        }
         case 'click': {
           const spot = await page('locate');
           if (spot.disabled) throw new Error('Could not click because the element is disabled.');

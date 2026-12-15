@@ -260,7 +260,7 @@ pub(crate) const CONTROL_ACTIONS: [&str; 6] =
 pub(crate) const CONTROL_OFF: &str = "Let agents control the browser pane is off in Noyce (Settings > Agents), so agents can open and read pages but not click or type. Ask the user to turn it on.";
 
 /// All browser actions shared between the MCP tool and `noyce browser` CLI.
-pub const ACTIONS: [&str; 12] = [
+pub const ACTIONS: [&str; 14] = [
     "open",
     "list",
     "text",
@@ -273,7 +273,13 @@ pub const ACTIONS: [&str; 12] = [
     "scroll",
     "select",
     "wait",
+    "layout",
+    "viewport",
 ];
+
+/// Smallest and largest emulated page size an agent may ask for, in CSS pixels.
+pub(crate) const VIEWPORT_MIN: u64 = 200;
+pub(crate) const VIEWPORT_MAX: u64 = 4000;
 
 /// Keys an agent may press. Printable text goes through `type`, so a field's sensitivity check
 /// cannot be bypassed one key at a time.
@@ -349,12 +355,12 @@ pub fn agent_request(request: &Value) -> Result<Value, &'static str> {
             job["url"] = request["url"].clone();
         }
         "text" | "snapshot" | "console" | "screenshot" | "click" | "type" | "press" | "scroll"
-        | "select" | "wait" => {
+        | "select" | "wait" | "layout" | "viewport" => {
             job["tab_id"] = json!(tab_id(&request["tab_id"]).ok_or(BAD_TAB)?);
         }
         _ => {
             return Err(
-                "Could not run the browser action because it is unknown. Use open, list, text, snapshot, screenshot, console, click, type, press, scroll, select or wait.",
+                "Could not run the browser action because it is unknown. Use open, list, text, snapshot, screenshot, console, click, type, press, scroll, select, wait, layout or viewport.",
             );
         }
     }
@@ -413,6 +419,24 @@ pub fn agent_request(request: &Value) -> Result<Value, &'static str> {
                 .unwrap_or(5000)
                 .clamp(100, 15_000);
             job["timeout_ms"] = json!(timeout);
+        }
+        "viewport" => {
+            if request["reset"] == true {
+                job["reset"] = json!(true);
+            } else {
+                let size = |field: &str| {
+                    request[field]
+                        .as_u64()
+                        .filter(|value| (VIEWPORT_MIN..=VIEWPORT_MAX).contains(value))
+                };
+                let (Some(width), Some(height)) = (size("width"), size("height")) else {
+                    return Err(
+                        "Could not set the page size because width and height must each be 200 to 4000 CSS pixels. Pass reset: true to go back to the pane's own size.",
+                    );
+                };
+                job["width"] = json!(width);
+                job["height"] = json!(height);
+            }
         }
         _ => {}
     }
@@ -603,6 +627,26 @@ mod tests {
         )
         .expect("wait");
         assert_eq!(wait["timeout_ms"], 15_000);
+        let sized = agent_request(
+            &json!({"action": "viewport", "tab_id": "t", "width": 390, "height": 844}),
+        )
+        .expect("viewport");
+        assert_eq!(
+            (sized["width"].as_u64(), sized["height"].as_u64()),
+            (Some(390), Some(844))
+        );
+        assert!(
+            agent_request(
+                &json!({"action": "viewport", "tab_id": "t", "width": 50, "height": 844})
+            )
+            .is_err()
+        );
+        assert_eq!(
+            agent_request(&json!({"action": "viewport", "tab_id": "t", "reset": true}))
+                .expect("reset")["reset"],
+            true
+        );
+        assert!(agent_request(&json!({"action": "layout", "tab_id": "t"})).is_ok());
     }
 
     #[test]
