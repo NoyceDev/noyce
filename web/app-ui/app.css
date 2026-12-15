@@ -1970,6 +1970,19 @@ button.tool-line:hover { color: var(--text-2); }
   .titlebar[data-chat='true'] .crumb b { font-weight: 600; }
   .titlebar .chat-actions > summary { min-width: 44px; min-height: 44px; color: var(--muted); }
   .titlebar .chat-actions > summary svg { width: 20px; height: 20px; stroke-width: 2.6; }
+  /* Outside a chat the computer and the profile share the bar. The computer keeps the room and its
+     name (cut short with an ellipsis); the profile shrinks to its colour dot, named in its label and
+     menu. Each stays a 44 px target and neither can cover the other. */
+  .titlebar .host-pill { flex: 0 1 auto; min-width: 0; max-width: none; min-height: 44px; overflow: hidden; }
+  .titlebar .host-pill > .host-btn, .titlebar .host-pill > .host-select { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+  .titlebar .host-pill > .control-select.host-select { border-color: transparent; background: transparent; padding-inline: var(--s1); }
+  .titlebar .profile-switcher-wrap { flex: 0 0 auto; }
+  .titlebar .profile-trigger { width: 44px; height: 44px; max-width: none; padding: 0; justify-content: center; }
+  .titlebar .profile-trigger > .ellipsis, .titlebar .profile-trigger > svg { display: none; }
+  .titlebar .profile-trigger .profile-dot { width: 12px; height: 12px; }
+  /* The mark and the empty Overview slot (kept on a desktop so Activity never moves) cost the
+     computer's name its room on a phone, where the mark was being squeezed to a sliver. */
+  .titlebar > svg[role='img'], .titlebar > .titlebar-slot { display: none; }
 }
 /* Parent and child navigation sits above the transcript. */
 .chat-lineage { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); background: var(--panel); overflow-wrap: anywhere; }

@@ -77,6 +77,7 @@ export function ProfileSwitcher({
         data-testid="profile-switcher"
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-label={`Profile: ${active.name}`}
         title={`Active profile: ${active.name} (Ctrl+Alt+P)`}
         onClick={() => { setError(''); onOpenChange(!open); }}
       >
