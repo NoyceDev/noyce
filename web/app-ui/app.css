@@ -4245,3 +4245,30 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
   .device-use-fg { height: auto; min-height: 44px; }
   .device-toolbar-actions .icon-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 }
+
+/* Guided bot setup (Settings > Slack "Create the Slack app", Settings > Discord): numbered steps
+   that turn into a check when done, details that expand in place, and per-token test results. */
+.guide-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s4); min-width: 0; }
+.guide-step { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: var(--s3); align-items: start; min-width: 0; }
+.guide-num { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line-strong); color: var(--text-2); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.guide-step[data-done="true"] .guide-num { border-color: var(--ok); color: var(--ok); }
+.guide-body { display: grid; gap: var(--s2); min-width: 0; }
+.guide-body h3 { margin: 3px 0 0; font-size: 14.5px; line-height: 1.35; font-weight: 600; color: var(--text); }
+.guide-body p { margin: 0; overflow-wrap: anywhere; }
+.guide-body code, .guide-more code { margin-right: 4px; overflow-wrap: anywhere; word-break: break-word; }
+.guide-more { display: grid; gap: var(--s2); min-width: 0; }
+.guide-more > summary { cursor: pointer; color: var(--text-2); font-size: var(--t-small); min-height: 32px; display: flex; align-items: center; }
+.guide-more[open] > summary { margin-bottom: var(--s1); }
+.slack-other[open] { display: grid; gap: var(--s3); }
+.guide-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
+.guide-checks li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: var(--s2); align-items: start; font-size: 13.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.guide-checks li svg { margin-top: 3px; }
+.guide-checks li.ok svg { color: var(--ok); }
+.guide-checks li.err { color: var(--text); }
+.guide-checks li.err svg { color: var(--danger); }
+@media (max-width: 760px) {
+  .guide-step { grid-template-columns: 24px minmax(0, 1fr); gap: var(--s2); }
+  .guide-num { width: 24px; height: 24px; font-size: 12px; }
+  .guide-more > summary { min-height: 44px; }
+  .guide-body .int-actions .btn { min-height: 44px; }
+}

@@ -2526,6 +2526,7 @@ async fn dispatch_request(
             "discord_settings"
             | "discord_token_save"
             | "discord_token_remove"
+            | "discord_app_id_save"
             | "discord_test"
             | "discord_take_over"
             | "discord_notifications_save"

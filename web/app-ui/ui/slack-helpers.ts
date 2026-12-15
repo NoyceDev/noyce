@@ -87,3 +87,37 @@ export function formatSlackStatusLabel(settings: SlackSettingsState): string {
   if (settings.workspace_name) return `Connected to ${settings.workspace_name}`;
   return 'Connected via bot token';
 }
+
+/** Where "Create from manifest" starts: Slack's new-app page with the manifest filled in. */
+export const SLACK_NEW_APP_URL = 'https://api.slack.com/apps?new_app=1&manifest_json=';
+
+/** The link that opens Slack's "Create an app" with Noyce's manifest already filled in. */
+export function slackManifestUrl(manifest: unknown): string {
+  return SLACK_NEW_APP_URL + encodeURIComponent(JSON.stringify(manifest));
+}
+
+/** Reads the manifest back out of a link made by `slackManifestUrl`, or null. */
+export function manifestFromSlackUrl(url: string): unknown {
+  const raw = new URL(url).searchParams.get('manifest_json');
+  if (raw === null) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+/** Checks a pasted bot token (step 2) before saving. Returns what is wrong and how to fix it, or null. */
+export function validateSlackBotToken(value: string): string | null {
+  const token = value.trim();
+  if (!token) return 'Paste the Bot User OAuth Token first. It starts with xoxb-.';
+  if (token.startsWith('xoxb-')) return null;
+  if (token.startsWith('xapp-')) return 'That is the app-level token (xapp-). It goes in step 3. Here, paste the Bot User OAuth Token from OAuth & Permissions. It starts with xoxb-.';
+  if (token.startsWith('xoxp-')) return 'That is a user token (xoxp-). Noyce needs the bot token: open OAuth & Permissions and copy the Bot User OAuth Token, which starts with xoxb-.';
+  return 'Slack bot tokens start with xoxb-. Open your Slack app, choose OAuth & Permissions, and copy the Bot User OAuth Token.';
+}
+
+/** Checks a pasted app-level token (step 3) before saving. Returns what is wrong and how to fix it, or null. */
+export function validateSlackAppToken(value: string): string | null {
+  const token = value.trim();
+  if (!token) return 'Paste the app-level token first. It starts with xapp-.';
+  if (token.startsWith('xapp-')) return null;
+  if (token.startsWith('xoxb-')) return 'That is the bot token (xoxb-). It goes in step 2. Here, paste the app-level token from Basic Information, App-Level Tokens. It starts with xapp-.';
+  return 'App-level tokens start with xapp-. Open your Slack app, choose Basic Information, then under App-Level Tokens choose Generate Token and Scopes with the connections:write scope.';
+}
