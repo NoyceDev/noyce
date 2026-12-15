@@ -37,6 +37,11 @@ pub(crate) enum ContinueHereError {
         "This session has no usable native resume id, so Noyce cannot resume it. Start a new conversation instead."
     )]
     NoResumeId,
+    /// The CLI that started the session is still running it.
+    #[error(
+        "This chat is still running in its own terminal. Continuing it here now would run two copies of the agent on one conversation. Exit the agent there (or wait for it to finish and close it), then choose Continue in Noyce again."
+    )]
+    StillRunning,
     /// The store could not be read or written.
     #[error("Conversation metadata could not be saved. Reload and retry.")]
     Store,
@@ -56,6 +61,7 @@ impl ContinueHereError {
             | Self::UnsupportedSurface(_)
             | Self::NoFolder
             | Self::NoResumeId => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::StillRunning => StatusCode::CONFLICT,
             Self::Store => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Launch => StatusCode::BAD_GATEWAY,
         }
@@ -91,6 +97,19 @@ pub(crate) fn plan(db: &Database, id: &str) -> Result<ResumePlan, ContinueHereEr
             .unwrap_or(&target.surface)
             .to_owned();
         return Err(ContinueHereError::UnsupportedSurface(label));
+    }
+    // The original CLI still holds the session: its process is alive, or its log shows a turn
+    // in progress. Resuming now would put a second agent on the same native session.
+    let working = matches!(
+        db.session_state(id).map_err(|_| ContinueHereError::Store)?,
+        Some(
+            noyce_core::SessionState::Thinking
+                | noyce_core::SessionState::Tool
+                | noyce_core::SessionState::AwaitingApproval
+        )
+    );
+    if working || target.pid.is_some_and(noyce_platform::process_is_alive) {
+        return Err(ContinueHereError::StillRunning);
     }
     let folder = target
         .repo_root
@@ -204,6 +223,16 @@ mod tests {
     use std::path::Path;
 
     fn db_with_session(id: &str, agent: AgentId, cwd: Option<&Path>) -> Database {
+        db_with_session_state(id, agent, cwd, SessionState::Idle, None)
+    }
+
+    fn db_with_session_state(
+        id: &str,
+        agent: AgentId,
+        cwd: Option<&Path>,
+        state: SessionState,
+        pid: Option<u32>,
+    ) -> Database {
         let mut db = Database::open_in_memory().expect("database");
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "scratch-project", None);
@@ -215,8 +244,8 @@ mod tests {
             parent_session_id: None,
             model: None,
             title: None,
-            state: SessionState::Idle,
-            pid: None,
+            state,
+            pid,
             started_at: now,
             last_event_at: now,
         };
@@ -247,6 +276,37 @@ mod tests {
                 folder: folder.path().to_path_buf(),
                 native_id: "abc-123".into(),
             }
+        );
+    }
+
+    /// Continue in Noyce resumed a session its own terminal was still running, putting two
+    /// agents on one conversation.
+    #[test]
+    fn plan_refuses_a_session_its_terminal_is_still_running() {
+        let folder = tempfile::tempdir().expect("folder");
+        let busy = db_with_session_state(
+            "codex:busy-1",
+            AgentId::Codex,
+            Some(folder.path()),
+            SessionState::Thinking,
+            None,
+        );
+        assert!(matches!(
+            plan(&busy, "codex:busy-1"),
+            Err(ContinueHereError::StillRunning)
+        ));
+        let open = db_with_session_state(
+            "codex:open-1",
+            AgentId::Codex,
+            Some(folder.path()),
+            SessionState::Idle,
+            Some(std::process::id()),
+        );
+        let refused = plan(&open, "codex:open-1");
+        assert!(matches!(refused, Err(ContinueHereError::StillRunning)));
+        assert_eq!(
+            ContinueHereError::StillRunning.status(),
+            axum::http::StatusCode::CONFLICT
         );
     }
 

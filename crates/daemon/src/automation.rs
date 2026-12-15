@@ -1202,7 +1202,9 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
             crate::deliver_conversation_prompt_locked(db, &conversation, &text, false).await;
         if matches!(
             result,
-            Err(crate::HandoffError::Busy | crate::HandoffError::NotReady)
+            Err(crate::HandoffError::Busy
+                | crate::HandoffError::NotReady
+                | crate::HandoffError::OrphanBusy)
         ) {
             // The agent refused the messages before any of them was sent, so they are still
             // unsent: queue them again rather than burning them as an uncertain delivery.

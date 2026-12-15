@@ -848,6 +848,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   /** Opens another chat, e.g. a side chat's main chat. */
   onOpenChat?: (id: string) => void;
 }) {
+  const [fileChoice, setFileChoice] = useState<{ name: string; paths: string[]; open: (path: string) => void } | null>(null);
   const {
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
@@ -871,12 +872,23 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         onNotice={setToast} />
       <SideChatBanner source={source} chat={chat} messages={messages} onOpenChat={onOpenChat} />
       <AskRail scroller={scroller} asks={(messages || []).filter((m) => m.role === 'user' && ownWords(m.text).trim()).map((m) => (splitSideContext(m.text) ? { ...m, text: ownWords(m.text) } : m))} />
+      {fileChoice && (
+        <div className="file-choice" role="group" aria-label={`Files named ${fileChoice.name}`}>
+          <p className="meta">More than one file is named {fileChoice.name}. Open:</p>
+          <div className="file-choice-list">
+            {fileChoice.paths.map((path) => (
+              <button key={path} type="button" className="btn ghost sm ellipsis" title={path} onClick={() => { fileChoice.open(path); setFileChoice(null); }}>{path}</button>
+            ))}
+          </div>
+          <button type="button" className="btn ghost sm" aria-label="Close" onClick={() => setFileChoice(null)}><Icon name="close" size={14} /></button>
+        </div>
+      )}
       <div className="chat-scroll" ref={scroller} onScroll={(e) => {
         const el = e.currentTarget;
         atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         if (el.scrollTop < 400) loadOlder();
       }}>
-        <div className="chat-column" onClick={(e) => { if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onBrowser: openBrowser, onError: setToast }); }}>
+        <div className="chat-column" onClick={(e) => { if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onBrowser: openBrowser, onError: setToast, onChoose: (name, paths, open) => setFileChoice({ name, paths, open }) }); }}>
           <LoadingState loading={messages === null} error={messages === null ? loadError : ''} what="the conversation" onRetry={() => load()} skeleton={<SkChat />} />
           {more && messages !== null && !isOffline && <p className="older-note">Earlier messages load as you scroll up. <button type="button" className="btn sm" onClick={loadOlder}>Load earlier messages</button></p>}
           {more && messages !== null && isOffline && <p className="older-note" role="status">Older messages are not on this phone; connect to the desktop or view them there.</p>}
@@ -1008,8 +1020,10 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               // Only chats started in a terminal can move; the daemon refuses the rest, so offer no button.
               <span className="grow">This chat runs in {chat.surface || 'another app'}, so only that app can send it messages. You can follow it here. To keep working from Noyce, start a new chat in this project.</span>
             ) : <>
-              <span className="grow">This chat runs in {chat.surface || 'another app'}. You can watch it here; to reply from Noyce, continue it here.</span>
-              <button type="button" className="btn primary" disabled={busy.busy('continue')} onClick={() => void act(() => source.command({ type: 'continue_here', session_id: chat.id }, 'continue_here_ack', 90000).then(() => undefined), 'continue')}>{busy.busy('continue') ? 'Moving...' : 'Continue in Noyce'}</button>
+              <span className="grow">{chat.state === 'running'
+                ? `This chat is working in ${chat.surface || 'another app'}. When it finishes and you close it there, you can continue it here.`
+                : `This chat runs in ${chat.surface || 'another app'}. You can watch it here; to reply from Noyce, continue it here.`}</span>
+              <button type="button" className="btn primary" disabled={busy.busy('continue') || chat.state === 'running'} onClick={() => void act(() => source.command({ type: 'continue_here', session_id: chat.id }, 'continue_here_ack', 90000).then(() => undefined), 'continue')}>{busy.busy('continue') ? 'Moving...' : 'Continue in Noyce'}</button>
             </>}
           </div>
         ) : (
@@ -1279,9 +1293,9 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const [models, setModels] = useState<Model[]>([]);
   useEffect(() => {
     let alive = true;
-    source.models().then((list) => { if (alive) setModels(list); }).catch(() => { if (alive) setModels([]); });
+    source.models(originOfWorkspace(chat.workspace)).then((list) => { if (alive) setModels(list); }).catch(() => { if (alive) setModels([]); });
     return () => { alive = false; };
-  }, [source]);
+  }, [source, chat.workspace]);
   /** The chat started for a review whose comments did not reach it yet; sending again reuses it. */
   const reviewLaunch = useRef<{ key: string; id: string } | null>(null);
   const paneChoices = addPaneChoices(agentChoices, chat.id);

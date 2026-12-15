@@ -1511,7 +1511,9 @@ async fn dispatch_request(
             }
         }
         Some("models") => {
-            let mut providers = crate::model_catalog::discover().await;
+            let mut providers =
+                crate::model_catalog::discover_for(request.get("origin").and_then(Value::as_str))
+                    .await;
             let profile_id = request
                 .get("profile_id")
                 .and_then(Value::as_str)
@@ -2208,8 +2210,9 @@ async fn dispatch_request(
                         .await
                 }
                 Err(
-                    error
-                    @ (crate::HandoffError::ImportedSession | crate::HandoffError::Command(_)),
+                    error @ (crate::HandoffError::ImportedSession
+                    | crate::HandoffError::Command(_)
+                    | crate::HandoffError::OrphanBusy),
                 ) => {
                     json!({"type":"error","message":error.to_string()})
                 }

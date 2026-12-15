@@ -754,7 +754,11 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                         run.needs_you = None;
                         run.submitted_at = Some(chrono::Utc::now().to_rfc3339());
                     }
-                    Err(crate::HandoffError::NotReady | crate::HandoffError::Busy) => {
+                    Err(
+                        crate::HandoffError::NotReady
+                        | crate::HandoffError::Busy
+                        | crate::HandoffError::OrphanBusy,
+                    ) => {
                         run.status = RunStatus::WaitingForAgent;
                         continue_if_fresh(&mut run);
                     }

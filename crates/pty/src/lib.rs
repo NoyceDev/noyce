@@ -766,7 +766,7 @@ fn take_lost_in(dir: &Path) -> Vec<SessionRecord> {
             continue;
         };
         if !valid_session_id(&record.session_id)
-            || is_pid_alive(record.host_pid)
+            || host_is_alive(&record)
             || child_is_alive(&record)
         {
             continue;
@@ -856,7 +856,7 @@ fn list_active_in(dir: &Path) -> Vec<SessionRecord> {
         {
             // A dead host's record is left for `take_lost_sessions`, which records why it ended
             // and offers it for automatic resume; deleting it here would lose both.
-            if is_pid_alive(record.host_pid) {
+            if host_is_alive(&record) {
                 sessions.push(record);
             }
         }
@@ -879,8 +879,15 @@ fn try_list_in(dir: &Path) -> Result<Vec<SessionRecord>, Error> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if path.extension().is_some_and(|ext| ext == "json") {
-            let record: SessionRecord = serde_json::from_str(&fs::read_to_string(&path)?)?;
-            if is_pid_alive(record.host_pid) {
+            // A host that ended between listing and reading removed its own record: that is
+            // one fewer live host, not an unreadable folder that hides every other host.
+            let text = match fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let record: SessionRecord = serde_json::from_str(&text)?;
+            if host_is_alive(&record) {
                 sessions.push(record);
             }
         }
@@ -906,13 +913,50 @@ fn host_running_in(dir: &Path, session_id: &str) -> Result<bool, Error> {
         return Ok(false);
     }
     let record: SessionRecord = serde_json::from_str(&fs::read_to_string(path)?)?;
-    Ok(is_pid_alive(record.host_pid))
+    Ok(host_is_alive(&record))
 }
 
 /// Checks whether a process ID is currently alive.
 #[must_use]
 pub fn is_pid_alive(pid: u32) -> bool {
     noyce_platform::process_is_alive(pid)
+}
+
+/// Whether a record's host process is still the one that wrote it. A host starts before it
+/// writes its record, so a live process with that PID that started well after the record's
+/// `started_at` is an unrelated process that reused the PID after the host died; trusting it
+/// would keep a dead chat looking live and block its recovery.
+#[must_use]
+pub fn host_is_alive(record: &SessionRecord) -> bool {
+    if !is_pid_alive(record.host_pid) {
+        return false;
+    }
+    let (Some(proc_start), Ok(recorded)) = (
+        noyce_platform::process_start_time(record.host_pid),
+        chrono::DateTime::parse_from_rfc3339(&record.started_at),
+    ) else {
+        return true;
+    };
+    let recorded_secs = u64::try_from(recorded.timestamp()).unwrap_or(0);
+    proc_start <= recorded_secs.saturating_add(120)
+}
+
+/// Records whose host died while the agent it launched kept running. Nothing in Noyce talks to
+/// that agent any more, but it still owns its native session: starting another agent on the
+/// same session would run two at once. Stopping the session ends it.
+#[must_use]
+pub fn orphaned_sessions() -> Vec<SessionRecord> {
+    let Ok(entries) = fs::read_dir(sessions_dir()) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|path| fs::read_to_string(path).ok())
+        .filter_map(|text| serde_json::from_str::<SessionRecord>(&text).ok())
+        .filter(|record| !host_is_alive(record) && child_is_alive(record))
+        .collect()
 }
 
 /// Whether `record.child_pid` still refers to the live agent this session launched. When
@@ -929,6 +973,11 @@ fn child_is_alive(record: &SessionRecord) -> bool {
     proc_start.abs_diff(recorded_secs) <= 120
 }
 
+/// How long an agent with no known ready marker must be quiet before its first chat input.
+const STARTUP_QUIET: Duration = Duration::from_millis(700);
+/// Longest a first message waits for that quiet moment.
+const STARTUP_QUIET_LIMIT: Duration = Duration::from_secs(8);
+
 /// Bounded in-memory terminal output buffer plus rendered VT100 screen.
 pub struct Scrollback {
     capacity: usize,
@@ -941,6 +990,12 @@ pub struct Scrollback {
     live_start: u64,
     log_file: Option<fs::File>,
     log_bytes: usize,
+    /// When the agent last wrote output, to tell a start-up still drawing from a settled one.
+    last_write: Option<std::time::Instant>,
+    /// Whether any chat input reached the agent since this host started.
+    had_input: bool,
+    /// When this buffer (the host) started.
+    created: std::time::Instant,
 }
 
 impl std::fmt::Debug for Scrollback {
@@ -966,7 +1021,23 @@ impl Scrollback {
             live_start: 0,
             log_file: None,
             log_bytes: 0,
+            last_write: None,
+            had_input: false,
+            created: std::time::Instant::now(),
         }
+    }
+
+    /// True while an agent with no known ready marker has not settled after start-up: before
+    /// its first input, output arrived within [`STARTUP_QUIET`]. A paste sent while the screen
+    /// is still being drawn can be lost, so the first message waits for a quiet moment.
+    /// An agent that redraws all the time (a clock, a spinner) never goes quiet, so the wait
+    /// ends [`STARTUP_QUIET_LIMIT`] after start either way.
+    fn startup_still_drawing(&self) -> bool {
+        !self.had_input
+            && self.created.elapsed() < STARTUP_QUIET_LIMIT
+            && self
+                .last_write
+                .is_some_and(|at| at.elapsed() < STARTUP_QUIET)
     }
 
     /// Creates a scrollback buffer backed by a log file, pre-loading its tail if present.
@@ -1001,6 +1072,7 @@ impl Scrollback {
             self.parser = vt100::Parser::new(rows, cols, 0);
         }
         self.total_bytes = self.total_bytes.saturating_add(data.len() as u64);
+        self.last_write = Some(std::time::Instant::now());
         if let Some(message) =
             noyce_core::quota::terminal_limit_message(&String::from_utf8_lossy(data))
         {
@@ -2346,8 +2418,23 @@ async fn host_input_handler(
     {
         return StatusCode::CONFLICT;
     }
+    // Agents with no ready marker Noyce can read (OpenCode, other terminal agents) get the
+    // first message once their start-up output has gone quiet, not while it is still drawing.
+    if !state.protocol
+        && !setup_marks(&state.agent).2
+        && state.agent != "codex"
+        && !matches!(state.agent.as_str(), "terminal" | "shell")
+        && body.starts_with(b"\x1b[200~")
+        && state
+            .scrollback
+            .lock()
+            .map_or(true, |output| output.startup_still_drawing())
+    {
+        return StatusCode::CONFLICT;
+    }
     if let Ok(mut output) = state.scrollback.lock() {
         output.limit_message = None;
+        output.had_input = true;
     }
     state.note_input(&body);
     let (written, acknowledged) = tokio::sync::oneshot::channel();
@@ -3168,7 +3255,7 @@ async fn stop_session_in(dir: &Path, session_id: &str) -> Result<(), Error> {
     if let Err(error) = send_stop(&record).await {
         // A host still running that will not take the request keeps its record: nothing
         // stopped, and saying otherwise would hide a working agent.
-        if is_pid_alive(record.host_pid) {
+        if host_is_alive(&record) {
             return Err(error);
         }
         // The host is gone but its agent is not, so the request reached nothing. Stop the agent
@@ -4516,6 +4603,34 @@ mod tests {
             assert_eq!(status, StatusCode::CONFLICT);
         }
         assert!(input_rx.try_recv().is_err());
+    }
+
+    /// A first message pasted while an agent with no ready marker was still drawing its
+    /// start-up could vanish; it now waits for a quiet moment, and only before the first input.
+    #[test]
+    fn a_first_message_waits_for_start_up_output_to_settle() {
+        let mut output = Scrollback::new(4096);
+        assert!(
+            !output.startup_still_drawing(),
+            "nothing drawn yet: the empty check covers it"
+        );
+        output.append(b"opencode v1\r\n");
+        assert!(output.startup_still_drawing());
+        output.last_write = Some(std::time::Instant::now() - STARTUP_QUIET);
+        assert!(!output.startup_still_drawing());
+        output.append(b"more");
+        output.had_input = true;
+        assert!(
+            !output.startup_still_drawing(),
+            "later messages are never held"
+        );
+        let mut busy = Scrollback::new(4096);
+        busy.append(b"spinner");
+        busy.created = std::time::Instant::now() - STARTUP_QUIET_LIMIT;
+        assert!(
+            !busy.startup_still_drawing(),
+            "a screen that never settles is not waited on forever"
+        );
     }
 
     #[test]

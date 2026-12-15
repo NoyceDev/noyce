@@ -188,6 +188,38 @@ pub enum HandoffError {
     /// A slash command that cannot run in this chat; the text says why and what to do.
     #[error("{0}")]
     Command(String),
+    /// The chat's agent outlived its Noyce host and is still writing output.
+    #[error(
+        "This chat's agent is still running from before Noyce lost contact with it, and it wrote output in the last 2 minutes. Starting another now would run two agents on the same conversation. Wait for it to finish, then send again: Noyce ends the old agent once it has been quiet for 2 minutes."
+    )]
+    OrphanBusy,
+}
+
+/// How long an agent whose host died must be quiet before Noyce ends it to start the chat again.
+const ORPHAN_QUIET: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// An agent whose Noyce host died keeps its native session. Starting another on the same
+/// conversation would run two at once, so a quiet one is ended first and a busy one refuses.
+async fn settle_orphans(members: &[String]) -> Result<(), HandoffError> {
+    for orphan in noyce_pty::orphaned_sessions()
+        .into_iter()
+        .filter(|record| members.contains(&record.session_id))
+    {
+        let recent = noyce_pty::last_output_at(&orphan.session_id)
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age < ORPHAN_QUIET);
+        if recent {
+            return Err(HandoffError::OrphanBusy);
+        }
+        noyce_pty::stop_session(&orphan.session_id)
+            .await
+            .map_err(|error| {
+                HandoffError::Launch(format!(
+                    "the earlier agent for this chat could not be stopped ({error})"
+                ))
+            })?;
+    }
+    Ok(())
 }
 
 /// Resolve an interactive agent for a model, rejecting mismatched agent requests.
@@ -659,7 +691,7 @@ pub(crate) async fn ensure_conversation_running(
     db: &Mutex<Database>,
     id: &str,
 ) -> Result<noyce_pty::SessionRecord, HandoffError> {
-    let (native, agent, repo, model, bound_profile) = {
+    let members = {
         let guard = db.lock().await;
         let sessions = guard.list_active_sessions(usize::MAX)?;
         let hosted = noyce_pty::list_active_sessions();
@@ -669,6 +701,13 @@ pub(crate) async fn ensure_conversation_running(
             }
             return Ok(record.clone());
         }
+        let mut members = guard.conversation_member_ids(id)?;
+        members.push(id.to_owned());
+        members
+    };
+    settle_orphans(&members).await?;
+    let (native, agent, repo, model, bound_profile) = {
+        let guard = db.lock().await;
         if guard.conversation_launch(id)?.is_none() {
             return Err(if guard.get_session_focus_target(id)?.is_some() {
                 HandoffError::ImportedSession
@@ -1104,20 +1143,43 @@ async fn slash_command_prompt(
 /// An agent can swallow the Enter that follows a long paste (a big note, an image path). The
 /// host presses Enter again only while its screen still shows this prompt unsent, so a prompt
 /// that went through, or one the person is editing, is left alone.
+///
+/// A chat's first message can also vanish entirely: pasted while the agent was still drawing
+/// its start-up, it never reaches the composer, and pressing Enter again finds nothing. For a
+/// first message only, when the agent was never seen working and its screen shows it ready with
+/// no trace of the text, the host pastes it once more (the same check automations rely on).
 fn spawn_enter_follow_up(record: noyce_pty::SessionRecord, prompt: String) {
     if matches!(record.agent.as_str(), "terminal" | "shell") {
         return;
     }
+    let first = record.first_input_at.is_none();
     tokio::spawn(async move {
+        let mut saw_busy = false;
         for wait in ENTER_FOLLOW_UP_SECS {
             tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
             if matches!(noyce_pty::retry_enter(&record, &prompt).await, Ok(true)) {
                 tracing::info!("chat prompt was still unsent; pressed Enter again");
                 return;
             }
+            saw_busy |= noyce_pty::turn_busy(&record).await == Some(true);
+        }
+        if !first || saw_busy {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(LOST_FIRST_PROMPT_SECS)).await;
+        if noyce_pty::turn_busy(&record).await != Some(true)
+            && matches!(
+                noyce_pty::resend_lost_prompt(&record, &prompt).await,
+                Ok(true)
+            )
+        {
+            tracing::info!("chat's first prompt never reached the agent; pasted it again");
         }
     });
 }
+
+/// Extra seconds before a first message that left no trace is pasted again (15 s after send).
+const LOST_FIRST_PROMPT_SECS: u64 = 7;
 
 /// Seconds between follow-up checks after a chat send (3 s, then 5 s more).
 const ENTER_FOLLOW_UP_SECS: [u64; 2] = [3, 5];

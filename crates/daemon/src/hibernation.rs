@@ -174,6 +174,39 @@ pub(crate) struct HibernateRequest {
     pub has_unsent_input: bool,
 }
 
+/// The ingested row of a hosted conversation. A conversation is known by several ids (its own,
+/// each host, each native session) and rows are keyed by the native one, so matching only the
+/// conversation id finds nothing for a hosted chat and makes a busy chat look idle.
+fn conversation_row<'a>(
+    db: &Database,
+    id: &str,
+    record: Option<&noyce_pty::SessionRecord>,
+    sessions: &'a [noyce_core::Session],
+) -> Option<&'a noyce_core::Session> {
+    let root = db.conversation_id(id).unwrap_or_else(|_| id.to_owned());
+    let aliases = db.conversation_member_ids(id).unwrap_or_default();
+    sessions.iter().find(|s| {
+        s.id == root
+            || s.id == id
+            || record.is_some_and(|r| {
+                r.session_id == s.id || r.native_id.as_deref() == Some(s.id.as_str())
+            })
+            || aliases.iter().any(|alias| alias == &s.id)
+    })
+}
+
+/// The agent's own session id for a host. A protocol host reports it; a terminal host does not,
+/// but ingest bound the native session to the conversation, so that mapping is the fallback.
+/// Without it a hibernated terminal chat woke as a fresh agent with no history.
+fn observed_native_id(db: &Database, record: &noyce_pty::SessionRecord) -> Option<String> {
+    record.native_id.clone().or_else(|| {
+        db.host_native_id(&record.session_id)
+            .ok()
+            .flatten()
+            .filter(|native| native != &record.session_id)
+    })
+}
+
 /// `POST /api/v1/sessions/{id}/hibernate`
 pub(crate) async fn hibernate_session_handler(
     headers: HeaderMap,
@@ -206,7 +239,7 @@ pub(crate) async fn hibernate_session_handler(
         let host = crate::remote::conversation_host(&db, &id, &sessions, &hosted)
             .ok()
             .flatten();
-        let session = sessions.iter().find(|s| s.id == id);
+        let session = conversation_row(&db, &id, host, &sessions);
 
         let is_working = session.is_some_and(|s| {
             matches!(
@@ -246,8 +279,7 @@ pub(crate) async fn hibernate_session_handler(
             .or_else(|| session.and_then(|s| s.model.clone()))
             .or_else(|| launch.and_then(|l| l.model));
         let native_id = host
-            .as_ref()
-            .and_then(|h| h.native_id.clone())
+            .and_then(|h| observed_native_id(&db, h))
             .or_else(|| session.map(|s| s.id.clone()));
         let host_id = host.as_ref().map(|h| h.session_id.clone());
         let child_pid = host.as_ref().map(|h| h.child_pid);
@@ -366,7 +398,17 @@ pub(crate) async fn wake_session_inner(
 ) -> Result<(bool, Option<String>, String), (StatusCode, String)> {
     let (saved, live, routed_elsewhere) = {
         let db = db.lock().await;
-        let saved = load_hibernated(&db).get(id).cloned();
+        let mut saved = load_hibernated(&db).get(id).cloned();
+        // Saved before Noyce recorded terminal hosts' native ids: the conversation mapping still
+        // knows which agent session holds the history.
+        if let Some(state) = saved.as_mut().filter(|state| state.native_id.is_none()) {
+            state.native_id = db
+                .conversation_target(id)
+                .ok()
+                .flatten()
+                .and_then(|(_, native, _)| native)
+                .filter(|native| native != id);
+        }
         let routed_elsewhere = db
             .conversation_target(id)
             .ok()
@@ -562,18 +604,7 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
             let root = guard
                 .conversation_id(&record.session_id)
                 .unwrap_or_else(|_| record.session_id.clone());
-            // A conversation is known by several ids (its own, each host, each native
-            // session) and the ingested rows are keyed by the native one, so matching only the
-            // conversation id finds nothing for a hosted chat and makes it look idle.
-            let aliases = guard
-                .conversation_member_ids(&record.session_id)
-                .unwrap_or_default();
-            let session = sessions.iter().find(|s| {
-                s.id == root
-                    || s.id == record.session_id
-                    || record.native_id.as_deref() == Some(s.id.as_str())
-                    || aliases.iter().any(|alias| alias == &s.id)
-            });
+            let session = conversation_row(&guard, &record.session_id, Some(&record), &sessions);
             let is_working = session.is_some_and(|s| {
                 matches!(
                     s.state,
@@ -614,7 +645,8 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
             if noyce_core::hibernation::evaluate_idle_policy(&candidate, &settings)
                 == HibernateDecision::Hibernate
             {
-                list.push((root, record));
+                let native_id = observed_native_id(&guard, &record);
+                list.push((root, record, native_id));
             }
         }
         (settings, list)
@@ -625,7 +657,7 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
     }
 
     let _guard = crate::CONVERSATION_CONTROL.lock().await;
-    for (root, record) in candidates {
+    for (root, record, native_id) in candidates {
         let freed_memory_bytes = measure_process_rss_bytes(record.child_pid);
         crate::approvals::global().revoke(&record.session_id);
         if let Err(err) = stop_hosted(&record.session_id).await {
@@ -641,7 +673,7 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
             agent: record.agent,
             repo_path: record.repo_path,
             model: record.model,
-            native_id: record.native_id,
+            native_id,
             hibernated_at: Utc::now().to_rfc3339(),
             scrollback: String::new(),
             freed_memory_bytes,
@@ -832,6 +864,52 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(text.contains("unsent input"), "{text}");
+    }
+
+    /// A terminal host never reports its agent's session id, so hibernating one saved none and
+    /// waking it started a fresh agent with no history; manual hibernate also looked the chat up
+    /// by its own id only, so a busy hosted chat looked idle and its turn was cut off.
+    #[tokio::test]
+    async fn a_terminal_host_keeps_its_agent_session_and_its_busy_row() {
+        let (_app, db) = test_app();
+        let guard = db.lock().await;
+        guard
+            .bind_conversation_host("host-1", "native-1")
+            .expect("bind");
+        let record = noyce_pty::SessionRecord {
+            session_id: "host-1".into(),
+            agent: "claude-code".into(),
+            repo_path: "/tmp".into(),
+            model: None,
+            host_pid: 1,
+            child_pid: 1,
+            port: 1,
+            token: "fixture".into(),
+            started_at: Utc::now().to_rfc3339(),
+            native_id: None,
+            first_input_at: None,
+        };
+        assert_eq!(
+            observed_native_id(&guard, &record).as_deref(),
+            Some("native-1")
+        );
+        let rows = vec![noyce_core::Session {
+            id: "native-1".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: "p".into(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: noyce_core::SessionState::Thinking,
+            pid: None,
+            started_at: Utc::now(),
+            last_event_at: Utc::now(),
+        }];
+        let found = conversation_row(&guard, "host-1", Some(&record), &rows);
+        assert_eq!(found.map(|s| s.id.as_str()), Some("native-1"));
+        // Found through the conversation's aliases even when no host record is at hand.
+        assert!(conversation_row(&guard, "host-1", None, &rows).is_some());
     }
 
     #[tokio::test]

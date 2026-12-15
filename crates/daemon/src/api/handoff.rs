@@ -361,6 +361,13 @@ pub(super) fn handoff_error_response(error: crate::HandoffError) -> axum::respon
     if let crate::HandoffError::Command(message) = &error {
         return (StatusCode::BAD_REQUEST, Json(json!({"message": message}))).into_response();
     }
+    if matches!(error, crate::HandoffError::OrphanBusy) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"message": error.to_string()})),
+        )
+            .into_response();
+    }
     let (status, message) = match error {
         crate::HandoffError::ImportedSession => (
             StatusCode::FORBIDDEN,
@@ -390,7 +397,9 @@ pub(super) fn handoff_error_response(error: crate::HandoffError) -> axum::respon
             StatusCode::INTERNAL_SERVER_ERROR,
             "Conversation metadata could not be read. Reload and retry.",
         ),
-        crate::HandoffError::Launch(_) | crate::HandoffError::Command(_) => (
+        crate::HandoffError::Launch(_)
+        | crate::HandoffError::Command(_)
+        | crate::HandoffError::OrphanBusy => (
             StatusCode::BAD_GATEWAY,
             "The target agent could not start or accept the handoff. Check its installation and desktop login.",
         ),
