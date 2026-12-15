@@ -248,6 +248,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [sshHosts, setSshHosts] = useState<{ ready: { target: SshTarget; agents: string[]; folder: string }[]; notReady: number } | null>(null);
   const [later, setLater] = useState('');
   const [models, setModels] = useState<Model[]>([]);
+  const [modelNotes, setModelNotes] = useState<Record<string, string>>({});
   const [modelsError, setModelsError] = useState('');
   const [genericClis, setGenericClis] = useState<{ id: string; label: string; binary: string; installed: boolean }[]>([]);
   const [profiles, setProfiles] = useState<ProviderProfile[]>([]);
@@ -393,10 +394,13 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     setModelsError('');
     if (!connected) return;
     let active = true;
-    source.models().then((models) => { if (active) setModels(models); })
+    // The CLIs and sign-ins of a WSL distro are its own, so its chats list that distro's models.
+    const where = runOrigin.startsWith('wsl:') ? runOrigin : undefined;
+    const load = source.modelCatalog ? source.modelCatalog(where) : source.models(where).then((list) => ({ models: list, notes: {} }));
+    load.then((catalog) => { if (active) { setModels(catalog.models); setModelNotes(catalog.notes); } })
       .catch((error: Error) => { if (active) setModelsError(`Could not load the model list: ${reason(error, 'no answer')}. The agent's default model is used.`); });
     return () => { active = false; };
-  }, [source, connectionRevision]);
+  }, [source, connectionRevision, runOrigin]);
   useEffect(() => {
     if (!connected) return;
     let active = true;
@@ -752,6 +756,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             const p = agentCards[i];
             if (p.provider !== agent) return [row];
             const list = models.filter((m) => m.agent === agent);
+            // An agent with no models says why (signed out here, not installed in this distro).
+            if (list.length === 0 && modelNotes[agent]) {
+              return [row, <p key={`${p.provider}:models-note`} className="model-list faint" role="note">{modelNotes[agent]}</p>];
+            }
             return [row, list.length > 0 && <div key={`${p.provider}:models`} className="model-list" role="group" aria-label={`${p.name} models`}>{list.map((m) => {
               const picked = m === currentModel;
               return (

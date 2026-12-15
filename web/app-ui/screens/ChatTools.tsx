@@ -451,7 +451,7 @@ function CodeView({ text, language, path }: { text: string; language: string; pa
   );
 }
 
-export interface Preview { path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean; /** Images in the opening scope, with keys that restore thumbnail focus. */ gallery?: ImageGallery; chatGallery?: ImageGallery }
+export interface Preview { /** Found by name before a large folder's search finished. */ searchIncomplete?: boolean; path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean; /** Images in the opening scope, with keys that restore thumbnail focus. */ gallery?: ImageGallery; chatGallery?: ImageGallery }
 
 /** Only real web addresses become links: "AGENTS.md" and "README.md" are file names, not domains. */
 export function onlyWebLinks(md: MarkdownIt): void {
@@ -460,7 +460,7 @@ export function onlyWebLinks(md: MarkdownIt): void {
 
 /** Opens a file in the chat's folder for the file pane; rejects when it is not there. */
 export function openWorkspaceFile(source: Source, chatId: string, path: string, lookupByName = false): Promise<Preview> {
-  return source.command({ type: 'repo_file', session_id: chatId, path, ...(lookupByName ? { lookup_by_name: true } : {}) }, 'repo_file').then((r) => ({ ...toPreview(r), inRepo: r.attachment !== true }));
+  return source.command({ type: 'repo_file', session_id: chatId, path, ...(lookupByName ? { lookup_by_name: true } : {}) }, 'repo_file').then((r) => ({ ...toPreview(r), inRepo: r.attachment !== true, ...(r.search_incomplete === true && { searchIncomplete: true }) }));
 }
 
 /** Resolves "./a/../b.md" against a folder ("docs") into a path inside the chat's folder, or null if it escapes. */
@@ -482,7 +482,7 @@ export function resolveWorkspacePath(href: string, folder = ''): string | null {
  */
 const modifierHeld = (event: unknown) => { const e = event as { ctrlKey?: boolean; metaKey?: boolean }; return Boolean(e.ctrlKey || e.metaKey); };
 
-export function followLink(event: { target: EventTarget | null; preventDefault: () => void }, options: { source: Source; chat: Chat; folder?: string; onOpen: (p: Preview) => void; onBrowser?: (url: string) => void; onError: (message: string) => void }): void {
+export function followLink(event: { target: EventTarget | null; preventDefault: () => void }, options: { source: Source; chat: Chat; folder?: string; onOpen: (p: Preview) => void; onBrowser?: (url: string) => void; onError: (message: string) => void; onChoose?: (name: string, paths: string[], open: (path: string) => void) => void }): void {
   const anchor = (event.target as HTMLElement | null)?.closest?.('a');
   if (!anchor) return;
   event.preventDefault();
@@ -491,7 +491,9 @@ export function followLink(event: { target: EventTarget | null; preventDefault: 
   if (/^https?:\/\//i.test(href)) { openLink(href, { external: modifierHeld(event), pane: options.onBrowser }); return; }
   // A file:/// link or an absolute path goes to the computer as written: it maps it into the
   // chat's folder, or says the file is outside it.
-  if (/^file:\/\//i.test(href) || /^[a-z]:[\\/]/i.test(href)) {
+  // In a WSL chat, "/home/..." is a Linux absolute path: the computer maps it, not the browser.
+  const linuxAbsolute = /^\/(?!\/)/.test(href) && /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]/i.test(options.chat.workspace || '');
+  if (/^file:\/\//i.test(href) || /^[a-z]:[\\/]/i.test(href) || linuxAbsolute) {
     openWorkspaceFile(options.source, options.chat.hostedId || options.chat.id, href)
       .then(options.onOpen)
       .catch((error: Error) => options.onError(error.message || 'Could not open that file.'));
@@ -501,9 +503,22 @@ export function followLink(event: { target: EventTarget | null; preventDefault: 
   const path = resolveWorkspacePath(href, options.folder);
   if (!path) { options.onError("That link points outside this chat's folder."); return; }
   const lookupByName = inlineFile && !href.includes('/');
-  openWorkspaceFile(options.source, options.chat.hostedId || options.chat.id, path, lookupByName)
-    .then(options.onOpen)
-    .catch((error: Error) => options.onError(error.message || `Could not open ${path}.`));
+  const chatId = options.chat.hostedId || options.chat.id;
+  const open = (target: string, byName: boolean) => openWorkspaceFile(options.source, chatId, target, byName)
+    .then((preview) => {
+      options.onOpen(preview);
+      // Found before the search budget ran out: another copy deeper down is possible.
+      if (preview.searchIncomplete) options.onError(`Opened ${preview.path}. The folder is too large to check for other files with this name.`);
+    })
+    .catch((error: Error) => {
+      const candidates = commandReply(error)?.candidates;
+      if (Array.isArray(candidates) && candidates.length > 1 && options.onChoose) {
+        options.onChoose(path, candidates.filter((c): c is string => typeof c === 'string'), (picked) => { void open(picked, false); });
+        return;
+      }
+      options.onError(error.message || `Could not open ${target}.`);
+    });
+  void open(path, lookupByName);
 }
 
 export function toPreview(r: Reply): Preview {

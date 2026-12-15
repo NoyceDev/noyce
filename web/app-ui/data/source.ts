@@ -299,6 +299,10 @@ interface ReasoningEffort {
 
 export interface ProviderModels {
   agent: string;
+  /** authenticated, configured, signed_out, unavailable or unknown. */
+  status?: string;
+  /** Why the provider lists what it lists (sign-in, install, catalog state), in plain words. */
+  message?: string;
   models?: { model: string; display_name: string; reasoning_effort?: ReasoningEffort; aliases?: string[] }[];
 }
 
@@ -322,6 +326,18 @@ export function catalogModels(providers: ProviderModels[] = []): Model[] {
     })),
   );
 }
+
+/** Each agent's catalog explanation, for an agent that lists no models, keyed like `Model.agent`. */
+export function catalogNotes(providers: ProviderModels[] = []): Record<string, string> {
+  const notes: Record<string, string> = {};
+  for (const { agent, models = [], message } of providers) {
+    if (message && !models.some((m) => m.model !== '@default')) notes[agent === 'claude' ? 'claude-code' : agent] = message;
+  }
+  return notes;
+}
+
+/** Models plus the reason an agent lists none, for where a chat runs. */
+export type ModelCatalog = { models: Model[]; notes: Record<string, string> };
 
 export interface Change {
   file: string;
@@ -507,7 +523,10 @@ export interface Source {
   switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<SwitchResult>;
   prepareHandoffSummary?(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare>;
   generateAiHandoffSummary?(chatId: string): Promise<HandoffSummaryResult>;
-  models(): Promise<Model[]>;
+  /** Models the CLIs report where a chat runs: `wsl:<distro>` for a WSL distro, this computer otherwise. */
+  models(origin?: string): Promise<Model[]>;
+  /** The same, with each empty provider's explanation. */
+  modelCatalog?(origin?: string): Promise<ModelCatalog>;
   changes(chatId: string): Promise<Change[]>;
   proofList?(chatId: string): Promise<ProofListResponse>;
   proofAdd?(chatId: string, input: AddProofInput): Promise<{ item: ProofAttachment; summary: ProofSummary }>;

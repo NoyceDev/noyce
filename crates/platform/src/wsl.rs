@@ -223,6 +223,88 @@ pub fn settings_has_noyce_hook(settings: &str) -> bool {
         .is_some_and(|command| command.contains("statusline --origin wsl:"))
 }
 
+/// Programs the Noyce hook and status-line commands run, as written in Claude `settings.json`.
+/// A program moved or uninstalled since integration fails every tool call with ENOENT, so
+/// "integrated" also needs each of these to exist.
+#[must_use]
+pub fn noyce_hook_programs(settings: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(settings) else {
+        return Vec::new();
+    };
+    fn commands(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, item) in map {
+                    match item {
+                        serde_json::Value::String(text) if key == "command" => {
+                            out.push(text.clone());
+                        }
+                        _ => commands(item, out),
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|item| commands(item, out)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    if let Some(hooks) = value.get("hooks") {
+        commands(hooks, &mut found);
+    }
+    if let Some(line) = value
+        .pointer("/statusLine/command")
+        .and_then(serde_json::Value::as_str)
+    {
+        found.push(line.to_owned());
+    }
+    let mut programs: Vec<String> = found
+        .iter()
+        .filter(|command| command.contains("noyce") || command.contains("gnomcode"))
+        .filter_map(|command| {
+            let command = command.trim_start();
+            let program =
+                if let Some(quote) = command.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                    let quoted = &command[1..];
+                    &quoted[..quoted.find(quote)?]
+                } else {
+                    // Unquoted, a path with spaces still ends at the first space after its own name.
+                    let lower = command.to_ascii_lowercase();
+                    let name = lower.find("noyce").or_else(|| lower.find("gnomcode"))?;
+                    let end = command[name..]
+                        .find(' ')
+                        .map_or(command.len(), |i| name + i);
+                    &command[..end]
+                };
+            (!program.is_empty()).then(|| program.to_owned())
+        })
+        .collect();
+    programs.sort();
+    programs.dedup();
+    programs
+}
+
+/// Where a program path from a distro's settings lives as seen from Windows: `/mnt/c/x` is
+/// `C:\x`, any other absolute Linux path is inside the distro's share, and a Windows path
+/// stays as it is.
+#[must_use]
+pub fn distro_program_path(share: &Path, program: &str) -> Option<PathBuf> {
+    if let Some(rest) = program.strip_prefix("/mnt/") {
+        let mut parts = rest.splitn(2, '/');
+        let drive = parts.next().filter(|d| d.len() == 1)?;
+        let tail = parts.next().unwrap_or("").replace('/', "\\");
+        return Some(PathBuf::from(format!(
+            "{}:\\{tail}",
+            drive.to_ascii_uppercase()
+        )));
+    }
+    if let Some(rest) = program.strip_prefix('/') {
+        return Some(share.join(rest.replace('/', "\\")));
+    }
+    let bytes = program.as_bytes();
+    (bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        .then(|| PathBuf::from(program))
+}
+
 /// `C:\Program Files\G\noyce.exe` as seen from inside a distro: `/mnt/c/Program Files/G/noyce.exe`.
 #[must_use]
 pub fn windows_to_wsl_path(path: &str) -> Option<String> {
@@ -334,8 +416,15 @@ pub fn claude_hook_states(distro: &str) -> Vec<(PathBuf, bool)> {
         .map(|home| home.join(".claude"))
         .filter(|dir| dir.is_dir())
         .map(|dir| {
-            let hooked = std::fs::read_to_string(dir.join("settings.json"))
-                .is_ok_and(|text| settings_has_noyce_hook(&text));
+            let share = distro_share(distro);
+            let hooked = std::fs::read_to_string(dir.join("settings.json")).is_ok_and(|text| {
+                // A hook whose program was moved or removed fails every tool call: it needs
+                // setting up again, the same as a missing one.
+                settings_has_noyce_hook(&text)
+                    && noyce_hook_programs(&text).iter().all(|program| {
+                        distro_program_path(&share, program).is_none_or(|path| path.is_file())
+                    })
+            });
             (dir, hooked)
         })
         .collect()
@@ -476,6 +565,31 @@ mod tests {
         );
         assert_eq!(windows_to_wsl_path("/usr/bin/x"), None);
         assert!(claude_hook_states("NoSuchDistro").is_empty());
+    }
+
+    #[test]
+    fn hook_programs_are_found_so_a_moved_install_reads_as_missing() {
+        let settings = r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"'/mnt/c/Users/u/AppData/Local/Gnomcode/desktop/gnomcode.exe' hook"}]},{"hooks":[{"command":"other-tool run"}]}],"Stop":[{"hooks":[{"command":"\"/mnt/c/Program Files/Noyce/noyce.exe\" hook stop"}]}]},"statusLine":{"command":"/mnt/c/Program Files/Noyce/noyce.exe statusline --origin wsl:U"}}"#;
+        let programs = noyce_hook_programs(settings);
+        assert_eq!(
+            programs,
+            vec![
+                "/mnt/c/Program Files/Noyce/noyce.exe".to_owned(),
+                "/mnt/c/Users/u/AppData/Local/Gnomcode/desktop/gnomcode.exe".to_owned(),
+            ]
+        );
+        assert!(!programs.iter().any(|p| p.contains("other-tool")));
+        assert!(noyce_hook_programs("not json").is_empty());
+        let share = distro_share("Ubuntu");
+        assert_eq!(
+            distro_program_path(&share, "/mnt/c/Program Files/Noyce/noyce.exe"),
+            Some(PathBuf::from(r"C:\Program Files\Noyce\noyce.exe"))
+        );
+        assert_eq!(
+            distro_program_path(&share, "/usr/local/bin/noyce"),
+            Some(share.join(r"usr\local\bin\noyce"))
+        );
+        assert_eq!(distro_program_path(&share, "noyce"), None);
     }
 
     #[test]

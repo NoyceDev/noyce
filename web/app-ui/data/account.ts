@@ -17,7 +17,7 @@ import {
   type OfflineScope,
 } from './offline-history';
 import { attachmentPreviewKind } from '../shell/sources';
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { CHAT_PAGE, catalogModels, catalogNotes, type ModelCatalog, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { diffStats } from './local';
 import { mergeSnapshotChats } from './snapshot-chats';
 
@@ -566,9 +566,14 @@ export class AccountSource implements Source {
     ) as unknown as Promise<HandoffSummaryResult>;
   }
 
-  async models(): Promise<Model[]> {
-    const reply = await this.link.request({ type: 'models' }, 'models');
-    return catalogModels(reply.providers as ProviderModels[] | undefined);
+  async models(origin?: string): Promise<Model[]> {
+    return (await this.modelCatalog(origin)).models;
+  }
+
+  async modelCatalog(origin?: string): Promise<ModelCatalog> {
+    const reply = await this.link.request({ type: 'models', ...(origin?.startsWith('wsl:') ? { origin } : {}) }, 'models');
+    const providers = reply.providers as ProviderModels[] | undefined;
+    return { models: catalogModels(providers), notes: catalogNotes(providers) };
   }
 
   async changes(chatId: string): Promise<Change[]> {

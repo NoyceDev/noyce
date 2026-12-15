@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { CHAT_PAGE, catalogModels, catalogNotes, type ModelCatalog, isHiddenProject, projectTotals, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { normalizeNativeQueue } from '../ui/queue';
 
 function token(): string {
@@ -472,9 +472,14 @@ export class LocalSource implements Source {
     return send<HandoffSummaryResult>(`/api/v1/sessions/${enc(chatId)}/handoff/summarize`, 'POST', {});
   }
 
-  async models(): Promise<Model[]> {
-    const data = await get<{ providers?: ProviderModels[] }>('/api/v1/model-catalog', 25000);
-    return catalogModels(data.providers);
+  async models(origin?: string): Promise<Model[]> {
+    return (await this.modelCatalog(origin)).models;
+  }
+
+  async modelCatalog(origin?: string): Promise<ModelCatalog> {
+    const query = origin?.startsWith('wsl:') ? `?origin=${encodeURIComponent(origin)}` : '';
+    const data = await get<{ providers?: ProviderModels[] }>(`/api/v1/model-catalog${query}`, 25000);
+    return { models: catalogModels(data.providers), notes: catalogNotes(data.providers) };
   }
 
   async changes(chatId: string): Promise<Change[]> {

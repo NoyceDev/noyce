@@ -847,7 +847,7 @@ function WslDistros({ api }: { api: DesktopApi }) {
         <Row
           key={d.name}
           title={d.label}
-          desc={notes[d.name]?.text || (!d.running ? 'Not running. Start it (open a terminal in it), then set it up here.' : d.claude_hook === 'integrated' ? 'Claude Code limits and approvals from this distro reach Noyce.' : d.claude_hook === 'missing' ? 'Claude Code here is not set up, so its limits and approvals do not reach Noyce.' : 'No Claude Code settings found yet. Run Claude once in this distro, then set it up.')}
+          desc={notes[d.name]?.text || (!d.running ? 'Not running. Start it (open a terminal in it), then set it up here.' : d.claude_hook === 'integrated' ? 'Claude Code limits and approvals from this distro reach Noyce.' : d.claude_hook === 'missing' ? 'Claude Code here is not set up, or it points at a Noyce install that moved, so its limits and approvals do not reach Noyce. Set it up again to fix this.' : 'No Claude Code settings found yet. Run Claude once in this distro, then set it up.')}
         >
           {d.running && d.claude_hook !== 'integrated'
             ? <button type="button" className="btn outline" disabled={busy !== ''} onClick={() => void setUp(d.name)}>{busy === d.name ? 'Setting up...' : 'Set up'}</button>

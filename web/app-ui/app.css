@@ -4166,3 +4166,10 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
   .profile-swatch,
   .pane-pin-btn { transition: none; }
 }
+
+/* Choosing between files that share a name: compact, inside the chat pane, never full width noise. */
+.file-choice { display: flex; align-items: flex-start; gap: 8px; margin: 6px 12px 0; padding: 8px 10px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-floating); min-width: 0; }
+.file-choice .meta { margin: 4px 0 0; flex: 0 0 auto; }
+.file-choice-list { display: flex; flex-wrap: wrap; gap: 4px; flex: 1 1 auto; min-width: 0; }
+.file-choice-list .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 520px) { .file-choice { flex-wrap: wrap; } }
