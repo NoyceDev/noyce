@@ -919,6 +919,14 @@ fn load_sessions(db: &Database) -> Vec<RemoteSession> {
         .unwrap_or_default()
 }
 
+/// Which machine each remote chat runs on and how its connection stands, for the chat list.
+pub(crate) fn session_summaries(db: &Database) -> Vec<Value> {
+    load_sessions(db)
+        .into_iter()
+        .map(|s| json!({"session_id": s.session_id, "target_id": s.target_id, "state": s.state}))
+        .collect()
+}
+
 /// How many chats on `target_id` have not ended: changing which machine the target names would
 /// silently move them to another computer.
 pub(crate) fn open_chats_on(db: &Database, target_id: &str) -> usize {
@@ -2347,6 +2355,7 @@ mod tests {
             user: Some("dev".into()),
             port: Some(2222),
             cwd: "~/my project".into(),
+            name: None,
         }
     }
 
