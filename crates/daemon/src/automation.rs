@@ -267,8 +267,12 @@ async fn native_send(
     })
     .await?
     .ok_or("That message was already sent.")?;
-    let result = noyce_pty::native_turn_action(record, action, &message.text).await;
     let id = id.to_owned();
+    let Some(words) = message.deliverable_text() else {
+        store(db, move |db| db.finish_message(&id, "failed")).await?;
+        return Err(SECRET_GONE.into());
+    };
+    let result = noyce_pty::native_turn_action(record, action, &words).await;
     match result {
         Ok(()) => {
             store(db, move |db| db.finish_message(&id, "delivered")).await?;
@@ -1197,7 +1201,17 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
             continue;
         };
         let notice_key = format!("outcome:{}", first.id);
-        let text = first.text.clone();
+        let Some(text) = first.deliverable_text() else {
+            let id = first.id.clone();
+            if store(db, move |db| db.finish_message(&id, "failed"))
+                .await
+                .is_err()
+            {
+                tracing::warn!("scheduled delivery outcome could not be saved");
+            }
+            notice(db, &notice_key, &conversation, SECRET_GONE).await;
+            continue;
+        };
         let result =
             crate::deliver_conversation_prompt_locked(db, &conversation, &text, false).await;
         if matches!(
@@ -1236,6 +1250,10 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
         notice(db,&notice_key,&conversation,if result.is_ok(){accepted.as_str()}else{"Scheduled delivery could not be confirmed. Check the agent terminal before retrying; it will not be replayed."}).await;
     }
 }
+
+/// Said when a queued message held a secret and Noyce restarted before sending it: the store
+/// keeps only the copy with the secret removed, which is not what was written.
+const SECRET_GONE: &str = "A queued message was not sent: it contained a secret, and Noyce restarted before sending it, so only a copy with the secret removed is left. Write it again in the chat.";
 
 async fn resume_due(db: &Arc<Mutex<Database>>) {
     // This runs every second: read the limits only when a chat is waiting for a reset.

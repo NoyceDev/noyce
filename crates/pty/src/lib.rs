@@ -141,6 +141,29 @@ pub fn launch_command(
     })
 }
 
+/// Launch override a model switch sets when the agent it replaces was not in plan mode, so the
+/// resumed agent keeps working as before instead of reopening in plan mode.
+pub const RESUME_KEEPS_MODE_ENV: &str = "NOYCE_RESUME_KEEPS_MODE";
+
+/// Drops the plan mode a resume adds by default (see [`resume_command_with_model`]) when the
+/// launch says the previous agent was not planning.
+fn keep_resume_mode(
+    mut launch: LaunchCommand,
+    env_overrides: &[(String, String)],
+) -> LaunchCommand {
+    if env_overrides
+        .iter()
+        .any(|(key, value)| key == RESUME_KEEPS_MODE_ENV && value == "1")
+        && let Some(at) = launch
+            .arguments
+            .windows(2)
+            .position(|pair| pair[0] == "--mode" && pair[1] == "plan")
+    {
+        launch.arguments.drain(at..at + 2);
+    }
+    launch
+}
+
 fn launch_with_effort(
     agent: &str,
     repo: &Path,
@@ -1424,7 +1447,10 @@ pub async fn run_pty_host_with_env(
                     with_unattended_access(
                         with_project_trust(
                             web_access::with_web_access(
-                                launch_with_effort(agent, repo, model, resume_id, effort)?,
+                                keep_resume_mode(
+                                    launch_with_effort(agent, repo, model, resume_id, effort)?,
+                                    env_overrides,
+                                ),
                                 agent,
                                 unattended.is_some(),
                                 env_overrides,
@@ -1514,7 +1540,10 @@ pub async fn run_pty_host_with_env(
                     with_unattended_access(
                         with_project_trust(
                             web_access::with_web_access(
-                                launch_with_effort(agent, repo, model, resume_id, effort)?,
+                                keep_resume_mode(
+                                    launch_with_effort(agent, repo, model, resume_id, effort)?,
+                                    env_overrides,
+                                ),
                                 agent,
                                 unattended.is_some(),
                                 env_overrides,
@@ -5063,6 +5092,18 @@ mod tests {
                     .arguments,
                 ["--conversation", "saved-123", "--mode", "plan"]
             );
+            // A model switch from an agent that was not planning keeps it out of plan mode.
+            let resumed =
+                resume_command_with_model(agent, repo.path(), "saved-123", None).expect("resume");
+            assert_eq!(
+                keep_resume_mode(
+                    resumed.clone(),
+                    &[(RESUME_KEEPS_MODE_ENV.to_owned(), "1".to_owned())]
+                )
+                .arguments,
+                ["--conversation", "saved-123"]
+            );
+            assert_eq!(keep_resume_mode(resumed.clone(), &[]), resumed);
             for invalid in ["", "--yolo", "-x", "bad model"] {
                 assert!(
                     resume_command_with_model(agent, repo.path(), "saved-123", Some(invalid))

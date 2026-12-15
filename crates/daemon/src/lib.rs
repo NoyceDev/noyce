@@ -711,32 +711,42 @@ pub(crate) async fn prepare_model_change(
     if resume_same_agent {
         let _ = ensure_conversation_running(db, id).await?;
     }
-    let (host_unblocked, current_is_protocol) = if let Some(record) = current_host.as_ref() {
-        let (limit, busy, protocol) = tokio::join!(
-            noyce_pty::limit_message(record),
-            noyce_pty::turn_busy(record),
-            noyce_pty::is_protocol(record),
-        );
-        // The agent's own screen says a turn is running: switching now would cut it off, even
-        // when the saved state has not caught up yet.
-        if limit.is_none() && busy == Some(true) {
-            return Err(HandoffError::Busy);
-        }
-        (
-            limit.is_some() || busy == Some(false),
-            protocol == Some(true),
-        )
-    } else {
-        (false, false)
-    };
-    prepare_switch_with_host_state(
+    let (host_unblocked, current_is_protocol, was_planning) =
+        if let Some(record) = current_host.as_ref() {
+            let (limit, busy, protocol, planning) = tokio::join!(
+                noyce_pty::limit_message(record),
+                noyce_pty::turn_busy(record),
+                noyce_pty::is_protocol(record),
+                noyce_pty::plan_mode(record),
+            );
+            // The agent's own screen says a turn is running: switching now would cut it off, even
+            // when the saved state has not caught up yet.
+            if limit.is_none() && busy == Some(true) {
+                return Err(HandoffError::Busy);
+            }
+            (
+                limit.is_some() || busy == Some(false),
+                protocol == Some(true),
+                planning,
+            )
+        } else {
+            (false, false, None)
+        };
+    let mut prepared = prepare_switch_with_host_state(
         &*db.lock().await,
         id,
         model,
         requested_agent,
         host_unblocked,
         current_is_protocol,
-    )
+    )?;
+    // The agent being replaced was not planning: the resumed one must not reopen in plan mode.
+    if prepared.resume_native.is_some() && was_planning == Some(false) {
+        prepared
+            .env_overrides
+            .push((noyce_pty::RESUME_KEEPS_MODE_ENV.to_owned(), "1".to_owned()));
+    }
+    Ok(prepared)
 }
 
 /// Prompt delivery ids seen in the last ten minutes, so a send retried after a timeout is

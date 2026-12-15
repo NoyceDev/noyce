@@ -99,7 +99,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
 
   // Chats already started for the message being sent: when the agent started but the message
   // did not reach it, sending again reuses them instead of starting another agent.
-  const launched = useRef<{ key: string; ids: string[]; sent?: string[] } | null>(null);
+  const launched = useRef<{ key: string; ids: string[]; sent?: string[]; sendIds?: Record<string, string> } | null>(null);
 
   // A remote host without tmux: the person chooses whether to start without it.
   const [noTmux, setNoTmux] = useState<{ text: string; files: File[]; message: string } | null>(null);
@@ -186,11 +186,17 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       const key = JSON.stringify([where, agent, model, compare ? [compareWith, secondModel, secondEffort, secondProfile] : '', worktree]);
       const reuse = launched.current?.key === key ? launched.current.ids : [];
       const sent = new Set(launched.current?.key === key ? launched.current.sent || [] : []);
+      // One delivery id per chat for this message, kept across retries, so a send that timed out
+      // but did reach the agent is not delivered twice when you press Send again.
+      const sendIds = launched.current?.key === key ? launched.current.sendIds || {} : {};
       const deliver = async (id: string): Promise<string> => {
         const body = await withAttachments(source, id, text, files);
         if (sent.has(id)) return body;
         try {
-          await source.send(id, body);
+          sendIds[id] ||= `ui-${crypto.randomUUID()}`;
+          if (launched.current) launched.current.sendIds = sendIds;
+          if (source.sendWithReceipt) await source.sendWithReceipt(id, body, sendIds[id]);
+          else await source.send(id, body);
           sent.add(id);
           if (launched.current) launched.current.sent = [...sent];
           return body;
@@ -201,9 +207,9 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       if (compare && onCompare) {
         // Two agents, one request, each in its own worktree so neither touches your files.
         const first = reuse[0] || await source.launch(agent, where, model ?? undefined, { worktree: true, effort, profileId });
-        if (first) launched.current = { key, ids: [first] };
+        if (first) launched.current = { key, ids: [first], sendIds };
         const second = reuse[1] || await source.launch(compareWith as Chat['agent'], where, secondModel, { worktree: true, effort: secondEffort, ...(secondProfile ? { profileId: secondProfile } : {}) });
-        if (first && second) launched.current = { key, ids: [first, second] };
+        if (first && second) launched.current = { key, ids: [first, second], sendIds };
         if (!first || !second) throw new Error(`${first ? 'The second agent' : 'The first agent'} did not start. Check that both are installed and signed in, and that the folder is a git project.`);
         await Promise.all([first, second].map(deliver));
         launched.current = null;
@@ -212,7 +218,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       }
       const id = reuse[0] || await source.launch(agent, where, model ?? undefined, { effort, ...(profileId ? { profileId } : {}), ...(worktree ? { worktree: true } : {}) });
       if (!id) throw new Error('The agent did not start. Check that it is installed and signed in.');
-      launched.current = { key, ids: [id] };
+      launched.current = { key, ids: [id], sendIds };
       const body = await deliver(id);
       launched.current = null;
       onLaunched(id, { prompt: body, sentAt: Date.now() });

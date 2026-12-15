@@ -808,7 +808,9 @@ where
                 let next = next.trim();
                 if safe_model(next) {
                     model = Some(next.to_owned());
-                    effort = None;
+                    // Keep the chosen effort when the agent takes it; drop only one it does not.
+                    effort =
+                        effort.filter(|level| noyce_core::effort::supports(ctx.agent, None, level));
                     if ctx.kind == Kind::Acp {
                         let _ = wire
                             .request(

@@ -28,8 +28,8 @@ test('each provider exposes its expected slash commands including /btw', () => {
   assert.deepEqual(names('claude-code'), ['btw', 'compact', 'clear', 'plan', 'cost', 'model', 'status', 'review']);
   assert.deepEqual(names('codex'), ['btw', 'compact', 'clear', 'plan', 'review', 'status', 'model', 'diff']);
   assert.deepEqual(names('antigravity'), ['btw', 'compact', 'plan', 'goal', 'schedule', 'browser', 'grill-me', 'teamwork', 'learn', 'boost']);
-  assert.deepEqual(names('opencode'), ['btw', 'compact', 'clear', 'help']);
-  assert.deepEqual(names('generic-cli:aider'), ['btw', 'compact', 'clear', 'help']);
+  assert.deepEqual(names('opencode'), ['btw', 'help']);
+  assert.deepEqual(names('generic-cli:aider'), ['btw']);
 });
 
 test('prefix matching finds /btw on Claude Code, Codex, and Antigravity', () => {
@@ -58,6 +58,12 @@ test('merges daemon commands without duplicating built-in names and works when d
   assert.equal(compacts[0].run, 'terminal');
   assert.ok(merged.some((c) => c.name === 'btw' && c.source === 'builtin'));
   assert.ok(merged.some((c) => c.name === 'custom-skill'));
+  // Only what the agent reported (and /btw): no catalog command it did not list.
+  assert.ok(!merged.some((c) => c.name === 'cost' || c.name === 'review'));
+});
+
+test('a generic CLI is offered no agent commands it may not have', () => {
+  assert.deepEqual(mergeProviderCommands('generic-cli:aider', null).map((c) => c.name), ['btw']);
 });
 
 test('Enter completes partial slash input and sends exact slash commands cleanly', () => {

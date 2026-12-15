@@ -2200,6 +2200,19 @@ async fn dispatch_request(
                 .and_then(Value::as_str)
                 .and_then(crate::api::valid_message_id)
                 .map(ToOwned::to_owned);
+            // A retry of a message that was queued (and maybe sent since) answers with what
+            // happened to it, like the desktop's own send, instead of delivering it again.
+            if let Some(id) = prompt_id.as_deref()
+                && let Ok(Some(item)) = db.lock().await.get_scheduled_message(session_id, id)
+            {
+                let status = match item.status.as_str() {
+                    "pending" => "queued",
+                    "delivering" => "sending",
+                    "delivered" => "sent",
+                    other => other,
+                };
+                return json!({"type": "prompt_ack", "session_id": session_id, "status": status, "id": item.id, "deduplicated": true});
+            }
             if let Some(id) = prompt_id.as_deref()
                 && let Some(status) = crate::claim_prompt_id(session_id, id)
             {
