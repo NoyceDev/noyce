@@ -21,11 +21,22 @@ const ALLOWED_INSTALLER_EXTENSIONS = new Set([
   '.appimage',
 ]);
 
+/** The part of a spawned child process the installer launch relies on. */
+export interface InstallerChild {
+  once(event: 'spawn', listener: () => void): unknown;
+  once(event: 'error', listener: (error: Error) => void): unknown;
+  on(event: 'error', listener: (error: Error) => void): unknown;
+  unref(): void;
+}
+
 export type InstallerSpawner = (
   command: string,
   args: readonly string[],
   options: SpawnOptions,
-) => { unref(): void };
+) => InstallerChild;
+
+/** Outcome of starting the installer: launched, or the reason it could not start. */
+export type InstallerLaunch = { launched: true } | { launched: false; reason: string };
 
 export function parseUpdateStatus(raw: unknown): DesktopUpdateStatus | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -78,20 +89,55 @@ export function installerArguments(stagedPath: string, platform: NodeJS.Platform
   return [];
 }
 
+/**
+ * Starts the verified installer and resolves once the operating system has
+ * either started it ('spawn') or refused it ('error', for example a missing
+ * file, antivirus removal or access denied). Node reports those failures
+ * asynchronously, so a caller that quits Noyce must wait for this promise.
+ */
 export function launchVerifiedInstaller(
   stagedPath: string,
   spawner: InstallerSpawner = (cmd, args, opts) => spawn(cmd, [...args], opts),
   platform: NodeJS.Platform = process.platform,
-): boolean {
-  try {
-    const child = spawner(stagedPath, installerArguments(stagedPath, platform), {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: false,
+  timeoutMs = 15_000,
+): Promise<InstallerLaunch> {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = (result: InstallerLaunch) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(
+      () => finish({ launched: false, reason: 'the operating system did not confirm that the installer started' }),
+      timeoutMs,
+    );
+    let child: InstallerChild;
+    try {
+      child = spawner(stagedPath, installerArguments(stagedPath, platform), {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      });
+    } catch (error) {
+      finish({ launched: false, reason: describeLaunchError(error) });
+      return;
+    }
+    // Keep a listener for the child's lifetime so a late error is never an uncaught exception.
+    child.on('error', () => undefined);
+    child.once('error', error => finish({ launched: false, reason: describeLaunchError(error) }));
+    child.once('spawn', () => {
+      child.unref();
+      finish({ launched: true });
     });
-    child.unref();
-    return true;
-  } catch {
-    return false;
-  }
+  });
+}
+
+function describeLaunchError(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'ENOENT') return 'the downloaded installer file is missing';
+  if (code === 'EACCES' || code === 'EPERM') return 'the operating system refused to run the installer';
+  const message = error instanceof Error ? error.message : String(error);
+  return message || 'the installer could not be started';
 }

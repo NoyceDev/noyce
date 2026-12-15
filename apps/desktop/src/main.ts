@@ -16,7 +16,7 @@ import { dataHome, readDaemon, daemonRequest } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
 import { formatTrayMenu, formatTrayTooltip, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
-import { launchVerifiedInstaller, parseUpdateStatus, verifyStagedInstaller, type DesktopUpdateStatus } from './updater';
+import { launchVerifiedInstaller, parseUpdateStatus, verifyStagedInstaller, type DesktopUpdateStatus, type InstallerLaunch } from './updater';
 import { getLoginItemEnabled, setLoginItemEnabled } from './autostart';
 
 let window: BrowserWindow | null = null;
@@ -174,22 +174,35 @@ let latestTrayTemplate: TrayItem[] | null = null;
 let trayMenuOpenedAt = 0;
 
 let latestUpdateStatus: DesktopUpdateStatus | null = null;
-let installLaunched = false;
+// idle: nothing started; launching: waiting for the OS to confirm; launched: the installer runs.
+let installState: 'idle' | 'launching' | 'launched' = 'idle';
+let exitInstallChecked = false;
 
-function maybeInstallUpdateOnExit(): boolean {
-  if (installLaunched || !latestUpdateStatus) return false;
+/**
+ * Starts the verified staged installer, if there is one, and resolves true only
+ * after the operating system confirms the process started. A missing or blocked
+ * installer resolves with the reason so the caller can keep Noyce running.
+ */
+async function maybeInstallUpdateOnExit(): Promise<InstallerLaunch | null> {
+  if (installState !== 'idle' || !latestUpdateStatus) return null;
   const verified = verifyStagedInstaller(latestUpdateStatus, path.join(dataHome(), 'updates'));
-  if (!verified) return false;
-  installLaunched = true;
-  if (!launchVerifiedInstaller(verified)) {
-    installLaunched = false;
-    return false;
-  }
-  return true;
+  if (!verified) return null;
+  installState = 'launching';
+  const result = await launchVerifiedInstaller(verified);
+  installState = result.launched ? 'launched' : 'idle';
+  return result;
 }
 
-function restartToUpdate(): boolean {
-  if (!maybeInstallUpdateOnExit()) return false;
+async function restartToUpdate(): Promise<boolean> {
+  const result = await maybeInstallUpdateOnExit();
+  if (!result?.launched) {
+    if (result) {
+      const detail = `Noyce could not start the update installer because ${result.reason}. Noyce keeps running on the current version. Use Check now in Settings > About to download the update again, or install the latest version from noyce.dev/download.`;
+      if (window) void dialog.showMessageBox(window, { type: 'warning', message: 'The update did not start', detail });
+      else dialog.showErrorBox('The update did not start', detail);
+    }
+    return false;
+  }
   quitting = true;
   stopDaemon();
   app.quit();
@@ -211,8 +224,8 @@ function openView(view: 'usage' | 'sessions' | 'settings'): void {
 function runTrayAction(action: TrayAction): void {
   switch (action.kind) {
     case 'open': showWindow(); break;
-    case 'quit': maybeInstallUpdateOnExit(); quitting = true; stopDaemon(); app.quit(); break;
-    case 'restart-to-update': restartToUpdate(); break;
+    case 'quit': quitting = true; stopDaemon(); app.quit(); break;
+    case 'restart-to-update': void restartToUpdate(); break;
     case 'open-view': openView(action.view); break;
     case 'copy': clipboard.writeText(action.text); break;
     case 'focus-session':
@@ -662,8 +675,15 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
     if(hash && window){const url=new URL(window.webContents.getURL());url.hash=hash;void window.loadURL(url.href);}
     showWindow();
   });
-  app.on('before-quit', () => {
-    maybeInstallUpdateOnExit();
+  app.on('before-quit', event => {
+    if (!exitInstallChecked && installState === 'idle' && latestUpdateStatus) {
+      // Start a staged update once, and only quit after the OS confirms or refuses the
+      // installer; a refused installer stays staged and Noyce simply quits.
+      exitInstallChecked = true;
+      event.preventDefault();
+      void maybeInstallUpdateOnExit().finally(() => app.quit());
+      return;
+    }
     quitting = true;
     for (const profile of browserProfiles.values()) {
       try {

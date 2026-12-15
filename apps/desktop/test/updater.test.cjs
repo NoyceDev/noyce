@@ -40,22 +40,81 @@ test('verifyStagedInstaller accepts matching sha256 inside updates root and reje
   }
 });
 
-test('launchVerifiedInstaller runs the Windows setup silently, detached, and relaunches Noyce', () => {
+function fakeChild(events) {
+  const { EventEmitter } = require('node:events');
+  const child = new EventEmitter();
+  child.unrefCalls = 0;
+  child.unref = () => { child.unrefCalls += 1; };
+  setImmediate(() => events(child));
+  return child;
+}
+
+test('launchVerifiedInstaller runs the Windows setup silently, detached, and relaunches Noyce', async () => {
   const calls = [];
-  const ok = launchVerifiedInstaller('C:\\Users\\test\\updates\\Noyce-Setup.exe', (cmd, args, opts) => {
+  const ok = await launchVerifiedInstaller('C:\\Users\\test\\updates\\Noyce-Setup.exe', (cmd, args, opts) => {
     calls.push({ cmd, args, opts });
-    return { unref() {} };
+    return fakeChild(child => child.emit('spawn'));
   }, 'win32');
-  assert.equal(ok, true);
+  assert.deepEqual(ok, { launched: true });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].cmd, 'C:\\Users\\test\\updates\\Noyce-Setup.exe');
   assert.deepEqual(calls[0].args, ['/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH']);
   assert.equal(calls[0].opts.detached, true);
 
-  const failed = launchVerifiedInstaller('C:\\bad\\Noyce-Setup.exe', () => {
+  const failed = await launchVerifiedInstaller('C:\\bad\\Noyce-Setup.exe', () => {
     throw new Error('ENOENT');
   }, 'win32');
-  assert.equal(failed, false);
+  assert.equal(failed.launched, false);
+});
+
+test('launchVerifiedInstaller waits for the asynchronous spawn error instead of reporting success', async () => {
+  const result = await launchVerifiedInstaller('C:\\u\\Noyce-Setup.exe', () => fakeChild(child => {
+    child.emit('error', Object.assign(new Error('spawn EPERM'), { code: 'EPERM' }));
+  }), 'win32');
+  assert.deepEqual(result, { launched: false, reason: 'the operating system refused to run the installer' });
+
+  // An error after a confirmed start is absorbed rather than crashing the main process.
+  let lateChild;
+  const started = await launchVerifiedInstaller('C:\\u\\Noyce-Setup.exe', () => fakeChild(child => {
+    lateChild = child;
+    child.emit('spawn');
+  }), 'win32');
+  assert.deepEqual(started, { launched: true });
+  assert.equal(lateChild.unrefCalls, 1);
+  lateChild.emit('error', new Error('late'));
+
+  // No confirmation at all ends in a clear failure, not a hang.
+  const silent = await launchVerifiedInstaller('C:\\u\\Noyce-Setup.exe', () => fakeChild(() => {}), 'win32', 50);
+  assert.equal(silent.launched, false);
+});
+
+test('launchVerifiedInstaller reports a real missing executable as not launched', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-updater-'));
+  try {
+    const missing = path.join(root, 'gone', 'Noyce-Setup.bin');
+    const result = await launchVerifiedInstaller(missing, undefined, 'linux');
+    assert.deepEqual(result, { launched: false, reason: 'the downloaded installer file is missing' });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('launchVerifiedInstaller reports a file the OS will not run as not launched', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-updater-'));
+  try {
+    const notProgram = path.join(root, 'Noyce-Setup.bin');
+    fs.writeFileSync(notProgram, 'not a program', { mode: 0o644 });
+    const result = await launchVerifiedInstaller(notProgram, undefined, 'linux');
+    assert.equal(result.launched, false);
+    assert.ok(result.reason.length > 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('launchVerifiedInstaller confirms a real program that the OS started', async () => {
+  const result = await launchVerifiedInstaller(process.execPath, undefined, 'linux');
+  assert.deepEqual(result, { launched: true });
 });
 
 test('installerArguments passes setup switches only to a Windows .exe', () => {
