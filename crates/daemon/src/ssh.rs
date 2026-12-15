@@ -392,6 +392,19 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
             let guard = db.lock().await;
             let mut targets = load_targets(&guard);
             if let Some(slot) = targets.iter_mut().find(|t| t.id == target.id) {
+                let other_machine = slot.host != target.host
+                    || slot.user != target.user
+                    || slot.port != target.port;
+                let open = crate::ssh_remote::open_chats_on(&guard, &target.id);
+                if other_machine && open > 0 {
+                    return json!({"type": "error", "message": format!(
+                        "{open} chat{} still run on {}. Changing the machine would move {} to another computer. End {} first, or add the new machine as a separate target.",
+                        if open == 1 { "" } else { "s" },
+                        slot.host,
+                        if open == 1 { "it" } else { "them" },
+                        if open == 1 { "it" } else { "them" },
+                    )});
+                }
                 if *slot != target {
                     // The old result describes another machine or folder.
                     crate::ssh_remote::forget_check(&guard, &target.id);

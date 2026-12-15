@@ -638,9 +638,9 @@ export class AccountSource implements Source {
       'switch_ack',
       undefined,
       60000,
-    ) as { session_id?: string; new_session_id?: string } | undefined;
+    ) as { session_id?: string; new_session_id?: string; after_turn?: boolean } | undefined;
     const sessionId = res?.new_session_id || res?.session_id;
-    return sessionId ? { sessionId } : undefined;
+    return sessionId ? { sessionId, ...(res?.after_turn ? { afterTurn: true } : {}) } : undefined;
   }
 
   async prepareHandoffSummary(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare> {

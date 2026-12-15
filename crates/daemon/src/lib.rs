@@ -566,6 +566,8 @@ pub(crate) struct PreparedSwitch {
     env_overrides: Vec<(String, String)>,
     /// The chat's durable id, which names its attachment folder.
     conversation: String,
+    /// The agent is mid-turn: the new model applies from its next turn.
+    pub(crate) after_turn: bool,
 }
 
 /// Serializes the work that starts, switches, stops or sends to chats. [`ControlLock::lock`]
@@ -711,7 +713,7 @@ pub(crate) async fn prepare_model_change(
     if resume_same_agent {
         let _ = ensure_conversation_running(db, id).await?;
     }
-    let (host_unblocked, current_is_protocol, was_planning) =
+    let (host_unblocked, current_is_protocol, was_planning, busy_now) =
         if let Some(record) = current_host.as_ref() {
             let (limit, busy, protocol, planning) = tokio::join!(
                 noyce_pty::limit_message(record),
@@ -719,18 +721,17 @@ pub(crate) async fn prepare_model_change(
                 noyce_pty::is_protocol(record),
                 noyce_pty::plan_mode(record),
             );
-            // The agent's own screen says a turn is running: switching now would cut it off, even
-            // when the saved state has not caught up yet.
-            if limit.is_none() && busy == Some(true) {
-                return Err(HandoffError::Busy);
-            }
+            let busy_now = limit.is_none() && busy == Some(true);
+            let protocol = protocol == Some(true);
             (
-                limit.is_some() || busy == Some(false),
-                protocol == Some(true),
+                // A protocol host holds an in-place `/model` until the turn ends (checked below).
+                limit.is_some() || busy == Some(false) || (busy_now && protocol),
+                protocol,
                 planning,
+                busy_now,
             )
         } else {
-            (false, false, None)
+            (false, false, None, false)
         };
     let mut prepared = prepare_switch_with_host_state(
         &*db.lock().await,
@@ -740,6 +741,15 @@ pub(crate) async fn prepare_model_change(
         host_unblocked,
         current_is_protocol,
     )?;
+    // The agent's own screen says a turn is running. Only a protocol chat's in-place switch can
+    // wait for the turn to end (its host applies `/model` at the boundary, like the CLI does);
+    // replacing or restarting the agent, or typing into a working terminal, would cut it off.
+    if busy_now {
+        if !(current_is_protocol && prepared.native.is_some()) {
+            return Err(HandoffError::Busy);
+        }
+        prepared.after_turn = true;
+    }
     // The agent being replaced was not planning: the resumed one must not reopen in plan mode.
     if prepared.resume_native.is_some() && was_planning == Some(false) {
         prepared
@@ -1512,6 +1522,7 @@ fn prepare_switch_with_host_state(
         resume_native,
         env_overrides,
         conversation: db.conversation_id(session_id)?,
+        after_turn: false,
     })
 }
 
@@ -1524,6 +1535,7 @@ pub(crate) async fn execute_switch(
         resume_native,
         env_overrides,
         conversation,
+        after_turn: _,
     }: PreparedSwitch,
 ) -> Result<noyce_pty::SessionRecord, HandoffError> {
     if let Some(mut record) = native {

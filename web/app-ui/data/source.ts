@@ -12,7 +12,8 @@ export type ProofSource = 'agent' | 'terminal' | 'user';
 
 export type HandoffSummaryMode = 'ask' | 'ai' | 'noyce';
 
-export type SwitchResult = { sessionId?: string } | void;
+/** `afterTurn`: the agent is mid-turn and the new model applies from its next turn. */
+export type SwitchResult = { sessionId?: string; afterTurn?: boolean } | void;
 
 export type HandoffPrepare = {
   needs_question: boolean;

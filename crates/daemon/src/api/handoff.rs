@@ -35,6 +35,7 @@ pub(super) async fn switch_session_handler(
         Ok(value) => value,
         Err(error) => return Ok(handoff_error_response(error)),
     };
+    let after_turn = prepared.after_turn;
     let record = match crate::execute_switch(prepared).await {
         Ok(value) => value,
         Err(error) => return Ok(handoff_error_response(error)),
@@ -60,7 +61,8 @@ pub(super) async fn switch_session_handler(
         "source_session_id": id,
         "session_id": id,
         "agent": record.agent,
-        "model": record.model
+        "model": record.model,
+        "after_turn": after_turn
     }))
     .into_response())
 }

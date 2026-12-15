@@ -919,6 +919,15 @@ fn load_sessions(db: &Database) -> Vec<RemoteSession> {
         .unwrap_or_default()
 }
 
+/// How many chats on `target_id` have not ended: changing which machine the target names would
+/// silently move them to another computer.
+pub(crate) fn open_chats_on(db: &Database, target_id: &str) -> usize {
+    load_sessions(db)
+        .iter()
+        .filter(|s| s.target_id == target_id && s.state != "ended")
+        .count()
+}
+
 fn store_sessions(db: &Database, sessions: &[RemoteSession]) -> Result<(), String> {
     let raw = serde_json::to_string(sessions).map_err(|e| e.to_string())?;
     db.conn_execute_pref(SESSIONS_KEY, &raw)
@@ -2281,6 +2290,54 @@ async fn watch(db: &Db, id: &str) {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn a_target_with_open_chats_keeps_its_machine() {
+        use std::sync::Arc;
+        let db = Arc::new(tokio::sync::Mutex::new(
+            Database::open_in_memory().expect("db"),
+        ));
+        let save = |host: &str, cwd: &str| serde_json::json!({"type": "ssh_target_save", "id": "t1", "host": host, "user": "dev", "cwd": cwd});
+        assert_eq!(
+            crate::ssh::remote_command(&db, &save("buildbox", "/work/app")).await["type"],
+            "ssh_target_saved"
+        );
+        let chat = |state: &str| RemoteSession {
+            session_id: "ssh-chat-1".into(),
+            target_id: "t1".into(),
+            agent: "claude-code".into(),
+            folder: "/work/app".into(),
+            tmux: None,
+            worktree: None,
+            title: "t".into(),
+            started_at: String::new(),
+            attached_at: String::new(),
+            state: state.into(),
+            note: None,
+            attempts: 0,
+        };
+        store_sessions(&*db.lock().await, &[chat("detached")]).expect("store");
+        let moved = crate::ssh::remote_command(&db, &save("otherbox", "/work/app")).await;
+        assert_eq!(moved["type"], "error", "{moved}");
+        assert!(
+            moved["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("still run on buildbox"),
+            "{moved}"
+        );
+        // Another folder on the same machine is fine.
+        assert_eq!(
+            crate::ssh::remote_command(&db, &save("buildbox", "/work/other")).await["type"],
+            "ssh_target_saved"
+        );
+        // Once its chats ended, the target may name another machine.
+        store_sessions(&*db.lock().await, &[chat("ended")]).expect("store");
+        assert_eq!(
+            crate::ssh::remote_command(&db, &save("otherbox", "/work/other")).await["type"],
+            "ssh_target_saved"
+        );
+    }
     use super::*;
 
     fn target() -> SshTarget {

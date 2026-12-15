@@ -828,7 +828,10 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
             return;
           }
         }
-        const nextId = switchedSessionId(await source.switchModel(chat.id, provider, targetModel));
+        const result = await source.switchModel(chat.id, provider, targetModel);
+        // The agent is mid-turn: like its own CLI, it changes model when this turn ends.
+        if (result?.afterTurn) setToast('The new model applies once the current turn ends.');
+        const nextId = switchedSessionId(result);
         if (nextId) onSwitchedSession?.(nextId);
       });
     } finally {

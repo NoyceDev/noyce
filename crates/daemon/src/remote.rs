@@ -2578,6 +2578,7 @@ async fn dispatch_request(
             let Ok(prepared) = prepared else {
                 return json!({"type":"error","message":match prepared {Err(crate::HandoffError::Busy)=>"Wait for the current response or approval to finish before changing models.",Err(crate::HandoffError::NotReady)=>"The agent is starting or needs native approval. Finish setup on your laptop, then retry.",Err(crate::HandoffError::ImportedSession)=>"This imported session is view-only. Start a Noyce conversation to change models.",_=>"Could not prepare model switch. Check the selected agent and workspace on your desktop."}});
             };
+            let after_turn = prepared.after_turn;
             match crate::execute_switch(prepared).await {
                 Ok(record) => {
                     if persist_model_change(db, session_id, &record).await.is_err() {
@@ -2592,7 +2593,7 @@ async fn dispatch_request(
                     {
                         return json!({"type":"error","message":"Could not save the handoff summary. Reload and try again."});
                     }
-                    json!({"type":"switch_ack","session_id":session_id,"new_session_id":session_id})
+                    json!({"type":"switch_ack","session_id":session_id,"new_session_id":session_id,"after_turn":after_turn})
                 }
                 Err(_) => json!({"type":"error","message":"Model switch failed"}),
             }

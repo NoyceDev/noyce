@@ -452,13 +452,13 @@ export class LocalSource implements Source {
   }
 
   async switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<SwitchResult> {
-    const res = await send<{ session_id?: string; new_session_id?: string }>(`/api/v1/sessions/${enc(chatId)}/switch`, 'POST', {
+    const res = await send<{ session_id?: string; new_session_id?: string; after_turn?: boolean }>(`/api/v1/sessions/${enc(chatId)}/switch`, 'POST', {
       target_model: model,
       agent,
       ...(handoffSummary?.trim() ? { handoff_summary: handoffSummary } : {}),
     });
     const sessionId = res?.new_session_id || res?.session_id;
-    return sessionId ? { sessionId } : undefined;
+    return sessionId ? { sessionId, ...(res?.after_turn ? { afterTurn: true } : {}) } : undefined;
   }
 
   async prepareHandoffSummary(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare> {

@@ -64,13 +64,14 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
         blocker = None;
     }
     let controls = noyce_pty::native_turn_controls(&record).await;
+    let protocol = noyce_pty::is_protocol(&record).await;
     json!({
         "type": "setup",
         "session_id": id,
         "blocker": blocker,
         "agent": agent_name(&record.agent),
         "hosted": true,
-        "native_terminal": noyce_pty::is_protocol(&record).await == Some(false),
+        "native_terminal": protocol == Some(false),
         "folder": record.repo_path,
         "limit_message": noyce_pty::limit_message(&record).await,
         // A reachable host uses protocol or terminal evidence when it has either.
@@ -80,7 +81,7 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
         "native_queue": controls.as_ref().is_some_and(|c| c.native_queue),
         "send_now_mode": controls.as_ref().map_or("queue", |c| c.send_now_mode.as_str()),
         // How this agent's prompts reach a card, and why the rest stay in its terminal.
-        "route": noyce_core::question::route(&record.agent),
+        "route": noyce_core::question::route_for(&record.agent, protocol == Some(true)),
         // Present only when the agent offers a plan mode: the composer shows its toggle then.
         "plan_mode": noyce_pty::plan_mode(&record).await.map(|on| json!({"on": on})),
     })
