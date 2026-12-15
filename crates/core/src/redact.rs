@@ -181,6 +181,15 @@ pub fn clean_user_text(mut text: &str) -> &str {
     }
     loop {
         let trimmed = text.trim_start();
+        // Antigravity records a prompt sent in plan mode as `/plan <prompt>`, so Noyce's tools
+        // note that leads the prompt sits behind it and was shown to the person.
+        if let Some(rest) = trimmed.strip_prefix("/plan")
+            && rest.starts_with(char::is_whitespace)
+            && rest.trim_start().starts_with("<noyce_tools>")
+        {
+            text = rest;
+            continue;
+        }
         let closing = if trimmed.starts_with("# AGENTS.md instructions for ") {
             "</INSTRUCTIONS>"
         } else if trimmed.starts_with("<environment_context>") {
@@ -462,6 +471,24 @@ fn truncate_summary(input: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Antigravity saves a plan-mode prompt as `/plan <prompt>`, and the tools note Noyce puts in
+    /// front of the first prompt was then shown in the chat.
+    #[test]
+    fn the_tools_note_behind_a_plan_prefix_is_hidden() {
+        let saved =
+            "/plan <noyce_tools>\nNoyce started this chat.\n</noyce_tools>\n\nWhat word did I say?";
+        assert_eq!(super::clean_user_text(saved), "What word did I say?");
+        // A person's own `/plan` message is left alone.
+        assert_eq!(
+            super::clean_user_text("/plan the refactor"),
+            "/plan the refactor"
+        );
+        assert_eq!(
+            super::clean_user_text("/planning <noyce_tools>x</noyce_tools>"),
+            "/planning <noyce_tools>x</noyce_tools>"
+        );
+    }
+
     /// Noyce's own handoff wrapper once became the conversation's title.
     #[test]
     fn the_handoff_wrapper_never_reaches_a_title_or_a_bubble() {
