@@ -2021,10 +2021,17 @@ fn native_turn_state(agent: &str, protocol: bool, rows: &[String]) -> NativeTurn
     let can_background = !protocol
         && matches!(agent, "claude" | "claude-code" | "agy" | "antigravity")
         && text.contains("ctrl+b to run in background");
-    let busy = if !claude || protocol {
+    // Codex in a terminal shows `Working (12s • esc to interrupt)` while a turn runs. Its
+    // transcript reads as idle while a long command runs, so without this Stop found nothing
+    // to stop and the command ran to the end. Codex has no reliable idle marker: unknown stays
+    // unknown and the transcript decides.
+    let codex = agent == "codex";
+    let busy = if protocol || !(claude || codex) {
         None
     } else if text.contains("esc to interrupt") {
         Some(true)
+    } else if codex {
+        None
     } else if rows
         .iter()
         .rev()
@@ -3931,6 +3938,27 @@ mod tests {
             ],
         );
         assert_eq!(composer.busy, Some(false));
+        // Codex in a terminal: its working line marks a running turn (live run: Stop found the
+        // chat idle while a 40 s command ran). Anything else stays unknown for the transcript.
+        let codex = super::native_turn_state(
+            "codex",
+            false,
+            &[
+                "• Ran sleep 40".into(),
+                "• Working (12s • esc to interrupt)".into(),
+                "›".into(),
+            ],
+        );
+        assert_eq!(codex.busy, Some(true));
+        assert_eq!(
+            super::native_turn_state("codex", false, &["› ".into()]).busy,
+            None
+        );
+        assert_eq!(
+            super::native_turn_state("codex", true, &["Working (1s • esc to interrupt)".into()])
+                .busy,
+            None
+        );
         // No agent gets "interrupt" as its Send now mode: stopping is an explicit choice.
         for (agent, protocol, mode) in [
             ("antigravity", true, "queue"),
