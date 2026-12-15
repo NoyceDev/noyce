@@ -362,6 +362,8 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         | "send_all"
         | "schedule"
         | "cancel_schedule"
+        | "requeue_message"
+        | "dismiss_message"
         | "update_schedule"
         | "resume_on_reset"
         | "side_chat_link"

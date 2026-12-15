@@ -1139,6 +1139,16 @@ pub(crate) struct TurnControl {
     pub(crate) cancel: std::sync::mpsc::Sender<()>,
     /// Whether the agent offers a plan mode, and whether it is on.
     pub(crate) plan: Arc<PlanMode>,
+    /// Steers the running turn; each steer is answered once the agent accepts or refuses it.
+    pub(crate) steer: Option<tokio::sync::mpsc::UnboundedSender<Steer>>,
+}
+
+/// One message to add to the running turn, with the agent's answer.
+pub(crate) struct Steer {
+    /// The message text.
+    pub(crate) text: String,
+    /// `Ok` once the agent accepted it into the running turn; `Err` with its reason otherwise.
+    pub(crate) reply: tokio::sync::oneshot::Sender<Result<(), String>>,
 }
 
 /// A protocol agent's plan mode, set by the driver and reported on `/health`.
@@ -1936,12 +1946,17 @@ fn native_turn_state(agent: &str, protocol: bool, rows: &[String]) -> NativeTurn
             .filter(|row| row.to_lowercase().contains("background task"))
             .map(|_| "Background task".to_owned())
             .collect(),
+        // Never "interrupt": stopping work is the person's explicit choice, not a fallback.
+        // Claude Code queues text typed while it works and adds it at its next step (checked
+        // live on 2.1.240); agents without a non-destructive path keep the message queued.
         send_now_mode: if can_background {
             "background"
         } else if protocol && agent == "codex" {
             "steer"
+        } else if claude && !protocol {
+            "native_queue"
         } else {
-            "interrupt"
+            "queue"
         }
         .to_owned(),
     }
@@ -2676,25 +2691,29 @@ async fn host_steer_handler(
     if let Err(status) = authorize_loopback(&headers, &state.token) {
         return status;
     }
-    if !state.protocol || state.agent != "codex" {
+    let Some(steer) = state.turn.as_ref().and_then(|turn| turn.steer.clone()) else {
         return StatusCode::NOT_FOUND;
-    }
-    if !state
-        .turn
-        .as_ref()
-        .is_some_and(|turn| turn.busy.load(Ordering::Relaxed))
-    {
-        return StatusCode::CONFLICT;
-    }
+    };
     let Ok(text) = std::str::from_utf8(&body) else {
         return StatusCode::BAD_REQUEST;
     };
-    host_input_handler(
-        headers,
-        State(state),
-        axum::body::Bytes::from(format!("\0noyce-steer\0{text}")),
-    )
-    .await
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    if steer
+        .send(Steer {
+            text: text.to_owned(),
+            reply,
+        })
+        .is_err()
+    {
+        return StatusCode::CONFLICT;
+    }
+    // 200 only after the agent took it; 409 when it refused before using it (nothing running,
+    // or the turn ended first), so the caller can keep it queued; 504 when the answer is unknown.
+    match tokio::time::timeout(Duration::from_secs(10), answer).await {
+        Ok(Ok(Ok(()))) => StatusCode::OK,
+        Ok(Ok(Err(_)) | Err(_)) => StatusCode::CONFLICT,
+        Err(_) => StatusCode::GATEWAY_TIMEOUT,
+    }
 }
 
 async fn host_interrupt_handler(
@@ -3312,13 +3331,106 @@ pub async fn switch_model(record: &SessionRecord, model: &str) -> Result<(), Err
         }
         _ => return Err(Error::UnsupportedAgent(record.agent.clone())),
     };
+    let claude = matches!(record.agent.as_str(), "claude" | "claude-code");
+    // Claude Code saves a `/model` choice as the person's default for new sessions (checked
+    // live on 2.1.240). A switch made for one chat must not change that, so the setting it
+    // rewrites is put back afterwards.
+    let saved = if claude {
+        claude_user_settings(record)
+            .into_iter()
+            .map(|path| {
+                let model = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|text| settings_model(&text));
+                (path, model)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     send_input(record, command.as_bytes()).await?;
     tokio::time::sleep(Duration::from_millis(150)).await;
     send_input(record, b"\r").await?;
-    if matches!(record.agent.as_str(), "claude" | "claude-code") {
+    if claude {
         confirm_claude_model_switch(record).await;
+        restore_claude_default_model(saved).await;
     }
     Ok(())
+}
+
+/// The user-scope Claude settings files a chat's Claude Code may write `/model` into: the WSL
+/// distro's homes for a WSL chat, else `CLAUDE_CONFIG_DIR` or `~/.claude`. A profile with its
+/// own config folder is not covered (the host record does not keep the launch environment).
+fn claude_user_settings(record: &SessionRecord) -> Vec<PathBuf> {
+    if let Some((distro, _)) = wsl::target(Path::new(&record.repo_path)) {
+        return noyce_platform::wsl::distro_homes(&noyce_platform::wsl::distro_share(&distro))
+            .into_iter()
+            .map(|home| home.join(".claude").join("settings.json"))
+            .filter(|path| path.is_file())
+            .collect();
+    }
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| Some(noyce_platform::user_home_dir().join(".claude")))
+        .map(|dir| dir.join("settings.json"))
+        .filter(|path| path.is_file())
+        .into_iter()
+        .collect()
+}
+
+/// The `model` value in Claude settings text, when the text is a JSON object.
+fn settings_model(text: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()?
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Settings text with only `model` returned to `previous` (removed when there was none), or
+/// `None` when nothing needs to change or the text is not a JSON object.
+fn restore_model_key(text: &str, previous: Option<&str>) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let object = value.as_object_mut()?;
+    let current = object.get("model").and_then(serde_json::Value::as_str);
+    if current == previous {
+        return None;
+    }
+    match previous {
+        Some(model) => {
+            object.insert("model".into(), serde_json::Value::String(model.to_owned()));
+        }
+        None => {
+            object.remove("model");
+        }
+    }
+    serde_json::to_string_pretty(&value)
+        .ok()
+        .map(|text| text + "\n")
+}
+
+/// Waits briefly for Claude to save the new default, then puts each file's previous value back.
+async fn restore_claude_default_model(saved: Vec<(PathBuf, Option<String>)>) {
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut pending = false;
+        for (path, previous) in &saved {
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            if let Some(restored) = restore_model_key(&text, previous.as_deref()) {
+                if let Err(error) = noyce_platform::write_private_file(path, restored.as_bytes()) {
+                    tracing::warn!(%error, "could not restore Claude's default model");
+                }
+            } else {
+                pending = true;
+            }
+        }
+        // Claude writes the file once it applied the switch; keep watching until then.
+        if !pending {
+            return;
+        }
+    }
 }
 
 async fn confirm_claude_model_switch(record: &SessionRecord) {
@@ -3437,11 +3549,18 @@ pub async fn native_turn_controls(record: &SessionRecord) -> Option<NativeTurnSt
 }
 
 /// Invokes an advertised native turn action through the authenticated host.
+///
+/// # Errors
+/// [`Error::NotReady`] when the agent refused before anything reached it (safe to keep the
+/// message queued); [`Error::Process`] when the outcome is unknown or the host failed.
 pub async fn native_turn_action(
     record: &SessionRecord,
     action: &str,
     text: &str,
 ) -> Result<(), Error> {
+    if action == "native_queue" {
+        return native_queue(record, text).await;
+    }
     if !matches!(action, "background" | "steer") {
         return Err(Error::Process("Unsupported turn action".into()));
     }
@@ -3452,14 +3571,40 @@ pub async fn native_turn_action(
         .send()
         .await
         .map_err(|error| Error::Process(error.to_string()))?;
-    if response.status().is_success() {
-        Ok(())
-    } else {
-        Err(Error::Process(format!(
-            "Native turn action status {}",
-            response.status()
-        )))
+    match response.status() {
+        status if status.is_success() => Ok(()),
+        StatusCode::CONFLICT | StatusCode::NOT_FOUND => Err(Error::NotReady),
+        status => Err(Error::Process(format!(
+            "Native turn action status {status}"
+        ))),
     }
+}
+
+/// Types `text` into a working terminal agent's own message queue (Claude Code adds it to the
+/// running turn at its next step), then waits briefly for the agent to show it took the text.
+async fn native_queue(record: &SessionRecord, text: &str) -> Result<(), Error> {
+    let ready = |state: &Option<NativeTurnState>| {
+        state
+            .as_ref()
+            .is_some_and(|s| s.busy == Some(true) && s.send_now_mode == "native_queue")
+    };
+    if !ready(&native_turn_controls(record).await) {
+        return Err(Error::NotReady);
+    }
+    send_prompt(record, text).await?;
+    for _ in 0..15 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let Some(state) = native_turn_controls(record).await else {
+            continue;
+        };
+        // Queued while working, or the turn ended and the agent took it as the next prompt.
+        if state.native_queue || state.busy == Some(false) {
+            return Ok(());
+        }
+    }
+    Err(Error::Process(
+        "The agent did not show the message in its queue".into(),
+    ))
 }
 
 /// `Some(on)` when the hosted protocol agent offers a plan mode; `None` otherwise.
@@ -3606,6 +3751,30 @@ pub async fn send_input_with_id(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_chat_model_switch_puts_back_only_claudes_saved_default() {
+        let saved =
+            "{\n  \"model\": \"sonnet\",\n  \"theme\": \"auto\",\n  \"hooks\": {\"x\": 1}\n}";
+        let restored = super::restore_model_key(saved, Some("opus")).expect("changed");
+        let value: serde_json::Value = serde_json::from_str(&restored).expect("json");
+        assert_eq!(value["model"], "opus");
+        assert_eq!(value["theme"], "auto");
+        assert_eq!(value["hooks"]["x"], 1);
+        assert_eq!(
+            super::restore_model_key(&restored, Some("opus")),
+            None,
+            "nothing to do"
+        );
+        let removed = super::restore_model_key(saved, None).expect("removed");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&removed)
+                .expect("json")
+                .get("model")
+                .is_none()
+        );
+        assert_eq!(super::restore_model_key("not json", Some("opus")), None);
+        assert_eq!(super::settings_model(saved).as_deref(), Some("sonnet"));
+    }
+    #[test]
     fn terminal_turn_controls_require_native_screen_evidence() {
         let rows = vec![
             "esc to interrupt (ctrl+b to run in background)".into(),
@@ -3630,10 +3799,20 @@ mod tests {
             ],
         );
         assert_eq!(composer.busy, Some(false));
-        assert_eq!(
-            super::native_turn_state("antigravity", true, &rows).send_now_mode,
-            "interrupt"
-        );
+        // No agent gets "interrupt" as its Send now mode: stopping is an explicit choice.
+        for (agent, protocol, mode) in [
+            ("antigravity", true, "queue"),
+            ("opencode", false, "queue"),
+            ("generic-cli:aider", false, "queue"),
+            ("claude-code", false, "native_queue"),
+            ("codex", false, "queue"),
+        ] {
+            assert_eq!(
+                super::native_turn_state(agent, protocol, &["working".into()]).send_now_mode,
+                mode,
+                "{agent}"
+            );
+        }
         assert_eq!(
             super::native_turn_state("codex", true, &[]).send_now_mode,
             "steer"
@@ -4267,6 +4446,7 @@ mod tests {
             busy: Arc::clone(&busy),
             cancel: cancel_tx,
             plan: Arc::new(PlanMode::default()),
+            steer: None,
         }));
 
         let idle = host_interrupt_handler(headers.clone(), State(Arc::clone(&protocol))).await;

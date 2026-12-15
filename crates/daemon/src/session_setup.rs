@@ -78,7 +78,7 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
         "can_background": controls.as_ref().is_some_and(|c| c.can_background),
         "background_tasks": controls.as_ref().map(|c| &c.background_tasks),
         "native_queue": controls.as_ref().is_some_and(|c| c.native_queue),
-        "send_now_mode": controls.as_ref().map_or("interrupt", |c| c.send_now_mode.as_str()),
+        "send_now_mode": controls.as_ref().map_or("queue", |c| c.send_now_mode.as_str()),
         // How this agent's prompts reach a card, and why the rest stay in its terminal.
         "route": noyce_core::question::route(&record.agent),
         // Present only when the agent offers a plan mode: the composer shows its toggle then.
