@@ -706,14 +706,15 @@ pub(super) async fn stop_session_handler(
 }
 
 /// Stops the chat's agent once no prompt delivery, restart, switch or interrupt is in progress
-/// (they all hold [`crate::CONVERSATION_CONTROL`]), so a message being sent reaches the agent
+/// (they all hold the chat's [`crate::CONVERSATION_CONTROL`]), so a message being sent reaches the agent
 /// before it stops and nothing restarts the agent mid-stop.
 async fn stop_conversation(
     state: &AppState,
     id: &str,
     wait: std::time::Duration,
 ) -> axum::response::Response {
-    stop_serialized(&crate::CONVERSATION_CONTROL, id, wait, || async {
+    let control = crate::CONVERSATION_CONTROL.for_conversation(&state.db, id);
+    stop_serialized(control, id, wait, || async {
         if stop_conversation_locked(state, id).await {
             return StopOutcome::Stopped;
         }
@@ -738,22 +739,23 @@ enum StopOutcome {
     Unknown,
 }
 
-/// Runs `stop` under `control`, waiting at most `wait` for work already under way. The hold is
-/// shared by every chat and kept for whole starts and switches, so when the wait runs out Stop
+/// Runs `stop` under the chat's hold (`control` acquires it), waiting at most `wait` for work
+/// already under way. The hold is kept for whole starts and switches, so when the wait runs out Stop
 /// goes ahead anyway: a start that hangs must never make the agent unstoppable. Only when
 /// nothing could be stopped while still busy does it ask the user to try again. Stopping a chat
 /// whose agent already stopped succeeds, so a second press is harmless.
-async fn stop_serialized<F, Fut>(
-    control: &tokio::sync::Mutex<()>,
+async fn stop_serialized<C, G, F, Fut>(
+    control: C,
     id: &str,
     wait: std::time::Duration,
     stop: F,
 ) -> axum::response::Response
 where
+    C: std::future::Future<Output = G>,
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = StopOutcome>,
 {
-    let held = tokio::time::timeout(wait, control.lock()).await.ok();
+    let held = tokio::time::timeout(wait, control).await.ok();
     let busy = held.is_none();
     let outcome = stop().await;
     drop(held);
@@ -1829,7 +1831,7 @@ mod tests {
         // A delivery that finishes in time: Stop runs only after it, under the hold.
         let delivering = control.lock().await;
         let stop = super::stop_serialized(
-            &control,
+            control.lock(),
             "stop-unit",
             std::time::Duration::from_secs(30),
             || {
@@ -1852,7 +1854,7 @@ mod tests {
         // A start or switch that hangs past the wait: Stop still stops the agent.
         let stuck = control.lock().await;
         let forced = super::stop_serialized(
-            &control,
+            control.lock(),
             "stop-unit",
             std::time::Duration::from_millis(50),
             || async { super::StopOutcome::Stopped },
@@ -1862,7 +1864,7 @@ mod tests {
 
         // Nothing could be stopped while still busy: explain what to do.
         let busy = super::stop_serialized(
-            &control,
+            control.lock(),
             "stop-unit",
             std::time::Duration::from_millis(50),
             || async { super::StopOutcome::Unknown },
@@ -1881,7 +1883,7 @@ mod tests {
 
         // Not busy and nothing hosted: not found.
         let missing = super::stop_serialized(
-            &control,
+            control.lock(),
             "stop-unit",
             std::time::Duration::from_millis(50),
             || async { super::StopOutcome::Unknown },
@@ -1891,7 +1893,7 @@ mod tests {
 
         // A second Stop on a known chat whose agent already stopped: it succeeds.
         let again = super::stop_serialized(
-            &control,
+            control.lock(),
             "stop-unit",
             std::time::Duration::from_millis(50),
             || async { super::StopOutcome::AlreadyStopped },

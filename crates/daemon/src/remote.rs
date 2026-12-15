@@ -2512,7 +2512,6 @@ async fn dispatch_request(
             }
         }
         Some("switch") => {
-            let _control = crate::CONVERSATION_CONTROL.lock().await;
             let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
                 return json!({"type":"error","message":"Missing session"});
             };
@@ -2522,6 +2521,9 @@ async fn dispatch_request(
             if session_id.len() > 128 || model.len() > 128 {
                 return json!({"type":"error","message":"Invalid switch request"});
             }
+            let _control = crate::CONVERSATION_CONTROL
+                .for_conversation(db, session_id)
+                .await;
             let agent = request.get("agent").and_then(Value::as_str);
             let handoff_summary = request
                 .get("handoff_summary")

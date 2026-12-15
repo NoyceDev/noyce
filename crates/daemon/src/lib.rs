@@ -550,7 +550,7 @@ pub async fn switch_session(
     target_model: &str,
     requested_agent: Option<&str>,
 ) -> Result<noyce_pty::SessionRecord, HandoffError> {
-    let _control = CONVERSATION_CONTROL.lock().await;
+    let _control = CONVERSATION_CONTROL.for_conversation(db, session_id).await;
     let prepared = prepare_model_change(db, session_id, target_model, requested_agent).await?;
     let record = execute_switch(prepared).await?;
     remote::persist_model_change(db, session_id, &record).await?;
@@ -568,7 +568,123 @@ pub(crate) struct PreparedSwitch {
     conversation: String,
 }
 
-pub(crate) static CONVERSATION_CONTROL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Serializes the work that starts, switches, stops or sends to chats. [`ControlLock::lock`]
+/// holds every chat at once, for sweeps and settings that touch many chats.
+/// [`ControlLock::for_conversation`] holds one chat only, so a slow start or model switch in one
+/// chat no longer makes sending to every other chat wait behind it.
+pub(crate) struct ControlLock {
+    all: tokio::sync::RwLock<()>,
+    chats: std::sync::Mutex<std::collections::BTreeMap<String, Arc<Mutex<()>>>>,
+}
+
+/// Held while one change to a chat (or, for [`ControlLock::lock`], every chat) is in progress.
+pub(crate) enum ControlGuard<'a> {
+    All(#[allow(dead_code)] tokio::sync::RwLockWriteGuard<'a, ()>),
+    Chat(
+        #[allow(dead_code)] tokio::sync::RwLockReadGuard<'a, ()>,
+        #[allow(dead_code)] tokio::sync::OwnedMutexGuard<()>,
+    ),
+}
+
+impl ControlLock {
+    pub(crate) const fn new() -> Self {
+        Self {
+            all: tokio::sync::RwLock::const_new(()),
+            chats: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }
+    }
+
+    /// Holds every chat: waits for any change in progress in any chat.
+    pub(crate) async fn lock(&self) -> ControlGuard<'_> {
+        ControlGuard::All(self.all.write().await)
+    }
+
+    /// Holds every chat if nothing is in progress anywhere.
+    pub(crate) fn try_lock(&self) -> Result<ControlGuard<'_>, tokio::sync::TryLockError> {
+        self.all.try_write().map(ControlGuard::All)
+    }
+
+    /// Holds one chat, named by any of its ids (the durable chat id, a host or a native
+    /// session). Changes to other chats go ahead at the same time.
+    pub(crate) async fn for_conversation(
+        &self,
+        db: &Mutex<Database>,
+        id: &str,
+    ) -> ControlGuard<'_> {
+        let key = db
+            .lock()
+            .await
+            .conversation_id(id)
+            .unwrap_or_else(|_| id.to_owned());
+        self.for_key(key).await
+    }
+
+    async fn for_key(&self, key: String) -> ControlGuard<'_> {
+        let shared = self.all.read().await;
+        let chat = {
+            let mut chats = self
+                .chats
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            chats.retain(|_, held| Arc::strong_count(held) > 1);
+            Arc::clone(chats.entry(key).or_default())
+        };
+        ControlGuard::Chat(shared, chat.lock_owned().await)
+    }
+}
+
+pub(crate) static CONVERSATION_CONTROL: ControlLock = ControlLock::new();
+
+#[cfg(test)]
+mod control_lock_tests {
+    use super::ControlLock;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn one_chat_held_never_blocks_another_but_blocks_itself_and_the_whole_lock() {
+        let control = ControlLock::new();
+        let first = control.for_key("chat-a".to_owned()).await;
+        // Another chat goes ahead while the first is held.
+        let other = tokio::time::timeout(
+            Duration::from_millis(200),
+            control.for_key("chat-b".to_owned()),
+        )
+        .await
+        .expect("another chat is not blocked");
+        drop(other);
+        // The same chat waits.
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                control.for_key("chat-a".to_owned())
+            )
+            .await
+            .is_err()
+        );
+        // Holding every chat waits too, and try_lock refuses.
+        assert!(control.try_lock().is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), control.lock())
+                .await
+                .is_err()
+        );
+        drop(first);
+        let all = control.lock().await;
+        // While every chat is held, no single chat can start.
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                control.for_key("chat-b".to_owned())
+            )
+            .await
+            .is_err()
+        );
+        drop(all);
+        let _again = control.for_key("chat-a".to_owned()).await;
+        // Released holds are forgotten instead of piling up.
+        assert_eq!(control.chats.lock().expect("map").len(), 1);
+    }
+}
 
 pub(crate) async fn prepare_model_change(
     db: &Mutex<Database>,
@@ -601,6 +717,11 @@ pub(crate) async fn prepare_model_change(
             noyce_pty::turn_busy(record),
             noyce_pty::is_protocol(record),
         );
+        // The agent's own screen says a turn is running: switching now would cut it off, even
+        // when the saved state has not caught up yet.
+        if limit.is_none() && busy == Some(true) {
+            return Err(HandoffError::Busy);
+        }
         (
             limit.is_some() || busy == Some(false),
             protocol == Some(true),
@@ -683,7 +804,7 @@ pub(crate) async fn resume_conversation(
     db: &Mutex<Database>,
     id: &str,
 ) -> Result<noyce_pty::SessionRecord, HandoffError> {
-    let _control = CONVERSATION_CONTROL.lock().await;
+    let _control = CONVERSATION_CONTROL.for_conversation(db, id).await;
     ensure_conversation_running(db, id).await
 }
 
@@ -848,7 +969,7 @@ pub(crate) async fn deliver_conversation_prompt_as(
     text: &str,
     shell: bool,
 ) -> Result<(), HandoffError> {
-    let _control = CONVERSATION_CONTROL.lock().await;
+    let _control = CONVERSATION_CONTROL.for_conversation(db, id).await;
     deliver_conversation_prompt_locked(db, id, text, shell).await
 }
 
@@ -1034,7 +1155,7 @@ pub(crate) async fn reopen_in_terminal(
     id: &str,
     text: &str,
 ) -> Result<(), HandoffError> {
-    let _control = CONVERSATION_CONTROL.lock().await;
+    let _control = CONVERSATION_CONTROL.for_conversation(db, id).await;
     let record = {
         let guard = db.lock().await;
         let sessions = guard.list_active_sessions(usize::MAX)?;
@@ -1353,14 +1474,21 @@ fn prepare_switch_with_host_state(
                     || (agent == "antigravity" && current_is_protocol))
         })
         .cloned();
+    // Same agent, but no in-place `/model`: reopen this conversation with the new model (agy),
+    // or without one for "Default", instead of starting a new agent from a handoff.
     let resume_native =
-        if native.is_none() && agent == "antigravity" && target_model != "@default" && same_agent {
+        if native.is_none() && same_agent && (target_model == "@default" || agent == "antigravity")
+        {
             let candidate = current
                 .and_then(|record| record.native_id.as_deref())
                 .unwrap_or(&native_id);
             candidate
-                .strip_prefix("antigravity:")
-                .or_else(|| candidate.strip_prefix("agy:"))
+                .strip_prefix(&format!("{agent}:"))
+                .or_else(|| {
+                    (agent == "antigravity")
+                        .then(|| candidate.strip_prefix("agy:"))
+                        .flatten()
+                })
                 .filter(|raw| !raw.is_empty())
                 .map(str::to_owned)
         } else {
@@ -1410,7 +1538,7 @@ pub(crate) async fn execute_switch(
             agent,
             Path::new(&repo),
             &raw_native,
-            Some(model.as_str()),
+            (model != "@default").then_some(model.as_str()),
             None,
             &env_overrides,
         )
@@ -2313,6 +2441,18 @@ mod tests {
         .expect("terminal antigravity resume");
         assert!(term.native.is_none());
         assert_eq!(term.resume_native.as_deref(), Some("conv-agy-1"));
+
+        // "Default" reopens the same conversation without a model instead of a new agent.
+        let default = super::prepare_switch_with_protocol(
+            &db,
+            "agy-host",
+            "@default",
+            Some("antigravity"),
+            true,
+        )
+        .expect("default model resume");
+        assert!(default.native.is_none());
+        assert_eq!(default.resume_native.as_deref(), Some("conv-agy-1"));
     }
     #[test]
     fn handoff_preparation_rejects_unknown_session() {

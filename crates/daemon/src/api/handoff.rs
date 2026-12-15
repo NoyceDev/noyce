@@ -21,7 +21,9 @@ pub(super) async fn switch_session_handler(
     Json(payload): Json<SwitchSessionRequest>,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let _control = crate::CONVERSATION_CONTROL.lock().await;
+    let _control = crate::CONVERSATION_CONTROL
+        .for_conversation(&state.db, &id)
+        .await;
     let prepared = crate::prepare_model_change(
         &state.db,
         &id,

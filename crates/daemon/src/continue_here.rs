@@ -149,7 +149,7 @@ pub(crate) async fn continue_here(
     db: &Mutex<Database>,
     id: &str,
 ) -> Result<Value, ContinueHereError> {
-    let _control = crate::CONVERSATION_CONTROL.lock().await;
+    let _control = crate::CONVERSATION_CONTROL.for_conversation(db, id).await;
     let managed = {
         let guard = db.lock().await;
         guard

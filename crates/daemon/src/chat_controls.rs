@@ -31,7 +31,7 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
     else {
         return json!({"type":"error","message":"Choose a hosted conversation."});
     };
-    let _control = crate::CONVERSATION_CONTROL.lock().await;
+    let _control = crate::CONVERSATION_CONTROL.for_conversation(db, id).await;
     let database = Arc::clone(db);
     let conversation = id.to_owned();
     let host = tokio::task::spawn_blocking(move || {
