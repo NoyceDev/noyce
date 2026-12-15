@@ -56,6 +56,7 @@ import { MobilePrsLinear } from '../screens/MobilePrsLinear';
 import { MobileHosts } from '../screens/MobileHosts';
 import { Switch } from '../screens/Settings';
 import type { RemoteToggleState } from '../data/source';
+import { remoteToggleError } from '../ui/remote-toggle';
 
 function DesktopRemotePill({
   source,
@@ -70,6 +71,7 @@ function DesktopRemotePill({
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [toggleError, setToggleError] = useState('');
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -89,14 +91,16 @@ function DesktopRemotePill({
   }, [open]);
 
   const update = async (patch: { enabled?: boolean; auto_on_lock?: boolean }) => {
-    if (!source.setRemoteToggle) return;
+    if (!source.setRemoteToggle || busy) return;
     setBusy(true);
+    setToggleError('');
     try {
       const next = await source.setRemoteToggle(patch);
       onUpdated(next);
       announceChange(source, ['devices']);
-    } catch {
-      // handled cleanly by live state
+    } catch (error) {
+      // The switch keeps the state the computer last confirmed.
+      setToggleError(remoteToggleError(error));
     } finally {
       setBusy(false);
     }
@@ -152,6 +156,7 @@ function DesktopRemotePill({
               onChange={(auto_on_lock) => void update({ auto_on_lock })}
             />
           </div>
+          {toggleError && <p className="error" role="alert">{toggleError}</p>}
           <hr />
           <button
             type="button"

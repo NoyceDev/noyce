@@ -202,6 +202,12 @@ export interface OfflineStoreDeps {
   getCapBytes?: () => number;
 }
 
+/**
+ * What a chat save did. `saved` only once the encrypted copy is committed to this device's
+ * storage; otherwise whether offline history is turned off or this browser cannot store it.
+ */
+export type OfflineSave = { saved: true; savedAt: string } | { saved: false; reason: 'off' | 'unavailable' };
+
 export class OfflineChatStore {
   private readonly getIdb: () => IDBFactory | null;
   private readonly getCrypto: () => Crypto | null;
@@ -272,11 +278,11 @@ export class OfflineChatStore {
     lastTurn?: number,
     lastSeq?: number,
     pinned?: boolean,
-  ): Promise<void> {
-    if (!this.isEnabled() || !scope.owner || !scope.desktopId || !chat.id) return;
+  ): Promise<OfflineSave> {
+    if (!this.isEnabled() || !scope.owner || !scope.desktopId || !chat.id) return { saved: false, reason: 'off' };
     const idb = this.getIdb();
     const cryptoObj = this.getCrypto();
-    if (!idb || !cryptoObj?.subtle) return;
+    if (!idb || !cryptoObj?.subtle) return { saved: false, reason: 'unavailable' };
     this.requestPersistentStorage();
     const db = await openOfflineDb(idb);
     try {
@@ -311,6 +317,7 @@ export class OfflineChatStore {
       await idbTxDone(tx);
       await this.enforceStorageLimit(db);
       notifyChanged();
+      return { saved: true, savedAt };
     } finally {
       db.close();
     }

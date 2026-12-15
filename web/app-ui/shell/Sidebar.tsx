@@ -5,6 +5,7 @@ import { type Chat, type Project, isHiddenProject } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { ChatActions } from '../ui/ChatActions';
 import type { DeleteChatOptions, Source } from '../data/source';
+import { emptyChatListText } from '../ui/link-status';
 import { dotState } from '../data/activity';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -19,6 +20,7 @@ const AGENTS: [string, string][] = [['all', 'All agents'], ['claude-code', 'Clau
 const STATES: [string, string][] = [['all', 'Any status'], ['running', 'Running'], ['waiting', 'Needs you']];
 
 type Group = { project: string; chats: Chat[]; latest: number };
+
 
 export function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onOpenJira, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts }:  {
   /** True when the sidebar shows icons only; the nav rows then need a tooltip for their name. */
@@ -150,7 +152,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
 
       <div className="tree">
         <LoadingState loading={chats === null} what="your chats" compact skeleton={<SkRows n={9} />} />
-        {chats !== null && groups.length === 0 && <p className="empty">{filtering ? 'No chats match these filters.' : 'No chats yet. Start one with New chat.'}</p>}
+        {chats !== null && groups.length === 0 && <p className="empty">{filtering ? 'No chats match these filters.' : emptyChatListText(source.remoteSharing?.()?.unshared ?? 0)}</p>}
         {groups.slice(0, projectLimit).map((g, i) => {
           const isOpen = open[g.project] ?? (filtering || i < 3);
           const list = expanded[g.project] ? g.chats : g.chats.slice(0, PER_PROJECT);

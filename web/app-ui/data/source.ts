@@ -116,6 +116,15 @@ export interface Chat {
   remoteExposed?: boolean;
 }
 
+/**
+ * A read that failed, as opposed to one that found nothing: queued messages or a chat's changes
+ * that could not be read are never shown as an empty list. The message says what happened and
+ * how to recover.
+ */
+export class ReadFailure extends Error {
+  readonly readFailure = true;
+}
+
 export interface RemoteToggleState {
   enabled: boolean;
   auto_on_lock: boolean;
@@ -576,6 +585,10 @@ export interface Source {
   setRemoteToggle?(patch: { enabled?: boolean; auto_on_lock?: boolean }): Promise<RemoteToggleState>;
   /** Marks or unmarks a chat as exposed to paired Remote/mobile devices. */
   setChatRemote?(id: string, exposed: boolean): Promise<boolean>;
+  /** Over Remote: how many chats on the computer are not shared with it, once known. */
+  remoteSharing?(): { unshared: number } | null;
+  /** Why a chat's latest messages (or, without one, any chat's) are not saved for offline reading. */
+  offlineSaveProblem?(chatId?: string): string | undefined;
   /** Null when the desktop is not reachable from here. */
   desktop: DesktopApi | null;
   /**

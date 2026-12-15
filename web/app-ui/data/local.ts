@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, catalogNotes, type ModelCatalog, isHiddenProject, projectTotals, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { CHAT_PAGE, catalogModels, catalogNotes, type ModelCatalog, isHiddenProject, projectTotals, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { normalizeNativeQueue } from '../ui/queue';
 
 function token(): string {
@@ -483,7 +483,8 @@ export class LocalSource implements Source {
   }
 
   async changes(chatId: string): Promise<Change[]> {
-    const data = await get<{ diff?: string }>(`/api/v1/sessions/${enc(chatId)}/changes`).catch(() => ({ diff: '' }));
+    const data = await get<{ diff?: string }>(`/api/v1/sessions/${enc(chatId)}/changes`)
+      .catch((error: unknown) => { throw new ReadFailure(`Could not read what this chat changed: ${error instanceof Error ? error.message : 'the computer did not answer'}`); });
     return diffStats(data.diff || '');
   }
 
@@ -534,7 +535,8 @@ export class LocalSource implements Source {
   }
 
   async queue(chatId: string): Promise<{ id: string; text: string }[]> {
-    const data = await get<{ items?: { id: string; text: string }[] }>(`/api/v1/sessions/${enc(chatId)}/queue`).catch(() => ({ items: [] }));
+    const data = await get<{ items?: { id: string; text: string }[] }>(`/api/v1/sessions/${enc(chatId)}/queue`)
+      .catch((error: unknown) => { throw new ReadFailure(`Could not read the queued messages: ${error instanceof Error ? error.message : 'the computer did not answer'}`); });
     return data.items || [];
   }
 

@@ -78,7 +78,7 @@ export function Compare({ source, ids, chats, onOpenChat, onChanged, onDone }: {
         <div className="page-head"><h1 id="compare-title">Compare</h1></div>
         <p className="set-desc">Both agents got the same request and work in separate copies of your project, so neither touches your files until you keep one.</p>
         {note && <p className="error" role="alert">{note}</p>}
-        {sides !== null && loadError && <p className="faint small" role="status">Could not refresh the comparison ({loadError}). Showing the last reading; it retries every few seconds.</p>}
+        {sides !== null && loadError && <p className="faint small" role="status">{loadError} Showing the last result; it retries every few seconds.</p>}
         {sides === null ? (
           <LoadingState
             loading={!loadError}

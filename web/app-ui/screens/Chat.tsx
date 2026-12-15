@@ -880,6 +880,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   const offlineAt = isOffline ? source.dataAsOf?.(chat.id) : undefined;
   const offlineStamp = offlineAt ? stamp(offlineAt) : '';
   const offlineCopy = cachedChatBanner(linkState, offlineStamp);
+  const offlineSaveProblem = source.offlineSaveProblem?.(chat.id);
   // Images open in a lightbox over the chat; Open in pane hands the same picture to a pane.
   const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
   const openPreview = (p: Preview) => {
@@ -1055,6 +1056,11 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           <div className="offline-chat-banner" role="status">
             <span className="offline-badge">{offlineCopy.badge}</span>
             <span className="grow">{offlineCopy.text}</span>
+          </div>
+        )}
+        {!isOffline && offlineSaveProblem && (
+          <div className="offline-chat-banner" role="status">
+            <span className="grow">{offlineSaveProblem}</span>
           </div>
         )}
         {error && <div className="composer-notice"><p className="error" role="alert">{error}</p></div>}

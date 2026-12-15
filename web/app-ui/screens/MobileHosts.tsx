@@ -1,5 +1,7 @@
-import type { PairedHost } from '../data/host-selection';
+import { useRef, useState } from 'react';
+import { hostPaused, type PairedHost } from '../data/host-selection';
 import type { RemoteToggleState, Source } from '../data/source';
+import { remoteToggleRunner, type RemoteTogglePatch } from '../ui/remote-toggle';
 import { announceChange } from '../data/changes';
 import { Icon } from '../ui/Icon';
 import { hostOfflineStatus } from '../ui/link-status';
@@ -25,15 +27,22 @@ export function MobileHosts({
   onOpenDevicesSettings: () => void;
   onRemoteToggleUpdated: (next: RemoteToggleState) => void;
 }) {
-  const toggleRemote = async (patch: { enabled?: boolean; auto_on_lock?: boolean }) => {
-    if (!source.setRemoteToggle) return;
-    try {
-      const next = await source.setRemoteToggle(patch);
-      onRemoteToggleUpdated(next);
-      announceChange(source, ['devices']);
-    } catch {
-      // handled cleanly by live state
-    }
+  const [pending, setPending] = useState(false);
+  const [toggleError, setToggleError] = useState('');
+  const runner = useRef<ReturnType<typeof remoteToggleRunner> | null>(null);
+  // Only the computer itself can turn its Remote access on or off; a phone shows it read-only.
+  const canToggle = source.kind === 'local' && Boolean(source.setRemoteToggle);
+  const toggleRemote = async (patch: RemoteTogglePatch) => {
+    if (!source.setRemoteToggle || !remoteToggle) return;
+    runner.current ??= remoteToggleRunner((next) => source.setRemoteToggle!(next));
+    setPending(true);
+    setToggleError('');
+    const result = await runner.current.run(patch, remoteToggle);
+    setPending(runner.current.busy);
+    if (!result) return;
+    onRemoteToggleUpdated(result.state);
+    setToggleError(result.error);
+    if (!result.error) announceChange(source, ['devices']);
   };
 
   return (
@@ -60,7 +69,9 @@ export function MobileHosts({
                 const isCurrent = host.id === activeHostId;
                 const statusText = !host.remoteEnabled
                   ? hostOfflineStatus(host.name, false)
-                  : isCurrent
+                  : hostPaused(host)
+                    ? 'Remote is paused on this computer. Turn it on in Noyce there.'
+                    : isCurrent
                     ? (linkState === 'ready' ? 'Connected' : 'Connecting...')
                     : host.online
                       ? 'Online'
@@ -68,7 +79,7 @@ export function MobileHosts({
                 return (
                   <div key={host.id} className="set-row" role="listitem">
                     <span
-                      className={`host-dot ${host.online && host.remoteEnabled ? 'online' : 'offline'}`}
+                      className={`host-dot ${host.online && host.remoteEnabled && !hostPaused(host) ? 'online' : 'offline'}`}
                       aria-hidden="true"
                     />
                     <div className="grow">
@@ -102,26 +113,35 @@ export function MobileHosts({
             <div className="set-card">
               <Row
                 title={`Remote access (${remoteToggle.host_name || 'this computer'})`}
-                desc={remoteToggle.effective_enabled
-                  ? 'Paired phones and Remote browsers can reach exposed chats.'
-                  : 'Remote is paused: no phone push notifications or Remote connections leave this computer.'}
+                desc={!canToggle
+                  ? 'Shared chats on this computer can be reached from here. Turn Remote access on or off in Noyce on that computer.'
+                  : remoteToggle.effective_enabled
+                    ? 'Paired phones and Remote browsers can reach exposed chats.'
+                    : 'Remote is paused: no phone push notifications or Remote connections leave this computer.'}
               >
-                <Switch
-                  on={remoteToggle.enabled}
-                  label="Enable Remote access on this host"
-                  onChange={(enabled) => void toggleRemote({ enabled })}
-                />
+                {canToggle && (
+                  <Switch
+                    on={remoteToggle.enabled}
+                    label="Enable Remote access on this host"
+                    disabled={pending}
+                    onChange={(enabled) => void toggleRemote({ enabled })}
+                  />
+                )}
               </Row>
-              <Row
-                title="Auto-enable when screen locks"
-                desc="Temporarily turn Remote on whenever you lock this computer, then restore when unlocked."
-              >
-                <Switch
-                  on={remoteToggle.auto_on_lock}
-                  label="Auto-enable when screen locks"
-                  onChange={(auto_on_lock) => void toggleRemote({ auto_on_lock })}
-                />
-              </Row>
+              {canToggle && (
+                <Row
+                  title="Auto-enable when screen locks"
+                  desc="Temporarily turn Remote on whenever you lock this computer, then restore when unlocked."
+                >
+                  <Switch
+                    on={remoteToggle.auto_on_lock}
+                    label="Auto-enable when screen locks"
+                    disabled={pending}
+                    onChange={(auto_on_lock) => void toggleRemote({ auto_on_lock })}
+                  />
+                </Row>
+              )}
+              {toggleError && <p className="error" role="alert">{toggleError}</p>}
             </div>
           </div>
         )}

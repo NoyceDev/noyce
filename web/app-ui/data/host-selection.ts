@@ -4,6 +4,13 @@ export interface PairedHost {
   lastSeenAt: string;
   online: boolean;
   remoteEnabled: boolean;
+  /** False while the computer's own Remote switch is off; null when the computer does not say. */
+  accepting?: boolean | null;
+}
+
+/** Whether a computer says its own Remote switch is off, so phones cannot connect for now. */
+export function hostPaused(host: Pick<PairedHost, 'accepting'> | null | undefined): boolean {
+  return host?.accepting === false;
 }
 
 export interface HostCapabilities {
@@ -50,6 +57,7 @@ export function hostSwitchRows(hosts: PairedHost[], activeId: string, link: stri
   return hosts.map((h) => {
     const current = h.id === activeId;
     const status = !h.remoteEnabled ? 'Remote is off'
+      : hostPaused(h) ? 'Remote paused on this computer'
       : current ? (link === 'ready' ? 'Connected' : 'Connecting')
       : h.online ? 'Online' : 'Offline';
     return { id: h.id, name: h.name, status, current, disabled: !h.remoteEnabled };
