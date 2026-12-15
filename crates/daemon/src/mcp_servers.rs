@@ -89,32 +89,107 @@ fn save_servers_for_profile(
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))
 }
 
-async fn load_values_for_profile(profile_id: &str) -> Result<Values, ApiError> {
+fn secrets() -> &'static dyn crate::profiles::ProfileSecretStore {
+    crate::profiles::integration_secrets()
+}
+
+const DAMAGED_VALUES: &str = "Noyce's saved MCP server values in your system's secure storage are damaged and can't be read, so nothing was changed to avoid losing them. Remove the servers that use environment or header values, then add them again with their values.";
+
+/// The saved values for every server, or `Ok(None)` when the stored text is not valid JSON.
+async fn read_values_for_profile(profile_id: &str) -> Result<Option<Values>, ApiError> {
     let pid = profile_id.to_owned();
     let loaded = tokio::task::spawn_blocking(move || {
-        crate::profiles::load_profile_secret(&pid, SECRET_NAME)
+        crate::profiles::load_profile_secret_with(secrets(), &pid, SECRET_NAME)
     })
     .await
     .map_err(|_| secret_store_error("read the saved values"))?
     .map_err(|_| secret_store_error("read the saved values"))?;
-    Ok(loaded
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default())
+    Ok(match loaded {
+        None => Some(Values::new()),
+        Some(text) => serde_json::from_str(&text).ok(),
+    })
+}
+
+/// The saved values for every server. A damaged payload is an error, never an empty map, so a
+/// later save can't overwrite the values it could not read.
+async fn load_values_for_profile(profile_id: &str) -> Result<Values, ApiError> {
+    read_values_for_profile(profile_id)
+        .await?
+        .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, DAMAGED_VALUES))
+}
+
+/// The values to change when saving `server_id`. A damaged payload is replaced only when no
+/// other server in `servers` has values that could be lost; otherwise the save is refused.
+async fn load_values_for_update(
+    profile_id: &str,
+    servers: &[McpServer],
+    server_id: &str,
+) -> Result<Values, ApiError> {
+    match read_values_for_profile(profile_id).await? {
+        Some(values) => Ok(values),
+        None if servers
+            .iter()
+            .all(|s| s.id == server_id || s.transport.secret_keys().is_empty()) =>
+        {
+            tracing::warn!("Replacing damaged MCP server values that no other server uses");
+            Ok(Values::new())
+        }
+        None => Err(error(StatusCode::INTERNAL_SERVER_ERROR, DAMAGED_VALUES)),
+    }
 }
 
 async fn save_values_for_profile(profile_id: &str, values: Values) -> Result<(), ApiError> {
     let pid = profile_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        let text = serde_json::to_string(&values).unwrap_or_else(|_| "{}".to_owned());
         if values.is_empty() {
-            crate::profiles::delete_profile_secret(&pid, SECRET_NAME)
+            crate::profiles::delete_profile_secret_with(secrets(), &pid, SECRET_NAME)
         } else {
-            crate::profiles::save_profile_secret(&pid, SECRET_NAME, &text)
+            let text = serde_json::to_string(&values).map_err(|e| e.to_string())?;
+            crate::profiles::save_profile_secret_with(secrets(), &pid, SECRET_NAME, &text)
         }
     })
     .await
     .map_err(|_| secret_store_error("save the values"))?
     .map_err(|_| secret_store_error("save the values"))
+}
+
+/// One lock per profile, held across a whole MCP change (server list and secure values) so two
+/// Settings windows can't each read the same list and overwrite the other's change. The
+/// database lock is taken only briefly inside it, never while waiting on the secret store.
+fn profile_lock(profile_id: &str) -> Arc<Mutex<()>> {
+    static LOCKS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let mut locks = LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    locks
+        .entry(profile_id.to_owned())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+/// Saves the server list after the secure values were changed. When the list can't be saved,
+/// the previous values go back so settings and credentials stay paired.
+async fn commit_servers(
+    state: &AppState,
+    profile_id: &str,
+    servers: &[McpServer],
+    previous_values: Option<Values>,
+) -> Result<(), ApiError> {
+    let saved = save_servers_for_profile(&*state.db.lock().await, profile_id, servers);
+    if let (Err(err), Some(previous)) = (&saved, previous_values)
+        && save_values_for_profile(profile_id, previous).await.is_err()
+    {
+        tracing::warn!(
+            "MCP server list save failed and the previous secure values could not be restored"
+        );
+        return Err(error(
+            err.0,
+            "Noyce saved the new values in your system's secure storage but could not save the server list, and could not put the previous values back. Check that the disk has free space and the Noyce data folder is writable, then save this server again.",
+        ));
+    }
+    saved
 }
 
 /// Agents a server can be limited to, for the app.
@@ -293,20 +368,23 @@ pub(crate) async fn save_handler(
     if server.id.trim().is_empty() {
         server.id = mcp::new_id();
     }
-    let (profile_id, mut servers) = {
+    let profile_id = {
         let db = state.db.lock().await;
-        let pid = resolve_profile(&db, request.profile_id.as_deref())?;
-        let servers = load_servers_for_profile(&db, &pid)?;
-        (pid, servers)
+        resolve_profile(&db, request.profile_id.as_deref())?
     };
+    let lock = profile_lock(&profile_id);
+    let _change = lock.lock().await;
+    let mut servers = load_servers_for_profile(&*state.db.lock().await, &profile_id)?;
     mcp::validate(&server, &servers).map_err(|m| error(StatusCode::BAD_REQUEST, m))?;
     let had_values = servers
         .iter()
         .find(|s| s.id == server.id)
         .is_some_and(|s| !s.transport.secret_keys().is_empty());
     let has_values = !given.is_empty();
+    let mut previous_values = None;
     if has_values || had_values {
-        let mut all = load_values_for_profile(&profile_id).await?;
+        let mut all = load_values_for_update(&profile_id, &servers, &server.id).await?;
+        let before = all.clone();
         if has_values {
             let merged = merged_values(&server, &given, all.get(&server.id))
                 .map_err(|m| error(StatusCode::BAD_REQUEST, m))?;
@@ -315,12 +393,13 @@ pub(crate) async fn save_handler(
             all.remove(&server.id);
         }
         save_values_for_profile(&profile_id, all).await?;
+        previous_values = Some(before);
     }
     match servers.iter_mut().find(|s| s.id == server.id) {
         Some(existing) => *existing = server.clone(),
         None => servers.push(server.clone()),
     }
-    save_servers_for_profile(&*state.db.lock().await, &profile_id, &servers)?;
+    commit_servers(&state, &profile_id, &servers, previous_values).await?;
     Ok(Json(json!({"ok": true, "server": view(&server, None)})))
 }
 
@@ -338,8 +417,13 @@ pub(crate) async fn delete_handler(
     Json(request): Json<IdRequest>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
+    let profile_id = {
+        let db = state.db.lock().await;
+        resolve_profile(&db, request.profile_id.as_deref())?
+    };
+    let lock = profile_lock(&profile_id);
+    let _change = lock.lock().await;
     let db = state.db.lock().await;
-    let profile_id = resolve_profile(&db, request.profile_id.as_deref())?;
     let mut servers = load_servers_for_profile(&db, &profile_id)?;
     let Some(index) = servers.iter().position(|s| s.id == request.id) else {
         return Err(error(
@@ -473,8 +557,7 @@ pub(crate) async fn import_handler(
     Json(request): Json<ImportRequest>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    let (profile_id, scan, servers) =
-        scan_with_projects(&state, request.profile_id.as_deref()).await?;
+    let (profile_id, scan, _) = scan_with_projects(&state, request.profile_id.as_deref()).await?;
     let Some(found) = scan.servers.iter().find(|f| f.key == request.key) else {
         return Err(error(
             StatusCode::NOT_FOUND,
@@ -487,17 +570,23 @@ pub(crate) async fn import_handler(
             "This is Noyce's own server. Agents get it from Settings > Agents > Give agents Noyce tools.",
         ));
     }
+    let lock = profile_lock(&profile_id);
+    let _change = lock.lock().await;
+    // The scan ran without the lock; read the list again so a change saved meanwhile stays.
+    let mut servers = load_servers_for_profile(&*state.db.lock().await, &profile_id)?;
     let server = import::to_managed(found, &servers, mcp::new_id());
     mcp::validate(&server, &servers).map_err(|m| error(StatusCode::BAD_REQUEST, m))?;
     let given = found.values.for_transport(&found.transport);
+    let mut previous_values = None;
     if !given.is_empty() {
-        let mut all = load_values_for_profile(&profile_id).await?;
+        let mut all = load_values_for_update(&profile_id, &servers, &server.id).await?;
+        let before = all.clone();
         all.insert(server.id.clone(), found.values.clone());
         save_values_for_profile(&profile_id, all).await?;
+        previous_values = Some(before);
     }
-    let mut servers = servers;
     servers.push(server.clone());
-    save_servers_for_profile(&*state.db.lock().await, &profile_id, &servers)?;
+    commit_servers(&state, &profile_id, &servers, previous_values).await?;
     Ok(Json(json!({"ok": true, "server": view(&server, None)})))
 }
 
@@ -733,5 +822,197 @@ mod tests {
         let reply = chat_command(&db, &json!({"session_id": "no-such-chat-xyz"})).await;
         assert_eq!(reply["type"], "chat_mcp_servers");
         assert_eq!(reply["record"], Value::Null);
+    }
+
+    use crate::profiles::test_secrets::{STORE, fail_pref_writes, state_with_profile};
+    use noyce_core::profiles::secret_key;
+
+    fn save_request(profile: &str, id: &str, name: &str, value: &str) -> SaveRequest {
+        let mut server = server();
+        server.id = id.into();
+        server.name = name.into();
+        SaveRequest {
+            profile_id: Some(profile.into()),
+            server,
+            values: vec![kv("TOKEN", Some(value))],
+        }
+    }
+
+    async fn saved_list(state: &AppState, profile: &str) -> Vec<McpServer> {
+        load_servers_for_profile(&*state.db.lock().await, profile).expect("list")
+    }
+
+    fn saved_values(profile: &str) -> Values {
+        serde_json::from_str(
+            &STORE
+                .get(&secret_key(profile, SECRET_NAME))
+                .expect("values"),
+        )
+        .expect("values json")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_saves_of_different_servers_both_survive() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (state, headers) = state_with_profile(dir.path(), "mcp-race");
+        STORE.slow_loads("mcp-race");
+        let a = save_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(save_request("mcp-race", "a", "alpha", "va")),
+        );
+        let b = save_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(save_request("mcp-race", "b", "beta", "vb")),
+        );
+        let (a, b) = tokio::join!(a, b);
+        assert!(a.is_ok() && b.is_ok());
+        let mut ids: Vec<_> = saved_list(&state, "mcp-race")
+            .await
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["a", "b"]);
+        let values = saved_values("mcp-race");
+        assert_eq!(values["a"].env["TOKEN"], "va");
+        assert_eq!(values["b"].env["TOKEN"], "vb");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_delete_and_save_keep_each_change() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (state, headers) = state_with_profile(dir.path(), "mcp-del");
+        save_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(save_request("mcp-del", "old", "old", "v")),
+        )
+        .await
+        .map(|_| ())
+        .expect("seed");
+        STORE.slow_loads("mcp-del");
+        let save = save_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(save_request("mcp-del", "new", "new", "v2")),
+        );
+        let delete = delete_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(IdRequest {
+                profile_id: Some("mcp-del".into()),
+                id: "old".into(),
+            }),
+        );
+        let (save, delete) = tokio::join!(save, delete);
+        assert!(save.is_ok() && delete.is_ok());
+        let ids: Vec<_> = saved_list(&state, "mcp-del")
+            .await
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, ["new"]);
+        let values = saved_values("mcp-del");
+        assert!(values.contains_key("new") && !values.contains_key("old"));
+    }
+
+    #[test]
+    fn each_profile_has_its_own_change_lock() {
+        assert!(Arc::ptr_eq(&profile_lock("p1"), &profile_lock("p1")));
+        assert!(!Arc::ptr_eq(&profile_lock("p1"), &profile_lock("p2")));
+    }
+
+    #[tokio::test]
+    async fn damaged_values_are_never_overwritten_while_another_server_needs_them() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (state, headers) = state_with_profile(dir.path(), "mcp-dmg");
+        save_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(save_request("mcp-dmg", "kept", "kept", "v")),
+        )
+        .await
+        .map(|_| ())
+        .expect("seed");
+        let name = secret_key("mcp-dmg", SECRET_NAME);
+        STORE.put(&name, "{not json");
+        let refused = save_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(save_request("mcp-dmg", "other", "other", "v2")),
+        )
+        .await
+        .expect_err("refused");
+        assert!(
+            refused.1.0["message"]
+                .as_str()
+                .expect("message")
+                .contains("damaged")
+        );
+        assert_eq!(STORE.get(&name).as_deref(), Some("{not json"));
+        assert_eq!(saved_list(&state, "mcp-dmg").await.len(), 1);
+
+        // Recovery: once no other server relies on the values, a save replaces them.
+        delete_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(IdRequest {
+                profile_id: Some("mcp-dmg".into()),
+                id: "kept".into(),
+            }),
+        )
+        .await
+        .map(|_| ())
+        .expect("delete");
+        save_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(save_request("mcp-dmg", "other", "other", "v2")),
+        )
+        .await
+        .map(|_| ())
+        .expect("saved after recovery");
+        assert_eq!(saved_values("mcp-dmg")["other"].env["TOKEN"], "v2");
+    }
+
+    #[tokio::test]
+    async fn a_failed_list_save_puts_the_previous_values_back() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (state, headers) = state_with_profile(dir.path(), "mcp-roll");
+        save_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(save_request("mcp-roll", "s", "server", "old")),
+        )
+        .await
+        .map(|_| ())
+        .expect("seed");
+        fail_pref_writes(dir.path(), "mcp-roll");
+        let failed = save_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(save_request("mcp-roll", "s", "renamed", "new")),
+        )
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(saved_values("mcp-roll")["s"].env["TOKEN"], "old");
+        assert_eq!(saved_list(&state, "mcp-roll").await[0].name, "server");
+    }
+
+    #[tokio::test]
+    async fn a_failed_secure_store_write_leaves_the_list_unchanged() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (state, headers) = state_with_profile(dir.path(), "mcp-sfail");
+        STORE.fail_saves("mcp-sfail", true);
+        let failed = save_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(save_request("mcp-sfail", "s", "server", "v")),
+        )
+        .await;
+        assert!(failed.is_err());
+        assert!(saved_list(&state, "mcp-sfail").await.is_empty());
     }
 }

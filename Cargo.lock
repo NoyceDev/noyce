@@ -1439,6 +1439,7 @@ dependencies = [
  "noyce-pty",
  "noyce-store",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

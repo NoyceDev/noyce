@@ -55,6 +55,142 @@ impl ProfileSecretStore for OsProfileSecretStore {
     }
 }
 
+/// The secret store the integration settings handlers (MCP servers, Slack) use. Tests get a
+/// shared in-memory store, so no test can reach the real keyring.
+#[cfg(not(test))]
+pub(crate) fn integration_secrets() -> &'static dyn ProfileSecretStore {
+    &OsProfileSecretStore
+}
+
+/// The secret store the integration settings handlers use: in tests, [`test_secrets::STORE`].
+#[cfg(test)]
+pub(crate) fn integration_secrets() -> &'static dyn ProfileSecretStore {
+    &*test_secrets::STORE
+}
+
+/// An in-memory secret store shared by handler tests. Entry names carry the profile id, so a
+/// test that uses its own profile id is isolated from the others.
+#[cfg(test)]
+pub(crate) mod test_secrets {
+    use super::ProfileSecretStore;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Duration;
+
+    /// Fake store with failure and delay injection by entry-name substring.
+    #[derive(Default)]
+    pub(crate) struct FakeSecretStore {
+        map: Mutex<HashMap<String, String>>,
+        fail_saves: Mutex<HashSet<String>>,
+        slow_loads: Mutex<HashSet<String>>,
+    }
+
+    /// The store [`super::integration_secrets`] returns in tests.
+    pub(crate) static STORE: LazyLock<FakeSecretStore> = LazyLock::new(FakeSecretStore::default);
+
+    fn matches(set: &Mutex<HashSet<String>>, name: &str) -> bool {
+        set.lock()
+            .expect("lock")
+            .iter()
+            .any(|part| name.contains(part.as_str()))
+    }
+
+    impl FakeSecretStore {
+        /// Makes saves and deletes of names containing `part` fail (or succeed again).
+        pub(crate) fn fail_saves(&self, part: &str, fail: bool) {
+            let mut set = self.fail_saves.lock().expect("lock");
+            if fail {
+                set.insert(part.to_owned());
+            } else {
+                set.remove(part);
+            }
+        }
+
+        /// Makes loads of names containing `part` take a while, widening race windows.
+        pub(crate) fn slow_loads(&self, part: &str) {
+            self.slow_loads
+                .lock()
+                .expect("lock")
+                .insert(part.to_owned());
+        }
+
+        /// Stores `value` under `name` directly.
+        pub(crate) fn put(&self, name: &str, value: &str) {
+            self.map
+                .lock()
+                .expect("lock")
+                .insert(name.to_owned(), value.to_owned());
+        }
+
+        /// The value under `name`.
+        pub(crate) fn get(&self, name: &str) -> Option<String> {
+            self.map.lock().expect("lock").get(name).cloned()
+        }
+    }
+
+    /// A file-backed database with a saved non-default profile `profile_id`, plus the state
+    /// that serves it and request headers that pass authorization.
+    pub(crate) fn state_with_profile(
+        dir: &std::path::Path,
+        profile_id: &str,
+    ) -> (crate::api::AppState, axum::http::HeaderMap) {
+        let db = noyce_store::Database::open(&dir.join("state.db")).expect("database");
+        db.save_profile(&noyce_core::profiles::Profile {
+            id: profile_id.to_owned(),
+            name: profile_id.to_owned(),
+            is_default: false,
+            ..noyce_core::profiles::Profile::default_personal("2026-12-15T00:00:00Z")
+        })
+        .expect("profile");
+        let state = crate::api::AppState {
+            db: std::sync::Arc::new(tokio::sync::Mutex::new(db)),
+            bearer_token: "integration-test-token".to_owned(),
+            orchestrator: None,
+            remote: std::sync::Arc::new(crate::remote::RemoteManager::new()),
+        };
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "authorization",
+            "Bearer integration-test-token".parse().expect("header"),
+        );
+        (state, headers)
+    }
+
+    /// Makes every settings write whose key contains `needle` fail in the database at
+    /// `dir/state.db`, the way a full disk or a read-only data folder would.
+    pub(crate) fn fail_pref_writes(dir: &std::path::Path, needle: &str) {
+        let conn = rusqlite::Connection::open(dir.join("state.db")).expect("second connection");
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER fail_insert BEFORE INSERT ON desktop_preferences WHEN instr(NEW.key, '{needle}') > 0 BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+             CREATE TRIGGER fail_update BEFORE UPDATE ON desktop_preferences WHEN instr(NEW.key, '{needle}') > 0 BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+        ))
+        .expect("trigger");
+    }
+
+    impl ProfileSecretStore for FakeSecretStore {
+        fn load(&self, name: &str) -> Result<Option<String>, String> {
+            if matches(&self.slow_loads, name) {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            Ok(self.get(name))
+        }
+        fn save(&self, name: &str, value: &str) -> Result<(), String> {
+            if matches(&self.fail_saves, name) {
+                return Err("secure storage refused the write".to_owned());
+            }
+            self.put(name, value);
+            Ok(())
+        }
+        fn delete(&self, name: &str) -> Result<(), String> {
+            if matches(&self.fail_saves, name) {
+                return Err("secure storage refused the write".to_owned());
+            }
+            self.map.lock().expect("lock").remove(name);
+            Ok(())
+        }
+    }
+}
+
 /// Validates explicit `requested` profile id against DB or falls back to `active_profile_id`.
 pub(crate) fn effective_profile_id(
     db: &Database,
@@ -308,23 +444,31 @@ pub(crate) fn copy_non_keyring_profile_domains_in(
             )
         })?;
 
+    // Read every selected credential file before changing anything, so an unreadable one
+    // stops the copy instead of leaving a profile that looks configured but has no credentials.
+    let forge_files = if opts.git_forges {
+        read_secret_files_in(home, &source.id, PROFILE_GIT_FORGE_SECRET_FILES)?
+    } else {
+        Vec::new()
+    };
+    let tracker_files = if opts.issue_trackers {
+        read_secret_files_in(home, &source.id, PROFILE_ISSUE_TRACKER_SECRET_FILES)?
+    } else {
+        Vec::new()
+    };
+
     if opts.agents {
         target.agents = source.agents.clone();
     }
     if opts.git_forges {
         db.copy_profile_prefs(&source.id, &target.id, PROFILE_GIT_FORGE_PREF_SCOPES)
             .map_err(|e| format!("Could not copy git forge preferences: {e}"))?;
-        copy_secret_files_in(home, &source.id, &target.id, PROFILE_GIT_FORGE_SECRET_FILES)?;
+        write_secret_files_in(home, &target.id, &forge_files)?;
     }
     if opts.issue_trackers {
         db.copy_profile_prefs(&source.id, &target.id, PROFILE_ISSUE_TRACKER_PREF_SCOPES)
             .map_err(|e| format!("Could not copy issue tracker preferences: {e}"))?;
-        copy_secret_files_in(
-            home,
-            &source.id,
-            &target.id,
-            PROFILE_ISSUE_TRACKER_SECRET_FILES,
-        )?;
+        write_secret_files_in(home, &target.id, &tracker_files)?;
     }
     if opts.bots_and_chat {
         db.copy_profile_prefs(&source.id, &target.id, PROFILE_BOTS_CHAT_PREF_SCOPES)
@@ -337,18 +481,38 @@ pub(crate) fn copy_non_keyring_profile_domains_in(
     Ok(())
 }
 
-fn copy_secret_files_in(
+/// The contents of each of `files` the source profile has. A file that is absent (or was
+/// removed after it was found) is skipped; one that exists but can't be read is an error.
+fn read_secret_files_in<'a>(
     home: &Path,
     from_id: &str,
-    to_id: &str,
-    files: &[&str],
-) -> Result<(), String> {
+    files: &[&'a str],
+) -> Result<Vec<(&'a str, Vec<u8>)>, String> {
+    let mut found = Vec::new();
     for file_name in files {
-        if let Some(src) = resolve_profile_secret_file_for_read_in(home, from_id, file_name)
-            && let Ok(bytes) = std::fs::read(&src)
-        {
-            write_profile_secret_file_in(home, to_id, file_name, &bytes)?;
+        let Some(src) = resolve_profile_secret_file_for_read_in(home, from_id, file_name) else {
+            continue;
+        };
+        match std::fs::read(&src) {
+            Ok(bytes) => found.push((*file_name, bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "Noyce could not read the saved credentials file {file_name} of profile '{from_id}' ({e}), so nothing was copied. Check that the file in the Noyce data folder is readable, or turn off copying that integration and sign in to it in the new profile instead."
+                ));
+            }
         }
+    }
+    Ok(found)
+}
+
+fn write_secret_files_in(
+    home: &Path,
+    to_id: &str,
+    files: &[(&str, Vec<u8>)],
+) -> Result<(), String> {
+    for (file_name, bytes) in files {
+        write_profile_secret_file_in(home, to_id, file_name, bytes)?;
     }
     Ok(())
 }
@@ -767,8 +931,16 @@ pub(crate) async fn save_unified_profile_op(
             copy_keyring_secrets_with(&OsProfileSecretStore, &target_id, &copy_opts)
         })
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        .and_then(|copied| copied.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e)))
+        .map_err(|(status, e)| {
+            (
+                status,
+                format!(
+                    "The profile was saved, but Noyce could not copy all of its saved credentials from your system's secure storage ({e}). Make sure secure storage is available and unlocked, then copy again, or enter the missing credentials in this profile's settings."
+                ),
+            )
+        })?;
     }
     profile.browser_partition = noyce_core::profiles::browser_partition_for(&profile.id);
     Ok((profile, active_id))
@@ -1504,6 +1676,58 @@ mod tests {
         assert!(
             msg.contains("unavailable") || msg.contains("Profile"),
             "unexpected error: {msg}"
+        );
+    }
+
+    #[test]
+    fn copy_over_refuses_an_unreadable_credential_file_before_changing_anything() {
+        let home = tempfile::tempdir().expect("home");
+        let db = Database::open(&home.path().join("state.db")).expect("db");
+        db.set_profile_pref(
+            DEFAULT_PROFILE_ID,
+            "jira_config",
+            r#"{"site_url":"https://personal.atlassian.net"}"#,
+        )
+        .expect("jira pref");
+        // A credential file that exists but can't be read as a file (a directory stands in for
+        // permission denial in a way that behaves the same on every OS).
+        let unreadable = noyce_platform::profile_secret_file_in(
+            home.path(),
+            DEFAULT_PROFILE_ID,
+            PROFILE_GIT_FORGE_SECRET_FILES[0],
+        )
+        .expect("path");
+        std::fs::create_dir_all(&unreadable).expect("unreadable credential");
+
+        let mut work = Profile::default_personal("2026-12-13T00:00:00Z");
+        work.id = "work".to_owned();
+        work.is_default = false;
+        let opts = ProfileCopyOptions {
+            source_profile_id: DEFAULT_PROFILE_ID.to_owned(),
+            agents: false,
+            git_forges: true,
+            issue_trackers: true,
+            bots_and_chat: false,
+            mcp_servers: false,
+        };
+        let refused = copy_non_keyring_profile_domains_in(&db, home.path(), &mut work, &opts)
+            .expect_err("an unreadable credential stops the copy");
+        assert!(
+            refused.contains(PROFILE_GIT_FORGE_SECRET_FILES[0]),
+            "{refused}"
+        );
+        assert_eq!(
+            db.get_profile_pref("work", "jira_config").expect("jira"),
+            None
+        );
+
+        // An absent credential file is optional and the rest copies.
+        std::fs::remove_dir(&unreadable).expect("remove");
+        copy_non_keyring_profile_domains_in(&db, home.path(), &mut work, &opts).expect("copy");
+        assert!(
+            db.get_profile_pref("work", "jira_config")
+                .expect("jira")
+                .is_some()
         );
     }
 

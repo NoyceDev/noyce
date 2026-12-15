@@ -92,7 +92,11 @@ async fn resolve_profile(state: &AppState, requested: Option<&str>) -> Result<St
 async fn load_stored_secret_for(profile_id: &str) -> Result<Option<String>, ApiError> {
     let pid = profile_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        crate::profiles::load_profile_secret(&pid, SLACK_SECRET_KEY)
+        crate::profiles::load_profile_secret_with(
+            crate::profiles::integration_secrets(),
+            &pid,
+            SLACK_SECRET_KEY,
+        )
     })
     .await
     .map_err(|_| secret_store_error("read the saved Slack credential"))?
@@ -102,7 +106,12 @@ async fn load_stored_secret_for(profile_id: &str) -> Result<Option<String>, ApiE
 async fn save_stored_secret_for(profile_id: &str, value: String) -> Result<(), ApiError> {
     let pid = profile_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        crate::profiles::save_profile_secret(&pid, SLACK_SECRET_KEY, &value)
+        crate::profiles::save_profile_secret_with(
+            crate::profiles::integration_secrets(),
+            &pid,
+            SLACK_SECRET_KEY,
+            &value,
+        )
     })
     .await
     .map_err(|_| secret_store_error("save the Slack credential"))?
@@ -112,11 +121,23 @@ async fn save_stored_secret_for(profile_id: &str, value: String) -> Result<(), A
 async fn delete_stored_secret_for(profile_id: &str) -> Result<(), ApiError> {
     let pid = profile_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        crate::profiles::delete_profile_secret(&pid, SLACK_SECRET_KEY)
+        crate::profiles::delete_profile_secret_with(
+            crate::profiles::integration_secrets(),
+            &pid,
+            SLACK_SECRET_KEY,
+        )
     })
     .await
     .map_err(|_| secret_store_error("remove the Slack credential"))?
     .map_err(|_| secret_store_error("remove the Slack credential"))
+}
+
+/// Puts back the credential that was saved before a failed change (`None` removes it).
+async fn restore_secret_for(profile_id: &str, previous: Option<String>) -> Result<(), ApiError> {
+    match previous {
+        Some(secret) => save_stored_secret_for(profile_id, secret).await,
+        None => delete_stored_secret_for(profile_id).await,
+    }
 }
 
 /// Checks the secret against the chosen connection method before anything is stored.
@@ -199,21 +220,31 @@ pub(super) async fn slack_settings_post_handler(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let stored = if new_secret.is_none() {
-        load_stored_secret_for(&profile_id).await?
-    } else {
-        None
-    };
+    let stored = load_stored_secret_for(&profile_id).await?;
     if let Err(err) = check_save(req.settings.mode, new_secret.as_deref(), stored.as_deref()) {
         return Err(slack_error_response(&err));
     }
-    {
-        let db = state.db.lock().await;
-        db.save_slack_settings_for_profile(&profile_id, &req.settings)
-            .map_err(|_| settings_store_error("save"))?;
-    }
+    // The credential is written first: if that fails nothing has changed. If the settings
+    // then fail, the previous credential goes back so the two stay paired.
+    let changed_secret = new_secret.is_some();
     if let Some(secret) = new_secret {
         save_stored_secret_for(&profile_id, secret).await?;
+    }
+    let saved = {
+        let db = state.db.lock().await;
+        db.save_slack_settings_for_profile(&profile_id, &req.settings)
+    };
+    if saved.is_err() {
+        if changed_secret && restore_secret_for(&profile_id, stored).await.is_err() {
+            tracing::warn!(
+                "Slack settings save failed and the previous credential could not be restored"
+            );
+            return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Noyce saved the new Slack credential but could not save the Slack settings, and could not put the previous credential back. Check that the disk has free space and the Noyce data folder is writable, then save the Slack settings again.",
+            ));
+        }
+        return Err(settings_store_error("save"));
     }
     let has_secret = load_stored_secret_for(&profile_id).await?.is_some();
     Ok(Json(SlackSettingsResponse {
@@ -374,5 +405,69 @@ mod tests {
             Ok(())
         );
         assert_eq!(check_save(SlackMode::Webhook, None, None), Ok(()));
+    }
+
+    use crate::profiles::test_secrets::{STORE, fail_pref_writes, state_with_profile};
+    use noyce_core::profiles::secret_key;
+
+    fn save(profile: &str, secret: Option<&str>) -> SlackSaveRequest {
+        SlackSaveRequest {
+            profile_id: Some(profile.into()),
+            settings: SlackSettings {
+                enabled: true,
+                mode: SlackMode::BotToken,
+                ..SlackSettings::default()
+            },
+            secret: secret.map(str::to_owned),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_settings_save_restores_the_previous_credential() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (state, headers) = state_with_profile(dir.path(), "slack-roll");
+        slack_settings_post_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(save("slack-roll", Some("xoxb-old"))),
+        )
+        .await
+        .map(|_| ())
+        .expect("seed");
+        fail_pref_writes(dir.path(), "slack-roll");
+        let failed = slack_settings_post_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(save("slack-roll", Some("xoxb-new"))),
+        )
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(
+            STORE
+                .get(&secret_key("slack-roll", SLACK_SECRET_KEY))
+                .as_deref(),
+            Some("xoxb-old")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_credential_save_leaves_the_settings_unchanged() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (state, headers) = state_with_profile(dir.path(), "slack-sfail");
+        STORE.fail_saves("slack-sfail", true);
+        let failed = slack_settings_post_handler(
+            headers.clone(),
+            State(state.clone()),
+            Json(save("slack-sfail", Some("xoxb-new"))),
+        )
+        .await;
+        assert!(failed.is_err());
+        let settings = state
+            .db
+            .lock()
+            .await
+            .get_slack_settings_for_profile("slack-sfail")
+            .expect("settings");
+        assert!(!settings.enabled);
     }
 }
