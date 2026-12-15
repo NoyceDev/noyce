@@ -155,15 +155,22 @@ pub(crate) fn forget_hibernated(db: &Database, ids: &[&str]) {
     }
 }
 
-/// Stops a hosted agent. An agent that is already gone counts as stopped.
-/// Whether the hosted agent is in plan mode right now, when its host can say.
-async fn host_planning(target: &str) -> Option<bool> {
-    let record = noyce_pty::list_active_sessions()
+/// Whether the hosted agent is in plan mode right now, and the mode a terminal agent shows,
+/// when its host can say.
+async fn host_modes(target: &str) -> (Option<bool>, Option<String>) {
+    let Some(record) = noyce_pty::list_active_sessions()
         .into_iter()
-        .find(|record| record.session_id == target)?;
-    noyce_pty::plan_mode(&record).await
+        .find(|record| record.session_id == target)
+    else {
+        return (None, None);
+    };
+    tokio::join!(
+        noyce_pty::plan_mode(&record),
+        noyce_pty::terminal_mode(&record)
+    )
 }
 
+/// Stops a hosted agent. An agent that is already gone counts as stopped.
 async fn stop_hosted(target: &str) -> Result<(), noyce_pty::Error> {
     match noyce_pty::stop_session(target).await {
         Ok(()) | Err(noyce_pty::Error::SessionNotFound(_)) => Ok(()),
@@ -347,7 +354,7 @@ pub(crate) async fn hibernate_session_handler(
     };
 
     let freed_memory_bytes = child_pid.and_then(measure_process_rss_bytes);
-    let planning = host_planning(target).await;
+    let (planning, agent_mode) = host_modes(target).await;
 
     crate::approvals::global().revoke(target);
     if let Err(err) = stop_hosted(target).await {
@@ -372,6 +379,7 @@ pub(crate) async fn hibernate_session_handler(
         freed_memory_bytes,
         manual: true,
         planning,
+        agent_mode,
     };
 
     {
@@ -438,6 +446,8 @@ async fn wake_launch(
     };
     if saved.planning == Some(false) {
         env_overrides.push((noyce_pty::RESUME_KEEPS_MODE_ENV.to_owned(), "1".to_owned()));
+    } else if let Some(mode) = saved.agent_mode.as_deref() {
+        env_overrides.push((noyce_pty::RESUME_MODE_ENV.to_owned(), mode.to_owned()));
     }
     Ok((effort, env_overrides))
 }
@@ -731,7 +741,10 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
     let _guard = crate::CONVERSATION_CONTROL.lock().await;
     for (root, record, native_id) in candidates {
         let freed_memory_bytes = measure_process_rss_bytes(record.child_pid);
-        let planning = noyce_pty::plan_mode(&record).await;
+        let (planning, agent_mode) = tokio::join!(
+            noyce_pty::plan_mode(&record),
+            noyce_pty::terminal_mode(&record)
+        );
         crate::approvals::global().revoke(&record.session_id);
         if let Err(err) = stop_hosted(&record.session_id).await {
             tracing::warn!(
@@ -752,6 +765,7 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
             freed_memory_bytes,
             manual: false,
             planning,
+            agent_mode,
         };
         let guard = db.lock().await;
         let mut map = load_hibernated(&guard);
@@ -843,6 +857,7 @@ mod tests {
             freed_memory_bytes: None,
             manual: true,
             planning: None,
+            agent_mode: None,
         }
     }
 

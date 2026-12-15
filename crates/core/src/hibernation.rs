@@ -323,6 +323,11 @@ pub struct HibernatedSessionState {
     /// reopens it the same way instead of always in plan mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planning: Option<bool>,
+    /// The mode a terminal Antigravity chat showed when it stopped (`auto`, `plan`,
+    /// `accept-edits` or `normal`). Waking reopens it in that mode when the agent has a flag for
+    /// it; otherwise it reopens in plan mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_mode: Option<String>,
 }
 
 /// Redacts secrets from scrollback and caps it to [`MAX_SCROLLBACK_BYTES`], keeping the tail.
@@ -563,6 +568,7 @@ mod tests {
             freed_memory_bytes: Some(128 * 1024 * 1024),
             manual: true,
             planning: Some(false),
+            agent_mode: None,
         };
         let encoded = encode_state(&state).expect("encode");
         let decoded = decode_state(&encoded).expect("decode");

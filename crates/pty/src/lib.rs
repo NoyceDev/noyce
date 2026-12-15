@@ -145,6 +145,10 @@ pub fn launch_command(
 /// resumed agent keeps working as before instead of reopening in plan mode.
 pub const RESUME_KEEPS_MODE_ENV: &str = "NOYCE_RESUME_KEEPS_MODE";
 
+/// Launch override naming the mode a terminal Antigravity chat was in before it stopped
+/// (`auto` or `accept-edits`), so the resumed agent reopens in that mode instead of plan mode.
+pub const RESUME_MODE_ENV: &str = "NOYCE_RESUME_MODE";
+
 /// Drops the plan mode a resume adds by default (see [`resume_command_with_model`]) when the
 /// launch says the previous agent was not planning.
 fn keep_resume_mode(
@@ -160,6 +164,17 @@ fn keep_resume_mode(
             .position(|pair| pair[0] == "--mode" && pair[1] == "plan")
     {
         launch.arguments.drain(at..at + 2);
+    } else if let Some(mode) = env_overrides
+        .iter()
+        .find(|(key, _)| key == RESUME_MODE_ENV)
+        .map(|(_, value)| value.as_str())
+        .filter(|mode| matches!(*mode, "auto" | "accept-edits"))
+        && let Some(at) = launch
+            .arguments
+            .windows(2)
+            .position(|pair| pair[0] == "--mode" && pair[1] == "plan")
+    {
+        launch.arguments[at + 1] = mode.to_owned();
     }
     launch
 }
@@ -2015,6 +2030,25 @@ pub struct NativeTurnState {
     pub send_now_mode: String,
 }
 
+/// The mode a terminal Antigravity chat shows in its idle footer (`? for shortcuts ... auto ·
+/// Gemini 4 Hydrogen · medium`): `auto`, `plan`, `accept-edits`, or `normal` when the footer has
+/// no mode word (checked live on agy 1.5). `None` when the idle footer is not on screen.
+fn agy_terminal_mode(rows: &[String]) -> Option<&'static str> {
+    let footer = rows
+        .iter()
+        .rev()
+        .filter(|row| !row.trim().is_empty())
+        .take(3)
+        .find(|row| row.contains("? for shortcuts") && row.contains('\u{b7}'))?;
+    let before = footer.split('\u{b7}').next()?;
+    match before.split_whitespace().last()? {
+        "auto" => Some("auto"),
+        "plan" => Some("plan"),
+        "accept-edits" => Some("accept-edits"),
+        _ => Some("normal"),
+    }
+}
+
 fn native_turn_state(agent: &str, protocol: bool, rows: &[String]) -> NativeTurnState {
     let text = rows.join("\n").to_lowercase();
     let claude = matches!(agent, "claude" | "claude-code");
@@ -2126,6 +2160,16 @@ async fn host_health_handler(
         "native_queue": native.native_queue,
         "background_tasks": native.background_tasks,
         "send_now_mode": native.send_now_mode,
+        // A terminal Antigravity chat's mode, read from its footer, so a resume can keep it.
+        "terminal_mode": if !state.protocol && matches!(state.agent.as_str(), "agy" | "antigravity") {
+            state
+                .scrollback
+                .lock()
+                .ok()
+                .and_then(|output| agy_terminal_mode(&output.screen_rows()))
+        } else {
+            None
+        },
         // Reported only when the agent offers it: the composer shows its toggle then.
         "plan_mode": state
             .turn
@@ -3458,11 +3502,9 @@ pub async fn switch_model(record: &SessionRecord, model: &str) -> Result<(), Err
     let saved = if claude {
         claude_user_settings(record)
             .into_iter()
-            .map(|path| {
-                let model = std::fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|text| settings_model(&text));
-                (path, model)
+            .filter_map(|path| {
+                let text = std::fs::read_to_string(&path).ok()?;
+                Some((path, text))
             })
             .collect()
     } else {
@@ -3498,31 +3540,30 @@ fn claude_user_settings(record: &SessionRecord) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The `model` value in Claude settings text, when the text is a JSON object.
-fn settings_model(text: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(text)
-        .ok()?
+/// The settings text to write back after Claude saved a new default `model`, or `None` while
+/// the model is unchanged or the text is not a JSON object. When `model` is the only change, the
+/// original bytes come back untouched, so key order, spacing and formatting stay
+/// exactly as the person had them. When Claude changed other keys too, only `model` is put back.
+fn restore_model_key(text: &str, original: &str) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let mut before: serde_json::Value = serde_json::from_str(original).ok()?;
+    let object = value.as_object_mut()?;
+    let previous = before
         .get("model")
         .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-}
-
-/// Settings text with only `model` returned to `previous` (removed when there was none), or
-/// `None` when nothing needs to change or the text is not a JSON object.
-fn restore_model_key(text: &str, previous: Option<&str>) -> Option<String> {
-    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
-    let object = value.as_object_mut()?;
-    let current = object.get("model").and_then(serde_json::Value::as_str);
-    if current == previous {
+        .map(str::to_owned);
+    if object.get("model").and_then(serde_json::Value::as_str) == previous.as_deref() {
         return None;
     }
-    match previous {
-        Some(model) => {
-            object.insert("model".into(), serde_json::Value::String(model.to_owned()));
-        }
-        None => {
-            object.remove("model");
-        }
+    object.remove("model");
+    if let Some(before) = before.as_object_mut() {
+        before.remove("model");
+    }
+    if *object == before.as_object().cloned().unwrap_or_default() {
+        return Some(original.to_owned());
+    }
+    if let Some(model) = previous {
+        object.insert("model".into(), serde_json::Value::String(model));
     }
     serde_json::to_string_pretty(&value)
         .ok()
@@ -3549,7 +3590,7 @@ fn write_settings_back(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
-async fn restore_claude_default_model(saved: Vec<(PathBuf, Option<String>)>) {
+async fn restore_claude_default_model(saved: Vec<(PathBuf, String)>) {
     for _ in 0..10 {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let mut pending = false;
@@ -3557,7 +3598,7 @@ async fn restore_claude_default_model(saved: Vec<(PathBuf, Option<String>)>) {
             let Ok(text) = std::fs::read_to_string(path) else {
                 continue;
             };
-            if let Some(restored) = restore_model_key(&text, previous.as_deref()) {
+            if let Some(restored) = restore_model_key(&text, previous) {
                 if let Err(error) = write_settings_back(path, restored.as_bytes()) {
                     tracing::warn!(%error, path = %path.display(), "could not restore Claude's default model");
                 }
@@ -3761,6 +3802,22 @@ pub async fn plan_mode(record: &SessionRecord) -> Option<bool> {
     health.pointer("/plan_mode/on")?.as_bool()
 }
 
+/// The mode a terminal Antigravity chat shows on screen (`auto`, `plan`, `accept-edits` or
+/// `normal`), when its host can read it.
+pub async fn terminal_mode(record: &SessionRecord) -> Option<String> {
+    let health: serde_json::Value = host_client()
+        .ok()?
+        .get(format!("http://127.0.0.1:{}/health", record.port))
+        .bearer_auth(&record.token)
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    health.get("terminal_mode")?.as_str().map(str::to_owned)
+}
+
 /// Returns the latest explicit quota rejection for the current host turn, if one was observed.
 pub async fn limit_message(record: &SessionRecord) -> Option<String> {
     let health: serde_json::Value = host_client()
@@ -3890,28 +3947,106 @@ pub async fn send_input_with_id(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_chat_model_switch_puts_back_only_claudes_saved_default() {
-        let saved =
-            "{\n  \"model\": \"sonnet\",\n  \"theme\": \"auto\",\n  \"hooks\": {\"x\": 1}\n}";
-        let restored = super::restore_model_key(saved, Some("opus")).expect("changed");
-        let value: serde_json::Value = serde_json::from_str(&restored).expect("json");
-        assert_eq!(value["model"], "opus");
-        assert_eq!(value["theme"], "auto");
-        assert_eq!(value["hooks"]["x"], 1);
+    fn the_antigravity_footer_says_which_mode_the_chat_is_in() {
+        let screen = |footer: &str| {
+            vec![
+                "> ".to_owned(),
+                String::new(),
+                format!("? for shortcuts{footer}"),
+                String::new(),
+            ]
+        };
+        for (footer, mode) in [
+            (
+                "                 auto \u{b7} Gemini 4 Hydrogen \u{b7} medium",
+                "auto",
+            ),
+            (
+                "                 plan \u{b7} Gemini 4 Hydrogen \u{b7} medium",
+                "plan",
+            ),
+            (
+                "         accept-edits \u{b7} Gemini 4 Hydrogen \u{b7} medium",
+                "accept-edits",
+            ),
+            (
+                "                      Gemini 4 Hydrogen \u{b7} medium",
+                "normal",
+            ),
+        ] {
+            assert_eq!(
+                super::agy_terminal_mode(&screen(footer)),
+                Some(mode),
+                "{footer}"
+            );
+        }
+        // A working screen has no idle footer: unknown, so a resume keeps plan mode.
         assert_eq!(
-            super::restore_model_key(&restored, Some("opus")),
+            super::agy_terminal_mode(&["Thinking (esc to interrupt)".to_owned()]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_resume_reopens_in_the_mode_the_chat_was_in() {
+        let repo = tempfile::tempdir().expect("repo");
+        let resumed =
+            super::resume_command_with_model("agy", repo.path(), "saved-1", None).expect("resume");
+        let with = |mode: &str| {
+            super::keep_resume_mode(
+                resumed.clone(),
+                &[(super::RESUME_MODE_ENV.to_owned(), mode.to_owned())],
+            )
+            .arguments
+        };
+        assert_eq!(
+            with("auto"),
+            ["--conversation", "saved-1", "--mode", "auto"]
+        );
+        assert_eq!(
+            with("accept-edits"),
+            ["--conversation", "saved-1", "--mode", "accept-edits"]
+        );
+        // Normal has no flag and anything else is not trusted: plan mode is the safe default.
+        assert_eq!(
+            with("normal"),
+            ["--conversation", "saved-1", "--mode", "plan"]
+        );
+        assert_eq!(
+            with("--yolo"),
+            ["--conversation", "saved-1", "--mode", "plan"]
+        );
+    }
+
+    #[test]
+    fn a_chat_model_switch_puts_back_only_claudes_saved_default() {
+        // The person's file, in their own key order.
+        let original =
+            "{\n  \"theme\": \"auto\",\n  \"model\": \"opus\",\n  \"hooks\": {\"x\": 1}\n}\n";
+        // Claude rewrote it with the new model (and its own formatting).
+        let switched = "{\"hooks\":{\"x\":1},\"model\":\"sonnet\",\"theme\":\"auto\"}";
+        assert_eq!(
+            super::restore_model_key(switched, original).as_deref(),
+            Some(original),
+            "the original bytes come back when only the model changed"
+        );
+        assert_eq!(
+            super::restore_model_key(original, original),
             None,
             "nothing to do"
         );
-        let removed = super::restore_model_key(saved, None).expect("removed");
-        assert!(
-            serde_json::from_str::<serde_json::Value>(&removed)
-                .expect("json")
-                .get("model")
-                .is_none()
-        );
-        assert_eq!(super::restore_model_key("not json", Some("opus")), None);
-        assert_eq!(super::settings_model(saved).as_deref(), Some("sonnet"));
+        // Claude changed another key too: keep that change, put only the model back.
+        let also = "{\"hooks\":{\"x\":2},\"model\":\"sonnet\",\"theme\":\"auto\"}";
+        let merged: serde_json::Value =
+            serde_json::from_str(&super::restore_model_key(also, original).expect("changed"))
+                .expect("json");
+        assert_eq!(merged["model"], "opus");
+        assert_eq!(merged["hooks"]["x"], 2);
+        // No default before the switch: the model key goes away again.
+        let none = "{\n  \"theme\": \"auto\"\n}\n";
+        let added = "{\"model\":\"sonnet\",\"theme\":\"auto\"}";
+        assert_eq!(super::restore_model_key(added, none).as_deref(), Some(none));
+        assert_eq!(super::restore_model_key("not json", original), None);
     }
     #[test]
     fn terminal_turn_controls_require_native_screen_evidence() {
