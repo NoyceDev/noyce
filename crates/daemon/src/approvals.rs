@@ -101,6 +101,33 @@ impl Approvals {
             hold_secs,
             native_session_scope,
             &[],
+            None,
+        )
+    }
+
+    /// Adds a pending request whose full text is in `detail` (an agent's write to an
+    /// integration). No standing grant covers it.
+    ///
+    /// # Errors
+    /// [`CreateError::Rejected`] when too many are pending or the random id cannot be made.
+    pub(crate) fn create_detailed(
+        &self,
+        agent: &str,
+        session_id: &str,
+        tool: &str,
+        summary: &str,
+        detail: &str,
+        hold_secs: u64,
+    ) -> Result<Approval, CreateError> {
+        self.insert(
+            agent,
+            session_id,
+            tool,
+            summary,
+            hold_secs,
+            None,
+            &[],
+            Some(detail),
         )
     }
 
@@ -119,7 +146,9 @@ impl Approvals {
         if questions.is_empty() {
             return Err(CreateError::Rejected);
         }
-        self.insert(agent, session_id, tool, "", hold_secs, None, questions)
+        self.insert(
+            agent, session_id, tool, "", hold_secs, None, questions, None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -132,6 +161,7 @@ impl Approvals {
         hold_secs: u64,
         native_session_scope: Option<&str>,
         questions: &[Question],
+        detail: Option<&str>,
     ) -> Result<Approval, CreateError> {
         let mut bytes = [0_u8; 16];
         getrandom::fill(&mut bytes).map_err(|_| CreateError::Rejected)?;
@@ -143,6 +173,7 @@ impl Approvals {
             tool,
             summary,
             native_session_scope,
+            detail,
         };
         let created = if questions.is_empty() {
             self.book().create(&new, now(), hold_secs)?
@@ -286,7 +317,7 @@ impl Approvals {
 
 /// Cancels a still-pending request when a waiting hook disconnects (the agent was answered
 /// natively, or the session ended).
-struct CancelOnDrop(String);
+pub(crate) struct CancelOnDrop(pub(crate) String);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {

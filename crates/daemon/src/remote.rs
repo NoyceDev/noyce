@@ -2536,6 +2536,9 @@ async fn dispatch_request(
             | "discord_notifications_save"
             | "discord_notify_test",
         ) => crate::discord_settings::remote_command(db, &request).await,
+        Some("agent_tool_policy" | "agent_tool_policy_set") => {
+            crate::integration_tools::remote_command(db, &request).await
+        }
         Some("dictation_status" | "dictation_configure" | "dictation_transcribe") => {
             crate::dictation::remote_command(db, &request).await
         }

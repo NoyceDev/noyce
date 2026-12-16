@@ -696,6 +696,7 @@ fn secrets_never_leave_in_any_node() {
         tool: "shell".to_owned(),
         summary: format!("run deploy --token {secret}"),
         native_session_scope: None,
+        detail: None,
         created_at: 1,
         expires_at: 2,
         state: State::Pending,

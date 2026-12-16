@@ -706,6 +706,87 @@ impl JiraClient {
         Ok((client, cfg))
     }
 
+    /// The client an agent tool uses in `profile_id`, and the account it acts as: the Jira
+    /// sign-in when `signed_in` holds its token (already renewed), reached through
+    /// `atlassian_api`; otherwise the pasted API token. Never another profile's.
+    pub(crate) fn for_agent_tool(
+        db: &Database,
+        profile_id: &str,
+        profile_name: &str,
+        signed_in: Option<&str>,
+        atlassian_api: &str,
+    ) -> Result<(Self, String), JiraError> {
+        let bare = |url: &str| {
+            url.trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .to_owned()
+        };
+        if let Some(token) = signed_in
+            && let Some(connection) =
+                crate::connections::connection(db, profile_id, crate::connections::Provider::Jira)
+            && let Some(site) = connection.site
+        {
+            let browse_url = normalize_site_url(&site.url)?;
+            let http = reqwest::Client::builder()
+                .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+                .build()
+                .map_err(|err| JiraError::transport(&err))?;
+            let account = format!("{} on {}", connection.account.login, bare(&browse_url));
+            let client = Self {
+                http,
+                site_url: format!(
+                    "{}/ex/jira/{}",
+                    atlassian_api.trim_end_matches('/'),
+                    site.cloud_id
+                ),
+                browse_url,
+                email: "oauth".to_owned(),
+                api_token: format!("{}{token}", crate::connections::OAUTH_PREFIX),
+            };
+            return Ok((client, account));
+        }
+        let cfg = load_config_for_profile(db, profile_id)?;
+        let token = read_secret_for_profile(profile_id)?
+            .ok_or_else(|| JiraError::not_configured_for(profile_id, profile_name))?;
+        if cfg.site_url.trim().is_empty() || cfg.email.trim().is_empty() {
+            return Err(JiraError::not_configured_for(profile_id, profile_name));
+        }
+        let client = Self::new(&cfg.site_url, &cfg.email, &token)?;
+        let account = format!("{} on {}", client.email, bare(&client.browse_url));
+        Ok((client, account))
+    }
+
+    /// The credential this client sends, so an agent tool can make sure no result repeats it.
+    pub(crate) fn credential_for_redaction(&self) -> String {
+        self.api_token.clone()
+    }
+
+    /// Reads one issue via `GET /rest/api/3/issue/{key}`.
+    pub async fn get_issue(&self, issue_key: &str) -> Result<JiraIssue, JiraError> {
+        let key = sanitize_issue_key(issue_key)?;
+        let url = format!(
+            "{}/rest/api/3/issue/{key}?fields=summary,description,status,project,issuetype,assignee,priority,updated",
+            self.site_url
+        );
+        let resp = self
+            .http
+            .get(&url)
+            .bitbucket_auth(&self.email, &self.api_token)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|err| JiraError::transport(&err))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(Self::map_http_error(status, &text, false));
+        }
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|_| JiraError::site_unreachable("invalid JSON from Jira"))?;
+        parse_issue(&value, &self.browse_url)
+            .ok_or_else(|| JiraError::site_unreachable("unexpected issue from Jira"))
+    }
+
     fn map_http_error(status: reqwest::StatusCode, body: &str, is_transition: bool) -> JiraError {
         let detail = extract_jira_error_detail(body);
         match status.as_u16() {

@@ -1014,6 +1014,7 @@ mod tests {
             tool: "bash".to_owned(),
             summary: "Run cargo test".to_owned(),
             native_session_scope: None,
+            detail: None,
             created_at: 1_796_000_000,
             expires_at: 1_796_000_300,
             state: noyce_core::approval::State::Pending,

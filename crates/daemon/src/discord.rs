@@ -361,7 +361,7 @@ fn no_mentions() -> Value {
     json!({"parse": []})
 }
 
-async fn post_message(
+pub(crate) async fn post_message(
     client: &reqwest::Client,
     api: &str,
     token: &str,

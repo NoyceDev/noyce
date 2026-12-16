@@ -528,6 +528,10 @@ pub fn build_router(state: AppState) -> Router {
             axum::routing::delete(rule_delete_handler),
         )
         .route("/api/v1/command", post(projects::command_handler))
+        .route(
+            "/api/v1/agent-tools/call",
+            post(crate::integration_tools::call_handler),
+        )
         .route("/api/v1/alerts", get(alerts_get_handler))
         .route("/api/v1/export", get(export_handler))
         .route("/api/v1/automation", post(automation_handler))

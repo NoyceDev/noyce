@@ -1249,6 +1249,51 @@ pub(crate) async fn finish_handler(
     (status, Html(body)).into_response()
 }
 
+/// Saves a signed-in connection directly, for tests of code that uses connections.
+#[cfg(test)]
+pub(crate) fn connect_for_test(
+    db: &Database,
+    profile: &str,
+    provider: Provider,
+    token: &str,
+    login: &str,
+    site: Option<Site>,
+) {
+    save_tokens(
+        profile,
+        provider,
+        &Tokens {
+            access: token.to_owned(),
+            refresh: None,
+            expires_at: None,
+            refresh_expires_at: None,
+        },
+    )
+    .expect("tokens");
+    let mut records = load_records(db, profile);
+    records.insert(
+        provider.id().to_owned(),
+        Connection {
+            provider: provider.id().to_owned(),
+            method: "broker".to_owned(),
+            account: Account {
+                id: "1".to_owned(),
+                login: login.to_owned(),
+                name: None,
+            },
+            site,
+            other_sites: Vec::new(),
+            scopes: Vec::new(),
+            connected_at: chrono::Utc::now().to_rfc3339(),
+            refreshed_at: None,
+            expires_at: None,
+            status: "ok".to_owned(),
+            last_error: None,
+        },
+    );
+    save_records(db, profile, &records).expect("record");
+}
+
 #[cfg(test)]
 #[path = "connections_tests.rs"]
 mod tests;

@@ -63,6 +63,7 @@ mod github_bot;
 pub mod handoff_eval;
 pub mod hibernation;
 mod host_watch;
+pub(crate) mod integration_tools;
 mod interrupt;
 
 pub mod jira;

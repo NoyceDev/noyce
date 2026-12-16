@@ -139,6 +139,12 @@ pub struct Approval {
     /// Exact display scope for a provider-native decision, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_session_scope: Option<String>,
+    /// The whole request when one line cannot hold it: an agent's write to an integration
+    /// names the provider, the account, the target and the full text here, so the person reads
+    /// all of it before allowing. Redacted and bounded. No standing grant ever covers a request
+    /// with detail: each one is answered on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     /// Unix seconds when the request arrived.
     pub created_at: u64,
     /// Unix seconds when it stops waiting.
@@ -171,7 +177,12 @@ pub struct NewApproval<'a> {
     pub summary: &'a str,
     /// Exact display scope already checked by the provider adapter.
     pub native_session_scope: Option<&'a str>,
+    /// Full text of the request (see [`Approval::detail`]); redacted again on entry.
+    pub detail: Option<&'a str>,
 }
+
+/// Longest [`Approval::detail`] kept, in characters.
+pub const MAX_DETAIL_CHARS: usize = 12_000;
 
 /// Why a request could not be created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,6 +297,13 @@ impl ApprovalBook {
                         && crate::redact::redact_chat_content(scope) == *scope
                 })
                 .map(str::to_owned),
+            detail: new.detail.map(|detail| {
+                crate::redact::redact_chat_content(detail)
+                    .chars()
+                    .filter(|c| *c == '\n' || !c.is_control())
+                    .take(MAX_DETAIL_CHARS)
+                    .collect()
+            }),
             created_at: now,
             expires_at: now + hold_secs,
             state: State::Pending,
@@ -293,7 +311,10 @@ impl ApprovalBook {
             questions,
             answers: None,
         };
-        if item.questions.is_empty() && self.granted(&item.session_id, &item.tool) {
+        if item.questions.is_empty()
+            && item.detail.is_none()
+            && self.granted(&item.session_id, &item.tool)
+        {
             // The person already allowed this for the session, at the console.
             item.state = State::Allowed;
             item.decided_by = Some(Decider::Console);
@@ -609,7 +630,34 @@ mod tests {
             tool: "Bash",
             summary,
             native_session_scope: None,
+            detail: None,
         }
+    }
+
+    #[test]
+    fn detail_keeps_lines_is_redacted_and_never_covered_by_a_grant() {
+        let mut book = book_with(100);
+        book.decide("req-0001", Decision::Allow, Decider::Console, 101)
+            .unwrap();
+        book.grant("req-0001", Scope::Session, 101).unwrap();
+        let text =
+            "Provider: GitHub\nTarget: acme/app#4\n\nShip it. token=ghp_abcdefghijklmnop1234";
+        let write = NewApproval {
+            detail: Some(text),
+            ..req("req-0002", "GitHub comment on acme/app#4")
+        };
+        let item = book.create(&write, 102, 90).unwrap();
+        assert_eq!(item.state, State::Pending, "a grant never answers a write");
+        let detail = item.detail.expect("detail");
+        assert!(detail.starts_with("Provider: GitHub\nTarget: acme/app#4\n\nShip it."));
+        assert!(!detail.contains("ghp_abcdefghijklmnop1234"));
+        let long = "x".repeat(MAX_DETAIL_CHARS + 50);
+        let big = NewApproval {
+            detail: Some(&long),
+            ..req("req-0003", "long")
+        };
+        let item = book.create(&big, 103, 90).unwrap();
+        assert_eq!(item.detail.unwrap().chars().count(), MAX_DETAIL_CHARS);
     }
 
     fn book_with(now: u64) -> ApprovalBook {
