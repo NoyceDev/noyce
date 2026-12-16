@@ -4079,6 +4079,8 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
     background: var(--panel); border-left: 1px solid var(--line-strong); box-shadow: var(--shadow);
   }
   .chat-workspace[data-overview="true"]:not([data-maximized="true"]):not([data-dock="left"]):not([data-dock="top"]):not([data-dock="bottom"]) > .overview-divider { display: none; }
+  /* The floating Overview has no edge to drag: its split divider would sit over its buttons. */
+  .chat-workspace[data-overview="true"]:not([data-maximized="true"]) .split-pane-divider[aria-label$=" Overview"] { display: none; }
 }
 
 /* Phone: the chat header's sidebar button is the way back to the chat list, and the model picker never collapses away. */

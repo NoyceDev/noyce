@@ -26,6 +26,9 @@ for (const width of [768, 900, 1100]) {
       return Math.max(workspace.x - box.x, box.x + box.width - (workspace.x + workspace.width));
     };
     await expect.poll(overflow, { timeout: 3000 }).toBeLessThanOrEqual(1);
+    // No split handle sits over it: its buttons take the click.
+    await expect(page.getByRole('separator', { name: 'Resize Chat and Overview' })).toBeHidden();
+    await overview.getByRole('button', { name: /Agent terminal/ }).click({ trial: true });
     // Touching the chat behind it closes it, like a drawer.
     const workspace = await page.locator('.chat-workspace').boundingBox();
     await page.mouse.click(workspace!.x + 40, workspace!.y + workspace!.height / 2);
