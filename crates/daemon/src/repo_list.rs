@@ -87,6 +87,9 @@ pub(crate) struct ListSource {
 pub(crate) struct GitCred {
     pub(crate) username: String,
     pub(crate) token: String,
+    /// The only host the token is handed to (over HTTPS), whatever git asks about after a
+    /// redirect or for another remote.
+    pub(crate) host: String,
 }
 
 impl fmt::Debug for GitCred {
@@ -262,6 +265,7 @@ pub(crate) async fn git_credential(source: &ListSource) -> Option<GitCred> {
     Some(GitCred {
         username: git_username(source).to_owned(),
         token,
+        host: source.git_host.clone(),
     })
 }
 
@@ -953,6 +957,7 @@ mod tests {
         let cred = GitCred {
             username: "x".into(),
             token: "secret-token".into(),
+            host: "github.com".into(),
         };
         assert!(!format!("{cred:?}").contains("secret-token"));
         assert!(!format!("{:?}", ApiAuth::Bearer("secret-token".into())).contains("secret-token"));

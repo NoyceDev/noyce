@@ -42,10 +42,13 @@ const KEEP_RECORDS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Environment variables the credential helper reads.
 const ENV_USER: &str = "NOYCE_GIT_USERNAME";
 const ENV_TOKEN: &str = "NOYCE_GIT_TOKEN";
+const ENV_HOST: &str = "NOYCE_GIT_HOST";
 
 /// Clears any configured helper for this one command, then answers `get` from the environment.
 const HELPER_RESET: &str = "credential.helper=";
-const HELPER: &str = "credential.helper=!f() { if test \"$1\" = get; then printf 'username=%s\\npassword=%s\\n' \"$NOYCE_GIT_USERNAME\" \"$NOYCE_GIT_TOKEN\"; fi; }; f";
+/// It answers only for HTTPS on the one host the token belongs to: git asks again after a
+/// redirect or for another remote, and those must not get the token.
+const HELPER: &str = "credential.helper=!f() { test \"$1\" = get || return 0; p=; h=; while IFS= read -r l; do case \"$l\" in protocol=https) p=1;; \"host=$NOYCE_GIT_HOST\") h=1;; esac; done; if test -n \"$p\" && test -n \"$h\" && test -n \"$NOYCE_GIT_HOST\"; then printf 'username=%s\\npassword=%s\\n' \"$NOYCE_GIT_USERNAME\" \"$NOYCE_GIT_TOKEN\"; fi; }; f";
 
 // ---------------------------------------------------------------------------------------------
 // Records
@@ -549,10 +552,11 @@ pub(crate) fn git_argv(args: &[&str], cred: Option<&GitCred>) -> Vec<String> {
 }
 
 /// The environment that carries a token to the helper.
-pub(crate) fn cred_env(cred: &GitCred) -> [(&'static str, String); 2] {
+pub(crate) fn cred_env(cred: &GitCred) -> [(&'static str, String); 3] {
     [
         (ENV_USER, cred.username.clone()),
         (ENV_TOKEN, cred.token.clone()),
+        (ENV_HOST, cred.host.clone()),
     ]
 }
 
@@ -651,7 +655,7 @@ async fn git_run(
             if !keys.is_empty() {
                 keys.push(':');
             }
-            keys.push_str(&format!("{ENV_USER}/u:{ENV_TOKEN}/u"));
+            keys.push_str(&format!("{ENV_USER}/u:{ENV_TOKEN}/u:{ENV_HOST}/u"));
             command.env("WSLENV", keys);
         }
     }

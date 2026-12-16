@@ -85,6 +85,7 @@ impl PrepHost for FakeHost {
             Ok(Some(GitCred {
                 username: "x-access-token".into(),
                 token: TOKEN.into(),
+                host: "github.com".into(),
             }))
         })
     }
@@ -222,6 +223,7 @@ fn the_token_reaches_git_only_through_the_environment() {
     let cred = GitCred {
         username: "x-access-token".into(),
         token: TOKEN.into(),
+        host: "github.com".into(),
     };
     let argv = git_argv(
         &["clone", "--", "https://github.com/acme/widgets.git", "w"],
@@ -266,6 +268,45 @@ fn the_token_reaches_git_only_through_the_environment() {
     );
     assert!(!output.contains(TOKEN), "{output}");
     assert!(output.contains("***@github.com"), "{output}");
+}
+
+/// Git asks the helper again after a redirect, and for any other remote or submodule host.
+/// Only HTTPS on the token's own host gets an answer.
+#[test]
+fn the_helper_hands_the_token_only_to_its_own_host_over_https() {
+    let cred = GitCred {
+        username: "x-access-token".into(),
+        token: TOKEN.into(),
+        host: "github.com".into(),
+    };
+    let fill = |input: &str| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut child = StdCommand::new("git")
+            .args(git_argv(&["credential", "fill"], Some(&cred)))
+            .envs(cred_env(&cred))
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("git credential");
+        {
+            use std::io::Write as _;
+            let mut stdin = child.stdin.take().expect("stdin");
+            stdin.write_all(input.as_bytes()).expect("write");
+        }
+        String::from_utf8_lossy(&child.wait_with_output().expect("output").stdout).into_owned()
+    };
+    assert!(fill("protocol=https\nhost=github.com\npath=a/b.git\n\n").contains(TOKEN));
+    for other in [
+        "protocol=https\nhost=evil.example\npath=a/b.git\n\n",
+        "protocol=https\nhost=github.com.evil.example\n\n",
+        "protocol=http\nhost=github.com\npath=a/b.git\n\n",
+    ] {
+        assert!(!fill(other).contains(TOKEN), "{other}");
+    }
 }
 
 #[tokio::test]
