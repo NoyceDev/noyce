@@ -115,3 +115,29 @@ test('context menu offers link, clipboard and inspect actions and refuses unsafe
   assert.equal(contextMenuItems({ canGoBack: true }).find((item) => item.action === 'back').enabled, true);
   assert.equal(siteKey('https://a.test:8080/x'), 'a.test:8080');
 });
+
+test('a burst of new cookies is saved as one atomic write, and quit flushes what is waiting', async () => {
+  const file = tempFile('cookies-seen.json');
+  const store = new JsonFile(file, () => ({}));
+  const clock = new CookieClock(store);
+  for (let i = 0; i < 50; i += 1) clock.note(`a.test|/|c${i}`, 1000 + i);
+  assert.equal(fs.existsSync(file), false, 'nothing is rewritten per cookie');
+  clock.flush();
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(Object.keys(saved).length, 50);
+  assert.equal(fs.existsSync(`${file}.tmp`), false, 'the temporary file is renamed into place');
+  clock.note('a.test|/|late', 2000);
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))['a.test|/|late'], 2000, 'a later change is saved soon without a flush');
+  assert.equal(store.lastError, null);
+});
+
+test('a failed save is reported instead of silently ignored', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-profile-'));
+  // A folder where the file should be makes every save fail.
+  const file = path.join(dir, 'zoom.json');
+  fs.mkdirSync(`${file}.tmp`);
+  const store = new JsonFile(file, () => ({}));
+  store.write({ 'a.test': 1.5 });
+  assert.ok(store.lastError, 'the failure is kept for the caller to show');
+});

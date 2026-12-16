@@ -14,10 +14,11 @@ import {
   OFFLINE_ATTACHMENT_MAX_BYTES,
   OFFLINE_CHAT_LIMIT,
   type CachedAttachmentPayload,
+  type OfflineSave,
   type OfflineScope,
 } from './offline-history';
 import { attachmentPreviewKind } from '../shell/sources';
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { ReadFailure, CHAT_PAGE, catalogModels, catalogNotes, type ModelCatalog, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { diffStats } from './local';
 import { mergeSnapshotChats } from './snapshot-chats';
 
@@ -79,13 +80,9 @@ export class AccountSource implements Source {
       await offlineChatStore?.clearAll?.().catch(() => undefined);
       writeLastLink(null);
       await supabase.auth.signOut();
-      this.liveChats = null;
-      this.sessionsCursor = '';
       this.chatCursors.clear();
       this.ownerId = '';
-      this.offlineSavedAt = {};
-      this.offlineHasMore = {};
-      this.newestOfflineSavedAt = undefined;
+      this.forgetHost({ owner: '', desktopId: '' });
       this.link.reconnect();
     },
   };
@@ -100,6 +97,91 @@ export class AccountSource implements Source {
   private syncing = false;
   private sessionsCursor = '';
   private chatCursors = new Map<string, { desktopId: string; cursor: string; lastTurn?: number; lastSeq?: number; messages: Message[] }>();
+  /** The account and computer the list, cursor, titles and saved-copy state below belong to. */
+  private host: OfflineScope = { owner: '', desktopId: '' };
+  /** Chats on the selected computer that exist but are not shared with Remote; null until it says. */
+  private unsharedCount: number | null = null;
+  /** Why a chat's latest messages are not saved for offline reading, by chat. */
+  private saveFailures = new Map<string, string>();
+
+  /** The account and computer selected now, as far as this device knows. */
+  private currentHost(): OfflineScope {
+    const last = readLastLink();
+    return { owner: this.ownerId || last?.owner || '', desktopId: this.link.desktopId || last?.desktopId || '' };
+  }
+
+  private static sameHost(a: OfflineScope, b: OfflineScope): boolean {
+    return a.desktopId === b.desktopId && (!a.owner || !b.owner || a.owner === b.owner);
+  }
+
+  /** Clears everything kept about the previous computer so another one never shows it. */
+  private forgetHost(next: OfflineScope) {
+    this.host = next;
+    this.liveChats = null;
+    this.sessionsCursor = '';
+    this.unsharedCount = null;
+    this.titles.clear();
+    this.dirtyChats.clear();
+    this.saveFailures.clear();
+    this.offlineSavedAt = {};
+    this.offlineHasMore = {};
+    this.newestOfflineSavedAt = undefined;
+  }
+
+  /** The selected host, after dropping state that belonged to a different one. */
+  private syncHost(): OfflineScope {
+    const now = this.currentHost();
+    if (!AccountSource.sameHost(this.host, now)) this.forgetHost(now);
+    else if (now.owner && !this.host.owner) this.host = now;
+    return this.host;
+  }
+
+  /** Whether `host` is still the selected one: an answer for another computer is dropped. */
+  private stillHost(host: OfflineScope): boolean {
+    return AccountSource.sameHost(host, this.currentHost()) && AccountSource.sameHost(host, this.host);
+  }
+
+  /**
+   * Saves a chat for offline reading and records the result. The saved time and retry state change
+   * only once the copy is committed; a failure keeps the chat marked for the next save.
+   */
+  private async persistChat(scope: OfflineScope, chatId: string, hasMore: boolean, write: () => Promise<OfflineSave>): Promise<boolean> {
+    let result: OfflineSave;
+    try {
+      result = await write();
+    } catch (error) {
+      if (this.stillHost(scope)) {
+        this.dirtyChats.add(chatId);
+        const detail = error instanceof Error && error.message ? ` (${error.message.replace(/\.$/, '')})` : '';
+        this.saveFailures.set(chatId, `This chat could not be saved on this device for offline reading${detail}. Free some storage on this device; Noyce tries again on the next update.`);
+      }
+      return false;
+    }
+    if (!this.stillHost(scope)) return result.saved;
+    if (result.saved) {
+      this.offlineSavedAt[chatId] = result.savedAt;
+      this.offlineHasMore[chatId] = hasMore;
+      this.saveFailures.delete(chatId);
+      return true;
+    }
+    if (result.reason === 'unavailable') {
+      this.saveFailures.set(chatId, 'This browser cannot store chats for offline reading, so this chat is only available while your computer is connected.');
+    }
+    return false;
+  }
+
+  /** Why the latest messages of a chat (or, without one, any chat) are not saved for offline reading. */
+  offlineSaveProblem(chatId?: string): string | undefined {
+    this.syncHost();
+    if (chatId) return this.saveFailures.get(chatId);
+    return this.saveFailures.values().next().value;
+  }
+
+  /** How many chats on the selected computer are not shared with Remote, once it has said. */
+  remoteSharing(): { unshared: number } | null {
+    this.syncHost();
+    return this.unsharedCount === null ? null : { unshared: this.unsharedCount };
+  }
 
   constructor() {
     this.link.start();
@@ -126,6 +208,7 @@ export class AccountSource implements Source {
   }
 
   dataAsOf(chatId?: string): string | undefined {
+    this.syncHost();
     if (chatId && this.offlineSavedAt[chatId]) return this.offlineSavedAt[chatId];
     if (!this.live && this.newestOfflineSavedAt) return this.newestOfflineSavedAt;
     return this.snapshot?.generated_at;
@@ -244,12 +327,14 @@ export class AccountSource implements Source {
   private liveChats: Chat[] | null = null;
 
   async chats(): Promise<Chat[]> {
+    const host = this.syncHost();
     const syncScope = this.resolveScopeSync();
     if (this.live) {
       let base = this.liveChats || [];
       let since = base.length > 0 ? this.sessionsCursor : '';
       if (!base.length && syncScope) {
         const cached = await offlineChatStore.getTopic<Chat[]>(syncScope, 'sessions').catch(() => null);
+        if (!this.stillHost(host)) return this.chats();
         if (cached?.data?.length) {
           base = cached.data;
           if (cached.cursor) since = cached.cursor;
@@ -260,7 +345,10 @@ export class AccountSource implements Source {
         { type: 'sessions', page: 1, limit: 200, include_subagents: true, ...(since ? { since } : {}) },
         'sessions',
       ).catch(() => null);
+      // Asked of another computer than the one selected now: its answer must not show here.
+      if (!this.stillHost(host)) return this.chats();
       if (reply) {
+        if (typeof reply.unshared_count === 'number') this.unsharedCount = reply.unshared_count;
         const scope = syncScope ?? await this.resolveScope();
         const chats = mergeSessionsDelta(base, reply as { sessions?: RawSession[]; deleted?: unknown; delta?: unknown }, chatFromRow);
         for (const c of chats) this.titles.set(c.id, c.title);
@@ -281,6 +369,7 @@ export class AccountSource implements Source {
     const cacheScope = syncScope ?? await this.resolveScope();
     if (cacheScope) {
       const topic = await offlineChatStore.getTopic<Chat[]>(cacheScope, 'sessions').catch(() => null);
+      if (!this.stillHost(host)) return this.chats();
       if (topic?.data?.length) {
         if (topic.cursor) this.sessionsCursor = topic.cursor;
         this.newestOfflineSavedAt = topic.savedAt;
@@ -290,6 +379,7 @@ export class AccountSource implements Source {
       }
     }
     const offline = cacheScope ? await offlineChatStore.listChats(cacheScope).catch(() => ({ chats: [], savedAtByChat: {}, newestSavedAt: undefined })) : { chats: [], savedAtByChat: {}, newestSavedAt: undefined };
+    if (!this.stillHost(host)) return this.chats();
     this.offlineSavedAt = offline.savedAtByChat;
     this.newestOfflineSavedAt = offline.newestSavedAt;
     if (offline.chats.length > 0) {
@@ -298,6 +388,7 @@ export class AccountSource implements Source {
       return idle(offline.chats);
     }
     const snap = await this.snap();
+    if (!this.stillHost(host)) return this.chats();
     // Snapshots omit titles for privacy. A title already seen over the live link or saved in the
     // encrypted local copy is kept; otherwise name the chat by its agent.
     const snapChats = (snap.sessions || []).filter((s) => !s.parent_session_id).map((s) => ({ ...chatFromRow(s), title: s.title ? chatFromRow(s).title : '' }));
@@ -327,8 +418,8 @@ export class AccountSource implements Source {
         const dirty = this.dirtyChats.has(chat.id);
         const upToDate = existing && !dirty && Date.parse(existing.savedAt) >= Date.parse(chat.lastAt);
         if (upToDate) continue;
-        this.dirtyChats.delete(chat.id);
-        await this.fetchAndSaveChat(scope, chat).catch(() => undefined);
+        // Still marked until the copy is committed, so a failed save is retried next time.
+        if (await this.fetchAndSaveChat(scope, chat).catch(() => false)) this.dirtyChats.delete(chat.id);
         await new Promise((r) => setTimeout(r, 150));
       }
     } finally {
@@ -346,7 +437,7 @@ export class AccountSource implements Source {
     return { id: chatId, title: this.titles.get(chatId) || 'Chat', agent: 'claude-code', project: '', state: 'idle', lastAt: new Date().toISOString(), subagents: [] };
   }
 
-  private async fetchAndSaveChat(scope: OfflineScope, chat: Chat): Promise<Message[]> {
+  private async fetchAndSaveChat(scope: OfflineScope, chat: Chat): Promise<boolean> {
     const reply = await this.link.request({ type: 'chat', session_id: chat.id, before: null, limit: CHAT_PAGE }, 'chat', (r) => r.session_id === chat.id);
     const rawEvents = (reply.events as { turn_index?: number; seq?: number }[] | undefined) || [];
     const maxTurn = rawEvents.reduce<number | undefined>((max, e) => (typeof e.turn_index === 'number' ? Math.max(max ?? 0, e.turn_index) : max), undefined);
@@ -355,10 +446,8 @@ export class AccountSource implements Source {
       : rawEvents.reduce<number | undefined>((max, e) => (typeof e.seq === 'number' ? Math.max(max ?? 0, e.seq) : max), undefined);
     const nextCursor = typeof reply.cursor === 'string' ? reply.cursor : undefined;
     const msgs = this.mapMessages(reply);
-    await offlineChatStore.saveChat(scope, chat, msgs, msgs.length >= CHAT_PAGE, nextCursor, maxTurn, maxSeq).catch(() => undefined);
-    this.offlineSavedAt[chat.id] = new Date().toISOString();
-    this.offlineHasMore[chat.id] = msgs.length >= CHAT_PAGE;
-    return msgs;
+    const hasMore = msgs.length >= CHAT_PAGE;
+    return this.persistChat(scope, chat.id, hasMore, () => offlineChatStore.saveChat(scope, chat, msgs, hasMore, nextCursor, maxTurn, maxSeq));
   }
 
   private mapMessages(reply: Reply): Message[] {
@@ -431,6 +520,7 @@ export class AccountSource implements Source {
   }
 
   async messages(chatId: string, before?: string, limit = CHAT_PAGE): Promise<Message[]> {
+    const host = this.syncHost();
     // Over a live link the request goes out at once; looking up which saved copy it belongs to
     // (which may wait on the account session) runs beside it instead of in front of it.
     const desktopId = this.link.desktopId;
@@ -472,13 +562,17 @@ export class AccountSource implements Source {
             messages: saved.messages,
           });
         }
-        this.offlineSavedAt[chatId] = saved.savedAt;
-        this.offlineHasMore[chatId] = saved.hasMoreOnDesktop;
+        if (this.stillHost(host)) {
+          this.offlineSavedAt[chatId] = saved.savedAt;
+          this.offlineHasMore[chatId] = saved.hasMoreOnDesktop;
+        }
         return saved.messages;
       }
       throw new Error('This chat is not saved on this device. Connect to your desktop to read it.');
     }
     const reply = await asking;
+    // Asked of the computer selected before a switch: read it again from the one selected now.
+    if (!this.stillHost(host)) return this.messages(chatId, before, limit);
     const rawEvents = (reply.events as { turn_index?: number; seq?: number }[] | undefined) || [];
     const maxTurn = rawEvents.reduce<number | undefined>((max, e) => (typeof e.turn_index === 'number' ? Math.max(max ?? 0, e.turn_index) : max), afterTurn ?? saved?.lastTurn);
     const nextSeq = typeof reply.last_seq === 'number'
@@ -503,17 +597,16 @@ export class AccountSource implements Source {
     // A short read of a chat's end is not a full page: the next full read saves it instead.
     if (scope && isOfflineHistoryEnabled() && (limit >= CHAT_PAGE || isDelta)) {
       const chat = this.findChatMeta(chatId);
+      const hasMore = msgs.length >= CHAT_PAGE;
       if (!before) {
-        this.dirtyChats.delete(chatId);
-        this.offlineSavedAt[chatId] = new Date().toISOString();
-        this.offlineHasMore[chatId] = msgs.length >= CHAT_PAGE;
-        void offlineChatStore.saveChat(scope, chat, msgs, msgs.length >= CHAT_PAGE, nextCursor, maxTurn, nextSeq).catch(() => undefined);
+        void this.persistChat(scope, chatId, hasMore, () => offlineChatStore.saveChat(scope, chat, msgs, hasMore, nextCursor, maxTurn, nextSeq))
+          .then((saved) => { if (saved && this.stillHost(host)) this.dirtyChats.delete(chatId); });
       } else {
         void offlineChatStore.getChat(scope, chatId).then((existing) => {
           if (!existing) return;
           const seen = new Set(existing.messages.map((m) => m.id));
           const merged = [...msgs.filter((m) => !seen.has(m.id)), ...existing.messages].slice(-600);
-          return offlineChatStore.saveChat(scope, chat, merged, msgs.length >= CHAT_PAGE, existing.cursor, existing.lastTurn, existing.lastSeq);
+          return this.persistChat(scope, chatId, hasMore, () => offlineChatStore.saveChat(scope, chat, merged, hasMore, existing.cursor, existing.lastTurn, existing.lastSeq));
         }).catch(() => undefined);
       }
     }
@@ -545,9 +638,9 @@ export class AccountSource implements Source {
       'switch_ack',
       undefined,
       60000,
-    ) as { session_id?: string; new_session_id?: string } | undefined;
+    ) as { session_id?: string; new_session_id?: string; after_turn?: boolean } | undefined;
     const sessionId = res?.new_session_id || res?.session_id;
-    return sessionId ? { sessionId } : undefined;
+    return sessionId ? { sessionId, ...(res?.after_turn ? { afterTurn: true } : {}) } : undefined;
   }
 
   async prepareHandoffSummary(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare> {
@@ -566,15 +659,21 @@ export class AccountSource implements Source {
     ) as unknown as Promise<HandoffSummaryResult>;
   }
 
-  async models(): Promise<Model[]> {
-    const reply = await this.link.request({ type: 'models' }, 'models');
-    return catalogModels(reply.providers as ProviderModels[] | undefined);
+  async models(origin?: string): Promise<Model[]> {
+    return (await this.modelCatalog(origin)).models;
+  }
+
+  async modelCatalog(origin?: string): Promise<ModelCatalog> {
+    const reply = await this.link.request({ type: 'models', ...(origin?.startsWith('wsl:') ? { origin } : {}) }, 'models');
+    const providers = reply.providers as ProviderModels[] | undefined;
+    return { models: catalogModels(providers), notes: catalogNotes(providers) };
   }
 
   async changes(chatId: string): Promise<Change[]> {
-    if (!this.live) return [];
-    const reply = await this.link.request({ type: 'changes', session_id: chatId }, 'changes', (r) => r.session_id === chatId).catch(() => null);
-    return diffStats(typeof reply?.diff === 'string' ? reply.diff : '');
+    if (!this.live) throw new ReadFailure('Connect to your computer to see what this chat changed.');
+    const reply = await this.link.request({ type: 'changes', session_id: chatId }, 'changes', (r) => r.session_id === chatId)
+      .catch((error: unknown) => { throw new ReadFailure(`Could not read what this chat changed: ${error instanceof Error ? error.message : 'your computer did not answer'}`); });
+    return diffStats(typeof reply.diff === 'string' ? reply.diff : '');
   }
 
   async queue(): Promise<{ id: string; text: string }[]> {

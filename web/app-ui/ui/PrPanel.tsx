@@ -1,6 +1,7 @@
 // The Overview's "Pull request" row: a glance at this chat's pull request ("#42 open · 2 checks
 // failing", "#42 draft", "#42 merged", "None yet") that opens the pull request tab. Everything you
 // work in (threads, checks, actions, the create form, watching CI) lives in that tab (PrTab.tsx).
+import { MetaState } from './MetaState';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { forgeLabels } from '../shell/forge';
@@ -50,7 +51,7 @@ export function PrLoopSection({ source, chat, onOpenPr }: {
       onClick={() => { onOpenPr(number ?? 'new'); void load(); }}>
       <Icon name="branch" />
       <span className="grow">{noun}</span>
-      <span className={`meta pr-ov-status${status.tone ? ` ${status.tone}` : ''}`}>{status.text}</span>
+      <MetaState text={status.text} empty={status.text === 'None yet'} className={`pr-ov-status${status.tone ? ` ${status.tone}` : ''}`} />
       <Icon name="forward" size={14} />
     </button>
   );

@@ -259,6 +259,12 @@ pub(crate) async fn run(program: &str, dir: &Path, args: &[&str]) -> Result<Outp
     run_env(program, dir, args, &[]).await
 }
 
+fn is_gh(program: &str) -> bool {
+    std::path::Path::new(program)
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("gh"))
+}
+
 /// Like [`run`], with extra environment variables for this one command.
 pub(crate) async fn run_env(
     program: &str,
@@ -278,6 +284,16 @@ pub(crate) async fn run_env(
     let native = noyce_platform::executables::workspace_command(program, dir, args)
         .map_err(|error| WorktreeError::Io(error.to_string()))?;
     let mut command = tokio::process::Command::from(native);
+    // Signed in to GitHub in Noyce: `gh` works as that account. A GH_TOKEN the caller or the
+    // environment already chose wins.
+    if is_gh(program)
+        && !envs.iter().any(|(key, _)| *key == "GH_TOKEN")
+        && std::env::var_os("GH_TOKEN").is_none()
+        && std::env::var_os("GITHUB_TOKEN").is_none()
+        && let Some(token) = crate::connections::github_token_for_gh()
+    {
+        command.env("GH_TOKEN", token);
+    }
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_MERGE_AUTOEDIT", "no")
@@ -349,6 +365,25 @@ pub(crate) async fn create(
     session_id: &str,
     branch: Option<&str>,
 ) -> Result<WorktreeRecord, WorktreeError> {
+    create_from(root, repo_path, session_id, branch, None).await
+}
+
+/// A commit to cut a worktree from instead of the checked-out branch, and the branch it belongs
+/// to (the merge target). A repository prepared for a new chat uses the fetched branch here, so
+/// the clone's own checkout is never switched.
+pub(crate) struct BaseRef<'a> {
+    pub(crate) branch: &'a str,
+    pub(crate) commit: &'a str,
+}
+
+/// Like [`create`], cut from `base` when given.
+pub(crate) async fn create_from(
+    root: &Path,
+    repo_path: &Path,
+    session_id: &str,
+    branch: Option<&str>,
+    base: Option<BaseRef<'_>>,
+) -> Result<WorktreeRecord, WorktreeError> {
     if !valid_session_id(session_id) {
         return Err(WorktreeError::Io("invalid session id".into()));
     }
@@ -363,12 +398,30 @@ pub(crate) async fn create(
             _ => WorktreeError::NotGit,
         })?;
     let top = PathBuf::from(top);
-    let base_commit = git(&top, &["rev-parse", "--verify", "HEAD"])
-        .await
-        .map_err(|_| WorktreeError::NoCommits)?;
-    let base_branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .await
-        .map_err(|_| WorktreeError::DetachedHead)?;
+    let (base_commit, base_branch) = match base {
+        Some(base) => {
+            let commit = git(
+                &top,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    &format!("{}^{{commit}}", base.commit),
+                ],
+            )
+            .await
+            .map_err(|_| WorktreeError::NoCommits)?;
+            (commit, base.branch.to_owned())
+        }
+        None => {
+            let commit = git(&top, &["rev-parse", "--verify", "HEAD"])
+                .await
+                .map_err(|_| WorktreeError::NoCommits)?;
+            let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
+                .await
+                .map_err(|_| WorktreeError::DetachedHead)?;
+            (commit, branch)
+        }
+    };
     let branch = match branch.map(str::trim).filter(|name| !name.is_empty()) {
         Some(name) => {
             if name.chars().count() > MAX_BRANCH_CHARS

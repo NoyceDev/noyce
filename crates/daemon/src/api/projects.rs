@@ -109,7 +109,7 @@ pub(super) async fn command_handler(
             .unwrap_or_else(|_| browser_library_error())
     } else if kind == "local_ports" {
         tokio::task::spawn_blocking(|| match noyce_platform::listening_ports::snapshot() {
-            Ok(snapshot) => collect_local_ports(&snapshot, std::process::id()),
+            Ok(snapshot) => collect_local_ports(&snapshot, std::process::id(), &hosted_projects()),
             Err(_) => json!({"type":"local_ports","servers":[]}),
         })
         .await
@@ -165,11 +165,23 @@ fn favicon_allowed(favicon: &str) -> bool {
                 || favicon.starts_with("http://")))
 }
 
+/// One running chat's process tree and the project it works in.
+struct HostedProject {
+    child_pid: u32,
+    project: String,
+}
+
+/// The browser start page's local ports. A port held by a process a Noyce chat or terminal
+/// started is that project's preview, named after its folder. Anything else listening on this
+/// computer (databases, phone tools, other apps) is listed apart as "other", because a TCP
+/// listener is not proof of a web page and those were shown as dev servers. Nothing is probed.
 fn collect_local_ports(
     snapshot: &noyce_platform::listening_ports::Snapshot,
     self_pid: u32,
+    hosted: &[HostedProject],
 ) -> Value {
-    let mut seen = std::collections::BTreeMap::<u16, Option<String>>::new();
+    let mut previews = std::collections::BTreeMap::<u16, (String, Option<String>)>::new();
+    let mut other = std::collections::BTreeMap::<u16, Option<String>>::new();
     for listener in &snapshot.listeners {
         if listener.pid == Some(self_pid) {
             continue;
@@ -187,30 +199,58 @@ fn collect_local_ports(
             .and_then(|pid| snapshot.process_name(pid))
             .filter(|name| !name.trim().is_empty())
             .map(str::to_owned);
-        seen.entry(port).or_insert(process);
+        let owner = hosted
+            .iter()
+            .find(|host| snapshot.owned_by(listener, &std::iter::once(host.child_pid).collect()));
+        match owner {
+            Some(host) => {
+                previews
+                    .entry(port)
+                    .or_insert((host.project.clone(), process));
+            }
+            None => {
+                other.entry(port).or_insert(process);
+            }
+        }
     }
-    let mut ports: Vec<(u16, Option<String>)> = seen.into_iter().collect();
-    // Put common local dev-server ports ahead of RPC/background listeners.
-    ports.sort_by_key(|(port, _)| (!(3000..=9999).contains(port), *port));
-    ports.truncate(16);
-    let servers: Vec<Value> = ports
+    let url = |port: u16| {
+        if port == 443 {
+            "https://localhost".to_owned()
+        } else if port == 80 {
+            "http://localhost".to_owned()
+        } else {
+            format!("http://localhost:{port}")
+        }
+    };
+    let servers: Vec<Value> = previews
         .into_iter()
-        .map(|(port, process)| {
-            let scheme = if port == 443 { "https" } else { "http" };
-            let url = if matches!(port, 80 | 443) {
-                format!("{scheme}://localhost")
-            } else {
-                format!("{scheme}://localhost:{port}")
-            };
-            json!({
-                "port": port,
-                "url": url,
-                "process": process,
-                "trust": "exact",
-            })
+        .map(|(port, (project, process))| {
+            json!({"port": port, "url": url(port), "project": project, "process": process})
         })
         .collect();
-    json!({"type": "local_ports", "servers": servers})
+    let mut other: Vec<(u16, Option<String>)> = other.into_iter().collect();
+    other.truncate(32);
+    let other: Vec<Value> = other
+        .into_iter()
+        .map(|(port, process)| json!({"port": port, "url": url(port), "process": process}))
+        .collect();
+    json!({"type": "local_ports", "servers": servers, "other": other})
+}
+
+/// Live Noyce-hosted chats and terminals with the folder name of their project.
+fn hosted_projects() -> Vec<HostedProject> {
+    noyce_pty::list_active_sessions()
+        .into_iter()
+        .filter(|record| record.child_pid != 0)
+        .map(|record| HostedProject {
+            child_pid: record.child_pid,
+            project: std::path::Path::new(&record.repo_path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| record.repo_path.clone()),
+        })
+        .collect()
 }
 
 fn browser_library(db: &noyce_store::Database, request: &Value) -> Value {
@@ -442,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn collect_local_ports_filters_self_pid_and_sorts_dev_ports_first() {
+    fn local_ports_show_only_project_previews_as_dev_servers() {
         use noyce_platform::listening_ports::{Listener, Process, Snapshot};
         let snapshot = Snapshot::from_entries(
             vec![
@@ -480,14 +520,25 @@ mod tests {
                 },
             ],
         );
-        let reply = collect_local_ports(&snapshot, 100);
+        // Only the listener a hosted chat started is a project preview; the rest are "other".
+        let hosted = [HostedProject {
+            child_pid: 200,
+            project: "shop".into(),
+        }];
+        let reply = collect_local_ports(&snapshot, 100, &hosted);
         let servers = reply["servers"].as_array().expect("servers");
-        assert_eq!(servers.len(), 3);
-        assert_eq!(servers[0]["port"], 3000);
-        assert_eq!(servers[0]["process"], "next-server");
-        assert_eq!(servers[0]["trust"], "exact");
-        assert_eq!(servers[1]["port"], 5173);
-        assert_eq!(servers[2]["port"], 22000);
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0]["port"], 5173);
+        assert_eq!(servers[0]["project"], "shop");
+        assert_eq!(servers[0]["process"], "vite");
+        assert!(servers[0].get("trust").is_none(), "no confidence label");
+        let other = reply["other"].as_array().expect("other");
+        let ports: Vec<u64> = other.iter().filter_map(|o| o["port"].as_u64()).collect();
+        assert_eq!(
+            ports,
+            vec![3000, 22000],
+            "own daemon and LAN-only listeners are skipped"
+        );
     }
 
     #[tokio::test]

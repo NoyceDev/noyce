@@ -1,7 +1,7 @@
 // The strip along the bottom of the desktop window: how much of each agent's limit is used (the bar
 // fills as it is used, and the number says the same), which
 // computer this is, and the other machines agents can run on.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ProviderLimits, Source } from '../data/source';
 import { AgentMark } from '../ui/AgentMark';
 import { Icon } from '../ui/Icon';
@@ -37,7 +37,7 @@ function resetText(iso: string | null): string {
   return ` Resets ${sameDay ? '' : at.toLocaleDateString([], { weekday: 'short' }) + ' '}${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
 }
 
-export function StatusBar({ source, spotify, limits, onOpenInsights, onReport }: { source: Source; spotify: SpotifyController; limits: ProviderLimits[] | null; onOpenInsights: () => void; onReport?: () => void }) {
+export function StatusBar({ source, spotify, limits, onOpenInsights, onReport, extra }: { source: Source; spotify: SpotifyController; limits: ProviderLimits[] | null; onOpenInsights: () => void; onReport?: () => void; extra?: ReactNode }) {
   const [name, setName] = useState<string | null>(null);
   const [hosts, setHosts] = useState<Host[] | null>(null);
   const [open, setOpen] = useState(false);
@@ -84,11 +84,12 @@ export function StatusBar({ source, spotify, limits, onOpenInsights, onReport }:
   // Every account with limits (or an expired/auth-required alert) gets a chip, like Insights:
   // an old reading shows dimmed, and a window with no current number shows a dash instead of hiding the account.
   const usage = (limits || []).filter((p) => p.headline || p.windows.length > 0 || Boolean(p.authState));
-  if (!source.desktop && usage.length === 0 && !mediaOn) return null;
+  if (!source.desktop && usage.length === 0 && !mediaOn && !extra) return null;
   const { shown, more } = condenseUsage(usage);
 
   return (
     <footer className="status-bar" aria-label="Status">
+      {extra}
       <div className="status-usage">
         {shown.map((p) => {
           const who = `${p.name}${p.account ? ` (${p.account})` : ''}`;
@@ -174,7 +175,7 @@ export function StatusBar({ source, spotify, limits, onOpenInsights, onReport }:
                   <span className="sub">{h.detail}</span>
                 </div>
               ))}
-              <p className="status-host-note">Choose one under Runs on in the message box. Add SSH machines and press Test in a chat's Overview, under Devices.</p>
+              <p className="status-host-note">Choose one under Runs on in the message box. Add SSH machines and press Test in Settings, Machines.</p>
             </div>
           )}
         </div>

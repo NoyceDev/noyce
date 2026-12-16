@@ -475,7 +475,9 @@ async fn push_notifications_to_url(
     auth: &CloudAuth,
     base_url: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let host_name = noyce_platform::hostname();
+    // A push leaves this computer through the account and the phone's push service, so it carries
+    // only what the phone needs to open the chat: never a computer, profile or chat name, and
+    // nothing about chats that are not shared with Remote.
     let (enabled, pending) = {
         let shared = db.clone();
         tokio::task::spawn_blocking(move || -> Result<_, noyce_store::Error> {
@@ -483,64 +485,26 @@ async fn push_notifications_to_url(
             if !crate::remote_scope::effective_enabled(&guard) {
                 return Ok((false, Vec::new()));
             }
-            let notices = guard.pending_push_notices_with_meta()?;
-            let mut enriched = Vec::with_capacity(notices.len());
-            for notice in notices {
-                let profile_name = if notice.conversation_id.is_empty() {
-                    guard
-                        .active_profile_id()
-                        .ok()
-                        .map(|pid| crate::profiles::profile_display_name(&guard, &pid))
-                } else if let Ok(Some(pid)) = guard.conversation_profile(&notice.conversation_id) {
-                    Some(crate::profiles::profile_display_name(&guard, &pid))
-                } else if guard
-                    .session_exists(&notice.conversation_id)
-                    .unwrap_or(false)
+            let mut send = Vec::new();
+            for notice in guard.pending_push_notices_with_meta()? {
+                if notice.conversation_id.is_empty()
+                    || crate::remote_scope::chat_visible_to_remote(&guard, &notice.conversation_id)
                 {
-                    Some(
-                        crate::profiles::session_or_workspace_profile(
-                            &guard,
-                            Some(&notice.conversation_id),
-                            None,
-                        )
-                        .1,
-                    )
+                    send.push(notice);
                 } else {
-                    None
-                };
-                enriched.push((notice, profile_name));
+                    // Settled without sending, so it never goes out later either.
+                    guard.mark_notice_pushed(&notice.id)?;
+                }
             }
-            Ok((true, enriched))
+            Ok((true, send))
         })
         .await??
     };
     if !enabled {
         return Ok(());
     }
-    for (notice, profile_name) in pending {
-        let mut body = match notice.payload {
-            Some(payload) => json!({
-                "event_id": notice.id,
-                "kind": "agent_event",
-                "event": payload.event,
-                "agent": payload.agent,
-            }),
-            None => json!({"event_id": notice.id, "kind": "agent_event"}),
-        };
-        if let Some(obj) = body.as_object_mut() {
-            if !notice.conversation_id.is_empty() {
-                obj.insert(
-                    "conversation_id".to_owned(),
-                    Value::String(notice.conversation_id),
-                );
-            }
-            if !host_name.trim().is_empty() {
-                obj.insert("host_name".to_owned(), Value::String(host_name.clone()));
-            }
-            if let Some(profile_name) = profile_name.filter(|s| !s.trim().is_empty()) {
-                obj.insert("profile_name".to_owned(), Value::String(profile_name));
-            }
-        }
+    for notice in pending {
+        let body = push_body(&notice);
         let response = client
             .post(format!("{base_url}/api/push/send"))
             .bearer_auth(&auth.access_token)
@@ -557,6 +521,23 @@ async fn push_notifications_to_url(
         }
     }
     Ok(())
+}
+
+/// The minimal push request for one notice: its id, event and agent, and the chat to open.
+fn push_body(notice: &noyce_store::PendingPushNotice) -> Value {
+    let mut body = match &notice.payload {
+        Some(payload) => json!({
+            "event_id": notice.id,
+            "kind": "agent_event",
+            "event": payload.event,
+            "agent": payload.agent,
+        }),
+        None => json!({"event_id": notice.id, "kind": "agent_event"}),
+    };
+    if !notice.conversation_id.is_empty() {
+        body["conversation_id"] = json!(notice.conversation_id);
+    }
+    body
 }
 
 async fn push_snapshot(
@@ -1615,6 +1596,8 @@ mod tests {
             db.automation_notice_with_push("budget:p1", "sess-99", "Budget reached", &payload)
                 .expect("insert")
         );
+        db.set_conversation_remote_exposed("sess-99", true)
+            .expect("share");
         crate::remote_scope::save_settings(
             &db,
             &crate::remote_scope::DesktopRemoteSettings {
@@ -1633,6 +1616,8 @@ mod tests {
                         assert_eq!(body["conversation_id"], "sess-99");
                         assert_eq!(body["event"], "budget_exceeded");
                         assert!(body.get("session_title").is_none());
+                        assert!(body.get("host_name").is_none());
+                        assert!(body.get("profile_name").is_none());
                         match calls.fetch_add(1, Ordering::SeqCst) {
                             0 => (
                                 StatusCode::BAD_GATEWAY,
@@ -1698,6 +1683,89 @@ mod tests {
         push_notifications_to_url(&client, &shared, &auth, &auth.base_url)
             .await
             .expect("ok");
+        assert!(
+            shared
+                .lock()
+                .await
+                .pending_push_notices_with_meta()
+                .expect("pending")
+                .is_empty()
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn push_notifications_skip_chats_not_shared_with_remote() {
+        use axum::{Json, Router, extract::State, routing::post};
+
+        let db = Database::open_in_memory().expect("db");
+        let payload = noyce_core::notifications::RedactedNotificationPayload {
+            event: noyce_core::notifications::NotificationEventKind::ApprovalWaiting,
+            agent: "codex".to_owned(),
+            session_title: "Secret".to_owned(),
+        };
+        for (id, chat) in [
+            ("n:private", "sess-private"),
+            ("n:shared", "sess-shared"),
+            ("n:quota", ""),
+        ] {
+            assert!(
+                db.automation_notice_with_push(id, chat, "Approval waiting", &payload)
+                    .expect("insert")
+            );
+        }
+        db.set_conversation_remote_exposed("sess-shared", true)
+            .expect("share");
+        crate::remote_scope::save_settings(
+            &db,
+            &crate::remote_scope::DesktopRemoteSettings {
+                enabled: true,
+                auto_on_lock: false,
+            },
+        )
+        .expect("enable remote scope");
+        let shared = Arc::new(Mutex::new(db));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let app = Router::new()
+            .route(
+                "/api/push/send",
+                post(
+                    |State(sent): State<Arc<std::sync::Mutex<Vec<Value>>>>,
+                     Json(body): Json<Value>| async move {
+                        sent.lock().expect("sent").push(body);
+                        Json(json!({"ok":true}))
+                    },
+                ),
+            )
+            .with_state(sent.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+        let auth = CloudAuth {
+            user_id: "u1".to_owned(),
+            access_token: "tok".to_owned(),
+            base_url: format!("http://{addr}"),
+            public_key: "pk".to_owned(),
+        };
+        push_notifications_to_url(&reqwest::Client::new(), &shared, &auth, &auth.base_url)
+            .await
+            .expect("push");
+        let bodies = sent.lock().expect("sent").clone();
+        let ids: Vec<&str> = bodies
+            .iter()
+            .filter_map(|body| body["event_id"].as_str())
+            .collect();
+        assert_eq!(ids, ["n:shared", "n:quota"]);
+        for body in &bodies {
+            assert!(body.get("host_name").is_none(), "{body}");
+            assert!(body.get("profile_name").is_none(), "{body}");
+            assert!(body.get("session_title").is_none(), "{body}");
+        }
+        // The unshared notice is settled, never sent on a later pass.
         assert!(
             shared
                 .lock()

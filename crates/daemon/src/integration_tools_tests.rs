@@ -1,0 +1,920 @@
+use super::*;
+use axum::{
+    Router,
+    extract::{Json as AxJson, Path},
+    routing::{get, post},
+};
+use noyce_core::approval::{Approval, Decider, Decision};
+use std::sync::Mutex as StdMutex;
+
+/// Requests that changed something in a fake service: `METHOD path`.
+type Writes = Arc<StdMutex<Vec<String>>>;
+
+fn auth(headers: &HeaderMap) -> String {
+    headers
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Every provider's API on one local port. Reads echo the credential they received into
+/// titles and bodies, so a test can prove no result carries it.
+async fn fake() -> (Apis, Writes) {
+    let writes: Writes = Arc::default();
+    let w = |writes: &Writes| Arc::clone(writes);
+    let (w1, w2, w3, w4, w5, w6, w7) = (
+        w(&writes),
+        w(&writes),
+        w(&writes),
+        w(&writes),
+        w(&writes),
+        w(&writes),
+        w(&writes),
+    );
+    let app = Router::new()
+        .route(
+            "/github/repos/{o}/{r}/issues",
+            get(|headers: HeaderMap| async move {
+                let token = auth(&headers);
+                AxJson(json!([
+                    {"number": 7, "title": format!("Crash on save {token}"), "state": "open", "user": {"login": "ada"},
+                     "labels": [{"name": "bug"}], "comments": 2, "updated_at": "2026-12-15T10:00:00Z", "html_url": "https://github.com/acme/app/issues/7"},
+                    {"number": 8, "title": "A pull request", "state": "open", "user": {"login": "bob"}, "pull_request": {}, "html_url": "https://github.com/acme/app/pull/8"}
+                ]))
+            })
+            .post(move |headers: HeaderMap, AxJson(body): AxJson<Value>| {
+                let w = Arc::clone(&w1);
+                async move {
+                    w.lock().unwrap().push(format!("POST github issue {} {}", body["title"], auth(&headers)));
+                    AxJson(json!({"number": 99, "html_url": "https://github.com/acme/app/issues/99"}))
+                }
+            }),
+        )
+        .route(
+            "/github/repos/{o}/{r}/issues/{n}",
+            get(|headers: HeaderMap| async move {
+                AxJson(json!({"number": 7, "title": "Crash on save", "state": "open", "user": {"login": "ada"}, "comments": 2,
+                    "body": format!("Steps: open, save. Header was {}", auth(&headers)), "html_url": "https://github.com/acme/app/issues/7"}))
+            }),
+        )
+        .route(
+            "/github/repos/{o}/{r}/issues/{n}/comments",
+            get(|| async {
+                AxJson(json!([
+                    {"user": {"login": "bob"}, "created_at": "2026-12-15T11:00:00Z", "body": "Same here"},
+                    {"user": {"login": "ada"}, "created_at": "2026-12-15T12:00:00Z", "body": "Fixed on main?"}
+                ]))
+            })
+            .post(move |headers: HeaderMap, Path((o, r, n)): Path<(String, String, u64)>, AxJson(body): AxJson<Value>| {
+                let w = Arc::clone(&w2);
+                async move {
+                    w.lock().unwrap().push(format!("POST github comment {o}/{r}#{n} {} {}", body["body"], auth(&headers)));
+                    AxJson(json!({"id": 555, "html_url": format!("https://github.com/{o}/{r}/issues/{n}#issuecomment-555")}))
+                }
+            }),
+        )
+        .route(
+            "/github/repos/{o}/{r}/pulls/{n}",
+            get(|| async {
+                AxJson(json!({"number": 8, "title": "Add retries", "state": "open", "draft": false, "user": {"login": "bob"},
+                    "head": {"ref": "feat/retries"}, "base": {"ref": "main"}, "merged": false, "additions": 10, "deletions": 2,
+                    "changed_files": 1, "body": "Retries failed saves.", "html_url": "https://github.com/acme/app/pull/8"}))
+            }),
+        )
+        .route(
+            "/github/user",
+            get(|| async { AxJson(json!({"login": "cli-user"})) }),
+        )
+        .route(
+            "/gitlab/projects/{p}/merge_requests",
+            get(|Path(p): Path<String>, headers: HeaderMap| async move {
+                assert_eq!(p, "group/app");
+                AxJson(json!([{"iid": 4, "title": format!("Faster builds {}", auth(&headers)), "state": "opened", "author": {"username": "ada"},
+                    "source_branch": "fast", "target_branch": "main", "web_url": "https://gitlab.com/group/app/-/merge_requests/4"}]))
+            }),
+        )
+        .route(
+            "/gitlab/projects/{p}/merge_requests/{iid}/notes",
+            post(move |Path((p, iid)): Path<(String, u64)>, AxJson(body): AxJson<Value>| {
+                let w = Arc::clone(&w3);
+                async move {
+                    w.lock().unwrap().push(format!("POST gitlab note {p}!{iid} {}", body["body"]));
+                    AxJson(json!({"id": 12}))
+                }
+            }),
+        )
+        .route(
+            "/bitbucket/repositories/{w}/{r}/pullrequests/{id}",
+            get(|headers: HeaderMap| async move {
+                AxJson(json!({"id": 3, "title": "Tidy", "state": "OPEN", "author": {"display_name": "Ada"},
+                    "source": {"branch": {"name": "tidy"}}, "destination": {"branch": {"name": "main"}},
+                    "description": format!("Seen with {}", auth(&headers)), "links": {"html": {"href": "https://bitbucket.org/acme/app/pull-requests/3"}}}))
+            }),
+        )
+        .route(
+            "/bitbucket/repositories/{w}/{r}/pullrequests/{id}/comments",
+            get(|| async { AxJson(json!({"values": [{"user": {"display_name": "Bob"}, "created_on": "2026-12-15", "content": {"raw": "Looks good"}}]})) }),
+        )
+        .route(
+            "/atlassian/ex/jira/{cloud}/rest/api/3/search/jql",
+            post(|Path(cloud): Path<String>, headers: HeaderMap| async move {
+                assert_eq!(cloud, "cloud-1");
+                AxJson(json!({"issues": [{"key": "ENG-42", "fields": {"summary": format!("Login fails {}", auth(&headers)),
+                    "status": {"name": "To Do"}, "project": {"key": "ENG"}}}]}))
+            }),
+        )
+        .route(
+            "/atlassian/ex/jira/{cloud}/rest/api/3/issue/{key}/transitions",
+            get(|| async {
+                AxJson(json!({"transitions": [{"id": "21", "name": "Start", "to": {"name": "In Progress"}}, {"id": "31", "name": "Done", "to": {"name": "Done"}}]}))
+            })
+            .post(move |Path((_, key)): Path<(String, String)>, AxJson(body): AxJson<Value>| {
+                let w = Arc::clone(&w4);
+                async move {
+                    w.lock().unwrap().push(format!("POST jira transition {key} {}", body["transition"]["id"]));
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
+            "/linear/graphql",
+            post(|headers: HeaderMap, AxJson(body): AxJson<Value>| async move {
+                let key = auth(&headers);
+                assert!(body["query"].as_str().unwrap_or_default().contains("assignedIssues"));
+                AxJson(json!({"data": {"viewer": {"assignedIssues": {"nodes": [
+                    {"identifier": "ENG-12", "title": format!("Polish {key}"), "url": "https://linear.app/acme/issue/ENG-12", "state": {"name": "Todo"}, "team": {"key": "ENG"}}
+                ]}}}}))
+            }),
+        )
+        .route(
+            "/slack/chat.postMessage",
+            post(move |headers: HeaderMap, AxJson(body): AxJson<Value>| {
+                let w = Arc::clone(&w5);
+                async move {
+                    w.lock().unwrap().push(format!("POST slack {} {} {}", body["channel"], body["text"], auth(&headers)));
+                    AxJson(json!({"ok": true}))
+                }
+            }),
+        )
+        .route(
+            "/discord/users/@me",
+            get(|| async { AxJson(json!({"id": "900", "username": "noyce-helper"})) }),
+        )
+        .route(
+            "/discord/channels/{id}/messages",
+            post(move |Path(id): Path<String>, AxJson(body): AxJson<Value>| {
+                let w = Arc::clone(&w6);
+                async move {
+                    w.lock().unwrap().push(format!("POST discord {id} {}", body["content"]));
+                    AxJson(json!({"id": "777"}))
+                }
+            }),
+        )
+        .fallback(move |uri: axum::http::Uri| {
+            let w = Arc::clone(&w7);
+            async move {
+                w.lock().unwrap().push(format!("UNEXPECTED {uri}"));
+                axum::http::StatusCode::NOT_FOUND
+            }
+        });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (
+        Apis {
+            conn: Endpoints {
+                broker: base.clone(),
+                github_api: format!("{base}/github"),
+                gitlab_api: format!("{base}/gitlab"),
+                linear_api: format!("{base}/linear"),
+                atlassian_api: format!("{base}/atlassian"),
+                bitbucket_api: format!("{base}/bitbucket"),
+            },
+            slack: format!("{base}/slack"),
+            discord: format!("{base}/discord"),
+            gh_cli: false,
+        },
+        writes,
+    )
+}
+
+fn profile_record(id: &str) -> noyce_core::profiles::Profile {
+    let mut profile = noyce_core::profiles::Profile::default_personal("2026-12-16T00:00:00Z");
+    profile.id = id.to_owned();
+    profile.name = format!("{id} name");
+    profile.is_default = false;
+    profile
+}
+
+/// A database with the profiles `it-{tag}` and `it-{tag}-b`, and a chat host on each.
+/// Profile and host ids are unique per test: secrets and approvals are shared between tests.
+fn setup(tag: &str) -> (Arc<Mutex<Database>>, String, String) {
+    let db = Database::open_in_memory().expect("db");
+    let (a, b) = (format!("it-{tag}"), format!("it-{tag}-b"));
+    for (profile, host) in [(&a, format!("host-{tag}")), (&b, format!("host-{tag}-b"))] {
+        db.save_profile(&profile_record(profile)).expect("profile");
+        db.save_conversation_launch(&host, "claude-code", "/work/app", None)
+            .expect("launch");
+        db.save_conversation_profile(&host, profile)
+            .expect("chat profile");
+    }
+    (Arc::new(Mutex::new(db)), format!("host-{tag}"), a)
+}
+
+async fn call(
+    db: &Arc<Mutex<Database>>,
+    apis: &Apis,
+    host: &str,
+    tool: &str,
+    args: Value,
+) -> Result<Value, String> {
+    run(db, host, tool, &args, apis, 30).await
+}
+
+/// The approval the chat `host` is waiting on.
+async fn pending_for(host: &str) -> Approval {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(item) = crate::approvals::global()
+                .pending()
+                .into_iter()
+                .find(|item| item.session_id == host)
+            {
+                return item;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the write is waiting for an approval")
+}
+
+fn no_token(value: &impl std::fmt::Display, tokens: &[&str]) {
+    let text = value.to_string();
+    for token in tokens {
+        assert!(!text.contains(token), "{token} leaked in {text}");
+    }
+}
+
+#[tokio::test]
+async fn github_reads_use_the_chats_sign_in_and_never_return_the_token() {
+    let (apis, writes) = fake().await;
+    let (db, host, profile) = setup("gh-read");
+    connections::connect_for_test(
+        &*db.lock().await,
+        &profile,
+        Provider::Github,
+        "gh-token-read-1",
+        "octo",
+        None,
+    );
+    let list = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_github",
+        json!({"action": "list_issues", "repo": "acme/app"}),
+    )
+    .await
+    .expect("list");
+    let issues = list["issues"].as_array().expect("issues");
+    assert_eq!(issues.len(), 1, "pull requests are left out: {list}");
+    assert_eq!(issues[0]["number"], 7);
+    assert_eq!(issues[0]["labels"], json!(["bug"]));
+    let issue = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_github",
+        json!({"action": "get_issue", "repo": "acme/app", "number": 7}),
+    )
+    .await
+    .expect("issue");
+    assert!(
+        issue["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("Steps: open, save.")
+    );
+    assert_eq!(issue["recent_comments"].as_array().unwrap().len(), 2);
+    let pr = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_github",
+        json!({"action": "get_pull_request", "repo": "acme/app", "number": 8}),
+    )
+    .await
+    .expect("pull request");
+    assert_eq!(pr["head"], "feat/retries");
+    for result in [&list, &issue, &pr] {
+        no_token(result, &["gh-token-read-1"]);
+    }
+    let bad = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_github",
+        json!({"action": "list_issues", "repo": "../etc"}),
+    )
+    .await
+    .expect_err("bad repo");
+    assert!(bad.contains("owner/name"), "{bad}");
+    assert!(writes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_write_waits_for_approval_that_names_provider_account_target_and_text() {
+    let (apis, writes) = fake().await;
+    let (db, host, profile) = setup("gh-ask");
+    connections::connect_for_test(
+        &*db.lock().await,
+        &profile,
+        Provider::Github,
+        "gh-token-ask-1",
+        "octo",
+        None,
+    );
+    let text = "Reproduced on main.\nThe fix is in #8.";
+    let task = tokio::spawn({
+        let (db, apis, host) = (Arc::clone(&db), apis.clone(), host.clone());
+        async move {
+            call(
+                &db,
+                &apis,
+                &host,
+                "noyce_github",
+                json!({"action": "comment", "repo": "acme/app", "number": 7, "body": text}),
+            )
+            .await
+        }
+    });
+    let approval = pending_for(&host).await;
+    assert_eq!(approval.tool, "noyce_github");
+    assert_eq!(approval.agent, "claude-code");
+    assert!(
+        approval
+            .summary
+            .contains("GitHub comment on acme/app#7 as octo"),
+        "{}",
+        approval.summary
+    );
+    let detail = approval.detail.clone().expect("detail");
+    for part in [
+        "Provider: GitHub",
+        "Account: octo",
+        "Target: acme/app#7",
+        text,
+    ] {
+        assert!(detail.contains(part), "{part} missing from {detail}");
+    }
+    // Nothing reaches GitHub while the person has not answered.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(writes.lock().unwrap().is_empty());
+    assert!(!task.is_finished());
+    crate::approvals::global()
+        .decide(&approval.id, Decision::Allow, Decider::Phone)
+        .expect("allow");
+    let done = task.await.expect("join").expect("written");
+    assert_eq!(done["outcome"], "approved and done");
+    assert_eq!(done["result"]["comment_id"], 555);
+    assert_eq!(done["result"]["as"], "octo");
+    no_token(&done, &["gh-token-ask-1"]);
+    let sent = writes.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0].starts_with("POST github comment acme/app#7"),
+        "{sent:?}"
+    );
+    assert!(sent[0].ends_with("Bearer gh-token-ask-1"), "{sent:?}");
+}
+
+#[tokio::test]
+async fn a_denied_or_unanswered_write_sends_nothing() {
+    let (apis, writes) = fake().await;
+    let (db, host, profile) = setup("gh-deny");
+    connections::connect_for_test(
+        &*db.lock().await,
+        &profile,
+        Provider::Github,
+        "gh-token-deny-1",
+        "octo",
+        None,
+    );
+    let args = json!({"action": "create_issue", "repo": "acme/app", "title": "Flaky test", "body": "It fails one run in ten."});
+    let task = tokio::spawn({
+        let (db, apis, host, args) = (Arc::clone(&db), apis.clone(), host.clone(), args.clone());
+        async move { call(&db, &apis, &host, "noyce_github", args).await }
+    });
+    let approval = pending_for(&host).await;
+    assert!(
+        approval
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("Title: Flaky test\n\nIt fails one run in ten.")
+    );
+    crate::approvals::global()
+        .decide(&approval.id, Decision::Deny, Decider::Console)
+        .expect("deny");
+    let denied = task.await.expect("join").expect("not an error");
+    assert_eq!(denied["outcome"], "denied");
+    assert!(
+        denied["message"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was sent")
+    );
+
+    let started = std::time::Instant::now();
+    let timed_out = run(&db, &host, "noyce_github", &args, &apis, 1)
+        .await
+        .expect("not an error");
+    assert_eq!(timed_out["outcome"], "timed out");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(
+        writes.lock().unwrap().is_empty(),
+        "{:?}",
+        writes.lock().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn policy_off_hides_writes_and_allow_skips_the_question() {
+    let (apis, writes) = fake().await;
+    let (db, host, profile) = setup("gh-policy");
+    connections::connect_for_test(
+        &*db.lock().await,
+        &profile,
+        Provider::Github,
+        "gh-token-policy-1",
+        "octo",
+        None,
+    );
+    let comment = json!({"action": "comment", "repo": "acme/app", "number": 7, "body": "Done."});
+    set_policy(&*db.lock().await, &profile, Tool::Github, Policy::Off).expect("off");
+    let off = call(&db, &apis, &host, "noyce_github", comment.clone())
+        .await
+        .expect_err("refused");
+    assert!(off.contains("Settings > GitHub > Agent tools"), "{off}");
+    // Reads still work, and other providers keep their own policy.
+    call(
+        &db,
+        &apis,
+        &host,
+        "noyce_github",
+        json!({"action": "list_issues", "repo": "acme/app"}),
+    )
+    .await
+    .expect("read");
+    assert_eq!(
+        chat_policies(&*db.lock().await, &host).get("slack"),
+        Some(&Policy::Ask)
+    );
+
+    set_policy(&*db.lock().await, &profile, Tool::Github, Policy::Allow).expect("allow");
+    let done = call(&db, &apis, &host, "noyce_github", comment)
+        .await
+        .expect("written");
+    assert_eq!(done["outcome"], "done");
+    assert!(
+        !crate::approvals::global()
+            .pending()
+            .iter()
+            .any(|item| item.session_id == host)
+    );
+    assert_eq!(writes.lock().unwrap().len(), 1);
+
+    // Even when allowed, text that looks like a secret is not sent.
+    let secret = call(&db, &apis, &host, "noyce_github",
+        json!({"action": "comment", "repo": "acme/app", "number": 7, "body": "use ghp_abcdefghijklmnopqrstuvwxyz0123456789"}))
+        .await
+        .expect_err("refused");
+    assert!(secret.contains("password, token or key"), "{secret}");
+    assert_eq!(writes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn each_chat_uses_only_its_own_profile_and_says_what_is_missing() {
+    let (apis, writes) = fake().await;
+    let (db, _, profile) = setup("iso");
+    let other_host = "host-iso-b";
+    // Every provider is set up in the first profile only.
+    {
+        let guard = db.lock().await;
+        for provider in Provider::ALL {
+            connections::connect_for_test(&guard, &profile, provider, "iso-token-1", "octo", None);
+        }
+    }
+    let store = crate::profiles::integration_secrets();
+    for key in [
+        crate::slack::SLACK_SECRET_KEY,
+        crate::bot_inbound::DISCORD_TOKEN_KEY,
+        "linear_api_key",
+    ] {
+        crate::profiles::save_profile_secret_with(store, &profile, key, "xoxb-iso-secret-1")
+            .expect("secret");
+    }
+    let calls = [
+        (
+            "noyce_github",
+            json!({"action": "list_issues", "repo": "acme/app"}),
+        ),
+        (
+            "noyce_gitlab",
+            json!({"action": "list_merge_requests", "project": "group/app"}),
+        ),
+        (
+            "noyce_bitbucket",
+            json!({"action": "get_pull_request", "repo": "acme/app", "id": 3}),
+        ),
+        (
+            "noyce_jira",
+            json!({"action": "search", "jql": "project = ENG"}),
+        ),
+        ("noyce_linear", json!({"action": "list_my_issues"})),
+        (
+            "noyce_slack",
+            json!({"action": "post_message", "channel": "#builds", "text": "hi"}),
+        ),
+        (
+            "noyce_discord",
+            json!({"action": "post_message", "channel_id": "123456789012345678", "text": "hi"}),
+        ),
+    ];
+    for (tool, args) in calls {
+        let name = Tool::from_tool_name(tool).unwrap().name();
+        let error = call(&db, &apis, other_host, tool, args)
+            .await
+            .expect_err("no credentials in this profile");
+        assert!(
+            error.contains(&format!(
+                "{name} is not connected for this chat's profile (it-iso-b name)"
+            )),
+            "{error}"
+        );
+        assert!(error.contains(&format!("Settings > {name}")), "{error}");
+        assert!(!error.contains('\u{2014}'));
+    }
+    assert!(
+        writes.lock().unwrap().is_empty(),
+        "{:?}",
+        writes.lock().unwrap()
+    );
+    let unhosted = call(
+        &db,
+        &apis,
+        "",
+        "noyce_github",
+        json!({"action": "list_issues", "repo": "a/b"}),
+    )
+    .await
+    .expect_err("no chat");
+    assert_eq!(unhosted, NOT_HOSTED);
+}
+
+#[tokio::test]
+async fn the_other_providers_read_and_write_through_their_own_clients() {
+    let (apis, writes) = fake().await;
+    let (db, host, profile) = setup("multi");
+    {
+        let guard = db.lock().await;
+        connections::connect_for_test(
+            &guard,
+            &profile,
+            Provider::Gitlab,
+            "gl-token-1",
+            "gl-ada",
+            None,
+        );
+        connections::connect_for_test(
+            &guard,
+            &profile,
+            Provider::Bitbucket,
+            "bb-token-1",
+            "bb-ada",
+            None,
+        );
+        connections::connect_for_test(
+            &guard,
+            &profile,
+            Provider::Jira,
+            "jira-token-1",
+            "ada@example.com",
+            Some(connections::Site {
+                url: "https://acme.atlassian.net".to_owned(),
+                cloud_id: "cloud-1".to_owned(),
+                name: None,
+            }),
+        );
+        for tool in Tool::ALL {
+            set_policy(&guard, &profile, tool, Policy::Allow).expect("allow");
+        }
+        set_policy(&guard, &profile, Tool::Discord, Policy::Ask).expect("ask");
+    }
+    let store = crate::profiles::integration_secrets();
+    crate::profiles::save_profile_secret_with(
+        store,
+        &profile,
+        "linear_api_key",
+        "lin_api_pasted_key_1",
+    )
+    .expect("linear");
+    crate::profiles::save_profile_secret_with(
+        store,
+        &profile,
+        crate::slack::SLACK_SECRET_KEY,
+        "xoxb-slack-token-1",
+    )
+    .expect("slack");
+    crate::profiles::save_profile_secret_with(
+        store,
+        &profile,
+        crate::bot_inbound::DISCORD_TOKEN_KEY,
+        "discord-token-1.abc.def",
+    )
+    .expect("discord");
+    let tokens = [
+        "gl-token-1",
+        "bb-token-1",
+        "jira-token-1",
+        "lin_api_pasted_key_1",
+        "xoxb-slack-token-1",
+        "discord-token-1.abc.def",
+    ];
+
+    let mrs = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_gitlab",
+        json!({"action": "list_merge_requests", "project": "group/app"}),
+    )
+    .await
+    .expect("gitlab");
+    assert_eq!(mrs["merge_requests"][0]["iid"], 4);
+    let note = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_gitlab",
+        json!({"action": "comment", "project": "group/app", "iid": 4, "body": "Ship it"}),
+    )
+    .await
+    .expect("gitlab note");
+    assert_eq!(note["result"]["as"], "gl-ada");
+
+    let pr = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_bitbucket",
+        json!({"action": "get_pull_request", "repo": "acme/app", "id": 3}),
+    )
+    .await
+    .expect("bitbucket");
+    assert_eq!(pr["title"], "Tidy");
+    assert_eq!(pr["recent_comments"][0]["body"], "Looks good");
+
+    let found = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_jira",
+        json!({"action": "search", "jql": "project = ENG", "limit": 500}),
+    )
+    .await
+    .expect("jira");
+    assert_eq!(found["issues"][0]["key"], "ENG-42");
+    assert_eq!(
+        found["issues"][0]["url"],
+        "https://acme.atlassian.net/browse/ENG-42"
+    );
+    let moved = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_jira",
+        json!({"action": "transition", "key": "eng-42", "transition": "done"}),
+    )
+    .await
+    .expect("transition");
+    assert_eq!(moved["result"]["to_status"], "Done");
+    let missing = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_jira",
+        json!({"action": "transition", "key": "ENG-42", "transition": "Archive"}),
+    )
+    .await
+    .expect_err("no such transition");
+    assert!(missing.contains("Available: Start, Done."), "{missing}");
+
+    let mine = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_linear",
+        json!({"action": "list_my_issues"}),
+    )
+    .await
+    .expect("linear, with the pasted key");
+    assert_eq!(mine["issues"][0]["id"], "ENG-12");
+
+    let posted = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_slack",
+        json!({"action": "post_message", "channel": "#builds", "text": "Build is green"}),
+    )
+    .await
+    .expect("slack");
+    assert_eq!(posted["outcome"], "done");
+
+    let task = tokio::spawn({
+        let (db, apis, host) = (Arc::clone(&db), apis.clone(), host.clone());
+        async move {
+            call(&db, &apis, &host, "noyce_discord", json!({"action": "post_message", "channel_id": "123456789012345678", "text": "Deployed"})).await
+        }
+    });
+    let approval = pending_for(&host).await;
+    assert!(
+        approval.summary.contains(
+            "Discord post message on channel 123456789012345678 as the noyce-helper Discord bot"
+        ),
+        "{}",
+        approval.summary
+    );
+    crate::approvals::global()
+        .decide(&approval.id, Decision::Allow, Decider::Console)
+        .expect("allow");
+    let discord = task.await.expect("join").expect("discord");
+    assert_eq!(discord["result"]["message_id"], "777");
+
+    for result in [&mrs, &note, &pr, &found, &moved, &mine, &posted, &discord] {
+        no_token(result, &tokens);
+    }
+    let sent = writes.lock().unwrap().clone();
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    assert!(
+        sent.iter()
+            .any(|s| s == "POST gitlab note group/app!4 \"Ship it\""),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|s| s == "POST jira transition ENG-42 \"31\""),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|s| s == "POST slack \"#builds\" \"Build is green\" Bearer xoxb-slack-token-1"),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|s| s == "POST discord 123456789012345678 \"Deployed\""),
+        "{sent:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_loopback_route_needs_the_daemon_token_and_the_settings_commands_round_trip() {
+    use tower::ServiceExt as _;
+    let (db, host, profile) = setup("route");
+    db.lock()
+        .await
+        .set_active_profile_id(&profile)
+        .expect("active");
+    let state = AppState {
+        db: Arc::clone(&db),
+        bearer_token: "tools-test-token".to_owned(),
+        orchestrator: None,
+        remote: Arc::new(crate::remote::RemoteManager::new()),
+    };
+    let app = crate::api::build_router(state);
+    let request = |token: &str, body: Value| {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/v1/agent-tools/call")
+            .header("host", "127.0.0.1")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .expect("request")
+    };
+    let body = json!({"session_id": host, "tool": "noyce_gitlab", "arguments": {"action": "list_merge_requests", "project": "group/app"}});
+    let refused = app
+        .clone()
+        .oneshot(request("wrong", body.clone()))
+        .await
+        .expect("response");
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    let answered = app
+        .clone()
+        .oneshot(request("tools-test-token", body))
+        .await
+        .expect("response");
+    assert_eq!(answered.status(), StatusCode::OK);
+    let reply: Value = serde_json::from_slice(
+        &axum::body::to_bytes(answered.into_body(), 65536)
+            .await
+            .expect("body"),
+    )
+    .expect("json");
+    assert_eq!(reply["ok"], false);
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("Settings > GitLab"),
+        "{reply}"
+    );
+
+    let read = remote_command(&db, &json!({"type": "agent_tool_policy"})).await;
+    assert_eq!(read["profile_id"], profile.as_str());
+    assert_eq!(read["policies"]["gitlab"], "ask");
+    let set = remote_command(
+        &db,
+        &json!({"type": "agent_tool_policy_set", "provider": "gitlab", "policy": "off"}),
+    )
+    .await;
+    assert_eq!(set["policies"]["gitlab"], "off");
+    assert_eq!(set["policies"]["github"], "ask");
+    let bad = remote_command(
+        &db,
+        &json!({"type": "agent_tool_policy_set", "provider": "gitlab", "policy": "sometimes"}),
+    )
+    .await;
+    assert_eq!(bad["type"], "error");
+    let off = app
+        .oneshot(request("tools-test-token", json!({"session_id": host, "tool": "noyce_gitlab", "arguments": {"action": "comment", "project": "group/app", "iid": 4, "body": "x"}})))
+        .await
+        .expect("response");
+    let reply: Value = serde_json::from_slice(
+        &axum::body::to_bytes(off.into_body(), 65536)
+            .await
+            .expect("body"),
+    )
+    .expect("json");
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("Agent writes to GitLab are off"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn off_hides_write_actions_and_removes_write_only_tools() {
+    let mut tools = definitions();
+    assert_eq!(tools.len(), Tool::ALL.len());
+    for tool in &tools {
+        assert_eq!(
+            tool["annotations"]["openWorldHint"], true,
+            "{}",
+            tool["name"]
+        );
+        assert_eq!(
+            tool["annotations"]["destructiveHint"], false,
+            "{}",
+            tool["name"]
+        );
+        assert!(!tool.to_string().contains('\u{2014}'));
+    }
+    let mut policies = BTreeMap::new();
+    policies.insert("github".to_owned(), Policy::Off);
+    policies.insert("slack".to_owned(), Policy::Off);
+    apply_policies(&mut tools, &policies);
+    assert!(!tools.iter().any(|t| t["name"] == "noyce_slack"));
+    let github = tools
+        .iter()
+        .find(|t| t["name"] == "noyce_github")
+        .expect("github");
+    assert_eq!(
+        github["inputSchema"]["properties"]["action"]["enum"],
+        json!([
+            "list_issues",
+            "get_issue",
+            "list_pull_requests",
+            "get_pull_request"
+        ])
+    );
+    assert_eq!(github["annotations"]["readOnlyHint"], true);
+    let jira = tools
+        .iter()
+        .find(|t| t["name"] == "noyce_jira")
+        .expect("jira");
+    assert_eq!(
+        jira["inputSchema"]["properties"]["action"]["enum"],
+        json!(["search", "get_issue", "comment", "transition"])
+    );
+}

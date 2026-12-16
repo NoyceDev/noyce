@@ -213,10 +213,13 @@ pub struct NotificationBatch {
 /// Returns human-readable provider/agent name without emojis.
 #[must_use]
 pub fn agent_display_name(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "claude-code" | "claude" | "anthropic" => "Claude Code".to_owned(),
-        "codex" | "openai" => "Codex".to_owned(),
-        "antigravity" => "Antigravity".to_owned(),
+    let id = raw.trim().to_ascii_lowercase();
+    if let Some(name) = crate::capabilities::display_name(&id) {
+        return name.to_owned();
+    }
+    match id.as_str() {
+        "anthropic" => "Claude Code".to_owned(),
+        "openai" => "Codex".to_owned(),
         "" => "Agent".to_owned(),
         other => sanitize_plain_text(other, 32),
     }

@@ -2,6 +2,7 @@
 // Two kinds live here as one list. A one-task worker (workers_*) is started from this chat and,
 // when it finishes, Noyce runs the project checks, opens a pull request and can merge it. A plan
 // (orchestration_*) splits a job into several workers that start in order, a few at a time.
+import { MetaState } from '../ui/MetaState';
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Chat, Model, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
@@ -112,7 +113,7 @@ export function WorkersRow({ source, chat, onOpen }: { source: Source; chat: Cha
     <button type="button" className="ov-row" title={failed && status === 'Not loaded' ? `Could not read workers: ${failed} Open the pane to try again.` : 'Hand parts of a job to other agents'}
       aria-label={`Workers${status ? `: ${status}` : ''}. Opens in a pane.`} onClick={onOpen}>
       <Icon name="chats" /><span className="grow">Workers</span>
-      <span className="meta">{status}</span>
+      <MetaState text={status} empty={status === 'None yet'} />
       <Icon name="forward" size={14} />
     </button>
   );

@@ -183,6 +183,20 @@ fn load_state(root: &Path) -> State {
         .unwrap_or_default()
 }
 
+/// The plugin list for a change. Unlike [`load_state`], a list that exists but can't be read is
+/// an error, so a change never replaces it with a list that forgot every installed plugin.
+fn load_state_for_change(root: &Path) -> Result<State> {
+    match fs::read(root.join(STATE_FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+        Err(e) => Err(io_failure("read the plugin list")(e)),
+        Ok(raw) => serde_json::from_slice(&raw).map_err(|_| {
+            Failure::new(
+                "Noyce's plugin list (plugins.json in the plugins folder) is damaged, so nothing was changed to keep your installed plugins. Restore plugins.json from a backup, or move it out of the plugins folder and add your plugins again.",
+            )
+        }),
+    }
+}
+
 fn save_state(root: &Path, state: &State) -> Result<()> {
     fs::create_dir_all(root).map_err(io_failure("create the plugins folder"))?;
     let bytes = serde_json::to_vec_pretty(state)
@@ -767,14 +781,91 @@ pub(crate) fn stage_update(root: &Path, plugin: &str) -> Result<Value> {
     }
 }
 
+/// A commit in progress: which plugin it replaces and the install time its saved record will
+/// carry. It exists only while files are being moved, so a crash in between is undone.
+#[derive(Debug, Serialize, Deserialize)]
+struct CommitJournal {
+    plugin: String,
+    installed_at: String,
+}
+
+fn journal_path(root: &Path, stage_id: &str) -> PathBuf {
+    staging(root).join(format!("{stage_id}.commit"))
+}
+
+/// Puts the files of an unfinished commit back: the new version returns to its stage and the
+/// previous version (if any) to the plugins folder. False when a move failed.
+fn undo_commit(root: &Path, stage_id: &str, plugin: &str) -> bool {
+    let base = staging(root);
+    let (dir, old, target) = (
+        base.join(stage_id),
+        base.join(format!("{stage_id}-old")),
+        root.join(plugin),
+    );
+    // The new version is in place only when its stage folder is gone.
+    if !dir.exists() && target.exists() && fs::rename(&target, &dir).is_err() {
+        return false;
+    }
+    if old.exists() && (target.exists() || fs::rename(&old, &target).is_err()) {
+        return false;
+    }
+    true
+}
+
+/// Finishes or undoes commits a crash interrupted: one whose record reached the plugin list
+/// keeps its new files; any other gets its previous version back.
+pub(crate) fn recover_interrupted(root: &Path) {
+    let Ok(entries) = fs::read_dir(staging(root)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("commit") {
+            continue;
+        }
+        let Some(stage_id) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        let Some(journal) = fs::read(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<CommitJournal>(&raw).ok())
+            .filter(|j| valid_stage_id(&stage_id) && manifest::valid_plugin_id(&j.plugin))
+        else {
+            let _ = fs::remove_file(&path);
+            continue;
+        };
+        // An unreadable list can't say whether the commit finished; leave it for later.
+        let Ok(state) = load_state_for_change(root) else {
+            continue;
+        };
+        let committed = state
+            .plugins
+            .get(&journal.plugin)
+            .is_some_and(|r| r.installed_at == journal.installed_at);
+        if committed {
+            let base = staging(root);
+            let _ = fs::remove_dir_all(base.join(format!("{stage_id}-old")));
+            let _ = fs::remove_file(base.join(format!("{stage_id}.json")));
+            let _ = fs::remove_file(&path);
+        } else if undo_commit(root, &stage_id, &journal.plugin) {
+            let _ = fs::remove_file(&path);
+        } else {
+            tracing::warn!("An interrupted plugin install could not be undone yet");
+        }
+    }
+}
+
 /// Moves a staged plugin into place. `enable` turns it on and records the approval of what the
-/// review showed.
+/// review showed. The previous version is kept until the plugin list is saved, and put back
+/// if that save fails.
 pub(crate) fn commit(root: &Path, stage_id: &str, enable: bool) -> Result<String> {
     if !valid_stage_id(stage_id) {
         return Err(Failure::new(
             "That review has expired. Add the plugin again.",
         ));
     }
+    recover_interrupted(root);
+    let mut state = load_state_for_change(root)?;
     let base = staging(root);
     let dir = base.join(stage_id);
     let meta: StageMeta = fs::read(base.join(format!("{stage_id}.json")))
@@ -786,30 +877,52 @@ pub(crate) fn commit(root: &Path, stage_id: &str, enable: bool) -> Result<String
     check_panels(&dir, &m)?;
     let target = root.join(&m.id);
     let old = base.join(format!("{stage_id}-old"));
-    if target.exists() {
-        fs::rename(&target, &old).map_err(io_failure(
+    let installed_at = now();
+    let journal = journal_path(root, stage_id);
+    let journal_bytes = serde_json::to_vec(&CommitJournal {
+        plugin: m.id.clone(),
+        installed_at: installed_at.clone(),
+    })
+    .map_err(|_| Failure::new("Noyce could not prepare the plugin. Try again."))?;
+    fs::write(&journal, journal_bytes).map_err(io_failure("prepare the plugin"))?;
+    if target.exists()
+        && let Err(e) = fs::rename(&target, &old)
+    {
+        let _ = fs::remove_file(&journal);
+        return Err(io_failure(
             "replace the installed version (close any panel of this plugin first)",
-        ))?;
+        )(e));
     }
     if let Err(e) = fs::rename(&dir, &target) {
         if old.exists() {
             let _ = fs::rename(&old, &target);
         }
+        let _ = fs::remove_file(&journal);
         return Err(io_failure("install the plugin")(e));
     }
-    let _ = fs::remove_dir_all(&old);
-    let _ = fs::remove_file(base.join(format!("{stage_id}.json")));
-    let mut state = load_state(root);
     state.plugins.insert(
         m.id.clone(),
         Record {
             enabled: enable,
             source: meta.source,
-            installed_at: now(),
+            installed_at,
             approved: enable.then(|| fingerprint(&m)),
         },
     );
-    save_state(root, &state)?;
+    if let Err(failure) = save_state(root, &state) {
+        if undo_commit(root, stage_id, &m.id) {
+            let _ = fs::remove_file(&journal);
+            return Err(Failure::new(format!(
+                "{} The previous version is still installed, and you can add this one again.",
+                failure.message
+            )));
+        }
+        // The journal stays, so the next plugin action puts the previous version back.
+        return Err(failure);
+    }
+    let _ = fs::remove_dir_all(&old);
+    let _ = fs::remove_file(base.join(format!("{stage_id}.json")));
+    let _ = fs::remove_file(&journal);
     Ok(m.id)
 }
 
@@ -828,7 +941,7 @@ pub(crate) fn set_enabled(
     enabled: bool,
     approve: bool,
 ) -> Result<Option<Value>> {
-    let mut state = load_state(root);
+    let mut state = load_state_for_change(root)?;
     let Some(record) = state.plugins.get_mut(plugin) else {
         return Err(Failure::new(
             "That plugin is not installed. Reload the list.",
@@ -861,7 +974,7 @@ pub(crate) fn remove(root: &Path, plugin: &str) -> Result<()> {
             "That plugin is not installed. Reload the list.",
         ));
     }
-    let mut state = load_state(root);
+    let mut state = load_state_for_change(root)?;
     let dir = root.join(plugin);
     if state.plugins.remove(plugin).is_none() && !dir.exists() {
         return Err(Failure::new(

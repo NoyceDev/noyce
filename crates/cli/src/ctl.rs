@@ -202,6 +202,8 @@ pub(crate) enum BrowserAction {
     Scroll,
     Select,
     Wait,
+    Layout,
+    Viewport,
 }
 
 #[derive(Debug, Args)]
@@ -262,6 +264,15 @@ pub(crate) struct BrowserArgs {
     /// Wait timeout in milliseconds, up to 15000 (for wait).
     #[arg(long)]
     pub timeout_ms: Option<u64>,
+    /// Page width in CSS pixels, 200 to 4000 (for viewport).
+    #[arg(long)]
+    pub width: Option<u64>,
+    /// Page height in CSS pixels, 200 to 4000 (for viewport).
+    #[arg(long)]
+    pub height: Option<u64>,
+    /// Go back to the pane's own size (for viewport).
+    #[arg(long)]
+    pub reset: bool,
 }
 
 pub(crate) enum CtlCommand {
@@ -290,6 +301,8 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
                 BrowserAction::Scroll => "scroll",
                 BrowserAction::Select => "select",
                 BrowserAction::Wait => "wait",
+                BrowserAction::Layout => "layout",
+                BrowserAction::Viewport => "viewport",
             };
             let session = args
                 .session
@@ -342,6 +355,15 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
             }
             if let Some(timeout_ms) = args.timeout_ms {
                 payload["timeout_ms"] = json!(timeout_ms);
+            }
+            if let Some(width) = args.width {
+                payload["width"] = json!(width);
+            }
+            if let Some(height) = args.height {
+                payload["height"] = json!(height);
+            }
+            if args.reset {
+                payload["reset"] = json!(true);
             }
             (payload, false)
         }
@@ -886,6 +908,9 @@ mod tests {
             value: None,
             full_page: false,
             timeout_ms: None,
+            width: None,
+            height: None,
+            reset: false,
         }));
         assert!(!confirm);
         assert_eq!(payload["action"], "type");
@@ -911,6 +936,9 @@ mod tests {
             value: None,
             full_page: false,
             timeout_ms: None,
+            width: None,
+            height: None,
+            reset: false,
         }));
         assert_eq!(cli_default_payload["session_id"], "cli");
         assert!(cli_default_payload.get("profile_id").is_none());
@@ -930,6 +958,9 @@ mod tests {
             value: None,
             full_page: false,
             timeout_ms: None,
+            width: None,
+            height: None,
+            reset: false,
         }));
         let rt = tokio::runtime::Runtime::new().expect("rt");
         let (code, env) = rt.block_on(execute_against(

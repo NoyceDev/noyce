@@ -441,7 +441,7 @@ function PrDetail({
                 {onSendToAgent && <input className="control-check" type="checkbox" aria-label={`Select thread on ${threadLocation(t)}`} checked={Boolean(selected[t.id])} onChange={(e) => setSelected((all) => ({ ...all, [t.id]: e.target.checked }))} />}
                 <span className="mono grow ellipsis pr-thread-loc" title={threadLocation(t)}>{threadLocation(t)}</span>
                 {t.is_outdated && <span className="badge-pill" title="The code changed after this comment">Outdated</span>}
-                {t.is_resolved && <span className="badge-pill ok">Resolved</span>}
+                {t.is_resolved && <span className="badge-pill ok icon-badge" title="Resolved"><Icon name="check" size={13} /><span className="sr-only">Resolved</span></span>}
               </div>
               <Hunk text={t.diff_hunk} />
               <ul className="pr-thread-comments">

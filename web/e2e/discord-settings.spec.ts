@@ -75,3 +75,72 @@ test('Settings > Discord saves the token without showing it, shows which compute
   await expect(page.locator('#discord-token')).toBeVisible();
   expect(JSON.stringify(sent.filter((b) => b.type !== 'discord_token_save'))).not.toContain('abc.def.ghi');
 });
+
+// The guided steps at phone width: the Application ID is checked before saving, the invite link
+// carries the exact permissions integer, and Test says when the token and ID are different apps.
+test('Settings > Discord guides the setup, builds the invite link from the Application ID, and catches a mismatched app', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const sent: Record<string, unknown>[] = [];
+  let state = {
+    type: 'discord_settings',
+    token_saved: false,
+    app_id: null as string | null,
+    install_url: null as string | null,
+    permissions: ['View Channels', 'Send Messages', 'Read Message History', 'Create Public Threads', 'Send Messages in Threads'],
+    permission_bits: '309237713920',
+    status: null,
+    lease: { role: 'active', machine: 'Desk PC', other: null, message: null, recovery: null },
+    notifications: { enabled: false, channel_id: '', agent_finished: true, agent_needs_input: true, agent_errored: true, pr_activity: true },
+  };
+  await page.route(/\/api\/v1\/command$/, async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    const type = String(body.type ?? '');
+    if (!type.startsWith('discord_')) return route.fallback();
+    sent.push(body);
+    if (type === 'discord_app_id_save') {
+      const id = String(body.value);
+      state = { ...state, app_id: id, install_url: `https://discord.com/oauth2/authorize?client_id=${id}&scope=bot%20applications.commands&permissions=309237713920` };
+    }
+    if (type === 'discord_token_save') state = { ...state, token_saved: true };
+    if (type === 'discord_test') {
+      return route.fulfill({ json: { type: 'discord_test', ok: false, message: 'Connected as @noyce.', app_id: '999999999999999999', warning: 'The bot token belongs to application 999999999999999999, but the Application ID field says 123456789012345678. The install link would add a different bot. Paste the Application ID of the app whose token you saved.' } });
+    }
+    return route.fulfill({ json: state });
+  });
+
+  await openApp();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Discord' }).click();
+
+  await expect(page.getByRole('link', { name: 'Open the Developer Portal' })).toHaveAttribute('href', 'https://discord.com/developers/applications');
+  await expect(page.getByText('Save the Application ID in step 2 to get the invite link.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+  await expect(page.getByText('Leave Message Content Intent off')).toBeVisible();
+
+  const appId = page.getByLabel('Application ID');
+  await appId.fill('MTIz.abc.def');
+  await page.getByRole('button', { name: 'Save ID' }).click();
+  await expect(page.getByRole('alert')).toContainText('looks like the bot token');
+  expect(sent.some((b) => b.type === 'discord_app_id_save')).toBe(false);
+
+  await appId.fill('123456789012345678');
+  await page.getByRole('button', { name: 'Save ID' }).click();
+  await expect(page.getByText('Application ID saved.')).toBeVisible();
+  const invite = page.getByRole('link', { name: 'Add the bot to a server' });
+  await expect(invite).toHaveAttribute('href', 'https://discord.com/oauth2/authorize?client_id=123456789012345678&scope=bot%20applications.commands&permissions=309237713920');
+  await expect(page.getByText(/permissions 309237713920/)).toBeVisible();
+
+  await page.locator('#discord-token').fill('abc.def.ghi');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Set. Stored in the credential store.')).toBeVisible();
+  await page.getByRole('button', { name: 'Test connection' }).click();
+  await expect(page.getByRole('alert')).toContainText('The bot token belongs to application 999999999999999999');
+
+  for (const theme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    const overflow = await page.locator('.guide-steps').evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+    const shots = process.env.NOYCE_BOTS_QA_DIR;
+    if (shots) await page.locator('.guide-steps').screenshot({ path: `${shots}/discord-guide-390-${theme}.png` });
+  }
+});

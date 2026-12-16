@@ -43,7 +43,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Can agents click and type in the browser?"}</h2>
-        <p>{"Yes, in the browser pane of their own chat, through the noyce_browser tool, for example to fill in a form and check the result. Each action shows above the page as Agent is controlling this tab, the page gets an orange outline while it runs, and Stop agent ends it at once. Noyce asks for no extra confirmation: the agent's own permission settings decide whether it may use the tool."}</p>
+        <p>{"Yes, in the browser pane of their own chat, through the noyce_browser tool, for example to fill in a form and check the result. Each action shows above the page as Agent is controlling this tab, the page gets a copper outline while it runs, and Stop agent ends it at once. Noyce asks for no extra confirmation: the agent's own permission settings decide whether it may use the tool."}</p>
         <p>{"Agents can act in any account signed in to the Noyce browser, and a page can contain text meant to mislead an agent. Noyce marks everything it reads from a page as data, not instructions, and never lets an agent type into card, bank or verification-code fields. An agent may type into a password field when you let it sign in; what it types is never shown in the pane or stored by Noyce. To keep agents to reading pages, turn off Settings > Agents > Let agents control the browser pane."}</p>
       </section>
       <section>

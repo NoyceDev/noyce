@@ -134,7 +134,7 @@ pub(super) async fn bitbucket_settings_test_handler(
             )
         })?
     };
-    let saved = crate::forge::load_bitbucket_config_for_profile(&pid);
+    let saved = crate::forge::load_saved_bitbucket_config_for_profile(&pid);
     let workspace = if payload.workspace.trim().is_empty() {
         saved
             .as_ref()
@@ -241,7 +241,7 @@ pub(super) async fn gitlab_settings_test_handler(
             )
         })?
     };
-    let saved = crate::forge::load_gitlab_config_for_profile(&pid);
+    let saved = crate::forge::load_saved_gitlab_config_for_profile(&pid);
     let (host, token) =
         crate::forge::resolve_test_credentials(saved.as_ref(), &payload.host, &payload.token)
             .map_err(|err| {

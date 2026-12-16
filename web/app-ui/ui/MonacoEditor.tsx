@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
+import { monacoTheme, watchEffectiveTheme } from '../../lib/theme';
 import editorCss from '../../node_modules/monaco-editor/min/vs/editor/editor.main.css';
 
 type MonacoApi = typeof import('monaco-editor/editor/editor.api');
@@ -57,7 +58,7 @@ export function MonacoEditor({ value, language, path, readOnly, diagnostics = []
       minimap: { enabled: false },
       readOnly,
       scrollBeyondLastLine: false,
-      theme: (document.documentElement.dataset.theme === 'light' || (!document.documentElement.dataset.theme && window.matchMedia?.('(prefers-color-scheme: light)').matches)) ? 'vs' : 'vs-dark',
+      theme: monacoTheme(),
     });
     editor.current = instance;
     lastEmitted.current = null;
@@ -67,10 +68,10 @@ export function MonacoEditor({ value, language, path, readOnly, diagnostics = []
       change.current(next);
     });
     instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => save.current());
-    const theme = new MutationObserver(() => monaco.editor.setTheme(document.documentElement.dataset.theme === 'light' ? 'vs' : 'vs-dark'));
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    // System follows the OS, light or dark, and high contrast, live (it used to stay dark).
+    const stopTheme = watchEffectiveTheme(() => monaco.editor.setTheme(monacoTheme()));
     return () => {
-      theme.disconnect();
+      stopTheme();
       content.dispose();
       instance.dispose();
       model.dispose();

@@ -23,7 +23,7 @@ import java.util.Locale;
 final class WidgetData {
     private static final String PREFS = "gnomcode_widgets";
     private static final String KEY = "snapshot";
-    static final int[] LEVELS = {0xFF1C1917, 0xFF4A0800, 0xFF730000, 0xFFB83300, 0xFFFF4D00};
+    static final int[] LEVELS = {0xFF0B1C22, 0xFF103C46, 0xFF2E6B73, 0xFFB85A2A, 0xFFDD9064};
 
     private WidgetData() {}
 

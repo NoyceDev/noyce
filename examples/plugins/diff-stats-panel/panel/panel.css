@@ -1,4 +1,4 @@
-:root { --panel: #0e0b0d; --text: #fff1e0; --muted: #b8a797; --line: #241c26; --ok: #5fd39e; --danger: #ff6b8a; color-scheme: dark; }
+:root { --panel: #07171d; --text: #f5eee5; --muted: #aba49b; --line: #15282e; --ok: #bcd1c1; --danger: #ff7a8f; color-scheme: dark; }
 * { box-sizing: border-box; }
 body { margin: 0; padding: 16px; font: 14px/1.45 system-ui, sans-serif; background: var(--panel); color: var(--text); }
 h1 { font-size: 16px; margin: 0 0 4px; }

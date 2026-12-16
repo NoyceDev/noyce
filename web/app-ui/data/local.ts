@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { CHAT_PAGE, catalogModels, catalogNotes, type ModelCatalog, isHiddenProject, projectTotals, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { normalizeNativeQueue } from '../ui/queue';
 
 function token(): string {
@@ -452,13 +452,13 @@ export class LocalSource implements Source {
   }
 
   async switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<SwitchResult> {
-    const res = await send<{ session_id?: string; new_session_id?: string }>(`/api/v1/sessions/${enc(chatId)}/switch`, 'POST', {
+    const res = await send<{ session_id?: string; new_session_id?: string; after_turn?: boolean }>(`/api/v1/sessions/${enc(chatId)}/switch`, 'POST', {
       target_model: model,
       agent,
       ...(handoffSummary?.trim() ? { handoff_summary: handoffSummary } : {}),
     });
     const sessionId = res?.new_session_id || res?.session_id;
-    return sessionId ? { sessionId } : undefined;
+    return sessionId ? { sessionId, ...(res?.after_turn ? { afterTurn: true } : {}) } : undefined;
   }
 
   async prepareHandoffSummary(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare> {
@@ -472,13 +472,19 @@ export class LocalSource implements Source {
     return send<HandoffSummaryResult>(`/api/v1/sessions/${enc(chatId)}/handoff/summarize`, 'POST', {});
   }
 
-  async models(): Promise<Model[]> {
-    const data = await get<{ providers?: ProviderModels[] }>('/api/v1/model-catalog', 25000);
-    return catalogModels(data.providers);
+  async models(origin?: string): Promise<Model[]> {
+    return (await this.modelCatalog(origin)).models;
+  }
+
+  async modelCatalog(origin?: string): Promise<ModelCatalog> {
+    const query = origin?.startsWith('wsl:') ? `?origin=${encodeURIComponent(origin)}` : '';
+    const data = await get<{ providers?: ProviderModels[] }>(`/api/v1/model-catalog${query}`, 25000);
+    return { models: catalogModels(data.providers), notes: catalogNotes(data.providers) };
   }
 
   async changes(chatId: string): Promise<Change[]> {
-    const data = await get<{ diff?: string }>(`/api/v1/sessions/${enc(chatId)}/changes`).catch(() => ({ diff: '' }));
+    const data = await get<{ diff?: string }>(`/api/v1/sessions/${enc(chatId)}/changes`)
+      .catch((error: unknown) => { throw new ReadFailure(`Could not read what this chat changed: ${error instanceof Error ? error.message : 'the computer did not answer'}`); });
     return diffStats(data.diff || '');
   }
 
@@ -529,7 +535,8 @@ export class LocalSource implements Source {
   }
 
   async queue(chatId: string): Promise<{ id: string; text: string }[]> {
-    const data = await get<{ items?: { id: string; text: string }[] }>(`/api/v1/sessions/${enc(chatId)}/queue`).catch(() => ({ items: [] }));
+    const data = await get<{ items?: { id: string; text: string }[] }>(`/api/v1/sessions/${enc(chatId)}/queue`)
+      .catch((error: unknown) => { throw new ReadFailure(`Could not read the queued messages: ${error instanceof Error ? error.message : 'the computer did not answer'}`); });
     return data.items || [];
   }
 

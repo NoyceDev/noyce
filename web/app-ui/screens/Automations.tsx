@@ -1,4 +1,5 @@
 // Automations: scheduled tasks, bots, and the runs they start.
+import { onRovingKey } from '../ui/roving';
 import { useCallback, useEffect, useState } from 'react';
 import type { Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
@@ -35,9 +36,9 @@ export function Automations({ source }: { source: Source }) {
     <main className="panel page" aria-labelledby="auto-title">
       <div className="page-inner automation-page">
         <div className="page-head"><div><h1 id="auto-title">Automations</h1><p className="set-desc">Let agents work without you starting each chat.</p></div></div>
-        <div className="auto-tabs" role="tablist" aria-label="Automations">
+        <div className="auto-tabs" role="tablist" aria-label="Automations" onKeyDown={(e) => onRovingKey(e, (i) => setTab(TABS[i][0]))}>
           {TABS.map(([id, label]) => (
-            <button key={id} type="button" role="tab" id={`auto-tab-${id}`} aria-selected={tab === id} aria-controls={`auto-panel-${id}`} className="auto-tab-btn" onClick={() => setTab(id)}>
+            <button key={id} type="button" role="tab" id={`auto-tab-${id}`} aria-selected={tab === id} aria-controls={`auto-panel-${id}`} tabIndex={tab === id ? 0 : -1} className="auto-tab-btn" onClick={() => setTab(id)}>
               {label}{id === 'runs' && needsYou > 0 && <span className="auto-count" aria-label={`${needsYou} need you`}>{needsYou}</span>}
             </button>
           ))}

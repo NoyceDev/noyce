@@ -266,18 +266,35 @@ pub(crate) fn load_bitbucket_config_from(path: &Path) -> Option<BitbucketConfig>
     })
 }
 
-/// Loads saved Bitbucket credentials for `profile_id` (fail closed for non-default profiles).
+/// Loads the pasted Bitbucket credentials for `profile_id` (fail closed for non-default
+/// profiles). Settings shows and edits these; requests use [`load_bitbucket_config_for_profile`].
 #[must_use]
-pub(crate) fn load_bitbucket_config_for_profile(profile_id: &str) -> Option<BitbucketConfig> {
+pub(crate) fn load_saved_bitbucket_config_for_profile(profile_id: &str) -> Option<BitbucketConfig> {
     let path =
         crate::profiles::resolve_profile_secret_file_for_read(profile_id, BITBUCKET_SECRET_FILE)?;
     load_bitbucket_config_from(&path)
 }
 
+/// The Bitbucket credentials requests use: the signed-in connection when there is one (its
+/// token as `oauth:<token>`, see [`ForgeAuth`]), otherwise the pasted API token.
+#[must_use]
+pub(crate) fn load_bitbucket_config_for_profile(profile_id: &str) -> Option<BitbucketConfig> {
+    let saved = load_saved_bitbucket_config_for_profile(profile_id);
+    match crate::connections::current_token(profile_id, crate::connections::Provider::Bitbucket) {
+        Some(token) => Some(BitbucketConfig {
+            workspace: saved.map(|s| s.workspace).unwrap_or_default(),
+            // Bearer requests carry no username; the checks only need it to be present.
+            username: "oauth".to_owned(),
+            token: format!("{}{token}", crate::connections::OAUTH_PREFIX),
+        }),
+        None => saved,
+    }
+}
+
 /// Returns non-secret Bitbucket configuration status for `profile_id`.
 #[must_use]
 pub(crate) fn bitbucket_config_status_for_profile(profile_id: &str) -> BitbucketConfigStatus {
-    match load_bitbucket_config_for_profile(profile_id) {
+    match load_saved_bitbucket_config_for_profile(profile_id) {
         Some(cfg) => BitbucketConfigStatus {
             configured: true,
             workspace: cfg.workspace,
@@ -357,7 +374,7 @@ pub(crate) fn save_bitbucket_config_for_profile(
     token: &str,
 ) -> Result<BitbucketConfigStatus, ForgeError> {
     let trimmed_workspace = workspace.trim().to_owned();
-    let saved = load_bitbucket_config_for_profile(profile_id);
+    let saved = load_saved_bitbucket_config_for_profile(profile_id);
     let trimmed_username = match username.trim() {
         "" => saved
             .as_ref()
@@ -603,6 +620,30 @@ pub(crate) fn encode_uri_component(raw: &str) -> String {
     out
 }
 
+/// How a forge request proves who it is. A pasted token goes as before (GitLab `PRIVATE-TOKEN`,
+/// Bitbucket basic auth with the account email); a signed-in connection's token arrives as
+/// `oauth:<token>` and goes as `Authorization: Bearer`.
+pub(crate) trait ForgeAuth {
+    fn gitlab_auth(self, token: &str) -> Self;
+    fn bitbucket_auth(self, user: &str, token: &str) -> Self;
+}
+
+impl ForgeAuth for reqwest::RequestBuilder {
+    fn gitlab_auth(self, token: &str) -> Self {
+        match crate::connections::split_oauth(token) {
+            Some(bearer) => self.bearer_auth(bearer),
+            None => self.header("PRIVATE-TOKEN", token),
+        }
+    }
+
+    fn bitbucket_auth(self, user: &str, token: &str) -> Self {
+        match crate::connections::split_oauth(token) {
+            Some(bearer) => self.bearer_auth(bearer),
+            None => self.basic_auth(user, Some(token)),
+        }
+    }
+}
+
 fn http_client() -> Result<reqwest::Client, ForgeError> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -674,7 +715,7 @@ pub(crate) async fn test_bitbucket_connection(
     let user_url = format!("{base}/user");
     let resp = client
         .get(&user_url)
-        .basic_auth(trimmed_user, Some(trimmed_token))
+        .bitbucket_auth(trimmed_user, trimmed_token)
         .send()
         .await
         .map_err(|_| ForgeError::BitbucketUnreachable {
@@ -710,7 +751,7 @@ pub(crate) async fn test_bitbucket_connection(
         );
         let ws_resp = client
             .get(&ws_url)
-            .basic_auth(trimmed_user, Some(trimmed_token))
+            .bitbucket_auth(trimmed_user, trimmed_token)
             .send()
             .await
             .map_err(|_| ForgeError::BitbucketUnreachable {
@@ -789,7 +830,7 @@ pub(crate) async fn bitbucket_pr_status(
         );
         let resp = client
             .get(&list_url)
-            .basic_auth(trimmed_user, Some(trimmed_token))
+            .bitbucket_auth(trimmed_user, trimmed_token)
             .send()
             .await
             .map_err(|_| ForgeError::BitbucketUnreachable {
@@ -831,7 +872,7 @@ pub(crate) async fn bitbucket_pr_status(
             let detail_url = format!("{base}/repositories/{ws}/{repo}/pullrequests/{id}");
             match client
                 .get(&detail_url)
-                .basic_auth(trimmed_user, Some(trimmed_token))
+                .bitbucket_auth(trimmed_user, trimmed_token)
                 .send()
                 .await
             {
@@ -893,7 +934,7 @@ pub(crate) async fn bitbucket_pr_status(
     // Who is asking, so the pane can show "approved by you" (best-effort).
     let viewer_uuid = match client
         .get(format!("{base}/user"))
-        .basic_auth(trimmed_user, Some(trimmed_token))
+        .bitbucket_auth(trimmed_user, trimmed_token)
         .send()
         .await
     {
@@ -949,7 +990,7 @@ pub(crate) async fn bitbucket_pr_status(
             format!("{base}/repositories/{ws}/{repo}/pullrequests/{pr_id}/statuses?pagelen=20");
         match client
             .get(&statuses_url)
-            .basic_auth(trimmed_user, Some(trimmed_token))
+            .bitbucket_auth(trimmed_user, trimmed_token)
             .send()
             .await
         {
@@ -993,7 +1034,7 @@ pub(crate) async fn bitbucket_pr_status(
             format!("{base}/repositories/{ws}/{repo}/pullrequests/{pr_id}/comments?pagelen=30");
         match client
             .get(&comments_url)
-            .basic_auth(trimmed_user, Some(trimmed_token))
+            .bitbucket_auth(trimmed_user, trimmed_token)
             .send()
             .await
         {
@@ -1105,7 +1146,7 @@ pub(crate) async fn bitbucket_create_pr_as(
 
     let resp = client
         .post(&url)
-        .basic_auth(trimmed_user, Some(trimmed_token))
+        .bitbucket_auth(trimmed_user, trimmed_token)
         .json(&payload)
         .send()
         .await
@@ -1167,7 +1208,7 @@ pub(crate) async fn bitbucket_merge_pr(
 
     let resp = client
         .post(&url)
-        .basic_auth(trimmed_user, Some(trimmed_token))
+        .bitbucket_auth(trimmed_user, trimmed_token)
         .json(&payload)
         .send()
         .await
@@ -1219,7 +1260,7 @@ pub(crate) async fn bitbucket_set_draft(
     );
     let resp = http_client()?
         .put(&url)
-        .basic_auth(user, Some(token))
+        .bitbucket_auth(user, token)
         .json(&json!({ "draft": draft }))
         .send()
         .await
@@ -1265,7 +1306,7 @@ pub(crate) async fn gitlab_set_draft(
     };
     let current = client
         .get(&url)
-        .header("PRIVATE-TOKEN", token)
+        .gitlab_auth(token)
         .send()
         .await
         .map_err(|_| unreachable())?;
@@ -1290,7 +1331,7 @@ pub(crate) async fn gitlab_set_draft(
     };
     let resp = client
         .put(&url)
-        .header("PRIVATE-TOKEN", token)
+        .gitlab_auth(token)
         .json(&json!({ "title": new_title }))
         .send()
         .await
@@ -1329,7 +1370,7 @@ pub(crate) async fn bitbucket_approve_pr(
         client.post(&url)
     };
     let resp = request
-        .basic_auth(trimmed_user, Some(trimmed_token))
+        .bitbucket_auth(trimmed_user, trimmed_token)
         .send()
         .await
         .map_err(|_| ForgeError::BitbucketUnreachable {
@@ -1406,7 +1447,7 @@ pub(crate) async fn gitlab_approve_mr(
         .post(format!(
             "{base}/projects/{encoded}/merge_requests/{iid}/{action}"
         ))
-        .header("PRIVATE-TOKEN", trimmed_token)
+        .gitlab_auth(trimmed_token)
         .send()
         .await
         .map_err(|_| ForgeError::GitlabUnreachable {
@@ -1649,18 +1690,40 @@ pub(crate) fn load_gitlab_config_from(path: &Path) -> Option<GitLabConfig> {
     })
 }
 
-/// Loads saved GitLab credentials for `profile_id` (fail closed for non-default profiles).
+/// Loads the pasted GitLab credentials for `profile_id` (fail closed for non-default
+/// profiles). Settings shows and edits these; requests use [`load_gitlab_config_for_profile`].
 #[must_use]
-pub(crate) fn load_gitlab_config_for_profile(profile_id: &str) -> Option<GitLabConfig> {
+pub(crate) fn load_saved_gitlab_config_for_profile(profile_id: &str) -> Option<GitLabConfig> {
     let path =
         crate::profiles::resolve_profile_secret_file_for_read(profile_id, GITLAB_SECRET_FILE)?;
     load_gitlab_config_from(&path)
 }
 
+/// The GitLab credentials requests use. Signing in covers gitlab.com; a pasted token for a
+/// self-hosted server keeps that server. Otherwise the signed-in connection (its token as
+/// `oauth:<token>`, see [`ForgeAuth`]) wins over a pasted gitlab.com token.
+#[must_use]
+pub(crate) fn load_gitlab_config_for_profile(profile_id: &str) -> Option<GitLabConfig> {
+    let saved = load_saved_gitlab_config_for_profile(profile_id);
+    if saved
+        .as_ref()
+        .is_some_and(|cfg| !same_gitlab_server(&cfg.host, DEFAULT_GITLAB_HOST))
+    {
+        return saved;
+    }
+    match crate::connections::current_token(profile_id, crate::connections::Provider::Gitlab) {
+        Some(token) => Some(GitLabConfig {
+            host: DEFAULT_GITLAB_HOST.to_owned(),
+            token: format!("{}{token}", crate::connections::OAUTH_PREFIX),
+        }),
+        None => saved,
+    }
+}
+
 /// Returns non-secret GitLab configuration status for `profile_id`.
 #[must_use]
 pub(crate) fn gitlab_config_status_for_profile(profile_id: &str) -> GitLabConfigStatus {
-    match load_gitlab_config_for_profile(profile_id) {
+    match load_saved_gitlab_config_for_profile(profile_id) {
         Some(cfg) => GitLabConfigStatus {
             configured: true,
             host: cfg.host,
@@ -1741,7 +1804,7 @@ pub(crate) fn save_gitlab_config_for_profile(
     let normalized_host = normalize_host(host);
     let trimmed_token = token.trim();
     let token_to_save = if trimmed_token.is_empty() {
-        match load_gitlab_config_for_profile(profile_id) {
+        match load_saved_gitlab_config_for_profile(profile_id) {
             Some(saved) if !same_gitlab_server(&saved.host, &normalized_host) => {
                 return Err(ForgeError::GitlabHostChangedNeedsToken {
                     saved: saved.host,
@@ -1861,7 +1924,7 @@ pub(crate) async fn test_gitlab_connection(
     let user_url = format!("{}/user", api_base.trim_end_matches('/'));
     let resp = client
         .get(&user_url)
-        .header("PRIVATE-TOKEN", trimmed_token)
+        .gitlab_auth(trimmed_token)
         .send()
         .await
         .map_err(|_| ForgeError::GitlabUnreachable {
@@ -1889,7 +1952,7 @@ pub(crate) async fn test_gitlab_connection(
     );
     if let Ok(pat_resp) = client
         .get(&self_url)
-        .header("PRIVATE-TOKEN", trimmed_token)
+        .gitlab_auth(trimmed_token)
         .send()
         .await
         && pat_resp.status().is_success()
@@ -1933,7 +1996,7 @@ pub(crate) async fn gitlab_mr_status(
     );
     let resp = client
         .get(&list_url)
-        .header("PRIVATE-TOKEN", trimmed_token)
+        .gitlab_auth(trimmed_token)
         .send()
         .await
         .map_err(|_| ForgeError::GitlabUnreachable {
@@ -2005,7 +2068,7 @@ pub(crate) async fn gitlab_mr_status(
         let url = format!("{base}/projects/{encoded}/merge_requests/{iid}/approvals");
         match client
             .get(&url)
-            .header("PRIVATE-TOKEN", trimmed_token)
+            .gitlab_auth(trimmed_token)
             .send()
             .await
         {
@@ -2059,12 +2122,7 @@ pub(crate) async fn gitlab_mr_status(
     // Pipelines -> PrCheckItem.
     let checks = {
         let url = format!("{base}/projects/{encoded}/merge_requests/{iid}/pipelines?per_page=10");
-        match client
-            .get(&url)
-            .header("PRIVATE-TOKEN", trimmed_token)
-            .send()
-            .await
-        {
+        match client.get(&url).gitlab_auth(trimmed_token).send().await {
             Ok(r) if r.status().is_success() => r
                 .json::<Vec<Value>>()
                 .await
@@ -2096,12 +2154,7 @@ pub(crate) async fn gitlab_mr_status(
     let reviews = {
         let url =
             format!("{base}/projects/{encoded}/merge_requests/{iid}/notes?per_page=30&sort=asc");
-        match client
-            .get(&url)
-            .header("PRIVATE-TOKEN", trimmed_token)
-            .send()
-            .await
-        {
+        match client.get(&url).gitlab_auth(trimmed_token).send().await {
             Ok(r) if r.status().is_success() => r
                 .json::<Vec<Value>>()
                 .await
@@ -2196,7 +2249,7 @@ pub(crate) async fn gitlab_create_mr(
     });
     let resp = client
         .post(&url)
-        .header("PRIVATE-TOKEN", trimmed_token)
+        .gitlab_auth(trimmed_token)
         .json(&payload)
         .send()
         .await

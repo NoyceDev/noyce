@@ -61,3 +61,15 @@ export function cachedChatBanner(link: string, offlineStamp = ''): { badge: stri
     placeholder: 'Saved copy. Connecting...',
   };
 }
+
+/**
+ * What an empty chat list says. Over Remote only shared chats are listed and sharing starts off,
+ * so a computer with chats can list none here: say so, and how to share one.
+ */
+export function emptyChatListText(unshared: number): string {
+  if (unshared > 0) {
+    const count = unshared === 1 ? '1 chat on your computer is' : `${unshared} chats on your computer are`;
+    return `No chats are shared with Remote yet. ${count} not shared. To open one here, open its menu in Noyce on the computer and choose Share with Remote.`;
+  }
+  return 'No chats yet. Start one with New chat.';
+}

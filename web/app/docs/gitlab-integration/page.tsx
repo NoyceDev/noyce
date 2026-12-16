@@ -91,7 +91,7 @@ export default function Page() {
     <DocPage
       path={path}
       title={title}
-      answer="Connect GitLab to Noyce with a personal access token that has the api scope. Noyce then opens merge requests from agent branches, shows pipelines, approvals and comments in the Git pane, and lets you send failures and review comments back to Claude Code, Codex or Antigravity. It works with GitLab.com and self-hosted GitLab."
+      answer="Connect GitLab to Noyce with Sign in with GitLab on GitLab.com, or with a personal access token that has the api scope. Noyce then opens merge requests from agent branches, shows pipelines, approvals and comments in the Git pane, and lets you send failures and review comments back to Claude Code, Codex or Antigravity. It works with GitLab.com and self-hosted GitLab."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
 
@@ -103,6 +103,12 @@ export default function Page() {
           <li>A GitLab account with a role that can push branches and open merge requests in the project.</li>
           <li>A personal access token with the <code>api</code> scope.</li>
         </ul>
+      </section>
+
+      <section id="sign-in">
+        <h2>Sign in with GitLab</h2>
+        <p>For GitLab.com, select Sign in with GitLab in Settings, GitLab and approve in your browser. Your repositories then show in the Repository picker when you start a chat. For self-hosted GitLab, or if you prefer, use a personal access token as below.</p>
+        <p>Agents in Noyce chats can also use a typed GitLab tool through this sign-in: list and read merge requests, and comment. Each write asks you first, unless you change Agent tools on the same Settings page. See <Link href="/docs/mcp-tools">Noyce tools for agents</Link>.</p>
       </section>
 
       <section>

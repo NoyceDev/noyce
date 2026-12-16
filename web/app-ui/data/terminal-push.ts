@@ -47,6 +47,8 @@ export interface TerminalTransportOptions {
 export function startTerminalTransport(opts: TerminalTransportOptions): {
   reattach: () => void;
   resize: () => void;
+  /** Typed input reached the terminal: polling reads the echo now instead of at the next tick. */
+  nudge: () => void;
   stop: () => void;
 } {
   const {
@@ -122,6 +124,7 @@ export function startTerminalTransport(opts: TerminalTransportOptions): {
             .catch(() => onSizingRejected?.());
         }
       },
+      nudge: () => {},
       stop: () => {
         alive = false;
         stopListener?.();
@@ -136,6 +139,7 @@ export function startTerminalTransport(opts: TerminalTransportOptions): {
 
   const poll = () => {
     if (!alive) return;
+    inFlight = true;
     const sizing = getSizing();
     source.command({ type: 'terminal_screen', session_id: sessionId, after: cursor, ...sizing }, 'terminal_screen')
       .then((r: Reply) => {
@@ -154,9 +158,19 @@ export function startTerminalTransport(opts: TerminalTransportOptions): {
         if (alive) onError(e.message);
       })
       .finally(() => {
-        if (alive) timer = schedulePoll(poll, isHidden() ? 2000 : 350);
+        inFlight = false;
+        if (!alive) return;
+        // Right after typing, read again at once if more was typed meanwhile, else quickly for a
+        // moment, so an echo shows within one round trip rather than up to a poll interval late.
+        const delay = isHidden() ? 2000 : again ? 0 : Date.now() < fastUntil ? 40 : 350;
+        again = false;
+        timer = schedulePoll(poll, delay);
       });
   };
+  let inFlight = false;
+  let again = false;
+  let fastUntil = 0;
+  const pollNow = poll;
   poll();
 
   return {
@@ -166,6 +180,13 @@ export function startTerminalTransport(opts: TerminalTransportOptions): {
       poll();
     },
     resize: () => {},
+    nudge: () => {
+      if (!alive) return;
+      fastUntil = Date.now() + 1500;
+      if (inFlight) { again = true; return; }
+      clearPoll(timer);
+      pollNow();
+    },
     stop: () => {
       alive = false;
       clearPoll(timer);

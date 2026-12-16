@@ -686,8 +686,8 @@ export function DiffView({
         <div className="diff-comment-meta">
           <b className="grow">{inStrip && comment.file !== live.file ? `${comment.file} · ` : ''}{where}</b>
           {outdated && <em className="diff-stale-badge">Outdated</em>}
-          {comment.resolved && <em className="diff-comment-tag">Resolved</em>}
-          {!comment.resolved && comment.sentAt && <em className="diff-comment-tag" title={'Sent ' + new Date(comment.sentAt).toLocaleString()}>Sent</em>}
+          {comment.resolved && <em className="diff-comment-tag icon-badge" title="Resolved"><Icon name="check" size={13} /><span className="sr-only">Resolved</span></em>}
+          {!comment.resolved && comment.sentAt && <em className="diff-comment-tag icon-badge" title={'Sent to the agent ' + new Date(comment.sentAt).toLocaleString()}><Icon name="send" size={13} /><span className="sr-only">Sent</span></em>}
         </div>
         <p className="diff-comment-body">{comment.body}</p>
         {outdated && comment.quote !== undefined && <>

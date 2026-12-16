@@ -26,6 +26,9 @@ pub(crate) struct SshTarget {
     pub port: Option<u16>,
     /// Remote workspace directory.
     pub cwd: String,
+    /// Name the user gave this machine; the address is shown when there is none.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -144,6 +147,16 @@ pub(crate) fn destination(target: &SshTarget) -> String {
         Some(user) => format!("{user}@{}", target.host),
         None => target.host.clone(),
     }
+}
+
+/// The machine's own name, as Settings > Machines shows it: the name given, else the host.
+pub(crate) fn machine_name(target: &SshTarget) -> String {
+    target
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| target.host.clone(), str::to_owned)
 }
 
 /// How a target is named in the UI: `user@host`, plus `:port` when it is not the default.
@@ -326,9 +339,16 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
             crate::ssh_remote::remote_command(db, request).await
         }
         Some("ssh_targets") => {
-            let (targets, checks) = {
+            let (targets, checks, sessions) = {
                 let guard = db.lock().await;
-                (load_targets(&guard), crate::ssh_remote::load_checks(&guard))
+                (
+                    load_targets(&guard),
+                    crate::ssh_remote::load_checks(&guard)
+                        .iter()
+                        .map(|(id, check)| (id.clone(), crate::ssh_remote::check_view(check)))
+                        .collect::<std::collections::BTreeMap<_, _>>(),
+                    crate::ssh_remote::session_summaries(&guard),
+                )
             };
             let tunnels = registry()
                 .lock()
@@ -336,7 +356,7 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
                 .views();
             // Opening the app lists targets: remote agents left running reconnect from here.
             crate::ssh_remote::resume_watchers(db).await;
-            json!({"type": "ssh_targets", "targets": targets, "tunnels": tunnels, "checks": checks})
+            json!({"type": "ssh_targets", "targets": targets, "tunnels": tunnels, "checks": checks, "sessions": sessions})
         }
         Some("ssh_target_save") => {
             let host = request
@@ -382,18 +402,42 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
                     },
                     ToOwned::to_owned,
                 );
-            let target = SshTarget {
+            // `name` absent keeps the saved name; empty clears it.
+            let name = request.get("name").map(|v| {
+                v.as_str()
+                    .map(|n| n.chars().filter(|c| !c.is_control()).collect::<String>())
+                    .map(|n| n.trim().chars().take(64).collect::<String>())
+                    .filter(|n| !n.is_empty())
+            });
+            let mut target = SshTarget {
                 id,
                 host: host.to_owned(),
                 user: user.map(ToOwned::to_owned),
                 port,
                 cwd: cwd.to_owned(),
+                name: name.clone().flatten(),
             };
             let guard = db.lock().await;
             let mut targets = load_targets(&guard);
             if let Some(slot) = targets.iter_mut().find(|t| t.id == target.id) {
-                if *slot != target {
-                    // The old result describes another machine or folder.
+                if name.is_none() {
+                    target.name.clone_from(&slot.name);
+                }
+                let other_machine = slot.host != target.host
+                    || slot.user != target.user
+                    || slot.port != target.port;
+                let open = crate::ssh_remote::open_chats_on(&guard, &target.id);
+                if other_machine && open > 0 {
+                    return json!({"type": "error", "message": format!(
+                        "{open} chat{} still run on {}. Changing the machine would move {} to another computer. End {} first, or add the new machine as a separate target.",
+                        if open == 1 { "" } else { "s" },
+                        slot.host,
+                        if open == 1 { "it" } else { "them" },
+                        if open == 1 { "it" } else { "them" },
+                    )});
+                }
+                if other_machine || slot.cwd != target.cwd {
+                    // The old result describes another machine or folder; a new name keeps it.
                     crate::ssh_remote::forget_check(&guard, &target.id);
                 }
                 *slot = target.clone();
@@ -575,6 +619,7 @@ mod tests {
             user: Some("alice".to_owned()),
             port: Some(2222),
             cwd: "/srv/repo".to_owned(),
+            name: None,
         };
         let args = build_tunnel_args(&target, 18080, 3000);
         assert!(args.contains(&"StrictHostKeyChecking=yes".to_owned()));
@@ -590,6 +635,7 @@ mod tests {
             user: Some("dev".to_owned()),
             port,
             cwd: "/srv/app".to_owned(),
+            name: None,
         }
     }
 
@@ -681,5 +727,27 @@ mod tests {
 
         let listed = remote_command(&db, &json!({"type": "ssh_targets"})).await;
         assert_eq!(listed["targets"].as_array().expect("arr").len(), 1);
+        assert_eq!(listed["sessions"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn renaming_a_target_keeps_its_address_and_name_survives_edits() {
+        let db = Arc::new(AsyncMutex::new(Database::open_in_memory().expect("db")));
+        let save = |extra: Value| {
+            let mut body = json!({"type": "ssh_target_save", "id": "t1", "host": "buildbox", "user": "dev", "cwd": "/work/app"});
+            if let (Some(map), Some(more)) = (body.as_object_mut(), extra.as_object()) {
+                map.extend(more.clone());
+            }
+            body
+        };
+        remote_command(&db, &save(json!({}))).await;
+        let named = remote_command(&db, &save(json!({"name": "  Build\u{7}box  "}))).await;
+        assert_eq!(named["target"]["name"], "Buildbox");
+        assert_eq!(named["target"]["host"], "buildbox");
+        // A save without a name (an older console) keeps the one already chosen.
+        let kept = remote_command(&db, &save(json!({"cwd": "/work/other"}))).await;
+        assert_eq!(kept["target"]["name"], "Buildbox");
+        let cleared = remote_command(&db, &save(json!({"name": ""}))).await;
+        assert_eq!(cleared["target"]["name"], Value::Null);
     }
 }

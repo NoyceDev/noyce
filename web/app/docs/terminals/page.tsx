@@ -34,7 +34,16 @@ export default function Page() {
           <li>{"macOS and Linux: the shells in /etc/shells and your $SHELL, which is the default."}</li>
           <li>{"SSH chats: the remote machine's login shell, shown as Remote shell."}</li>
         </ul>
+        <p>{"For a shell on an SSH machine without a chat, use Terminal on the machine's card in Settings, Machines. See Agents on a remote machine over SSH."}</p>
         <p>{"If a saved shell is no longer installed, Noyce names it and opens the platform default instead."}</p>
+      </section>
+      <section id="copy-paste">
+        <h2>{"Copy and paste"}</h2>
+        <ul>
+          <li>{"Ctrl+C copies the selected text. With nothing selected it interrupts the running command, as in any terminal. Ctrl+Shift+C always copies."}</li>
+          <li>{"Ctrl+V or Shift+Insert pastes."}</li>
+          <li>{"Right-click copies the selection, or pastes when nothing is selected."}</li>
+        </ul>
       </section>
       <section>
         <h2>{"Watch another agent"}</h2>
@@ -42,7 +51,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"On a phone or tablet"}</h2>
-        <p>{"On touch screens a row of Terminal keys appears: Esc, Tab, Shift Tab, the four arrows, Enter and Ctrl C. The phone app and website reach the agent terminal over the encrypted Remote connection; they do not open workspace shells."}</p>
+        <p>{"On touch screens a row of Terminal keys appears: Esc, Tab, Shift Tab, the four arrows, Enter and Ctrl C. The phone app and website reach the agent terminal over the encrypted Remote connection, and a terminal you open from the phone works there too. What you type shows on screen without waiting for the round trip to your computer."}</p>
       </section>
       <section>
         <h2>{"Terminal agents"}</h2>

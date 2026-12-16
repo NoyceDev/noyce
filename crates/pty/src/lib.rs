@@ -141,6 +141,44 @@ pub fn launch_command(
     })
 }
 
+/// Launch override a model switch sets when the agent it replaces was not in plan mode, so the
+/// resumed agent keeps working as before instead of reopening in plan mode.
+pub const RESUME_KEEPS_MODE_ENV: &str = "NOYCE_RESUME_KEEPS_MODE";
+
+/// Launch override naming the mode a terminal Antigravity chat was in before it stopped
+/// (`auto` or `accept-edits`), so the resumed agent reopens in that mode instead of plan mode.
+pub const RESUME_MODE_ENV: &str = "NOYCE_RESUME_MODE";
+
+/// Drops the plan mode a resume adds by default (see [`resume_command_with_model`]) when the
+/// launch says the previous agent was not planning.
+fn keep_resume_mode(
+    mut launch: LaunchCommand,
+    env_overrides: &[(String, String)],
+) -> LaunchCommand {
+    if env_overrides
+        .iter()
+        .any(|(key, value)| key == RESUME_KEEPS_MODE_ENV && value == "1")
+        && let Some(at) = launch
+            .arguments
+            .windows(2)
+            .position(|pair| pair[0] == "--mode" && pair[1] == "plan")
+    {
+        launch.arguments.drain(at..at + 2);
+    } else if let Some(mode) = env_overrides
+        .iter()
+        .find(|(key, _)| key == RESUME_MODE_ENV)
+        .map(|(_, value)| value.as_str())
+        .filter(|mode| matches!(*mode, "auto" | "accept-edits"))
+        && let Some(at) = launch
+            .arguments
+            .windows(2)
+            .position(|pair| pair[0] == "--mode" && pair[1] == "plan")
+    {
+        launch.arguments[at + 1] = mode.to_owned();
+    }
+    launch
+}
+
 fn launch_with_effort(
     agent: &str,
     repo: &Path,
@@ -766,7 +804,7 @@ fn take_lost_in(dir: &Path) -> Vec<SessionRecord> {
             continue;
         };
         if !valid_session_id(&record.session_id)
-            || is_pid_alive(record.host_pid)
+            || host_is_alive(&record)
             || child_is_alive(&record)
         {
             continue;
@@ -856,7 +894,7 @@ fn list_active_in(dir: &Path) -> Vec<SessionRecord> {
         {
             // A dead host's record is left for `take_lost_sessions`, which records why it ended
             // and offers it for automatic resume; deleting it here would lose both.
-            if is_pid_alive(record.host_pid) {
+            if host_is_alive(&record) {
                 sessions.push(record);
             }
         }
@@ -879,8 +917,15 @@ fn try_list_in(dir: &Path) -> Result<Vec<SessionRecord>, Error> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if path.extension().is_some_and(|ext| ext == "json") {
-            let record: SessionRecord = serde_json::from_str(&fs::read_to_string(&path)?)?;
-            if is_pid_alive(record.host_pid) {
+            // A host that ended between listing and reading removed its own record: that is
+            // one fewer live host, not an unreadable folder that hides every other host.
+            let text = match fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let record: SessionRecord = serde_json::from_str(&text)?;
+            if host_is_alive(&record) {
                 sessions.push(record);
             }
         }
@@ -906,13 +951,50 @@ fn host_running_in(dir: &Path, session_id: &str) -> Result<bool, Error> {
         return Ok(false);
     }
     let record: SessionRecord = serde_json::from_str(&fs::read_to_string(path)?)?;
-    Ok(is_pid_alive(record.host_pid))
+    Ok(host_is_alive(&record))
 }
 
 /// Checks whether a process ID is currently alive.
 #[must_use]
 pub fn is_pid_alive(pid: u32) -> bool {
     noyce_platform::process_is_alive(pid)
+}
+
+/// Whether a record's host process is still the one that wrote it. A host starts before it
+/// writes its record, so a live process with that PID that started well after the record's
+/// `started_at` is an unrelated process that reused the PID after the host died; trusting it
+/// would keep a dead chat looking live and block its recovery.
+#[must_use]
+pub fn host_is_alive(record: &SessionRecord) -> bool {
+    if !is_pid_alive(record.host_pid) {
+        return false;
+    }
+    let (Some(proc_start), Ok(recorded)) = (
+        noyce_platform::process_start_time(record.host_pid),
+        chrono::DateTime::parse_from_rfc3339(&record.started_at),
+    ) else {
+        return true;
+    };
+    let recorded_secs = u64::try_from(recorded.timestamp()).unwrap_or(0);
+    proc_start <= recorded_secs.saturating_add(120)
+}
+
+/// Records whose host died while the agent it launched kept running. Nothing in Noyce talks to
+/// that agent any more, but it still owns its native session: starting another agent on the
+/// same session would run two at once. Stopping the session ends it.
+#[must_use]
+pub fn orphaned_sessions() -> Vec<SessionRecord> {
+    let Ok(entries) = fs::read_dir(sessions_dir()) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|path| fs::read_to_string(path).ok())
+        .filter_map(|text| serde_json::from_str::<SessionRecord>(&text).ok())
+        .filter(|record| !host_is_alive(record) && child_is_alive(record))
+        .collect()
 }
 
 /// Whether `record.child_pid` still refers to the live agent this session launched. When
@@ -929,6 +1011,11 @@ fn child_is_alive(record: &SessionRecord) -> bool {
     proc_start.abs_diff(recorded_secs) <= 120
 }
 
+/// How long an agent with no known ready marker must be quiet before its first chat input.
+const STARTUP_QUIET: Duration = Duration::from_millis(700);
+/// Longest a first message waits for that quiet moment.
+const STARTUP_QUIET_LIMIT: Duration = Duration::from_secs(8);
+
 /// Bounded in-memory terminal output buffer plus rendered VT100 screen.
 pub struct Scrollback {
     capacity: usize,
@@ -941,6 +1028,12 @@ pub struct Scrollback {
     live_start: u64,
     log_file: Option<fs::File>,
     log_bytes: usize,
+    /// When the agent last wrote output, to tell a start-up still drawing from a settled one.
+    last_write: Option<std::time::Instant>,
+    /// Whether any chat input reached the agent since this host started.
+    had_input: bool,
+    /// When this buffer (the host) started.
+    created: std::time::Instant,
 }
 
 impl std::fmt::Debug for Scrollback {
@@ -966,7 +1059,23 @@ impl Scrollback {
             live_start: 0,
             log_file: None,
             log_bytes: 0,
+            last_write: None,
+            had_input: false,
+            created: std::time::Instant::now(),
         }
+    }
+
+    /// True while an agent with no known ready marker has not settled after start-up: before
+    /// its first input, output arrived within [`STARTUP_QUIET`]. A paste sent while the screen
+    /// is still being drawn can be lost, so the first message waits for a quiet moment.
+    /// An agent that redraws all the time (a clock, a spinner) never goes quiet, so the wait
+    /// ends [`STARTUP_QUIET_LIMIT`] after start either way.
+    fn startup_still_drawing(&self) -> bool {
+        !self.had_input
+            && self.created.elapsed() < STARTUP_QUIET_LIMIT
+            && self
+                .last_write
+                .is_some_and(|at| at.elapsed() < STARTUP_QUIET)
     }
 
     /// Creates a scrollback buffer backed by a log file, pre-loading its tail if present.
@@ -1001,6 +1110,7 @@ impl Scrollback {
             self.parser = vt100::Parser::new(rows, cols, 0);
         }
         self.total_bytes = self.total_bytes.saturating_add(data.len() as u64);
+        self.last_write = Some(std::time::Instant::now());
         if let Some(message) =
             noyce_core::quota::terminal_limit_message(&String::from_utf8_lossy(data))
         {
@@ -1139,6 +1249,16 @@ pub(crate) struct TurnControl {
     pub(crate) cancel: std::sync::mpsc::Sender<()>,
     /// Whether the agent offers a plan mode, and whether it is on.
     pub(crate) plan: Arc<PlanMode>,
+    /// Steers the running turn; each steer is answered once the agent accepts or refuses it.
+    pub(crate) steer: Option<tokio::sync::mpsc::UnboundedSender<Steer>>,
+}
+
+/// One message to add to the running turn, with the agent's answer.
+pub(crate) struct Steer {
+    /// The message text.
+    pub(crate) text: String,
+    /// `Ok` once the agent accepted it into the running turn; `Err` with its reason otherwise.
+    pub(crate) reply: tokio::sync::oneshot::Sender<Result<(), String>>,
 }
 
 /// A protocol agent's plan mode, set by the driver and reported on `/health`.
@@ -1342,7 +1462,10 @@ pub async fn run_pty_host_with_env(
                     with_unattended_access(
                         with_project_trust(
                             web_access::with_web_access(
-                                launch_with_effort(agent, repo, model, resume_id, effort)?,
+                                keep_resume_mode(
+                                    launch_with_effort(agent, repo, model, resume_id, effort)?,
+                                    env_overrides,
+                                ),
                                 agent,
                                 unattended.is_some(),
                                 env_overrides,
@@ -1432,7 +1555,10 @@ pub async fn run_pty_host_with_env(
                     with_unattended_access(
                         with_project_trust(
                             web_access::with_web_access(
-                                launch_with_effort(agent, repo, model, resume_id, effort)?,
+                                keep_resume_mode(
+                                    launch_with_effort(agent, repo, model, resume_id, effort)?,
+                                    env_overrides,
+                                ),
                                 agent,
                                 unattended.is_some(),
                                 env_overrides,
@@ -1904,16 +2030,42 @@ pub struct NativeTurnState {
     pub send_now_mode: String,
 }
 
+/// The mode a terminal Antigravity chat shows in its idle footer (`? for shortcuts ... auto ·
+/// Gemini 4 Hydrogen · medium`): `auto`, `plan`, `accept-edits`, or `normal` when the footer has
+/// no mode word (checked live on agy 1.5). `None` when the idle footer is not on screen.
+fn agy_terminal_mode(rows: &[String]) -> Option<&'static str> {
+    let footer = rows
+        .iter()
+        .rev()
+        .filter(|row| !row.trim().is_empty())
+        .take(3)
+        .find(|row| row.contains("? for shortcuts") && row.contains('\u{b7}'))?;
+    let before = footer.split('\u{b7}').next()?;
+    match before.split_whitespace().last()? {
+        "auto" => Some("auto"),
+        "plan" => Some("plan"),
+        "accept-edits" => Some("accept-edits"),
+        _ => Some("normal"),
+    }
+}
+
 fn native_turn_state(agent: &str, protocol: bool, rows: &[String]) -> NativeTurnState {
     let text = rows.join("\n").to_lowercase();
     let claude = matches!(agent, "claude" | "claude-code");
     let can_background = !protocol
         && matches!(agent, "claude" | "claude-code" | "agy" | "antigravity")
         && text.contains("ctrl+b to run in background");
-    let busy = if !claude || protocol {
+    // Codex in a terminal shows `Working (12s • esc to interrupt)` while a turn runs. Its
+    // transcript reads as idle while a long command runs, so without this Stop found nothing
+    // to stop and the command ran to the end. Codex has no reliable idle marker: unknown stays
+    // unknown and the transcript decides.
+    let codex = agent == "codex";
+    let busy = if protocol || !(claude || codex) {
         None
     } else if text.contains("esc to interrupt") {
         Some(true)
+    } else if codex {
+        None
     } else if rows
         .iter()
         .rev()
@@ -1936,12 +2088,17 @@ fn native_turn_state(agent: &str, protocol: bool, rows: &[String]) -> NativeTurn
             .filter(|row| row.to_lowercase().contains("background task"))
             .map(|_| "Background task".to_owned())
             .collect(),
+        // Never "interrupt": stopping work is the person's explicit choice, not a fallback.
+        // Claude Code queues text typed while it works and adds it at its next step (checked
+        // live on 2.1.240); agents without a non-destructive path keep the message queued.
         send_now_mode: if can_background {
             "background"
         } else if protocol && agent == "codex" {
             "steer"
+        } else if claude && !protocol {
+            "native_queue"
         } else {
-            "interrupt"
+            "queue"
         }
         .to_owned(),
     }
@@ -2003,6 +2160,16 @@ async fn host_health_handler(
         "native_queue": native.native_queue,
         "background_tasks": native.background_tasks,
         "send_now_mode": native.send_now_mode,
+        // A terminal Antigravity chat's mode, read from its footer, so a resume can keep it.
+        "terminal_mode": if !state.protocol && matches!(state.agent.as_str(), "agy" | "antigravity") {
+            state
+                .scrollback
+                .lock()
+                .ok()
+                .and_then(|output| agy_terminal_mode(&output.screen_rows()))
+        } else {
+            None
+        },
         // Reported only when the agent offers it: the composer shows its toggle then.
         "plan_mode": state
             .turn
@@ -2331,8 +2498,23 @@ async fn host_input_handler(
     {
         return StatusCode::CONFLICT;
     }
+    // Agents with no ready marker Noyce can read (OpenCode, other terminal agents) get the
+    // first message once their start-up output has gone quiet, not while it is still drawing.
+    if !state.protocol
+        && !setup_marks(&state.agent).2
+        && state.agent != "codex"
+        && !matches!(state.agent.as_str(), "terminal" | "shell")
+        && body.starts_with(b"\x1b[200~")
+        && state
+            .scrollback
+            .lock()
+            .map_or(true, |output| output.startup_still_drawing())
+    {
+        return StatusCode::CONFLICT;
+    }
     if let Ok(mut output) = state.scrollback.lock() {
         output.limit_message = None;
+        output.had_input = true;
     }
     state.note_input(&body);
     let (written, acknowledged) = tokio::sync::oneshot::channel();
@@ -2676,25 +2858,70 @@ async fn host_steer_handler(
     if let Err(status) = authorize_loopback(&headers, &state.token) {
         return status;
     }
-    if !state.protocol || state.agent != "codex" {
+    let Some(steer) = state.turn.as_ref().and_then(|turn| turn.steer.clone()) else {
         return StatusCode::NOT_FOUND;
-    }
-    if !state
-        .turn
-        .as_ref()
-        .is_some_and(|turn| turn.busy.load(Ordering::Relaxed))
-    {
-        return StatusCode::CONFLICT;
-    }
+    };
     let Ok(text) = std::str::from_utf8(&body) else {
         return StatusCode::BAD_REQUEST;
     };
-    host_input_handler(
-        headers,
-        State(state),
-        axum::body::Bytes::from(format!("\0noyce-steer\0{text}")),
-    )
-    .await
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    if steer
+        .send(Steer {
+            text: text.to_owned(),
+            reply,
+        })
+        .is_err()
+    {
+        return StatusCode::CONFLICT;
+    }
+    // 200 only after the agent took it; 409 when it refused before using it (nothing running,
+    // or the turn ended first), so the caller can keep it queued; 504 when the answer is unknown.
+    match tokio::time::timeout(Duration::from_secs(10), answer).await {
+        Ok(Ok(Ok(()))) => StatusCode::OK,
+        Ok(Ok(Err(_)) | Err(_)) => StatusCode::CONFLICT,
+        Err(_) => StatusCode::GATEWAY_TIMEOUT,
+    }
+}
+
+/// Whether a Codex terminal shows a command running in one of its background terminals
+/// (`· 1 background terminal running`).
+fn codex_has_background_terminal(agent: &str, rows: &[String]) -> bool {
+    agent == "codex"
+        && rows.iter().any(|row| {
+            let row = row.to_lowercase();
+            row.contains("background terminal") && row.contains("running")
+        })
+}
+
+/// Waits for the interrupted Codex turn to end, then types `/stop`, which closes every
+/// background terminal of the session. Gives up after a few seconds if the turn never settles,
+/// so nothing is typed into a working agent.
+async fn stop_codex_background_terminals(headers: HeaderMap, state: Arc<HostState>) {
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let rows = state
+            .scrollback
+            .lock()
+            .ok()
+            .map(|output| output.screen_rows())
+            .unwrap_or_default();
+        if native_turn_state(&state.agent, false, &rows).busy == Some(true) {
+            continue;
+        }
+        let typed = host_input_handler(
+            headers.clone(),
+            State(Arc::clone(&state)),
+            axum::body::Bytes::from_static(b"/stop"),
+        )
+        .await;
+        if typed == StatusCode::OK {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let _ =
+                host_input_handler(headers, State(state), axum::body::Bytes::from_static(b"\r"))
+                    .await;
+        }
+        return;
+    }
 }
 
 async fn host_interrupt_handler(
@@ -2705,15 +2932,26 @@ async fn host_interrupt_handler(
         return status;
     }
     let Some(turn) = state.turn.as_ref() else {
-        if state.scrollback.lock().ok().is_some_and(|output| {
-            native_turn_state(&state.agent, false, &output.screen_rows()).busy == Some(true)
-        }) {
-            return host_input_handler(
-                headers,
-                State(state),
+        let rows = state
+            .scrollback
+            .lock()
+            .ok()
+            .map(|output| output.screen_rows())
+            .unwrap_or_default();
+        if native_turn_state(&state.agent, false, &rows).busy == Some(true) {
+            let status = host_input_handler(
+                headers.clone(),
+                State(Arc::clone(&state)),
                 axum::body::Bytes::from_static(b"\x1b"),
             )
             .await;
+            // Esc ends a Codex turn but leaves a command it moved to a background terminal
+            // running (checked live on codex 0.177). Stop means stop: close those too, with
+            // Codex's own `/stop`, once the turn has settled.
+            if status == StatusCode::OK && codex_has_background_terminal(&state.agent, &rows) {
+                tokio::spawn(stop_codex_background_terminals(headers, state));
+            }
+            return status;
         }
         return StatusCode::NOT_FOUND;
     };
@@ -3149,7 +3387,7 @@ async fn stop_session_in(dir: &Path, session_id: &str) -> Result<(), Error> {
     if let Err(error) = send_stop(&record).await {
         // A host still running that will not take the request keeps its record: nothing
         // stopped, and saying otherwise would hide a working agent.
-        if is_pid_alive(record.host_pid) {
+        if host_is_alive(&record) {
             return Err(error);
         }
         // The host is gone but its agent is not, so the request reached nothing. Stop the agent
@@ -3227,14 +3465,11 @@ pub async fn send_prompt(record: &SessionRecord, text: &str) -> Result<(), Error
 ///
 /// OpenCode is deliberately absent: nothing it reports shows a compact command, and it runs as
 /// a terminal agent, so `/compact` would be typed into its composer as plain text. Offering the
-/// button for it put a control in front of people that quietly did nothing. Add an agent here
+/// button for it put a control in front of people that quietly did nothing. Add an agent in `noyce_core::capabilities`
 /// once a fixture shows its CLI offering the command, never on the assumption that it does.
 #[must_use]
 pub fn supports_compact(agent: &str) -> bool {
-    matches!(
-        agent,
-        "claude" | "claude-code" | "codex" | "antigravity" | "agy"
-    )
+    noyce_core::capabilities::supports_compact(agent)
 }
 
 /// Submits the agent's native compact command without pasting it as a user message.
@@ -3312,13 +3547,122 @@ pub async fn switch_model(record: &SessionRecord, model: &str) -> Result<(), Err
         }
         _ => return Err(Error::UnsupportedAgent(record.agent.clone())),
     };
+    let claude = matches!(record.agent.as_str(), "claude" | "claude-code");
+    // Claude Code saves a `/model` choice as the person's default for new sessions (checked
+    // live on 2.1.240). A switch made for one chat must not change that, so the setting it
+    // rewrites is put back afterwards.
+    let saved = if claude {
+        claude_user_settings(record)
+            .into_iter()
+            .filter_map(|path| {
+                let text = std::fs::read_to_string(&path).ok()?;
+                Some((path, text))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     send_input(record, command.as_bytes()).await?;
     tokio::time::sleep(Duration::from_millis(150)).await;
     send_input(record, b"\r").await?;
-    if matches!(record.agent.as_str(), "claude" | "claude-code") {
+    if claude {
         confirm_claude_model_switch(record).await;
+        restore_claude_default_model(saved).await;
     }
     Ok(())
+}
+
+/// The user-scope Claude settings files a chat's Claude Code may write `/model` into: the WSL
+/// distro's homes for a WSL chat, else `CLAUDE_CONFIG_DIR` or `~/.claude`. A profile with its
+/// own config folder is not covered (the host record does not keep the launch environment).
+fn claude_user_settings(record: &SessionRecord) -> Vec<PathBuf> {
+    if let Some((distro, _)) = wsl::target(Path::new(&record.repo_path)) {
+        return noyce_platform::wsl::distro_homes(&noyce_platform::wsl::distro_share(&distro))
+            .into_iter()
+            .map(|home| home.join(".claude").join("settings.json"))
+            .filter(|path| path.is_file())
+            .collect();
+    }
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| Some(noyce_platform::user_home_dir().join(".claude")))
+        .map(|dir| dir.join("settings.json"))
+        .filter(|path| path.is_file())
+        .into_iter()
+        .collect()
+}
+
+/// The settings text to write back after Claude saved a new default `model`, or `None` while
+/// the model is unchanged or the text is not a JSON object. When `model` is the only change, the
+/// original bytes come back untouched, so key order, spacing and formatting stay
+/// exactly as the person had them. When Claude changed other keys too, only `model` is put back.
+fn restore_model_key(text: &str, original: &str) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let mut before: serde_json::Value = serde_json::from_str(original).ok()?;
+    let object = value.as_object_mut()?;
+    let previous = before
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    if object.get("model").and_then(serde_json::Value::as_str) == previous.as_deref() {
+        return None;
+    }
+    object.remove("model");
+    if let Some(before) = before.as_object_mut() {
+        before.remove("model");
+    }
+    if *object == before.as_object().cloned().unwrap_or_default() {
+        return Some(original.to_owned());
+    }
+    if let Some(model) = previous {
+        object.insert("model".into(), serde_json::Value::String(model));
+    }
+    serde_json::to_string_pretty(&value)
+        .ok()
+        .map(|text| text + "\n")
+}
+
+/// Waits briefly for Claude to save the new default, then puts each file's previous value back.
+/// Writes Claude's settings file back after a model switch. Windows permissions cannot be set on
+/// a file inside WSL (`\\wsl.localhost\...`), so the owner-only write failed there and the
+/// person's default model stayed changed. The settings file holds no credentials: when the
+/// owner-only write is refused, replace it atomically with the folder's own permissions.
+fn write_settings_back(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if noyce_platform::write_private_file(path, bytes).is_ok() {
+        return Ok(());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("settings file has no folder"))?;
+    let pending = parent.join(format!(".noyce-settings-{}.tmp", std::process::id()));
+    let result = std::fs::write(&pending, bytes).and_then(|()| std::fs::rename(&pending, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&pending);
+    }
+    result
+}
+
+async fn restore_claude_default_model(saved: Vec<(PathBuf, String)>) {
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut pending = false;
+        for (path, previous) in &saved {
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            if let Some(restored) = restore_model_key(&text, previous) {
+                if let Err(error) = write_settings_back(path, restored.as_bytes()) {
+                    tracing::warn!(%error, path = %path.display(), "could not restore Claude's default model");
+                }
+            } else {
+                pending = true;
+            }
+        }
+        // Claude writes the file once it applied the switch; keep watching until then.
+        if !pending {
+            return;
+        }
+    }
 }
 
 async fn confirm_claude_model_switch(record: &SessionRecord) {
@@ -3406,6 +3750,29 @@ pub async fn interrupt_turn(record: &SessionRecord) -> Result<bool, Error> {
     }
 }
 
+/// Asks a terminal host to stop the turn its screen shows working: it sends Esc and then closes
+/// what the turn left running (Codex background terminals). `Ok(Some(true))` when Esc went in,
+/// `Ok(None)` when the host saw no working turn (nothing was typed, so the caller may send Esc
+/// itself), `Ok(Some(false))` when the terminal refused input. `Err` when the outcome is
+/// unknown: Esc may have gone in, so it must not be sent again.
+///
+/// # Errors
+/// Returns [`Error`] if the host cannot be reached or does not answer in time.
+pub async fn interrupt_terminal(record: &SessionRecord) -> Result<Option<bool>, Error> {
+    let response = host_client()?
+        .post(format!("http://127.0.0.1:{}/interrupt", record.port))
+        .bearer_auth(&record.token)
+        .send()
+        .await
+        .map_err(|error| Error::Process(error.to_string()))?;
+    match response.status() {
+        StatusCode::OK => Ok(Some(true)),
+        StatusCode::NOT_FOUND => Ok(None),
+        StatusCode::CONFLICT => Ok(Some(false)),
+        other => Err(Error::Process(format!("interrupt status {other}"))),
+    }
+}
+
 /// Whether the hosted agent is working on a turn right now. `None` when the host cannot say
 /// (a PTY host) or cannot be reached.
 pub async fn turn_busy(record: &SessionRecord) -> Option<bool> {
@@ -3437,11 +3804,18 @@ pub async fn native_turn_controls(record: &SessionRecord) -> Option<NativeTurnSt
 }
 
 /// Invokes an advertised native turn action through the authenticated host.
+///
+/// # Errors
+/// [`Error::NotReady`] when the agent refused before anything reached it (safe to keep the
+/// message queued); [`Error::Process`] when the outcome is unknown or the host failed.
 pub async fn native_turn_action(
     record: &SessionRecord,
     action: &str,
     text: &str,
 ) -> Result<(), Error> {
+    if action == "native_queue" {
+        return native_queue(record, text).await;
+    }
     if !matches!(action, "background" | "steer") {
         return Err(Error::Process("Unsupported turn action".into()));
     }
@@ -3452,14 +3826,40 @@ pub async fn native_turn_action(
         .send()
         .await
         .map_err(|error| Error::Process(error.to_string()))?;
-    if response.status().is_success() {
-        Ok(())
-    } else {
-        Err(Error::Process(format!(
-            "Native turn action status {}",
-            response.status()
-        )))
+    match response.status() {
+        status if status.is_success() => Ok(()),
+        StatusCode::CONFLICT | StatusCode::NOT_FOUND => Err(Error::NotReady),
+        status => Err(Error::Process(format!(
+            "Native turn action status {status}"
+        ))),
     }
+}
+
+/// Types `text` into a working terminal agent's own message queue (Claude Code adds it to the
+/// running turn at its next step), then waits briefly for the agent to show it took the text.
+async fn native_queue(record: &SessionRecord, text: &str) -> Result<(), Error> {
+    let ready = |state: &Option<NativeTurnState>| {
+        state
+            .as_ref()
+            .is_some_and(|s| s.busy == Some(true) && s.send_now_mode == "native_queue")
+    };
+    if !ready(&native_turn_controls(record).await) {
+        return Err(Error::NotReady);
+    }
+    send_prompt(record, text).await?;
+    for _ in 0..15 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let Some(state) = native_turn_controls(record).await else {
+            continue;
+        };
+        // Queued while working, or the turn ended and the agent took it as the next prompt.
+        if state.native_queue || state.busy == Some(false) {
+            return Ok(());
+        }
+    }
+    Err(Error::Process(
+        "The agent did not show the message in its queue".into(),
+    ))
 }
 
 /// `Some(on)` when the hosted protocol agent offers a plan mode; `None` otherwise.
@@ -3475,6 +3875,22 @@ pub async fn plan_mode(record: &SessionRecord) -> Option<bool> {
         .await
         .ok()?;
     health.pointer("/plan_mode/on")?.as_bool()
+}
+
+/// The mode a terminal Antigravity chat shows on screen (`auto`, `plan`, `accept-edits` or
+/// `normal`), when its host can read it.
+pub async fn terminal_mode(record: &SessionRecord) -> Option<String> {
+    let health: serde_json::Value = host_client()
+        .ok()?
+        .get(format!("http://127.0.0.1:{}/health", record.port))
+        .bearer_auth(&record.token)
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    health.get("terminal_mode")?.as_str().map(str::to_owned)
 }
 
 /// Returns the latest explicit quota rejection for the current host turn, if one was observed.
@@ -3606,6 +4022,120 @@ pub async fn send_input_with_id(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_antigravity_footer_says_which_mode_the_chat_is_in() {
+        let screen = |footer: &str| {
+            vec![
+                "> ".to_owned(),
+                String::new(),
+                format!("? for shortcuts{footer}"),
+                String::new(),
+            ]
+        };
+        for (footer, mode) in [
+            (
+                "                 auto \u{b7} Gemini 4 Hydrogen \u{b7} medium",
+                "auto",
+            ),
+            (
+                "                 plan \u{b7} Gemini 4 Hydrogen \u{b7} medium",
+                "plan",
+            ),
+            (
+                "         accept-edits \u{b7} Gemini 4 Hydrogen \u{b7} medium",
+                "accept-edits",
+            ),
+            (
+                "                      Gemini 4 Hydrogen \u{b7} medium",
+                "normal",
+            ),
+        ] {
+            assert_eq!(
+                super::agy_terminal_mode(&screen(footer)),
+                Some(mode),
+                "{footer}"
+            );
+        }
+        // A working screen has no idle footer: unknown, so a resume keeps plan mode.
+        assert_eq!(
+            super::agy_terminal_mode(&["Thinking (esc to interrupt)".to_owned()]),
+            None
+        );
+    }
+
+    #[test]
+    fn stop_closes_codex_background_terminals_only_when_one_runs() {
+        let working = [
+            "\u{25e6} Working (11s \u{2022} esc to interrupt) \u{b7} 1 background terminal running"
+                .to_owned(),
+        ];
+        assert!(super::codex_has_background_terminal("codex", &working));
+        assert!(!super::codex_has_background_terminal("claude", &working));
+        let plain = ["\u{25e6} Working (3s \u{2022} esc to interrupt)".to_owned()];
+        assert!(!super::codex_has_background_terminal("codex", &plain));
+    }
+
+    #[test]
+    fn a_resume_reopens_in_the_mode_the_chat_was_in() {
+        let repo = tempfile::tempdir().expect("repo");
+        let resumed =
+            super::resume_command_with_model("agy", repo.path(), "saved-1", None).expect("resume");
+        let with = |mode: &str| {
+            super::keep_resume_mode(
+                resumed.clone(),
+                &[(super::RESUME_MODE_ENV.to_owned(), mode.to_owned())],
+            )
+            .arguments
+        };
+        assert_eq!(
+            with("auto"),
+            ["--conversation", "saved-1", "--mode", "auto"]
+        );
+        assert_eq!(
+            with("accept-edits"),
+            ["--conversation", "saved-1", "--mode", "accept-edits"]
+        );
+        // Normal has no flag and anything else is not trusted: plan mode is the safe default.
+        assert_eq!(
+            with("normal"),
+            ["--conversation", "saved-1", "--mode", "plan"]
+        );
+        assert_eq!(
+            with("--yolo"),
+            ["--conversation", "saved-1", "--mode", "plan"]
+        );
+    }
+
+    #[test]
+    fn a_chat_model_switch_puts_back_only_claudes_saved_default() {
+        // The person's file, in their own key order.
+        let original =
+            "{\n  \"theme\": \"auto\",\n  \"model\": \"opus\",\n  \"hooks\": {\"x\": 1}\n}\n";
+        // Claude rewrote it with the new model (and its own formatting).
+        let switched = "{\"hooks\":{\"x\":1},\"model\":\"sonnet\",\"theme\":\"auto\"}";
+        assert_eq!(
+            super::restore_model_key(switched, original).as_deref(),
+            Some(original),
+            "the original bytes come back when only the model changed"
+        );
+        assert_eq!(
+            super::restore_model_key(original, original),
+            None,
+            "nothing to do"
+        );
+        // Claude changed another key too: keep that change, put only the model back.
+        let also = "{\"hooks\":{\"x\":2},\"model\":\"sonnet\",\"theme\":\"auto\"}";
+        let merged: serde_json::Value =
+            serde_json::from_str(&super::restore_model_key(also, original).expect("changed"))
+                .expect("json");
+        assert_eq!(merged["model"], "opus");
+        assert_eq!(merged["hooks"]["x"], 2);
+        // No default before the switch: the model key goes away again.
+        let none = "{\n  \"theme\": \"auto\"\n}\n";
+        let added = "{\"model\":\"sonnet\",\"theme\":\"auto\"}";
+        assert_eq!(super::restore_model_key(added, none).as_deref(), Some(none));
+        assert_eq!(super::restore_model_key("not json", original), None);
+    }
+    #[test]
     fn terminal_turn_controls_require_native_screen_evidence() {
         let rows = vec![
             "esc to interrupt (ctrl+b to run in background)".into(),
@@ -3630,10 +4160,41 @@ mod tests {
             ],
         );
         assert_eq!(composer.busy, Some(false));
-        assert_eq!(
-            super::native_turn_state("antigravity", true, &rows).send_now_mode,
-            "interrupt"
+        // Codex in a terminal: its working line marks a running turn (live run: Stop found the
+        // chat idle while a 40 s command ran). Anything else stays unknown for the transcript.
+        let codex = super::native_turn_state(
+            "codex",
+            false,
+            &[
+                "• Ran sleep 40".into(),
+                "• Working (12s • esc to interrupt)".into(),
+                "›".into(),
+            ],
         );
+        assert_eq!(codex.busy, Some(true));
+        assert_eq!(
+            super::native_turn_state("codex", false, &["› ".into()]).busy,
+            None
+        );
+        assert_eq!(
+            super::native_turn_state("codex", true, &["Working (1s • esc to interrupt)".into()])
+                .busy,
+            None
+        );
+        // No agent gets "interrupt" as its Send now mode: stopping is an explicit choice.
+        for (agent, protocol, mode) in [
+            ("antigravity", true, "queue"),
+            ("opencode", false, "queue"),
+            ("generic-cli:aider", false, "queue"),
+            ("claude-code", false, "native_queue"),
+            ("codex", false, "queue"),
+        ] {
+            assert_eq!(
+                super::native_turn_state(agent, protocol, &["working".into()]).send_now_mode,
+                mode,
+                "{agent}"
+            );
+        }
         assert_eq!(
             super::native_turn_state("codex", true, &[]).send_now_mode,
             "steer"
@@ -4267,6 +4828,7 @@ mod tests {
             busy: Arc::clone(&busy),
             cancel: cancel_tx,
             plan: Arc::new(PlanMode::default()),
+            steer: None,
         }));
 
         let idle = host_interrupt_handler(headers.clone(), State(Arc::clone(&protocol))).await;
@@ -4336,6 +4898,34 @@ mod tests {
             assert_eq!(status, StatusCode::CONFLICT);
         }
         assert!(input_rx.try_recv().is_err());
+    }
+
+    /// A first message pasted while an agent with no ready marker was still drawing its
+    /// start-up could vanish; it now waits for a quiet moment, and only before the first input.
+    #[test]
+    fn a_first_message_waits_for_start_up_output_to_settle() {
+        let mut output = Scrollback::new(4096);
+        assert!(
+            !output.startup_still_drawing(),
+            "nothing drawn yet: the empty check covers it"
+        );
+        output.append(b"opencode v1\r\n");
+        assert!(output.startup_still_drawing());
+        output.last_write = Some(std::time::Instant::now() - STARTUP_QUIET);
+        assert!(!output.startup_still_drawing());
+        output.append(b"more");
+        output.had_input = true;
+        assert!(
+            !output.startup_still_drawing(),
+            "later messages are never held"
+        );
+        let mut busy = Scrollback::new(4096);
+        busy.append(b"spinner");
+        busy.created = std::time::Instant::now() - STARTUP_QUIET_LIMIT;
+        assert!(
+            !busy.startup_still_drawing(),
+            "a screen that never settles is not waited on forever"
+        );
     }
 
     #[test]
@@ -4768,6 +5358,18 @@ mod tests {
                     .arguments,
                 ["--conversation", "saved-123", "--mode", "plan"]
             );
+            // A model switch from an agent that was not planning keeps it out of plan mode.
+            let resumed =
+                resume_command_with_model(agent, repo.path(), "saved-123", None).expect("resume");
+            assert_eq!(
+                keep_resume_mode(
+                    resumed.clone(),
+                    &[(RESUME_KEEPS_MODE_ENV.to_owned(), "1".to_owned())]
+                )
+                .arguments,
+                ["--conversation", "saved-123"]
+            );
+            assert_eq!(keep_resume_mode(resumed.clone(), &[]), resumed);
             for invalid in ["", "--yolo", "-x", "bad model"] {
                 assert!(
                     resume_command_with_model(agent, repo.path(), "saved-123", Some(invalid))

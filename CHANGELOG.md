@@ -1,5 +1,62 @@
 # Changelog
 
+## 2.3.2 - 2026-12-16
+
+The stable release of everything since 2.2.3: the Petrol & Copper look, agents on your own machines over SSH, chats that start from a repository, and one Tasks page for GitHub, Linear and Jira.
+
+Windows and Android are out first. The macOS, Linux and npm packages for 2.3.2 follow; until then the downloads page serves 2.2.3 for those platforms.
+
+### New
+
+- Start from a repository on an SSH machine: Noyce clones it into `~/noyce/repos` there (or updates the copy already there) and starts the chat in it. Your GitHub, GitLab or Bitbucket sign-in is used for that clone only and is never saved on the machine.
+- Tasks has a Runs on choice, so a task's chat can start on an SSH machine with the agents found there.
+- GitHub: after you sign in, Settings asks you to pick the repositories Noyce may use and notices when you are done. When the Noyce app is not installed but the GitHub CLI is signed in, Noyce uses that sign-in for the repository list and clones.
+- The model menu shows Claude versions ("Opus 5.5") as your chats ran them, and a chat on a full model ID shows a readable name.
+- Terminals copy and paste: Ctrl+C copies a selection and otherwise interrupts, Ctrl+Shift+C copies, Ctrl+V and Shift+Insert paste, and right-click copies or pastes.
+
+### Fixes
+
+- The start screen names the folder choice for where the chat runs, and no longer shows a limits note for SSH machines.
+- The hover sidebar closes after you pick a chat or a page.
+- The floating tablet Overview starts closed and closes when you click in the chat.
+- The GitHub repository list shows a setup step with a button instead of a red error when the Noyce app is not installed yet.
+- Docs, README, Privacy and Terms cover the sign-in service, the Noyce GitHub App, agent tools and SSH machines.
+
+## 2.3.1 - 2026-12-16 (pre-release)
+
+### New
+
+- Tasks: GitHub issues, Linear and Jira in one page in the left pane, and in the phone's bottom bar in place of PRs & Linear. Filter to what is assigned to you, by Open, Closed or All, or by search, then start a chat or a worktree for an issue, or send it to a chat that is already working.
+- A first-time SSH guide walks through making a key, copying it to the machine and trusting it, linked from Settings > Machines.
+
+### Fixes
+
+- The unpinned sidebar opens on hover the same way the toggle opens it, pushing the workspace and the browser view over in one smooth motion. The icons no longer move between the rail and the open sidebar.
+- Linear search and Show cover every issue, not only the page in view, and Next no longer repeats the first page.
+- Switching task source no longer leaves the previous source's issues on screen. A project that is not a GitHub repository gets a plain explanation.
+- Linear, Jira and Bitbucket sign-in explain how the workspace or site is chosen.
+- Overview sections no longer overflow a narrow pane.
+
+## 2.3.0 - 2026-12-16 (pre-release)
+
+A new look, agents on your own machines over SSH, and chats that start from a repository.
+
+### New
+
+- Petrol & Copper: a green-black dark theme and a warm paper light theme, with copper for calls to action. Badges and short status words became icons, with the words kept as tooltips and for screen readers. Integrations show their own marks.
+- Agents on SSH machines: add a machine in Settings > Machines, see which agents are installed and signed in, open a full terminal there, and install or sign in with Run in terminal. Remote chats are named for their machine, such as "Codex on build-box", and keep their own project.
+- Start from a repository: give a GitHub, GitLab or Bitbucket repository or a clone address, and Noyce clones it, makes the chat's worktree and asks the project trust question before the agent starts.
+- The phone can use terminals it opened, and typed input echoes sooner.
+- Integration tools: agents use typed GitHub, GitLab, Bitbucket, Linear and Jira tools that ask before each write unless you allow it under Agent tools.
+- Agents can open, split and resize workspace panes. Each chat's Overview shows which MCP servers its agent got and why any were left out.
+
+### Fixes
+
+- Stop ends the background terminals Codex started, in terminal and protocol chats. Woken protocol chats stay in protocol mode.
+- A chat on an SSH machine no longer moves to an unknown project.
+- The floating tablet Overview closes when another pane opens and stays on screen at 768 px.
+- The composer's account button is named apart from the profile switcher.
+
 ## 2.2.3 - 2026-12-14
 
 ### New

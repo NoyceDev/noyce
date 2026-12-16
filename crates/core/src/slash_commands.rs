@@ -180,9 +180,9 @@ const CODEX: &[Builtin] = &[
 /// Codex commands that start an agent turn, so the reply lands in the chat.
 const CODEX_TURNS: &[&str] = &["review", "init", "compact", "goal", "plan"];
 
-/// OpenCode built-ins from its documentation; it runs only in a terminal in Noyce.
+/// OpenCode built-ins from its documentation; it runs only in a terminal in Noyce. Compact is
+/// left out: its screen does not run a typed `/compact` (see `noyce_pty::supports_compact`).
 const OPENCODE: &[Builtin] = &[
-    b("compact", "Compact the current session"),
     b("details", "Toggle tool execution details"),
     b("editor", "Open an external editor to compose a message"),
     b("exit", "Exit OpenCode"),
@@ -199,7 +199,7 @@ const OPENCODE: &[Builtin] = &[
     b("unshare", "Unshare the current session"),
 ];
 
-const OPENCODE_TURNS: &[&str] = &["init", "compact"];
+const OPENCODE_TURNS: &[&str] = &["init"];
 
 /// Built-ins the agent's screen offers that its protocol does not report.
 #[must_use]

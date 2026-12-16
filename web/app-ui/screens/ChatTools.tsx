@@ -1,4 +1,5 @@
 import { buildListGallery, cacheBounded, type ImageGallery } from '../data/image-gallery';
+import { MetaState } from '../ui/MetaState';
 import { agentTerminalAvailable, terminalNote } from './terminal-note';
 import { attachmentPreviewKind, collectSessionSources, splitAttachmentsText } from '../shell/sources';
 import { OpenExternalFile } from '../ui/OpenExternalFile';
@@ -24,7 +25,7 @@ import { MonacoEditor, type MonacoDiagnostic } from '../ui/MonacoEditor';
 import { saveToDevice } from '../ui/save';
 import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 import { unwrapWholePaste } from '../ui/side-chat';
-import { normalizeNativeQueue, sendAllQueued, sendNowLabel, type NativeQueueItem } from '../ui/queue';
+import { normalizeNativeQueue, sendAllQueued, sendNowLabel, sendNowReceipt, type NativeQueueItem } from '../ui/queue';
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
 
@@ -138,14 +139,15 @@ export function PlanModeToggle({ source, chat, on, onChanged, onError }: { sourc
           .catch((e: Error) => onError(`Could not ${on ? 'turn off' : 'turn on'} plan mode: ${e.message}`))
           .finally(() => setBusy(false));
       }}>
-      <Icon name="flag" size={14} /><span className="plan-toggle-label">{label}</span>
+      <Icon name="flag" size={15} /><span className="sr-only">{label}</span>
     </button>
   );
 }
 
 /* ---------- Agent terminal ---------- */
 
-type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string, callback?: () => void) => void; scrollToBottom: () => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean } };
+type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string, callback?: () => void) => void; scrollToBottom: () => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean };
+  attachCustomKeyEventHandler: (fn: (e: KeyboardEvent) => boolean) => void; getSelection: () => string; hasSelection: () => boolean; clearSelection: () => void; paste: (text: string) => void };
 
 /** Keys a phone keyboard lacks, with what each sends (arrows depend on the terminal's cursor mode). */
 const TERM_KEYS: { key: string; label: string; name: string }[] = [
@@ -197,7 +199,7 @@ function loadXterm(): Promise<XTermGlobal> {
 
 /** A live terminal: the agent's own, or a plain shell in the chat's folder (`workspace`). */
 /** One live terminal, drawn with xterm and fed by `terminal_screen`. */
-function XTermView({ source, terminalId }: { source: Source; terminalId: string }) {
+export function XTermView({ source, terminalId }: { source: Source; terminalId: string }) {
   const host = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
   const [pushReady, setPushReady] = useState(() => canUseTerminalPush(source));
@@ -214,6 +216,8 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
     let term: XTerm | null = null;
     let fit: TerminalFit | null = null;
     let transport: ReturnType<typeof startTerminalTransport> | null = null;
+    let onContextMenu: ((e: MouseEvent) => void) | null = null;
+    const hostEl = host.current;
     // The agent draws for one size. The viewer that opened the terminal, typed in it last or whose own
     // pane changed size sets it; the others take that size. Sending the size on every poll made two
     // viewers (a laptop and a phone) resize the agent back and forth, which garbled both screens.
@@ -256,7 +260,7 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       failed = null;
       sending = true;
       source.command({ type: 'terminal_input', session_id: id, text: sendingChunk.text, request_id: sendingChunk.id }, 'terminal_input_ack')
-        .then(() => { setError(''); sending = false; flush(); })
+        .then(() => { setError(''); sending = false; transport?.nudge(); flush(); })
         .catch((e: Error) => {
           sending = false;
           failed = sendingChunk;
@@ -280,6 +284,40 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       if (pane) paneObserver.observe(pane, { attributes: true, attributeFilter: ['style'] });
       observer.observe(host.current, { box: 'border-box' });
       term.onData((text) => { followLatest(); pending += text; claim = true; flush(); });
+      // Copy and paste the way Windows Terminal does: Ctrl+C copies a selection and interrupts
+      // otherwise, Ctrl+V, Ctrl+Shift+V and Shift+Insert paste, and right-click copies a selection
+      // or pastes. Cmd does the same on a Mac.
+      const copySelection = () => {
+        const text = term?.getSelection() ?? '';
+        if (!text) return false;
+        void navigator.clipboard?.writeText(text).catch(() => setError('Noyce could not copy to the clipboard. Select the text again and press Ctrl+Shift+C.'));
+        term?.clearSelection();
+        return true;
+      };
+      const pasteClipboard = () => {
+        const read = navigator.clipboard?.readText?.();
+        if (!read) { setError('This browser does not let Noyce read the clipboard. Press Ctrl+V to paste.'); return; }
+        read.then((text) => { if (text) term?.paste(text); }).catch(() => setError('Noyce could not read the clipboard. Press Ctrl+V to paste.'));
+      };
+      term.attachCustomKeyEventHandler((e) => {
+        if (e.type !== 'keydown') return true;
+        const key = e.key.toLowerCase();
+        const mod = e.ctrlKey || e.metaKey;
+        if (mod && key === 'c') {
+          if (copySelection()) { e.preventDefault(); return false; }
+          // Plain Ctrl+C with nothing selected is the interrupt; Ctrl+Shift+C and Cmd+C only copy.
+          return !e.shiftKey && !e.metaKey;
+        }
+        if ((mod && key === 'v') || (e.shiftKey && key === 'insert')) {
+          // The browser's own paste lands in xterm and keeps bracketed paste. A Mac window without
+          // an Edit menu has no Cmd+V paste, so read the clipboard there.
+          if (e.metaKey) { e.preventDefault(); pasteClipboard(); }
+          return false;
+        }
+        return true;
+      });
+      onContextMenu = (e: MouseEvent) => { e.preventDefault(); if (!copySelection()) pasteClipboard(); };
+      host.current.addEventListener('contextmenu', onContextMenu);
       transport = startTerminalTransport({
         source,
         sessionId: id,
@@ -304,7 +342,7 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
         transport?.reattach();
       };
     }).catch((e: Error) => setError(e.message));
-    return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; retryInput.current = () => undefined; transport?.stop(); observer.disconnect(); paneObserver.disconnect(); term?.dispose(); };
+    return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; retryInput.current = () => undefined; transport?.stop(); observer.disconnect(); paneObserver.disconnect(); if (onContextMenu) hostEl?.removeEventListener('contextmenu', onContextMenu); term?.dispose(); };
   }, [source, terminalId, pushReady]);
 
   return (
@@ -451,7 +489,7 @@ function CodeView({ text, language, path }: { text: string; language: string; pa
   );
 }
 
-export interface Preview { path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean; /** Images in the opening scope, with keys that restore thumbnail focus. */ gallery?: ImageGallery; chatGallery?: ImageGallery }
+export interface Preview { /** Found by name before a large folder's search finished. */ searchIncomplete?: boolean; path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean; /** Images in the opening scope, with keys that restore thumbnail focus. */ gallery?: ImageGallery; chatGallery?: ImageGallery }
 
 /** Only real web addresses become links: "AGENTS.md" and "README.md" are file names, not domains. */
 export function onlyWebLinks(md: MarkdownIt): void {
@@ -460,7 +498,7 @@ export function onlyWebLinks(md: MarkdownIt): void {
 
 /** Opens a file in the chat's folder for the file pane; rejects when it is not there. */
 export function openWorkspaceFile(source: Source, chatId: string, path: string, lookupByName = false): Promise<Preview> {
-  return source.command({ type: 'repo_file', session_id: chatId, path, ...(lookupByName ? { lookup_by_name: true } : {}) }, 'repo_file').then((r) => ({ ...toPreview(r), inRepo: r.attachment !== true }));
+  return source.command({ type: 'repo_file', session_id: chatId, path, ...(lookupByName ? { lookup_by_name: true } : {}) }, 'repo_file').then((r) => ({ ...toPreview(r), inRepo: r.attachment !== true, ...(r.search_incomplete === true && { searchIncomplete: true }) }));
 }
 
 /** Resolves "./a/../b.md" against a folder ("docs") into a path inside the chat's folder, or null if it escapes. */
@@ -482,7 +520,7 @@ export function resolveWorkspacePath(href: string, folder = ''): string | null {
  */
 const modifierHeld = (event: unknown) => { const e = event as { ctrlKey?: boolean; metaKey?: boolean }; return Boolean(e.ctrlKey || e.metaKey); };
 
-export function followLink(event: { target: EventTarget | null; preventDefault: () => void }, options: { source: Source; chat: Chat; folder?: string; onOpen: (p: Preview) => void; onBrowser?: (url: string) => void; onError: (message: string) => void }): void {
+export function followLink(event: { target: EventTarget | null; preventDefault: () => void }, options: { source: Source; chat: Chat; folder?: string; onOpen: (p: Preview) => void; onBrowser?: (url: string) => void; onError: (message: string) => void; onChoose?: (name: string, paths: string[], open: (path: string) => void) => void }): void {
   const anchor = (event.target as HTMLElement | null)?.closest?.('a');
   if (!anchor) return;
   event.preventDefault();
@@ -491,7 +529,9 @@ export function followLink(event: { target: EventTarget | null; preventDefault: 
   if (/^https?:\/\//i.test(href)) { openLink(href, { external: modifierHeld(event), pane: options.onBrowser }); return; }
   // A file:/// link or an absolute path goes to the computer as written: it maps it into the
   // chat's folder, or says the file is outside it.
-  if (/^file:\/\//i.test(href) || /^[a-z]:[\\/]/i.test(href)) {
+  // In a WSL chat, "/home/..." is a Linux absolute path: the computer maps it, not the browser.
+  const linuxAbsolute = /^\/(?!\/)/.test(href) && /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]/i.test(options.chat.workspace || '');
+  if (/^file:\/\//i.test(href) || /^[a-z]:[\\/]/i.test(href) || linuxAbsolute) {
     openWorkspaceFile(options.source, options.chat.hostedId || options.chat.id, href)
       .then(options.onOpen)
       .catch((error: Error) => options.onError(error.message || 'Could not open that file.'));
@@ -501,9 +541,22 @@ export function followLink(event: { target: EventTarget | null; preventDefault: 
   const path = resolveWorkspacePath(href, options.folder);
   if (!path) { options.onError("That link points outside this chat's folder."); return; }
   const lookupByName = inlineFile && !href.includes('/');
-  openWorkspaceFile(options.source, options.chat.hostedId || options.chat.id, path, lookupByName)
-    .then(options.onOpen)
-    .catch((error: Error) => options.onError(error.message || `Could not open ${path}.`));
+  const chatId = options.chat.hostedId || options.chat.id;
+  const open = (target: string, byName: boolean) => openWorkspaceFile(options.source, chatId, target, byName)
+    .then((preview) => {
+      options.onOpen(preview);
+      // Found before the search budget ran out: another copy deeper down is possible.
+      if (preview.searchIncomplete) options.onError(`Opened ${preview.path}. The folder is too large to check for other files with this name.`);
+    })
+    .catch((error: Error) => {
+      const candidates = commandReply(error)?.candidates;
+      if (Array.isArray(candidates) && candidates.length > 1 && options.onChoose) {
+        options.onChoose(path, candidates.filter((c): c is string => typeof c === 'string'), (picked) => { void open(picked, false); });
+        return;
+      }
+      options.onError(error.message || `Could not open ${target}.`);
+    });
+  void open(path, lookupByName);
 }
 
 export function toPreview(r: Reply): Preview {
@@ -722,11 +775,26 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
           />
           {entries?.length === 0 && !error && <p className="ov-empty">This folder is empty.</p>}
           {entries && entries.length > 80 ? (
-            <div className="ov-tree-window" onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}>
+            <div className="ov-tree-window" onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+              // Only the rows on screen exist, so Tab alone cannot reach the rest: arrows, Page
+              // Up/Down, Home and End move through every row and scroll it into view.
+              onKeyDown={(event) => {
+                const at = Number((document.activeElement as HTMLElement | null)?.dataset.row ?? -1);
+                const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : event.key === 'PageDown' ? 10 : event.key === 'PageUp' ? -10 : 0;
+                const next = event.key === 'Home' ? 0 : event.key === 'End' ? entries.length - 1 : step && at >= 0 ? Math.min(entries.length - 1, Math.max(0, at + step)) : -1;
+                if (next < 0) return;
+                event.preventDefault();
+                const box = event.currentTarget;
+                const top = next * 32;
+                if (top < box.scrollTop) box.scrollTop = top;
+                else if (top + 32 > box.scrollTop + box.clientHeight) box.scrollTop = top + 32 - box.clientHeight;
+                setScrollTop(box.scrollTop);
+                requestAnimationFrame(() => box.querySelector<HTMLElement>(`[data-row="${next}"]`)?.focus({ preventScroll: true }));
+              }}>
               <div style={{ height: entries.length * 32, position: 'relative' }}>
                 {entries.slice(Math.max(0, Math.floor(scrollTop / 32) - 5), Math.min(entries.length, Math.ceil((scrollTop + 320) / 32) + 5)).map((e, offset) => {
                   const index = Math.max(0, Math.floor(scrollTop / 32) - 5) + offset;
-                  return <button key={e.path} type="button" className="ov-file" style={{ position: 'absolute', top: index * 32, width: '100%', height: 32 }} onClick={() => (e.kind === 'dir' ? setPath(e.path) : read(e.path))}>
+                  return <button key={e.path} type="button" className="ov-file" data-row={index} style={{ position: 'absolute', top: index * 32, width: '100%', height: 32 }} onClick={() => (e.kind === 'dir' ? setPath(e.path) : read(e.path))}>
                     <Icon name={e.kind === 'dir' ? 'folder' : 'file'} size={14} /><span className="grow ellipsis">{e.name}</span>
                   </button>;
                 })}
@@ -821,7 +889,7 @@ export function SourcesSection({ source, chat, messages, onOpen, onUpdatePreview
     <>
       <button type="button" className="ov-row" aria-expanded={open} title="Files attached to this chat" onClick={() => setOpen((v) => !v)}>
         <Icon name="attach" /><span className="grow">Sources</span>
-        <span className="meta">{items.length ? String(items.length) : 'None yet'}</span>
+        <MetaState text={items.length ? String(items.length) : 'None yet'} empty={!items.length} />
         <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
       </button>
       {(open || error) && (
@@ -847,7 +915,10 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
   const [all, setAll] = useState(false);
   const [failed, setFailed] = useState('');
   const [retry, setRetry] = useState(0);
+  // A chat on another machine has no transcript here to link files from.
+  const remote = isRemoteChat(chat);
   useEffect(() => {
+    if (remote) return;
     let current = true;
     source.command({ type: 'artifacts', session_id: chat.id }, 'artifacts', 30000)
       .then((r) => {
@@ -857,12 +928,13 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
       })
       .catch((e: Error) => {
         if (!current) return;
-        // No project folder: nothing to link, which reads the same as no artifacts.
-        if (hasNoFolder(e.message || '')) { setItems([]); setFailed(''); return; }
+        // No project folder, or it is missing: nothing to link, which reads the same as no artifacts.
+        // The Changes row already says the folder is missing, so this row does not repeat it in red.
+        if (hasNoFolder(e.message || '') || /project folder is missing/i.test(e.message || '')) { setItems([]); setFailed(''); return; }
         setFailed(e.message || 'Noyce did not answer.');
       });
     return () => { current = false; };
-  }, [source, chat.id, chat.lastAt, retry]);
+  }, [source, chat.id, chat.lastAt, retry, remote]);
   // Only shown once a reply links a file (or the list could not be read): no row for nothing.
   if (!failed && !items?.length) return null;
   const visible = items || [];
@@ -925,13 +997,22 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   const [draftAt, setDraftAt] = useState('');
   const [sendingAll, setSendingAll] = useState(false);
   const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  // The message whose Send now found the agent busy with no way to add it without stopping.
+  const [offer, setOffer] = useState<string | null>(null);
+  // Stop held the queue: nothing goes out until the person writes again or sends a message.
+  const [held, setHeld] = useState(false);
   const load = useCallback(() => {
     if (source.connection && source.connection.state !== 'ready') return Promise.resolve();
     const sequence = ++loadSequence.current;
     return source.command({ type: 'schedules', session_id: chat.id }, 'schedules')
       .then((r) => {
         if (sequence !== loadSequence.current) return;
-        setItems(((r.messages as Scheduled[]) || []).filter((m) => m.status === 'pending' || m.status === 'queued').reverse());
+        // Waiting messages, plus any whose delivery could not be confirmed: those keep their text
+        // until the person sends them again or dismisses them.
+        setItems(((r.messages as Scheduled[]) || []).filter((m) => m.status === 'pending' || m.status === 'queued'
+          || ((m.status === 'uncertain' || m.status === 'failed') && m.text)).reverse());
+        setHeld(r.held_after_stop === true);
         if (typeof r.send_now_mode === 'string') setSendNowMode(r.send_now_mode);
         else if (chat.sendNowMode) setSendNowMode(chat.sendNowMode);
         setNativeItems(normalizeNativeQueue(r.native_queue ?? chat.nativeQueue));
@@ -942,6 +1023,11 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   useEffect(() => {
     setNativeItems(chat.nativeQueue ?? []);
   }, [chat.nativeQueue]);
+  useEffect(() => {
+    const offered = (event: Event) => { const id = (event as CustomEvent<unknown>).detail; if (typeof id === 'string') setOffer(id); };
+    window.addEventListener('noyce:queue-interrupt-offer', offered);
+    return () => window.removeEventListener('noyce:queue-interrupt-offer', offered);
+  }, []);
   useEffect(() => {
     const refresh = () => { void load(); };
     window.addEventListener('noyce:queue-changed', refresh);
@@ -956,24 +1042,30 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   }, [load, chat.lastAt]);
   const run = (req: Record<string, unknown>, reply: string) => {
     setError('');
+    setNote('');
     source.command(req, reply).then((r) => {
       setEditing(null);
       load();
-      // Send now reorders first, then stops the turn; say so when the stop did not happen.
-      if (req.type === 'send_now' && r.interrupted === false && chat.state === 'running') {
-        setError('Moved to the front, but the agent did not stop. It sends when the current turn ends; use Stop to end the turn now.');
+      if (req.type === 'send_now') {
+        const receipt = sendNowReceipt(r);
+        setNote(receipt.text);
+        setOffer(receipt.needsInterrupt ? String(req.id) : null);
+      } else if (req.type === 'cancel_schedule' || req.type === 'dismiss_message') {
+        setOffer((id) => (id === req.id ? null : id));
       }
     }).catch((e: Error) => setError(
       // A computer on an older Noyce does not know Send now yet.
       req.type === 'send_now' && /unsupported/i.test(e.message) ? 'Update Noyce on your computer to use Send now.' : e.message,
     ));
   };
+  const waiting = items?.filter((q) => q.status === 'pending' || q.status === 'queued') ?? [];
   const handleSendAll = () => {
-    if (!items || items.length < 2 || sendingAll) return;
+    if (waiting.length < 2 || sendingAll) return;
     setError('');
+    setNote('');
     setSendingAll(true);
-    void sendAllQueued((req, reply) => source.command(req, reply), chat.id, items)
-      .then(() => load())
+    void sendAllQueued((req, reply) => source.command(req, reply), chat.id)
+      .then((result) => { setNote(result.text); return load(); })
       .catch((e: Error) => setError(e.message))
       .finally(() => setSendingAll(false));
   };
@@ -982,12 +1074,12 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
     <>
       <div className="ov-label-row">
         <div className="ov-label">Queued</div>
-        {items && items.length > 1 && (
+        {waiting.length > 1 && (
           <button
             type="button"
             className="btn outline sm"
             disabled={sendingAll}
-            title="Send all queued messages one by one as separate turns"
+            title="Send every queued message in order, one per turn, without stopping work"
             onClick={handleSendAll}
           >
             {sendingAll ? 'Sending...' : 'Send all'}
@@ -1002,8 +1094,23 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
         compact
         skeleton={<SkRows n={2} icon={false} />}
       />
+      {held && waiting.length > 0 && (
+        <p className="meta" role="status">Paused because you pressed Stop. Send a message or use {sendNow.label} to continue.</p>
+      )}
       {!loadFailed && items?.length === 0 && nativeItems.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
       {items?.map((q) => {
+        if (q.status === 'uncertain' || q.status === 'failed') {
+          return (
+            <div key={q.id} className="ov-queued">
+              <p className="meta">Not confirmed. Check the chat before sending again</p>
+              <p>{q.text}</p>
+              <div className="row-actions" role="group" aria-label="Unconfirmed message actions">
+                <button type="button" className="btn outline sm" onClick={() => run({ type: 'requeue_message', session_id: chat.id, id: q.id }, 'requeue_message_ack')}>Send again</button>
+                <button type="button" className="btn ghost sm" onClick={() => run({ type: 'dismiss_message', session_id: chat.id, id: q.id }, 'dismiss_message_ack')}>Dismiss</button>
+              </div>
+            </div>
+          );
+        }
         const timed = scheduledLater(q);
         const at = Date.parse(draftAt);
         return editing === q.id ? (
@@ -1024,6 +1131,9 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
           <p>{q.text}</p>
           <div className="row-actions" role="group" aria-label="Queued message actions">
             <button type="button" className="btn outline sm" title={sendNow.title} onClick={() => run({ type: 'send_now', session_id: chat.id, id: q.id }, 'send_now_ack')}>{sendNow.label}</button>
+            {offer === q.id && (
+              <button type="button" className="btn ghost sm" title="Stop the agent's current turn, then send this" onClick={() => run({ type: 'send_now', session_id: chat.id, id: q.id, interrupt: true }, 'send_now_ack')}>Interrupt and send</button>
+            )}
             <button type="button" className="btn ghost sm" onClick={() => { setEditing(q.id); setDraft(q.text); setDraftAt(timed ? localInput(q.due_at) : ''); }}>Edit</button>
             <button type="button" className="btn ghost sm" onClick={() => run({ type: 'cancel_schedule', session_id: chat.id, id: q.id }, 'cancel_schedule_ack')}>Remove</button>
           </div>
@@ -1032,10 +1142,11 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
       })}
       {nativeItems.map((q) => (
         <div key={q.id} className="ov-queued ov-queued-native">
-          <p className="meta"><span className="ov-badge">In terminal</span></p>
+          <p className="meta"><span className="ov-badge icon-badge" title="Typed in the agent terminal"><Icon name="terminal" size={13} /><span className="sr-only">In terminal</span></span></p>
           <p>{q.text}</p>
         </div>
       ))}
+      {note && !error && <p className="ov-empty" role="status">{note}</p>}
       {error && <p className="ov-empty" role="alert">{error}</p>}
     </>
   );

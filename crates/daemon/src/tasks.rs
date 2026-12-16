@@ -401,6 +401,7 @@ async fn fetch_github_tasks(
     gh: &str,
     state: &str,
     query: &str,
+    mine: bool,
     limit: usize,
 ) -> Result<Vec<TaskItem>, (bool, String)> {
     let mut args = vec![
@@ -418,6 +419,10 @@ async fn fetch_github_tasks(
         }
         .to_owned(),
     ];
+    if mine {
+        args.push("--assignee".to_owned());
+        args.push("@me".to_owned());
+    }
     if !query.trim().is_empty() {
         args.push("--search".to_owned());
         args.push(query.trim().to_owned());
@@ -435,6 +440,18 @@ async fn fetch_github_tasks(
         let environment = noyce_core::wsl::distro_of(&workspace.to_string_lossy())
             .map(|distro| format!(" inside WSL {distro}"))
             .unwrap_or_default();
+        if msg.contains("not a git repository") {
+            return Err((
+                false,
+                "This project folder is not a git repository, so it has no GitHub issues. Pick a project that was cloned from GitHub.".to_owned(),
+            ));
+        }
+        if msg.contains("no git remotes") || msg.contains("none of the git remotes") {
+            return Err((
+                false,
+                "This project has no GitHub remote, so it has no GitHub issues. Pick a project that was cloned from GitHub.".to_owned(),
+            ));
+        }
         if msg.contains("dubious ownership") {
             return Err((
                 false,
@@ -470,14 +487,43 @@ async fn fetch_github_tasks(
     parse_github_issues_json(&out.stdout).map_err(|e| (false, e))
 }
 
+/// Linear issue filter for the Tasks filters: assigned to me, open or closed, and a title or
+/// identifier (ENG-42) search.
+fn linear_filter(state: &str, query: &str, mine: bool) -> Value {
+    let mut and = Vec::new();
+    if mine {
+        and.push(json!({ "assignee": { "isMe": { "eq": true } } }));
+    }
+    match state {
+        "closed" => and.push(json!({ "state": { "type": { "in": ["completed", "canceled"] } } })),
+        "all" => {}
+        _ => and.push(json!({ "state": { "type": { "nin": ["completed", "canceled"] } } })),
+    }
+    let q = query.trim();
+    if !q.is_empty() {
+        let mut or = vec![json!({ "title": { "containsIgnoreCase": q } })];
+        if let Some((team, num)) = q.split_once('-')
+            && let Ok(n) = num.trim().parse::<u32>()
+        {
+            or.push(json!({ "and": [
+                { "number": { "eq": n } },
+                { "team": { "key": { "eqIgnoreCase": team.trim() } } }
+            ] }));
+        }
+        and.push(json!({ "or": or }));
+    }
+    json!({ "and": and })
+}
+
 async fn fetch_linear_tasks(
     api_key: &str,
     cursor: Option<&str>,
     limit: usize,
+    filter: Value,
 ) -> Result<(Vec<TaskItem>, Option<String>), (bool, String)> {
     let query = r#"
-      query($first: Int!, $after: String) {
-        issues(first: $first, after: $after, orderBy: updatedAt) {
+      query($first: Int!, $after: String, $filter: IssueFilter) {
+        issues(first: $first, after: $after, orderBy: updatedAt, filter: $filter) {
           pageInfo { hasNextPage endCursor }
           nodes { id identifier title description url updatedAt state { name } assignee { name } }
         }
@@ -485,7 +531,7 @@ async fn fetch_linear_tasks(
     "#;
     let body = json!({
         "query": query,
-        "variables": { "first": limit, "after": cursor },
+        "variables": { "first": limit, "after": cursor, "filter": filter },
     });
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -540,6 +586,10 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
+            let mine = request
+                .get("mine")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let page = request.get("page").and_then(Value::as_u64).unwrap_or(0) as usize;
             let page_size = request
                 .get("page_size")
@@ -574,14 +624,26 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
 
             match provider {
                 TaskProvider::Github => {
-                    let workspace = {
-                        let guard = db.lock().await;
-                        crate::workspace_files::resolve_session_workspace(&guard, scope)
+                    // The Tasks page names the project folder; the Overview passes its chat.
+                    let repo = request
+                        .get("repo_path")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                        .map(std::path::PathBuf::from);
+                    let workspace = match repo {
+                        Some(path) => Ok(path),
+                        None => {
+                            let guard = db.lock().await;
+                            crate::workspace_files::resolve_session_workspace(&guard, scope)
+                        }
                     };
                     let Ok(workspace) = workspace else {
                         return json!({"type":"tasks","provider":"github","tasks":[],"stale":false,"has_more":false,"unavailable":"Open a git workspace to load GitHub issues."});
                     };
-                    match fetch_github_tasks(&workspace, "gh", state, query, fetch_limit).await {
+                    match fetch_github_tasks(&workspace, "gh", state, query, mine, fetch_limit)
+                        .await
+                    {
                         Ok(all) => {
                             {
                                 let guard = db.lock().await;
@@ -616,7 +678,21 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 }
                 TaskProvider::Linear => {
                     let pid_for_secret = profile_id.clone();
+                    // A Linear sign-in in Noyce comes first (renewed here when it has expired,
+                    // say after the computer slept), then a pasted key.
+                    let signed_in = crate::connections::access_token(
+                        db,
+                        &profile_id,
+                        crate::connections::Provider::Linear,
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|bearer| format!("Bearer {}", bearer.token));
                     let api_key = tokio::task::spawn_blocking(move || {
+                        if signed_in.is_some() {
+                            return signed_in;
+                        }
                         let env_val = std::env::var("LINEAR_API_KEY").ok();
                         resolve_linear_api_key_with(
                             &crate::profiles::OsProfileSecretStore,
@@ -643,21 +719,12 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                             "unavailable": unavailable
                         });
                     };
-                    let cursor = request.get("cursor").and_then(Value::as_str);
-                    match fetch_linear_tasks(&api_key, cursor, page_size).await {
+                    // Fetch up to the end of the page asked for and slice it, like GitHub: the
+                    // UI pages by number, and Linear filters on its side so search and Show
+                    // cover every issue, not just the page in view.
+                    let filter = linear_filter(state, query, mine);
+                    match fetch_linear_tasks(&api_key, None, fetch_limit, filter).await {
                         Ok((items, next_cursor)) => {
-                            let filtered: Vec<TaskItem> = items
-                                .into_iter()
-                                .filter(|t| {
-                                    query.is_empty()
-                                        || t.title
-                                            .to_ascii_lowercase()
-                                            .contains(&query.to_ascii_lowercase())
-                                        || t.key
-                                            .to_ascii_lowercase()
-                                            .contains(&query.to_ascii_lowercase())
-                                })
-                                .collect();
                             {
                                 let guard = db.lock().await;
                                 save_tasks_cache_for_profile(
@@ -665,10 +732,12 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                                     &profile_id,
                                     provider,
                                     scope,
-                                    &filtered,
+                                    &items,
                                 );
                             }
-                            json!({"type":"tasks","provider":"linear","tasks":filtered,"stale":false,"has_more":next_cursor.is_some(),"next_cursor":next_cursor,"page":page})
+                            let (slice, more_here) = paginate(&items, page, page_size);
+                            let has_more = more_here || next_cursor.is_some();
+                            json!({"type":"tasks","provider":"linear","tasks":slice,"stale":false,"has_more":has_more,"page":page})
                         }
                         Err((true, msg)) => {
                             let guard = db.lock().await;
@@ -881,5 +950,29 @@ mod tests {
                 .unwrap()
                 .contains("already in progress")
         );
+    }
+
+    #[test]
+    fn linear_filter_covers_mine_state_and_key_search() {
+        let f = linear_filter("open", "nq-817", true);
+        let and = f["and"].as_array().unwrap();
+        assert_eq!(and[0], json!({ "assignee": { "isMe": { "eq": true } } }));
+        assert_eq!(
+            and[1]["state"]["type"]["nin"],
+            json!(["completed", "canceled"])
+        );
+        let or = and[2]["or"].as_array().unwrap();
+        assert_eq!(or[0]["title"]["containsIgnoreCase"], "nq-817");
+        assert_eq!(or[1]["and"][0]["number"]["eq"], 817);
+        assert_eq!(or[1]["and"][1]["team"]["key"]["eqIgnoreCase"], "nq");
+
+        let all = linear_filter("all", "", false);
+        assert!(all["and"].as_array().unwrap().is_empty());
+        let closed = linear_filter("closed", "login bug", false);
+        assert_eq!(
+            closed["and"][0]["state"]["type"]["in"],
+            json!(["completed", "canceled"])
+        );
+        assert_eq!(closed["and"][1]["or"].as_array().unwrap().len(), 1);
     }
 }

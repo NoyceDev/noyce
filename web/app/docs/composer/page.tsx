@@ -17,6 +17,7 @@ export default function Page() {
       <section>
         <h2>{"Choose the agent and model"}</h2>
         <p>{"Select the agent button in the bar. The Agent menu lists Claude Code, Codex and Antigravity with how much of their limit is left, and the models of the selected agent. Installed terminal agents appear under Generic CLIs (raw terminal). Limits for every agent shows every limit window with its reset or run-out time; run-out times are estimates at your current pace."}</p>
+        <p>{"Claude models show the version your chats last ran them on, such as Opus 5.5, rather than the bare name the Claude CLI lists."}</p>
         <p>{"If the model list cannot load, Noyce says so and the agent's default model is used."}</p>
       </section>
       <section>
@@ -26,8 +27,10 @@ export default function Page() {
       <section>
         <h2>{"On the new chat screen"}</h2>
         <ul>
-          <li>{"The first chip picks where the chat runs: This computer or a WSL distribution."}</li>
+          <li>{"Runs on picks where the chat runs: This computer, a WSL distribution, or an SSH machine you added in Settings, Machines."}</li>
+          <li>{"Start from chooses a folder or a repository. The folder choice is named for where the chat runs: Folder on this computer, Folder in WSL, or Folder on and the machine's name."}</li>
           <li>{"The folder chip lists recent project folders. Browse folders... picks another."}</li>
+          <li>{"Repository lists your GitHub, GitLab or Bitbucket repositories once you have signed in to them in Settings, or takes a clone address you paste. Noyce clones it, makes the chat's worktree and asks how far to trust the project before the agent starts. On an SSH machine the clone goes to that machine; see Agents on a remote machine over SSH."}</li>
           <li>{"Profile starts the agent with another account. A chat keeps that profile, also when it resumes; start a new chat to use another account. See account profiles."}</li>
           <li>{"Compare with and Isolate in worktree sit above the box. With Compare on, you can also pick the second agent's model, effort and profile there."}</li>
         </ul>

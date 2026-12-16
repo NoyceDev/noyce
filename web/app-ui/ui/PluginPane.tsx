@@ -2,6 +2,7 @@
 // sandboxed frame with an opaque origin (allow-scripts only), served by the desktop with a strict
 // content policy, and reaches Noyce only through postMessage calls checked against the
 // permissions the person approved. A panel that navigates away is disconnected.
+import { effectiveLight } from '../../lib/theme';
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { answerPanel, type PanelContext, type PluginPanelEntry } from '../data/plugins';
@@ -19,7 +20,7 @@ function themeNow(): ReturnType<PanelContext['theme']> {
     const value = style.getPropertyValue(`--${token}`).trim();
     if (value) colors[token] = value;
   }
-  const mode = document.documentElement.dataset.theme === 'light' || (document.documentElement.dataset.theme !== 'dark' && window.matchMedia?.('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+  const mode = effectiveLight() ? 'light' : 'dark';
   return { mode, colors };
 }
 

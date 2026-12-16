@@ -7,8 +7,8 @@
 <p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">Baixar</a></b> &middot; <a href="https://noyce.dev">Site</a> &middot; <a href="https://noyce.dev/docs">Documentação</a> &middot; <a href="https://noyce.dev/changelog">Histórico de mudanças</a> &middot; <a href="https://discord.gg/PbGx9hz766">Discord</a></p>
 
 <p align="center">
-  <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=ff4d00" alt="Latest release"></a>
-  <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=ff4d00" alt="Downloads"></a>
+  <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=B85A2A" alt="Latest release"></a>
+  <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=B85A2A" alt="Downloads"></a>
   <a href="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml"><img src="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
   <a href="https://discord.gg/PbGx9hz766"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Join the Noyce Discord"></a>
@@ -21,16 +21,17 @@
 
 ## O que é o Noyce
 
-Noyce, the open-source Agentic Development Environment (ambiente de desenvolvimento com agentes de código aberto), é um aplicativo de desktop que executa os agentes de programação com IA que você já usa: Claude Code, Codex, Antigravity, OpenCode e qualquer outro agente de linha de comando. Cada agente tem seu próprio worktree do Git, sua branch e seu terminal. Você revisa os diffs, abre o pull request e continua pelo celular. Ele roda no seu próprio computador, não exige conta para começar e não tem telemetria. O agente e o provedor fazem a programação; o Noyce nunca guarda nem substitui o seu login no provedor.
+Noyce, the open-source Agentic Development Environment (ambiente de desenvolvimento com agentes de código aberto), é um aplicativo de desktop que executa os agentes de programação com IA que você já usa: Claude Code, Codex, Antigravity, OpenCode e qualquer outro agente de linha de comando. Cada agente tem seu próprio worktree do Git, sua branch e seu terminal. Você revisa os diffs, abre o pull request e continua pelo celular. Ele roda no seu próprio computador, e os agentes também podem rodar nas suas próprias máquinas via SSH. Não exige conta para começar e não tem telemetria. O agente e o provedor fazem a programação; o Noyce nunca guarda nem substitui o seu login no provedor.
 
 **Status:** O Noyce é novo e está mudando rápido. Se algo quebrar, [abra uma issue](https://github.com/NoyceDev/noyce/issues/new/choose) ou conte para nós no [Discord](https://discord.gg/PbGx9hz766).
 
 ## Por que o Noyce
 
 - **Um worktree por agente.** Os agentes trabalham em paralelo sem editar o mesmo checkout.
+- **Suas máquinas.** Rode agentes neste computador, no WSL ou em uma máquina SSH, com um terminal completo em cada uma.
 - **Um só lugar para revisar.** Diffs com comentários por linha, o painel do Git e a revisão de pull requests ficam ao lado do chat.
 - **Limites e transferência.** Uso e limites de cada agente, e um resumo curto que deixa outro agente continuar a tarefa quando um fica sem cota.
-- **Controle pelo celular.** Acompanhe os chats e responda a aprovações pelo celular ou por um navegador, com uma conexão criptografada de ponta a ponta.
+- **Controle pelo celular.** Acompanhe os chats, responda a aprovações e use terminais pelo celular ou por um navegador, com uma conexão criptografada de ponta a ponta.
 - **Local e sem telemetria.** Os servidores só escutam em `127.0.0.1`, e `noyce doctor --network` lista todas as conexões que o Noyce pode fazer.
 
 ## Download
@@ -38,8 +39,8 @@ Noyce, the open-source Agentic Development Environment (ambiente de desenvolvime
 | Plataforma | Obter o Noyce |
 | :--- | :--- |
 | **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (instalação por usuário, sem pedir permissão de administrador) |
-| **macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), na [versão mais recente](https://github.com/NoyceDev/noyce/releases/latest) |
-| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, na [versão mais recente](https://github.com/NoyceDev/noyce/releases/latest) |
+| **macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), na [versão mais recente](https://noyce.dev/downloads) |
+| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, na [versão mais recente](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 ou superior; permita instalações pelo navegador quando solicitado) |
 | **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, ou os arquivos da CLI e o `SHA256SUMS` na página de versões |
 
@@ -64,7 +65,7 @@ Os instaladores do Windows não têm assinatura Authenticode, então o SmartScre
 
 1. Instale e faça login por conta própria em pelo menos uma CLI de agente, por exemplo `claude`, `codex`, `agy` ou `opencode`.
 2. Abra o Noyce pelo app de desktop, ou execute `noyce console` para abri-lo no navegador. O daemon local só escuta em `127.0.0.1`.
-3. Escolha uma pasta de projeto e um agente, conclua qualquer aviso de primeiro uso no terminal do espaço de trabalho e comece a conversar.
+3. Escolha uma pasta de projeto ou um repositório e um agente, conclua qualquer aviso de primeiro uso no terminal do espaço de trabalho e comece a conversar.
 4. Execute `noyce doctor` para verificar as CLIs detectadas, as pastas de logs e todas as conexões de saída.
 
 ## Veja em ação
@@ -85,6 +86,38 @@ O Claude Code está perto do limite. Com um clique, o chat passa para o Codex co
 <td width="60%">
 
 <picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="Clicar em Switch to Codex em um aviso de limite, depois do qual o chat continua com o Codex" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Agentes em máquinas SSH</h3>
+
+Adicione uma máquina que você acessa por SSH e o Noyce verifica quais agentes estão instalados e com login feito nela. Abra um terminal completo nela, ou rode ali o comando de instalação ou de login com um botão. Os chats dela levam o nome da máquina, como "Codex on build-box".
+
+<a href="https://noyce.dev/docs">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/machines.webp" type="image/webp"><img src="media/machines.poster.jpg" alt="Configurações, Machines: uma máquina SSH com seus agentes, um terminal aberto nela e o Run in terminal digitando o comando de login do Codex" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Começar por um repositório</h3>
+
+Escolha um repositório no GitHub, GitLab ou Bitbucket, ou cole um endereço de clone. O Noyce clona, cria o worktree do chat e pergunta o quanto confiar no projeto antes de o agente começar. Também funciona em uma máquina SSH: o clone é feito nessa máquina, e o seu login daqui é usado só para esse clone e nunca fica salvo lá.
+
+<a href="https://noyce.dev/docs">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/repository.webp" type="image/webp"><img src="media/repository.poster.jpg" alt="Escolhendo um repositório do GitHub para um chat novo, as etapas do clone e a pergunta de confiança do projeto antes de o agente começar" width="100%"></picture>
 
 </td>
 </tr>
@@ -141,7 +174,7 @@ Veja o estado de um pull request, suas verificações e seus threads de revisão
 
 <h3>Controle pelo celular</h3>
 
-Abra o mesmo espaço de trabalho em um celular ou em qualquer navegador, por um relay criptografado de ponta a ponta, enquanto o seu computador estiver online.
+Abra o mesmo espaço de trabalho em um celular ou em qualquer navegador, por um relay criptografado de ponta a ponta, enquanto o seu computador estiver online. Chats, aprovações e terminais funcionam lá.
 
 <a href="https://noyce.dev/docs">Saiba mais</a>
 
@@ -275,14 +308,14 @@ Adicione plugins com temas de cor, prompts, presets de agentes de terminal e pai
 
 <h3>Servidores MCP</h3>
 
-Mantenha uma única lista de servidores MCP e o Noyce a adiciona a cada chat, não importa qual agente o execute.
+Mantenha uma única lista de servidores MCP e o Noyce a adiciona a cada chat, não importa qual agente o execute. Cada chat mostra quais servidores o agente recebeu e por que algum ficou de fora.
 
 <a href="https://noyce.dev/docs">Saiba mais</a>
 
 </td>
 <td width="60%">
 
-<picture><source srcset="media/mcp.webp" type="image/webp"><img src="media/mcp.poster.jpg" alt="A página de servidores MCP nas configurações" width="100%"></picture>
+<picture><source srcset="media/mcp.webp" type="image/webp"><img src="media/mcp.poster.jpg" alt="A visão geral de um chat com os servidores MCP que o agente recebeu e um que ficou de fora, com o motivo" width="100%"></picture>
 
 </td>
 </tr>
@@ -291,7 +324,7 @@ Mantenha uma única lista de servidores MCP e o Noyce a adiciona a cada chat, n�
 
 <h3>Confiança do projeto</h3>
 
-Escolha Ask, Trust edits ou Trust fully para cada projeto. Trust fully mostra um aviso antes de salvar.
+Escolha Ask, Trust edits, Trust fully ou Skip all permissions para cada projeto. Os dois últimos mostram um aviso antes de salvar.
 
 <a href="https://noyce.dev/docs">Saiba mais</a>
 
@@ -307,7 +340,7 @@ Escolha Ask, Trust edits ou Trust fully para cada projeto. Trust fully mostra um
 
 <h3>Relatar um problema</h3>
 
-Envie um relatório de bug ou feedback pela barra de status. Os logs só vão se você marcar, e antes você vê uma prévia com dados ocultados.
+Envie um relatório de bug ou feedback pela barra de status. Os logs só vão se você marcar, e antes você pode ver uma prévia com dados ocultados.
 
 <a href="https://noyce.dev/docs">Saiba mais</a>
 
@@ -338,13 +371,19 @@ No primeiro uso, o Noyce verifica cada CLI de agente e mostra o comando que reso
 
 ### Também incluído
 
+- **Tarefas.** Issues do GitHub, Linear e Jira em uma única página. Filtre o que está atribuído a você e depois inicie um chat ou um worktree para um issue, neste computador ou em uma máquina SSH, ou envie para um chat que já está trabalhando.
 - **Worktrees.** Cada agente pode rodar no seu próprio worktree, com a branch visível no cabeçalho do chat.
 - **Comparar.** Envie um pedido a dois agentes, cada um no seu próprio worktree, e fique com a resposta que preferir.
 - **Chat lateral.** Selecione um trecho de uma resposta e faça uma pergunta em um chat lateral sem atrapalhar o principal.
 - **Feed de atividade.** Um único feed do que os agentes fizeram em todos os worktrees, com o que precisa de você no topo.
 - **Painel de navegador e Annotate.** No app de desktop, fixe notas em uma página e envie ao agente com uma captura de tela e o código do elemento.
-- **Hosts remotos.** Registre um host sem interface com `noyce host`, ou rode agentes por SSH.
+- **Hosts remotos.** Registre um host sem interface com `noyce host`, ou adicione máquinas SSH em Settings > Machines.
 - **A CLI `noyce`.** Automatize worktrees, sessões, workers, agendamentos e o navegador.
+- **Ferramentas de integração.** Faça login no GitHub, GitLab, Bitbucket, Jira e Linear. Os agentes usam ferramentas tipadas para eles, e cada escrita pede sua confirmação antes, a menos que você permita em Agent tools. No Linear, os agentes podem listar, ler e comentar issues.
+- **Agentes organizam painéis.** Os agentes podem ver, abrir, dividir e redimensionar os painéis do espaço de trabalho do próprio chat.
+- **Copiar e colar no terminal.** Ctrl+C copia a seleção e, sem seleção, interrompe; Ctrl+V ou Shift+Insert colam, e o clique direito copia ou cola.
+- **Versões dos modelos Claude.** O menu de modelos mostra os modelos Claude pela versão com que seus chats rodaram, como Opus 5.5.
+- **Petrol & Copper.** Um tema escuro verde quase preto e um tema claro quente com detalhes em cobre. Os selos mostram um ícone, com as palavras em uma dica ao passar o mouse.
 
 </details>
 
@@ -380,7 +419,7 @@ As aprovações dependem do que o provedor expõe. Observar um agente não prova
 - **Somente loopback.** Os servidores locais escutam em `127.0.0.1` e exigem um token bearer além de verificar `Host` e `Origin`.
 - **Sem telemetria.** Sem análises e sem envio automático. `noyce doctor --network` lista cada endpoint de saída: a verificação de atualizações, a atualização opcional dos limites do provedor e o relay criptografado opcional.
 - **Histórico com dados ocultados.** Os resumos de atividade têm dados sensíveis ocultados antes de serem salvos. Isso reduz a exposição, mas não garante confidencialidade. Os logs dos próprios agentes são somente leitura.
-- **Nunca eleva permissões.** O Noyce nunca passa `--dangerously-skip-permissions`, `--yolo` nem opções parecidas.
+- **Não eleva permissões por conta própria.** O Noyce só passa `--dangerously-skip-permissions`, `--yolo` ou opções parecidas para um projeto que você colocar em Skip all permissions, e nunca em retomadas automáticas ou execuções agendadas.
 - **Rótulos de confiança.** Cada contagem de tokens, custo e limite indica se é exato, estimado ou desconhecido.
 - **Remoto criptografado.** O acesso por celular e navegador passa por um relay criptografado de ponta a ponta. Ele ainda não passou por uma revisão de segurança independente.
 

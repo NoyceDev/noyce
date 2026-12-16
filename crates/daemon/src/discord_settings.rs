@@ -26,6 +26,38 @@ pub(crate) fn clean_token(raw: &str) -> String {
     raw.trim().trim_start_matches("Bot ").trim().to_owned()
 }
 
+/// Profile pref holding the Application ID the owner pasted. Not a secret.
+const APP_ID_KEY: &str = "discord_app_id";
+
+/// The Application ID pasted in Settings, Discord, if any.
+pub(crate) fn saved_app_id(db: &Database, profile_id: &str) -> Option<String> {
+    db.get_profile_pref(profile_id, APP_ID_KEY)
+        .ok()
+        .flatten()
+        .filter(|id| !id.trim().is_empty())
+}
+
+/// The install link: from the pasted Application ID, or the one the token reported.
+pub(crate) fn install_url_for(db: &Database, profile_id: &str) -> Option<String> {
+    saved_app_id(db, profile_id)
+        .or_else(|| crate::discord::known_app_id_for_profile(profile_id))
+        .map(|id| crate::discord::install_url(&id))
+}
+
+fn save_app_id(db: &Database, profile_id: &str, id: &str) -> Result<(), Value> {
+    let result = if id.is_empty() {
+        db.delete_profile_pref(profile_id, APP_ID_KEY)
+    } else {
+        db.set_profile_pref(profile_id, APP_ID_KEY, id)
+    };
+    result.map_err(|_| {
+        error(
+            "Noyce could not save the Application ID.",
+            "Try again. If it keeps failing, restart Noyce.",
+        )
+    })
+}
+
 fn error(message: &str, recovery: &str) -> Value {
     json!({"type": "error", "message": format!("{message} {recovery}"), "recovery": recovery})
 }
@@ -45,13 +77,22 @@ async fn load_profile_discord_token(profile_id: &str) -> Option<String> {
 async fn overview(db: &Arc<Mutex<Database>>, profile_id: &str) -> Value {
     let saved = load_profile_discord_token(profile_id).await.is_some();
     let notifications = crate::discord_notify::load_for_profile(&*db.lock().await, profile_id);
+    let (app_id, install_url) = {
+        let guard = db.lock().await;
+        (
+            saved_app_id(&guard, profile_id),
+            install_url_for(&guard, profile_id),
+        )
+    };
     let status = crate::bot_inbound::status_snapshot_for(profile_id);
     json!({
         "type": "discord_settings",
         "profile_id": profile_id,
         "token_saved": saved,
-        "install_url": crate::discord::known_app_id_for_profile(profile_id).map(|id| crate::discord::install_url(&id)),
+        "app_id": app_id,
+        "install_url": install_url,
         "permissions": crate::discord::PERMISSIONS.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+        "permission_bits": crate::discord::PERMISSION_BITS.to_string(),
         "status": status.get("discord").cloned().unwrap_or(Value::Null),
         "lease": crate::bot_lease::snapshot(profile_id, ConnectorKind::Discord),
         "notifications": notifications,
@@ -103,6 +144,23 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             crate::bots::mark_config_changed();
             overview(db, &profile_id).await
         }
+        "discord_app_id_save" => {
+            let value = request["value"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            if !value.is_empty() && !crate::discord::app_id_shape(&value) {
+                return error(
+                    "That is not a Discord Application ID.",
+                    "In the Discord developer portal open your app, choose General Information, and copy Application ID. It is a long number, not the public key or the token.",
+                );
+            }
+            if let Err(reply) = save_app_id(&*db.lock().await, &profile_id, &value) {
+                return reply;
+            }
+            overview(db, &profile_id).await
+        }
         "discord_token_remove" => {
             if let Some(token) = load_profile_discord_token(&profile_id).await {
                 crate::bot_lease::release(
@@ -133,6 +191,21 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 Ok(mut result) => {
                     result["type"] = json!("discord_test");
                     result["profile_id"] = json!(profile_id);
+                    let token_app = result["app_id"].as_str().unwrap_or_default().to_owned();
+                    let guard = db.lock().await;
+                    match saved_app_id(&guard, &profile_id) {
+                        // Fill the field in from the token, so the install link is right.
+                        None if crate::discord::app_id_shape(&token_app) => {
+                            let _ = save_app_id(&guard, &profile_id, &token_app);
+                        }
+                        Some(saved) if !token_app.is_empty() && saved != token_app => {
+                            result["ok"] = json!(false);
+                            result["warning"] = json!(format!(
+                                "The bot token belongs to application {token_app}, but the Application ID field says {saved}. The install link would add a different bot. Paste the Application ID of the app whose token you saved."
+                            ));
+                        }
+                        _ => {}
+                    }
                     result
                 }
                 Err(failure) => error(&failure.message, &failure.recovery),

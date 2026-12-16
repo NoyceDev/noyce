@@ -321,8 +321,40 @@ fn long_replies_split_and_buttons_parse_strictly() {
     assert!(parse_button("noyce:delete:req-1").is_none());
     assert!(parse_button("noyce:approve:").is_none());
     assert!(parse_button("other:approve:req-1").is_none());
-    // View Channels through Send Messages in Threads.
-    assert_eq!(crate::discord::permission_bits(), 309_237_763_072);
+}
+
+#[test]
+fn install_link_asks_for_exactly_the_permissions_the_bot_uses() {
+    use crate::discord::{PERMISSION_BITS, PERMISSIONS, install_url, permission_bits};
+    // View Channels, Send Messages, Read Message History, Create Public Threads, Send
+    // Messages in Threads.
+    assert_eq!(PERMISSION_BITS, 309_237_713_920);
+    assert_eq!(permission_bits(), PERMISSION_BITS);
+    assert_eq!(
+        PERMISSION_BITS,
+        (1 << 10) | (1 << 11) | (1 << 16) | (1 << 35) | (1 << 38)
+    );
+    let names: Vec<&str> = PERMISSIONS.iter().map(|(name, _)| *name).collect();
+    assert!(!names.contains(&"Embed Links") && !names.contains(&"Attach Files"));
+    assert!(!names.contains(&"Administrator"));
+    assert_eq!(
+        install_url("123456789012345678"),
+        "https://discord.com/oauth2/authorize?client_id=123456789012345678&scope=bot%20applications.commands&permissions=309237713920"
+    );
+    // The privileged Message Content intent (1 << 15) is not needed: mentions and direct
+    // messages carry their text without it.
+    assert_eq!(crate::discord::INTENTS & (1 << 15), 0);
+}
+
+#[test]
+fn application_ids_must_be_snowflakes() {
+    use crate::discord::app_id_shape;
+    assert!(app_id_shape("123456789012345678"));
+    assert!(app_id_shape("12345678901234567"));
+    assert!(!app_id_shape("1234"));
+    assert!(!app_id_shape("12345678901234567a"));
+    assert!(!app_id_shape("abc.def.ghi"));
+    assert!(!app_id_shape(""));
 }
 
 #[test]
@@ -1021,4 +1053,36 @@ fn failed_catch_up_reads_explain_what_to_do() {
         .expect("note");
     assert!(note.contains("one channel"));
     assert!(note.contains("Read Message History"));
+}
+
+#[tokio::test]
+async fn pasted_application_id_builds_the_install_link_and_bad_ids_are_explained() {
+    use crate::discord_settings::{install_url_for, remote_command, saved_app_id};
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+    let profile = noyce_core::profiles::DEFAULT_PROFILE_ID;
+    let reply = remote_command(
+        &db,
+        &json!({"type": "discord_app_id_save", "value": "MTIz.abc.def"}),
+    )
+    .await;
+    assert_eq!(reply["type"], "error");
+    assert!(text_of(&reply, "message").starts_with("That is not a Discord Application ID."));
+    assert!(text_of(&reply, "recovery").contains("General Information"));
+    assert!(saved_app_id(&*db.lock().await, profile).is_none());
+
+    db.lock()
+        .await
+        .set_profile_pref(profile, "discord_app_id", "123456789012345678")
+        .expect("pref");
+    let guard = db.lock().await;
+    assert_eq!(
+        saved_app_id(&guard, profile).as_deref(),
+        Some("123456789012345678")
+    );
+    assert_eq!(
+        install_url_for(&guard, profile).as_deref(),
+        Some(
+            "https://discord.com/oauth2/authorize?client_id=123456789012345678&scope=bot%20applications.commands&permissions=309237713920"
+        )
+    );
 }

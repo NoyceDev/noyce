@@ -1,5 +1,6 @@
 // Overview: which MCP servers this chat's agent got from Noyce when it started, and which in
 // scope it did not get (with the reason). Read from the record the launch wrote; names only.
+import { MetaState } from '../ui/MetaState';
 import { useCallback, useEffect, useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
@@ -27,7 +28,7 @@ export function McpSection({ source, chat }: { source: Source; chat: Chat }) {
     <div>
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <Icon name="tools" /><span className="grow">MCP servers</span>
-        <span className="meta">{meta}</span>
+        <MetaState text={meta} empty={meta === 'None'} />
         <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
       </button>
       {open && (

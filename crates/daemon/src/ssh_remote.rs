@@ -184,7 +184,59 @@ pub(crate) fn handles(kind: &str) -> bool {
             | "ssh_end"
             | "ssh_worktrees"
             | "ssh_worktree_remove"
+            | "ssh_machine_terminal"
+            | "ssh_machine_terminal_close"
+            | "ssh_clone"
     )
+}
+
+/// The one shell Settings > Machines opens on a target, for installing and signing in to agents
+/// there: `machine-terminal-<hash>`, its tmux session `noyce-term-m<hash>`.
+pub(crate) fn machine_terminal_id(target: &SshTarget) -> String {
+    use sha2::Digest as _;
+    let key = format!(
+        "machine:ssh://{}{}",
+        crate::ssh::destination(target),
+        target.cwd
+    );
+    let digest = sha2::Sha256::digest(key.as_bytes());
+    let hash: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("machine-terminal-{hash}")
+}
+
+fn machine_terminal_tmux(id: &str) -> String {
+    format!("noyce-term-m{}", id.trim_start_matches("machine-terminal-"))
+}
+
+async fn machine_terminal(target: &SshTarget, close: bool) -> Value {
+    let id = machine_terminal_id(target);
+    let running = noyce_pty::list_active_sessions()
+        .into_iter()
+        .any(|record| record.session_id == id);
+    if close {
+        if running && noyce_pty::stop_session(&id).await.is_err() {
+            return json!({"type": "error", "message": "The terminal could not be closed. Type exit in it, or close it again."});
+        }
+        let _ = run(
+            target,
+            KILL_SCRIPT,
+            &[&machine_terminal_tmux(&id)],
+            CHECK_TIMEOUT,
+        )
+        .await;
+        return json!({"type": "ssh_machine_terminal_closed", "target_id": target.id});
+    }
+    if !running {
+        let remote = remote_sh(
+            &crate::ssh_host::terminal_script(),
+            &[&target.cwd, &machine_terminal_tmux(&id)],
+        );
+        let workspace = workspace_label(target, &target.cwd);
+        if let Err(message) = start_client(&id, target, &workspace, remote).await {
+            return json!({"type": "error", "message": message});
+        }
+    }
+    json!({"type": "ssh_machine_terminal", "target_id": target.id, "terminal_id": id})
 }
 
 // ---------------------------------------------------------------------------------------
@@ -224,13 +276,31 @@ fn check_script() -> String {
 {RESOLVE_DIR}
 printf 'folder=%s\n' "$d"
 for a in {agents}; do p=$(command -v "$a" 2>/dev/null) && printf 'agent=%s=%s\n' "$a" "$p"; done
+t=; command -v timeout >/dev/null 2>&1 && t="timeout 10"
+{checks}
 p=$(command -v tmux 2>/dev/null) && printf 'tmux=%s\n' "$p"
 command -v git >/dev/null 2>&1 && echo git=yes
 if [ -d "$d" ]; then echo folder_exists=yes; git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1 && echo git_repo=yes; fi
 printf 'system=%s\n' "$(uname -sm 2>/dev/null)"
 exit 0"#,
-        agents = AGENTS.iter().map(|a| a.cli).collect::<Vec<_>>().join(" ")
+        agents = AGENTS.iter().map(|a| a.cli).collect::<Vec<_>>().join(" "),
+        checks = sign_in_checks(),
     )
+}
+
+/// One line per agent with a status check: run it with no input and print only its exit code,
+/// so nothing the agent prints about the account leaves the machine.
+fn sign_in_checks() -> String {
+    AGENTS
+        .iter()
+        .filter_map(|agent| agent_setup(agent.cli).status.map(|status| (agent.cli, status)))
+        .map(|(cli, status)| {
+            format!(
+                r#"if command -v {cli} >/dev/null 2>&1; then $t {status} </dev/null >/dev/null 2>&1; printf 'signin=%s=%s\n' {cli} $?; fi"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `$1` folder, `$2` tmux session name (empty: no tmux), `$3` the agent command line.
@@ -381,6 +451,96 @@ pub(crate) fn parse_tmux_list(stdout: &str) -> Option<Vec<TmuxSession>> {
 pub(crate) struct FoundAgent {
     pub id: String,
     pub path: String,
+    /// What the agent's own sign-in check said on that machine: `yes`, `no` or `timeout`.
+    /// `None` when the agent has no check Noyce trusts, so it never reads as ready by guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in: Option<String>,
+}
+
+/// How to set an agent up on a machine Noyce reaches over SSH: the official install command, the
+/// sign-in that works without a browser on that machine, and the provider's own status check.
+/// Run on the machine by the person, never copied from this computer.
+pub(crate) struct AgentSetup {
+    pub install: &'static str,
+    pub sign_in: &'static str,
+    /// Exits 0 when signed in, nonzero otherwise. `None`: no check Noyce has verified.
+    pub status: Option<&'static str>,
+}
+
+pub(crate) fn agent_setup(cli: &str) -> AgentSetup {
+    match cli {
+        "claude" => AgentSetup {
+            install: "curl -fsSL https://claude.ai/install.sh | bash",
+            sign_in: "claude auth login",
+            status: Some("claude auth status"),
+        },
+        "codex" => AgentSetup {
+            install: "npm install -g @openai/codex",
+            sign_in: "codex login --device-auth",
+            status: Some("codex login status"),
+        },
+        "agy" => AgentSetup {
+            install: "Install the Antigravity CLI for Linux from https://antigravity.google/download",
+            sign_in: "agy login --no-browser",
+            status: Some("agy login --status"),
+        },
+        "opencode" => AgentSetup {
+            install: "curl -fsSL https://opencode.ai/install | bash",
+            sign_in: "opencode auth login",
+            status: None,
+        },
+        "aider" => AgentSetup {
+            install: "python -m pip install aider-install && aider-install",
+            sign_in: "Set the API key aider uses for your model in ~/.profile on that machine",
+            status: None,
+        },
+        "gemini" => AgentSetup {
+            install: "npm install -g @google/gemini-cli",
+            sign_in: "gemini  (then choose a sign-in method)",
+            status: None,
+        },
+        "goose" => AgentSetup {
+            install: "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | bash",
+            sign_in: "goose configure",
+            status: None,
+        },
+        "cline" => AgentSetup {
+            install: "npm install -g cline",
+            sign_in: "cline auth",
+            status: None,
+        },
+        _ => AgentSetup {
+            install: "Follow the agent's own install guide",
+            sign_in: "Follow the agent's own sign-in guide",
+            status: None,
+        },
+    }
+}
+
+/// The per-agent setup the console shows for a machine, in the order of [`AGENTS`].
+pub(crate) fn setup_rows(check: &TargetCheck) -> Vec<serde_json::Value> {
+    AGENTS
+        .iter()
+        .map(|agent| {
+            let setup = agent_setup(agent.cli);
+            let found = check.agents.iter().find(|a| a.id == agent.cli);
+            let state = match found.map(|a| a.signed_in.as_deref()) {
+                None => "not_installed",
+                Some(Some("yes")) => "ready",
+                Some(Some("no")) => "sign_in_required",
+                Some(Some(_)) => "error",
+                Some(None) => "not_checked",
+            };
+            serde_json::json!({
+                "cli": agent.cli,
+                "name": agent.name,
+                "state": state,
+                "install": setup.install,
+                "sign_in": setup.sign_in,
+                "status_check": setup.status,
+            })
+        })
+        .collect()
 }
 
 /// What the last Test found on a target.
@@ -441,7 +601,23 @@ pub(crate) fn parse_check(stdout: &str, checked_at: &str) -> Option<TargetCheck>
                     check.agents.push(FoundAgent {
                         id: id.to_owned(),
                         path: path.to_owned(),
+                        signed_in: None,
                     });
+                }
+            }
+            "signin" => {
+                if let Some((id, code)) = value.split_once('=')
+                    && let Some(agent) = check.agents.iter_mut().find(|a| a.id == id)
+                    && agent_setup(id).status.is_some()
+                {
+                    agent.signed_in = Some(
+                        match code.trim() {
+                            "0" => "yes",
+                            "124" => "timeout",
+                            _ => "no",
+                        }
+                        .to_owned(),
+                    );
                 }
             }
             "tmux" if value.starts_with('/') => check.tmux = Some(value.to_owned()),
@@ -675,6 +851,107 @@ pub(crate) fn mux_options(dir: &Path) -> Vec<String> {
     ]
 }
 
+/// Most bytes of standard output one remote command may return (file reads, diffs).
+const MAX_REMOTE_STDOUT: usize = 64 * 1024 * 1024;
+/// Most bytes of error output kept from one remote command; the rest is read and dropped.
+const MAX_REMOTE_STDERR: usize = 256 * 1024;
+
+/// Why [`run_piped`] stopped.
+#[derive(Debug)]
+pub(crate) enum PipeError {
+    /// Starting the program or reading its output failed.
+    Io(std::io::Error),
+    /// Standard output passed its cap; the program was stopped.
+    TooLarge,
+}
+
+/// What a piped run produced.
+#[derive(Debug)]
+pub(crate) struct PipedOutput {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Reads `reader` to its end, keeping at most `max` bytes. Past `max`, `stop` ends the read
+/// with [`PipeError::TooLarge`]; otherwise the rest is read and dropped so the writer never
+/// blocks on a full pipe.
+async fn collect_capped<R: tokio::io::AsyncRead + Unpin>(
+    reader: Option<R>,
+    max: usize,
+    stop: bool,
+) -> Result<Vec<u8>, PipeError> {
+    use tokio::io::AsyncReadExt as _;
+    let mut out = Vec::new();
+    let Some(mut reader) = reader else {
+        return Ok(out);
+    };
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf).await.map_err(PipeError::Io)?;
+        if n == 0 {
+            return Ok(out);
+        }
+        let room = max.saturating_sub(out.len());
+        if n > room {
+            if stop {
+                return Err(PipeError::TooLarge);
+            }
+            out.extend_from_slice(&buf[..room]);
+        } else {
+            out.extend_from_slice(&buf[..n]);
+        }
+    }
+}
+
+/// Starts `command` with piped output, writes `stdin` while reading stdout and stderr at the
+/// same time (a program that prints a lot before it reads its input can't deadlock), and
+/// keeps at most `max_stdout` and `max_stderr` bytes. The child is killed when this future is
+/// dropped, so a caller's time limit also stops it.
+pub(crate) async fn run_piped(
+    mut command: tokio::process::Command,
+    stdin: Option<Vec<u8>>,
+    max_stdout: usize,
+    max_stderr: usize,
+) -> Result<PipedOutput, PipeError> {
+    use tokio::io::AsyncWriteExt as _;
+    command
+        .stdin(if stdin.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(PipeError::Io)?;
+    let input = child.stdin.take();
+    let feed = async move {
+        if let (Some(bytes), Some(mut pipe)) = (stdin, input) {
+            // A program may exit without reading all of its input; its exit code says how it went.
+            match pipe.write_all(&bytes).await {
+                Ok(()) => {
+                    let _ = pipe.shutdown().await;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+                Err(error) => return Err(PipeError::Io(error)),
+            }
+        }
+        Ok(())
+    };
+    let (_, stdout, stderr) = tokio::try_join!(
+        feed,
+        collect_capped(child.stdout.take(), max_stdout, true),
+        collect_capped(child.stderr.take(), max_stderr, false),
+    )?;
+    let status = child.wait().await.map_err(PipeError::Io)?;
+    Ok(PipedOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// Runs one remote script over the shared connection, feeding it `stdin`, and returns its
 /// raw output. Only a failed connection is an error; the script's own exit code is in `Ran`.
 pub(crate) async fn run_raw(
@@ -684,7 +961,6 @@ pub(crate) async fn run_raw(
     stdin: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<Ran, RunError> {
-    use tokio::io::AsyncWriteExt as _;
     let Some(program) = ssh_program() else {
         return Err(RunError::Missing);
     };
@@ -692,32 +968,27 @@ pub(crate) async fn run_raw(
     ssh_args.extend(build_ssh_args(target));
     ssh_args.push(remote_sh(script, args));
     let mut command = std::process::Command::new(program);
-    command
-        .args(&ssh_args)
-        .stdin(if stdin.is_some() {
-            std::process::Stdio::piped()
-        } else {
-            std::process::Stdio::null()
-        })
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    command.args(&ssh_args);
     hide_window(&mut command);
-    let mut command = tokio::process::Command::from(command);
-    command.kill_on_drop(true);
-    let work = async {
-        let mut child = command.spawn()?;
-        if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            pipe.write_all(&bytes).await?;
-            pipe.shutdown().await?;
-        }
-        child.wait_with_output().await
-    };
+    // `run_piped` sets up the pipes; dropping the run (time limit, cancelled request) stops ssh.
+    let command = tokio::process::Command::from(command);
+    let work = run_piped(command, stdin, MAX_REMOTE_STDOUT, MAX_REMOTE_STDERR);
     let output = match tokio::time::timeout(timeout, work).await {
         Ok(Ok(output)) => output,
-        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+        Ok(Err(PipeError::TooLarge)) => {
+            return Err(RunError::Connection(
+                "output_too_large",
+                format!(
+                    "{} sent more than {} MiB of output for one command, so Noyce stopped it. Open a smaller file or folder, or run the command in a terminal on that machine.",
+                    label(target),
+                    MAX_REMOTE_STDOUT / (1024 * 1024)
+                ),
+            ));
+        }
+        Ok(Err(PipeError::Io(error))) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(RunError::Missing);
         }
-        Ok(Err(error)) => {
+        Ok(Err(PipeError::Io(error))) => {
             return Err(RunError::Connection(
                 "ssh_failed",
                 format!(
@@ -753,6 +1024,15 @@ pub(crate) async fn run_raw(
 // ---------------------------------------------------------------------------------------
 // Stored state: last checks and remote chats.
 // ---------------------------------------------------------------------------------------
+
+/// A check as the console reads it: what was found plus each agent's setup state and commands.
+pub(crate) fn check_view(check: &TargetCheck) -> Value {
+    let mut view = serde_json::to_value(check).unwrap_or_else(|_| json!({}));
+    if check.reachable {
+        view["setup"] = Value::Array(setup_rows(check));
+    }
+    view
+}
 
 pub(crate) fn load_checks(db: &Database) -> BTreeMap<String, TargetCheck> {
     db.conn_query_pref(CHECKS_KEY)
@@ -822,6 +1102,23 @@ fn load_sessions(db: &Database) -> Vec<RemoteSession> {
         .flatten()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
+}
+
+/// Which machine each remote chat runs on and how its connection stands, for the chat list.
+pub(crate) fn session_summaries(db: &Database) -> Vec<Value> {
+    load_sessions(db)
+        .into_iter()
+        .map(|s| json!({"session_id": s.session_id, "target_id": s.target_id, "state": s.state}))
+        .collect()
+}
+
+/// How many chats on `target_id` have not ended: changing which machine the target names would
+/// silently move them to another computer.
+pub(crate) fn open_chats_on(db: &Database, target_id: &str) -> usize {
+    load_sessions(db)
+        .iter()
+        .filter(|s| s.target_id == target_id && s.state != "ended")
+        .count()
 }
 
 fn store_sessions(db: &Database, sessions: &[RemoteSession]) -> Result<(), String> {
@@ -945,9 +1242,16 @@ pub(crate) async fn remote_command(db: &Db, request: &Value) -> Value {
             };
             let check = run_check(&target).await;
             save_check(&*db.lock().await, &target.id, &check);
-            json!({"type": "ssh_check", "target_id": target.id, "check": check})
+            json!({"type": "ssh_check", "target_id": target.id, "check": check_view(&check)})
         }
         "ssh_launch" => launch(db, request).await,
+        "ssh_clone" => clone_repo(db, request).await,
+        "ssh_machine_terminal" | "ssh_machine_terminal_close" => {
+            let Some(target) = target_from(db, request).await else {
+                return no_target();
+            };
+            machine_terminal(&target, kind == "ssh_machine_terminal_close").await
+        }
         "ssh_session" => {
             let Some(id) = request.get("session_id").and_then(Value::as_str) else {
                 return json!({"type": "error", "message": "Choose a chat first."});
@@ -963,7 +1267,7 @@ pub(crate) async fn remote_command(db: &Db, request: &Value) -> Value {
                         "resumable": remote_agent(&session.agent).is_some_and(|a| !a.resume.is_empty()),
                         "agent_name": remote_agent(&session.agent).map(|a| a.name),
                         "session": session,
-                        "host": target.as_ref().map(label),
+                        "host": target.as_ref().map(crate::ssh::machine_name),
                         "client_running": connected,
                     })
                 }
@@ -1121,10 +1425,167 @@ fn refuse(code: &str, message: impl Into<String>) -> Value {
     json!({"type": "error", "code": code, "message": message.into()})
 }
 
-pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
+/// Clones (or updates) a repository into `~/noyce/repos/<host>/<owner>/<name>` on a machine
+/// over SSH, with the GitHub, GitLab or Bitbucket sign-in on this computer handed to git for that
+/// one command only: it goes over stdin, never into argv, the remote URL or a file there.
+async fn clone_repo(db: &Db, request: &Value) -> Value {
     let Some(target) = target_from(db, request).await else {
         return no_target();
     };
+    let host = label(&target);
+    let Some(url) = request.get("clone_url").and_then(Value::as_str) else {
+        return refuse("bad_url", "Choose a repository first.");
+    };
+    let url = url.trim();
+    let segments = match crate::repo_prep::parse_clone_url(url, false) {
+        Ok(segments) => segments,
+        Err(message) => return refuse("bad_url", message),
+    };
+    let branch = request
+        .get("branch")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
+    if branch.is_some_and(|b| {
+        b.starts_with('-')
+            || b.len() > 200
+            || b.chars().any(|c| c.is_control() || c.is_whitespace())
+    }) {
+        return refuse("bad_branch", "That branch name is not valid.");
+    }
+    let cred = match request
+        .get("provider")
+        .and_then(Value::as_str)
+        .and_then(crate::connections::Provider::parse)
+    {
+        Some(provider) => {
+            let profile = match db.lock().await.active_profile_id() {
+                Ok(profile) => profile,
+                Err(_) => return refuse("profile", "Noyce could not read the active profile."),
+            };
+            match crate::repo_list::resolve_source(
+                db,
+                &profile,
+                provider,
+                &crate::connections::Endpoints::live(),
+            )
+            .await
+            {
+                Ok(source) if crate::repo_list::url_matches_host(url, &source.git_host) => {
+                    crate::repo_list::git_credential(&source).await
+                }
+                Ok(_) | Err(_) => None,
+            }
+        }
+        None => None,
+    };
+    // Only https clones take a token; ssh addresses use the machine's own keys.
+    let cred = cred.filter(|c| {
+        url.to_ascii_lowercase()
+            .strip_prefix("https://")
+            .is_some_and(|rest| {
+                rest.split('/')
+                    .next()
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case(&c.host)
+            })
+    });
+    let dest = format!("~/noyce/repos/{}", segments.join("/"));
+    let (user, stdin) = match &cred {
+        Some(c) => (
+            c.username.clone(),
+            Some(format!("{}\n", c.token).into_bytes()),
+        ),
+        None => (String::new(), None),
+    };
+    let ran = run_raw(
+        &target,
+        &clone_script(),
+        &[&dest, url, branch.unwrap_or(""), &user],
+        stdin,
+        Duration::from_secs(15 * 60),
+    )
+    .await;
+    match ran {
+        Ok(ran) if ran.code == 0 => {
+            let folder = String::from_utf8_lossy(&ran.stdout).trim().to_owned();
+            json!({"type": "ssh_cloned", "target_id": target.id, "folder": folder})
+        }
+        Ok(ran) => {
+            let tail: String = ran
+                .stderr
+                .trim()
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .chars()
+                .take(300)
+                .collect();
+            let message = match ran.code {
+                90 => format!(
+                    "Git is not installed on {host}. Install it there (for example `sudo apt install git`), then try again."
+                ),
+                91 => format!(
+                    "{host} could not clone the repository: {tail}. Check that this sign-in can read it, or that {host} can reach the Git host."
+                ),
+                92 => format!("{host} could not update its copy of the repository: {tail}."),
+                93 => {
+                    format!("The branch was not found on {host}'s copy of the repository: {tail}.")
+                }
+                _ => format!("Cloning on {host} stopped: {tail}."),
+            };
+            refuse("clone_failed", message)
+        }
+        Err(RunError::Missing) => refuse("ssh_missing", SSH_MISSING),
+        Err(RunError::Connection(code, message)) => refuse(code, message),
+        Err(RunError::Remote(_, stderr)) => refuse("clone_failed", stderr),
+    }
+}
+
+/// `$1` destination, `$2` clone URL, `$3` branch or empty, `$4` git username or empty; the token,
+/// when there is one, is the first line of stdin. Prints the folder.
+fn clone_script() -> String {
+    format!(
+        r#"{RESOLVE_DIR}
+command -v git >/dev/null 2>&1 || exit 90
+NOYCE_GIT_USER=$4; NOYCE_GIT_TOKEN=
+[ -n "$4" ] && IFS= read -r NOYCE_GIT_TOKEN
+export NOYCE_GIT_USER NOYCE_GIT_TOKEN GIT_TERMINAL_PROMPT=0
+g() {{
+  if [ -n "$NOYCE_GIT_TOKEN" ]; then
+    git -c credential.helper= -c 'credential.helper=!f() {{ echo "username=$NOYCE_GIT_USER"; echo "password=$NOYCE_GIT_TOKEN"; }}; f' "$@"
+  else git "$@"; fi
+}}
+if [ -d "$d/.git" ]; then
+  g -C "$d" fetch -q origin 1>&2 || exit 92
+else
+  mkdir -p "$(dirname "$d")" || exit 91
+  g clone -q "$2" "$d" 1>&2 || exit 91
+fi
+if [ -n "$3" ]; then
+  git -C "$d" checkout -q "$3" 1>&2 2>/dev/null || git -C "$d" checkout -q -b "$3" "origin/$3" 1>&2 || exit 93
+fi
+printf '%s
+' "$d""#
+    )
+}
+
+pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
+    let Some(mut target) = target_from(db, request).await else {
+        return no_target();
+    };
+    // A chat can start in another folder on the machine (a repository Noyce cloned there).
+    if let Some(folder) = request
+        .get("folder")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+    {
+        if folder.len() > 1024 || folder.starts_with('-') || folder.chars().any(char::is_control) {
+            return refuse("bad_folder", "That folder name is not valid.");
+        }
+        folder.clone_into(&mut target.cwd);
+    }
     let host = label(&target);
     let wanted = request
         .get("agent")
@@ -1264,7 +1725,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         }
     };
 
-    let title = format!("{} on {}", agent.name, target.host);
+    let title = format!("{} on {}", agent.name, crate::ssh::machine_name(&target));
     let started_at = chrono::DateTime::parse_from_rfc3339(&record.started_at)
         .map_or(stamp, |time| time.to_utc());
     let session = RemoteSession {
@@ -1413,9 +1874,12 @@ fn save_chat_rows(
         kind: ActivityKind::ToolStart,
         tool_name: None,
         summary_redacted: Some(if first {
-            format!("Remote agent started on {}", label(target))
+            format!(
+                "Remote agent started on {}",
+                crate::ssh::machine_name(target)
+            )
         } else {
-            format!("Reconnected to {}", label(target))
+            format!("Reconnected to {}", crate::ssh::machine_name(target))
         }),
         duration_ms: None,
     };
@@ -2186,6 +2650,54 @@ async fn watch(db: &Db, id: &str) {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn a_target_with_open_chats_keeps_its_machine() {
+        use std::sync::Arc;
+        let db = Arc::new(tokio::sync::Mutex::new(
+            Database::open_in_memory().expect("db"),
+        ));
+        let save = |host: &str, cwd: &str| serde_json::json!({"type": "ssh_target_save", "id": "t1", "host": host, "user": "dev", "cwd": cwd});
+        assert_eq!(
+            crate::ssh::remote_command(&db, &save("buildbox", "/work/app")).await["type"],
+            "ssh_target_saved"
+        );
+        let chat = |state: &str| RemoteSession {
+            session_id: "ssh-chat-1".into(),
+            target_id: "t1".into(),
+            agent: "claude-code".into(),
+            folder: "/work/app".into(),
+            tmux: None,
+            worktree: None,
+            title: "t".into(),
+            started_at: String::new(),
+            attached_at: String::new(),
+            state: state.into(),
+            note: None,
+            attempts: 0,
+        };
+        store_sessions(&*db.lock().await, &[chat("detached")]).expect("store");
+        let moved = crate::ssh::remote_command(&db, &save("otherbox", "/work/app")).await;
+        assert_eq!(moved["type"], "error", "{moved}");
+        assert!(
+            moved["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("still run on buildbox"),
+            "{moved}"
+        );
+        // Another folder on the same machine is fine.
+        assert_eq!(
+            crate::ssh::remote_command(&db, &save("buildbox", "/work/other")).await["type"],
+            "ssh_target_saved"
+        );
+        // Once its chats ended, the target may name another machine.
+        store_sessions(&*db.lock().await, &[chat("ended")]).expect("store");
+        assert_eq!(
+            crate::ssh::remote_command(&db, &save("otherbox", "/work/other")).await["type"],
+            "ssh_target_saved"
+        );
+    }
     use super::*;
 
     fn target() -> SshTarget {
@@ -2195,6 +2707,7 @@ mod tests {
             user: Some("dev".into()),
             port: Some(2222),
             cwd: "~/my project".into(),
+            name: None,
         }
     }
 
@@ -2411,6 +2924,74 @@ mod tests {
         assert!(parse_check("no marker", "x").is_none());
     }
 
+    /// Phase 2: each agent on a machine reads as Ready only when its own sign-in check said so.
+    /// Agents without a check Noyce has verified say "not checked", never Ready.
+    #[test]
+    fn machine_agents_read_ready_only_from_their_own_sign_in_check() {
+        let out = "\u{1e}NOYCE-CHECK\u{1e}\nagent=claude=/usr/bin/claude\nagent=codex=/usr/bin/codex\nagent=agy=/usr/bin/agy\nagent=opencode=/usr/bin/opencode\nsignin=claude=0\nsignin=codex=1\nsignin=agy=124\nsignin=opencode=0\nsignin=gemini=0\n";
+        let check = parse_check(out, "2026-12-16T00:00:00Z").expect("check");
+        let rows = setup_rows(&check);
+        let state = |cli: &str| {
+            rows.iter()
+                .find(|row| row["cli"] == cli)
+                .map(|row| row["state"].as_str().unwrap_or_default().to_owned())
+                .unwrap_or_default()
+        };
+        assert_eq!(state("claude"), "ready");
+        assert_eq!(state("codex"), "sign_in_required");
+        assert_eq!(
+            state("agy"),
+            "error",
+            "a check that timed out is not a sign-in answer"
+        );
+        assert_eq!(
+            state("opencode"),
+            "not_checked",
+            "no verified check: never ready by guess"
+        );
+        assert_eq!(
+            state("gemini"),
+            "not_installed",
+            "a sign-in line alone is not an install"
+        );
+        assert_eq!(rows.len(), AGENTS.len());
+        let codex = rows
+            .iter()
+            .find(|row| row["cli"] == "codex")
+            .expect("codex");
+        assert_eq!(codex["sign_in"], "codex login --device-auth");
+        assert_eq!(codex["status_check"], "codex login status");
+        // Older saved checks have no sign-in field and still load.
+        let old: TargetCheck = serde_json::from_str(
+            r#"{"reachable":true,"checked_at":"x","agents":[{"id":"claude","path":"/c"}]}"#,
+        )
+        .expect("old check");
+        assert_eq!(old.agents[0].signed_in, None);
+        assert_eq!(check_view(&old)["setup"][0]["state"], "not_checked");
+    }
+
+    /// The sign-in checks keep the account to the machine: only exit codes come back, nothing
+    /// reads from the terminal, and each is bounded in time.
+    #[test]
+    fn sign_in_checks_send_back_exit_codes_only() {
+        let script = check_script();
+        for cli in ["claude", "codex", "agy"] {
+            let status = agent_setup(cli).status.expect("status");
+            let line = script
+                .lines()
+                .find(|line| line.contains(status))
+                .expect(status);
+            assert!(line.contains("</dev/null >/dev/null 2>&1"), "{line}");
+            assert!(line.contains("$t "), "{line}");
+        }
+        assert!(script.contains(r#"t="timeout 10""#));
+        assert!(!script.contains("opencode auth"), "no unverified checks");
+        for agent in AGENTS {
+            let setup = agent_setup(agent.cli);
+            assert!(!setup.install.contains('\u{2014}') && !setup.sign_in.contains('\u{2014}'));
+        }
+    }
+
     #[test]
     fn worktree_list_marks_main_and_noyce_worktrees() {
         let out = "\u{1e}NOYCE-WT\u{1e}\nworktree /srv/app\nHEAD aaa\nbranch refs/heads/main\n\nworktree /home/dev/.noyce/worktrees/checkouts/ssh-42/app\nHEAD bbb\nbranch refs/heads/noyce/ssh-42\n\nworktree /srv/other wt\nHEAD ccc\ndetached\n";
@@ -2448,6 +3029,77 @@ mod tests {
             ..target()
         };
         assert_eq!(workspace_label(&plain, "srv"), "ssh://devbox/srv");
+    }
+
+    #[test]
+    fn a_remote_chat_belongs_to_a_project_named_for_its_folder() {
+        for (user, folder, name) in [
+            (Some("dev"), "/home/dev", "dev"),
+            (None, "/home/ubuntu", "ubuntu"),
+        ] {
+            let mut db = Database::open_in_memory().expect("db");
+            let machine = SshTarget {
+                host: "noyce-oci".into(),
+                user: user.map(str::to_owned),
+                port: None,
+                name: Some("oci-vm".into()),
+                ..target()
+            };
+            let workspace = workspace_label(&machine, folder);
+            save_chat_rows(
+                &mut db,
+                &machine,
+                "ssh-1",
+                "Codex on oci-vm",
+                &workspace,
+                folder,
+                1,
+                chrono::Utc::now(),
+                true,
+            )
+            .expect("saved");
+            // The ingest sweep that recomputes projects must leave a folder-less SSH project be.
+            noyce_ingest::reproject_all(&mut db).expect("reprojected");
+            let rows = db.list_active_sessions(10).expect("sessions");
+            let row = rows.iter().find(|s| s.id == "ssh-1").expect("listed");
+            let projects = db.list_projects().expect("projects");
+            let project = projects
+                .iter()
+                .find(|p| p.id == row.project_id)
+                .expect("project");
+            assert_eq!(project.name, name);
+        }
+        assert_eq!(
+            crate::ssh::machine_name(&SshTarget {
+                name: Some("oci-vm".into()),
+                ..target()
+            }),
+            "oci-vm"
+        );
+        assert_eq!(
+            crate::ssh::machine_name(&SshTarget {
+                name: Some("  ".into()),
+                ..target()
+            }),
+            "devbox"
+        );
+    }
+
+    #[test]
+    fn a_machine_has_one_terminal_kept_apart_from_chats_and_workspaces() {
+        let id = machine_terminal_id(&target());
+        assert_eq!(id, machine_terminal_id(&target()));
+        assert!(id.starts_with("machine-terminal-") && id.len() == "machine-terminal-".len() + 16);
+        let other = SshTarget {
+            cwd: "/srv".into(),
+            ..target()
+        };
+        assert_ne!(id, machine_terminal_id(&other));
+        let tmux = machine_terminal_tmux(&id);
+        assert!(tmux.starts_with("noyce-term-m"));
+        // Never listed as a chat's agent, and never the name of a workspace shell.
+        assert_eq!(session_of_tmux(&tmux), None);
+        assert_ne!(tmux, crate::ssh_host::terminal_tmux(&id));
     }
 
     #[test]
@@ -2642,5 +3294,79 @@ mod tests {
                 .script_args()
                 .is_none()
         );
+    }
+
+    /// A local stand-in for ssh: `node -e <script>`, or `None` when node is not installed.
+    fn stand_in(script: &str) -> Option<tokio::process::Command> {
+        let node_ok = std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !node_ok {
+            eprintln!("node is not installed; the piped run tests need it");
+            return None;
+        }
+        let mut command = tokio::process::Command::new("node");
+        command.arg("-e").arg(script);
+        Some(command)
+    }
+
+    #[tokio::test]
+    async fn output_is_drained_while_a_large_input_is_still_being_written() {
+        // Prints far more than a pipe holds before it reads any input.
+        let Some(command) = stand_in(
+            "process.stdout.write('b'.repeat(4 << 20), () => { let n = 0; process.stdin.on('data', d => n += d.length); process.stdin.on('end', () => { process.stderr.write('read ' + n); process.exit(0); }); });",
+        ) else {
+            return;
+        };
+        let input = vec![b'i'; 4 << 20];
+        let output = tokio::time::timeout(
+            Duration::from_secs(60),
+            run_piped(command, Some(input), MAX_REMOTE_STDOUT, MAX_REMOTE_STDERR),
+        )
+        .await
+        .expect("no deadlock")
+        .expect("ran");
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 4 << 20);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("read {}", 4 << 20)
+        );
+    }
+
+    #[tokio::test]
+    async fn output_past_its_cap_stops_the_run_and_stderr_is_kept_short() {
+        let Some(command) = stand_in("process.stdout.write('o'.repeat(1 << 20));") else {
+            return;
+        };
+        let refused = run_piped(command, None, 64 * 1024, 1024).await;
+        assert!(matches!(refused, Err(PipeError::TooLarge)), "{refused:?}");
+
+        let Some(command) =
+            stand_in("process.stderr.write('e'.repeat(1 << 20)); process.stdout.write('done');")
+        else {
+            return;
+        };
+        let output = run_piped(command, None, 64 * 1024, 1024)
+            .await
+            .expect("ran");
+        assert_eq!(output.stdout, b"done");
+        assert_eq!(output.stderr.len(), 1024);
+    }
+
+    #[tokio::test]
+    async fn a_time_limit_ends_a_run_that_never_finishes() {
+        let Some(command) = stand_in("setTimeout(() => {}, 120000);") else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        let timed_out = tokio::time::timeout(
+            Duration::from_secs(2),
+            run_piped(command, Some(b"x".to_vec()), 1024, 1024),
+        )
+        .await;
+        assert!(timed_out.is_err());
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

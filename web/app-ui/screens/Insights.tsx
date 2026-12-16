@@ -25,10 +25,9 @@ function monthLabels(days: { date: string }[]): [number, string][] {
   return out;
 }
 
-/** A reading is stale or not exact: say so in plain text next to the number. */
+/** A reading that is out of date says so in plain words; how it was measured is not shown. */
 function trustChip(w: ProviderLimits['windows'][number]): string | null {
-  if (w.stale) return 'Stale';
-  return w.basis === 'exact' ? null : w.basis === 'estimated' ? 'Estimated' : null;
+  return w.stale ? 'Last reading may be out of date' : null;
 }
 
 function Limits({ limits, error, onRetry, children }: { limits: ProviderLimits[] | null; error?: string; onRetry?: () => void; children?: ReactNode }) {

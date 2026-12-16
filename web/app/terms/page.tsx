@@ -15,9 +15,9 @@ export default function Page() {
   return (
     <DocPage
       path="/terms"
-      updated="2026-12-04"
+      updated="2026-12-16"
       title="Terms of Service"
-      answer="Noyce is open-source software you run on your own computer to work with coding agents you installed yourself. These terms cover the software and the optional online services: the account, Remote and notifications. Noyce does not provide AI models, agent subscriptions or guaranteed results."
+      answer="Noyce is open-source software you run on your own computer to work with coding agents you installed yourself. These terms cover the software and the optional online services: the account, Remote, notifications, the sign-in service and problem reports. Noyce does not provide AI models, agent subscriptions or guaranteed results."
     >
       <section>
         <h2>Who these terms are with</h2>
@@ -40,8 +40,9 @@ export default function Page() {
       <section>
         <h2>The optional services</h2>
         <p>
-          You need no account to use Noyce on your computer. The account, Remote relay and notifications are
-          offered at no charge, as they are, and may change, be limited or stop. You must be at least 16 to
+          You need no account to use Noyce on your computer. The account, the Remote relay at relay.noyce.dev,
+          notifications, the sign-in service that connects GitHub, GitLab, Bitbucket, Linear and Jira, and problem
+          reports are offered at no charge, as they are, and may change, be limited or stop. You must be at least 16 to
           create an account. Keep your sign-in safe: anyone signed in to your account can reach your desktop through
           Remote. You can stop using the services at any time and ask for your account to be deleted, as described
           in the <a href="/privacy">privacy notice</a>.
@@ -58,7 +59,7 @@ export default function Page() {
           <li>Use Noyce lawfully, and only on computers, accounts and repositories you are allowed to use.</li>
           <li>Follow the terms, rate limits and access rules of your agent providers and connected services.</li>
           <li>Do not use Noyce to get around another system&apos;s security or to give an agent permissions you would not give it yourself.</li>
-          <li>Do not overload, probe or misuse the relay, notification service or account service.</li>
+          <li>Do not overload, probe or misuse the relay, notification service, sign-in service, report service or account service.</li>
         </ul>
       </section>
 
@@ -67,8 +68,10 @@ export default function Page() {
         <p>
           Claude Code, Codex, Antigravity and other agents are separate products from Anthropic, OpenAI, Google and
           others. Their terms, charges and limits apply to your use of them. The same goes for GitHub, GitLab,
-          Bitbucket, Jira, Linear and Slack when you connect them. You are responsible for those accounts and for
-          reviewing what an agent does before you merge, push or deploy it.
+          Bitbucket, Jira, Linear, Slack and Discord when you connect them, including the Noyce GitHub App you install
+          on your GitHub account, and to SSH machines you add. You are responsible for those accounts and machines, and
+          for reviewing what an agent does before you merge, push or deploy it. When you allow an agent to write to a
+          connected service without asking, or approve a write it asks for, that write is made with your account.
         </p>
       </section>
 

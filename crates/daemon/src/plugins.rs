@@ -134,6 +134,7 @@ fn locked<T>(f: impl FnOnce() -> T) -> T {
 /// Handles every `plugin_*` command from the desktop app (local only: adding, turning on and
 /// removing plugins is never offered over Remote).
 pub(crate) fn local_command_at(root: &Path, bearer: &str, request: &Value) -> Value {
+    locked(|| store::recover_interrupted(root));
     let id = text(request, "id");
     let listed = |kind: &str| json!({"type": kind, "plugins": store::list(root)});
     match text(request, "type") {

@@ -420,23 +420,36 @@ impl AccountDevices {
             .header("Prefer","resolution=ignore-duplicates,return=minimal")
             .json(&json!({"user_id":auth.user_id,"id":desktop,"name":format!("Desktop {}",&desktop[28..]),"remote_enabled":false}))
             .send().await.map_err(|_|RemoteError::Relay)?.error_for_status().map_err(|_|RemoteError::Relay)?;
-        let mut heartbeat = json!({"last_seen_at":chrono::Utc::now().to_rfc3339()});
-        if !state.account_access {
-            heartbeat["remote_enabled"] = json!(false);
+        // `accepting` tells phones whether this computer's own Remote switch lets them in right
+        // now, so a phone shows "paused on the computer" instead of retrying a pairing for good.
+        let accepting = crate::remote_scope::effective_enabled(&*db.lock().await);
+        let mut heartbeat = heartbeat_body(state.account_access, accepting);
+        let patch = |body: &Value| {
+            client
+                .patch(format!(
+                    "{}/rest/v1/spawnt_desktops?user_id=eq.{}&id=eq.{desktop}",
+                    auth.base_url, auth.user_id
+                ))
+                .header("apikey", &auth.public_key)
+                .bearer_auth(&auth.access_token)
+                .json(body)
+                .send()
+        };
+        let sent = patch(&heartbeat).await.map_err(|_| RemoteError::Relay)?;
+        if sent.status() == reqwest::StatusCode::BAD_REQUEST {
+            // An account directory without the `accepting` column refuses the field: keep the
+            // heartbeat itself working there.
+            if let Some(fields) = heartbeat.as_object_mut() {
+                fields.remove("accepting");
+            }
+            patch(&heartbeat)
+                .await
+                .map_err(|_| RemoteError::Relay)?
+                .error_for_status()
+                .map_err(|_| RemoteError::Relay)?;
+        } else {
+            sent.error_for_status().map_err(|_| RemoteError::Relay)?;
         }
-        client
-            .patch(format!(
-                "{}/rest/v1/spawnt_desktops?user_id=eq.{}&id=eq.{desktop}",
-                auth.base_url, auth.user_id
-            ))
-            .header("apikey", &auth.public_key)
-            .bearer_auth(&auth.access_token)
-            .json(&heartbeat)
-            .send()
-            .await
-            .map_err(|_| RemoteError::Relay)?
-            .error_for_status()
-            .map_err(|_| RemoteError::Relay)?;
         let hosts = client
             .get(format!(
                 "{}/rest/v1/spawnt_desktops?user_id=eq.{}&id=eq.{desktop}&select=remote_enabled",
@@ -585,6 +598,19 @@ fn uuid_owner(value: &str) -> bool {
                 byte.is_ascii_hexdigit()
             }
         })
+}
+
+/// The directory heartbeat: when this computer was last seen, and whether its own Remote switch
+/// accepts phones right now. Without account access the account-wide switch is also turned off.
+fn heartbeat_body(account_access: bool, accepting: bool) -> Value {
+    let mut heartbeat = json!({
+        "last_seen_at": chrono::Utc::now().to_rfc3339(),
+        "accepting": accepting,
+    });
+    if !account_access {
+        heartbeat["remote_enabled"] = json!(false);
+    }
+    heartbeat
 }
 
 #[cfg(test)]

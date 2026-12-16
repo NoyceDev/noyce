@@ -26,7 +26,12 @@ export default function Page() {
           <li>{"Browser: a web page view on the desktop app."}</li>
         </ul>
         <p>{"The chat header is one row: the drag handle, the folder name, then Preview ports, Git, Jira and Add pane (the + button). Add pane opens New workspace terminal, Main agent terminal or Browser, other chats, and other running agents' terminals under Attach another running agent. When the pane is narrow, the folder name shortens first and then the buttons show only their icons."}</p>
+        <p>{"Agents can arrange the panes of their own chat too: they can open the browser, the agent terminal, a diff, a file, Overview or Git, and change how much of a split a pane takes. See Noyce tools for agents."}</p>
         <p>{"Browser goes to the browser pane you used last, so it does not stack up new panes. When a browser pane is already open, New browser pane opens another one beside it."}</p>
+      </section>
+      <section id="sidebar">
+        <h2>{"The sidebar"}</h2>
+        <p>{"The sidebar on the left lists your projects, chats and pages such as Tasks. Pin sidebar open keeps it in place. When it is unpinned, it opens while the pointer rests on its narrow rail, the same as with the toggle button, and pushes the content over instead of covering it. It closes when the pointer leaves, or after you pick a chat or a page."}</p>
       </section>
       <section>
         <h2>{"How do I arrange panes?"}</h2>

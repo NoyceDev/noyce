@@ -1,6 +1,5 @@
 import { click, hideChrome, hold, mark, openDaemon, test } from './lib';
 
-test.use({ shape: { width: 960, height: 600 } });
 // Project trust: Ask, Trust edits, Trust fully (with its warning).
 test('trust', async ({ page, daemon }) => {
   await openDaemon(page, daemon);

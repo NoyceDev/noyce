@@ -7,6 +7,7 @@
 //! from Settings > GitLab, and Bitbucket Cloud through REST 2.0 with the credentials from
 //! Settings > Bitbucket. Merging stays with the existing `git_merge_pr` command.
 
+use crate::forge::ForgeAuth as _;
 use crate::forge::{self, BitbucketConfig, ForgeKind, GitLabConfig};
 use crate::pr_loop::{CheckState, PrCheck, normalize_check_state, parse_duration_secs};
 use crate::worktree_session;
@@ -1038,9 +1039,7 @@ async fn gl_send(
     url: &str,
     body: Option<Value>,
 ) -> R<(Value, Option<u32>)> {
-    let mut req = client()?
-        .request(method, url)
-        .header("PRIVATE-TOKEN", &ctx.token);
+    let mut req = client()?.request(method, url).gitlab_auth(&ctx.token);
     if let Some(body) = body {
         req = req.json(&body);
     }
@@ -1280,7 +1279,7 @@ pub(crate) async fn gitlab_view(ctx: &GitlabCtx, iid: u64) -> R<PrView> {
     let mr = gl_get(ctx, &format!("/merge_requests/{iid}")).await?;
     let viewer = client()?
         .get(format!("{}/user", ctx.api_base.trim_end_matches('/')))
-        .header("PRIVATE-TOKEN", &ctx.token)
+        .gitlab_auth(&ctx.token)
         .send()
         .await
         .ok()
@@ -1424,7 +1423,7 @@ pub(crate) async fn gitlab_view(ctx: &GitlabCtx, iid: u64) -> R<PrView> {
 pub(crate) async fn gitlab_job_log(ctx: &GitlabCtx, job_id: &str) -> R<String> {
     let resp = client()?
         .get(gl_url(ctx, &format!("/jobs/{job_id}/trace")))
-        .header("PRIVATE-TOKEN", &ctx.token)
+        .gitlab_auth(&ctx.token)
         .send()
         .await
         .map_err(|_| gl_unreachable(ctx))?;
@@ -1640,7 +1639,7 @@ async fn bb_send(
     // Without a saved account (only in the live read-only test) public repositories are read
     // anonymously; the app always has credentials here.
     if !ctx.user.is_empty() {
-        req = req.basic_auth(&ctx.user, Some(&ctx.token));
+        req = req.bitbucket_auth(&ctx.user, &ctx.token);
     }
     if let Some(body) = body {
         req = req.json(&body);

@@ -625,8 +625,21 @@ async fn agy_list() -> Vec<(String, String)> {
     }
 }
 
+/// `prompt` with its leading writer marker replaced by `run_line`, the marker plus this run's id.
+fn stamp_run(prompt: &str, run_line: &str) -> String {
+    match prompt.strip_prefix(MARKER) {
+        Some(rest) => format!("{run_line}{rest}"),
+        None => format!("{run_line}\n{prompt}"),
+    }
+}
+
 /// Runs one writer in Noyce's writer folder.
 pub(crate) async fn run_writer(writer: Writer, prompt: &str, limit: Duration) -> Attempt {
+    // The prompt's first line names this run, recorded where ingest looks, so ingest drops the
+    // run's log even when it names no folder, and never drops a chat that only quotes the marker.
+    let run_line = noyce_ingest::register_writer_run()
+        .map_err(|error| format!("Noyce could not prepare its scratch folder ({error})"))?;
+    let prompt = &stamp_run(prompt, &run_line);
     // One fixed, empty folder in Noyce's data folder, so the agent reads no project files or
     // instructions, repeated runs leave nothing new behind, and ingest knows to skip it.
     let folder = noyce_ingest::agent_writer_folder();
@@ -1313,5 +1326,19 @@ mod tests {
             agent_name(&db, "generic-cli"),
             "This chat's custom CLI agent"
         );
+    }
+
+    #[test]
+    fn each_run_names_itself_on_the_marker_line() {
+        let runs = tempfile::tempdir().expect("runs");
+        let line = noyce_ingest::register_writer_run_in(runs.path()).expect("run");
+        let id = line
+            .strip_prefix(&format!("{MARKER} Run "))
+            .and_then(|rest| rest.strip_suffix('.'))
+            .expect("run id");
+        assert!(runs.path().join(id).is_file());
+        let stamped = stamp_run(&commit_prompt("main", &[], "M a.rs", "+x"), &line);
+        assert!(stamped.starts_with(&format!("{line}\nWrite a git commit message")));
+        assert_eq!(stamped.matches(MARKER).count(), 1);
     }
 }

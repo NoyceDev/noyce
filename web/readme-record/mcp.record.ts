@@ -1,11 +1,14 @@
-import { click, hold, mark, openDaemon, test } from './lib';
+import { click, hideChrome, hold, mark, openChat, test } from './lib';
 
-test.use({ shape: { width: 960, height: 640 } });
-// MCP servers: one list of servers for every chat.
-test('mcp', async ({ page, daemon }) => {
-  await openDaemon(page, daemon);
-  await click(page, page.getByRole('button', { name: 'Settings', exact: true }).first(), 800);
-  await click(page, page.getByRole('button', { name: 'MCP servers', exact: true }).first(), 900);
+// MCP servers: each chat's Overview shows which servers its agent got from Noyce when it started,
+// and why any were left out.
+test('mcp', async ({ page }) => {
+  await openChat(page);
+  await hideChrome(page);
   mark();
-  await hold(page, 5500);
+  await hold(page, 900);
+  await click(page, page.getByRole('button', { name: /^Changes/ }), 500);
+  await click(page, page.getByRole('button', { name: /^MCP servers/ }), 1200);
+  await page.mouse.wheel(0, 260);
+  await hold(page, 2600);
 });

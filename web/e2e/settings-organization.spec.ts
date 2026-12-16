@@ -2,11 +2,17 @@ import { test, expect } from './fixtures';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
+/** The token form sits under a closed "instead" area once sign-in is offered: open it. */
+async function openTokenForm(page: import('@playwright/test').Page) {
+  const closed = page.locator('details.set-advanced:not([open]) > summary');
+  for (const summary of await closed.all()) await summary.click();
+}
+
 // Settings pages sit in groups; every page must stay reachable, and the search finds a page by a
 // setting on it, not only by its name.
 const GROUPS: [string, string[]][] = [
   ['General', ['General', 'Profiles', 'Appearance', 'Notifications']],
-  ['Agents', ['Agents', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins']],
+  ['Agents', ['Agents', 'Machines', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins']],
   ['Integrations', ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'Spotify']],
   ['Phone and account', ['Devices and phone', 'Account']],
   ['Advanced', ['Advanced', 'Diagnostics']],
@@ -150,6 +156,7 @@ test('Linear settings save, verify, and remove the key for the loaded profile', 
   await openApp('#settings');
   const settings = page.getByRole('dialog');
   await settings.getByRole('button', { name: 'Linear', exact: true }).click();
+  await openTokenForm(page);
   const key = settings.getByLabel('Personal API key', { exact: true });
   await expect(key).toHaveAttribute('type', 'password');
   await expect(settings.getByRole('button', { name: 'Test connection' })).toBeDisabled();

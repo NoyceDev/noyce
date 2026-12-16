@@ -1,6 +1,6 @@
 // Compare: the same request given to two agents, each in its own worktree. Shows how each one is
 // doing and what it changed, then keeps one result (merge) and discards the other.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Change, Chat, Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { reason } from '../ui/format';
@@ -10,31 +10,48 @@ type Side = { chat: Chat | undefined; reply: string; changes: Change[] };
 
 const STATE_TEXT: Record<string, string> = { running: 'Working', waiting: 'Needs you', idle: 'Finished' };
 
+/** How much of a reply and how many files show before the rest is behind a toggle. */
+const REPLY_PREVIEW = 600;
+const FILES_PREVIEW = 12;
+
 export function Compare({ source, ids, chats, onOpenChat, onChanged, onDone }: { source: Source; ids: [string, string]; chats: Chat[] | null; onOpenChat: (id: string) => void; onChanged: () => void; onDone: () => void }) {
   const [sides, setSides] = useState<[Side, Side] | null>(null);
   const [loadError, setLoadError] = useState('');
   const [confirm, setConfirm] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [allFiles, setAllFiles] = useState([false, false]);
 
+  // Each load is numbered; a reply from an older one never replaces a newer reading.
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     const read = async (id: string): Promise<Side> => {
       const [messages, changes] = await Promise.all([source.messages(id), source.changes(id)]);
       const reply = [...messages].reverse().find((m) => m.role === 'assistant' && !m.thought && m.text.trim())?.text || '';
       return { chat: chats?.find((c) => c.id === id || c.hostedId === id), reply, changes };
     };
     try {
-      setSides([await read(ids[0]), await read(ids[1])]);
+      const next: [Side, Side] = [await read(ids[0]), await read(ids[1])];
+      if (seq !== loadSeq.current) return;
+      setSides(next);
       setLoadError('');
     } catch (e) {
+      if (seq !== loadSeq.current) return;
       setLoadError(reason(e, 'the desktop did not answer'));
     }
   }, [source, ids, chats]);
 
+  // The next refresh starts 4 s after the last one finished, and not while the window is hidden.
   useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 4000);
-    return () => window.clearInterval(timer);
+    let live = true;
+    let timer: number | undefined;
+    const tick = async () => {
+      if (!document.hidden) await load();
+      if (live) timer = window.setTimeout(() => void tick(), 4000);
+    };
+    void tick();
+    return () => { live = false; window.clearTimeout(timer); loadSeq.current += 1; };
   }, [load]);
 
   const keep = async (index: number) => {
@@ -61,6 +78,7 @@ export function Compare({ source, ids, chats, onOpenChat, onChanged, onDone }: {
         <div className="page-head"><h1 id="compare-title">Compare</h1></div>
         <p className="set-desc">Both agents got the same request and work in separate copies of your project, so neither touches your files until you keep one.</p>
         {note && <p className="error" role="alert">{note}</p>}
+        {sides !== null && loadError && <p className="faint small" role="status">{loadError} Showing the last result; it retries every few seconds.</p>}
         {sides === null ? (
           <LoadingState
             loading={!loadError}
@@ -80,15 +98,25 @@ export function Compare({ source, ids, chats, onOpenChat, onChanged, onDone }: {
                 <h2>{chat?.title || `Option ${i + 1}`}</h2>
                 <div className="faint small">{chat ? `${chat.agent} - ${STATE_TEXT[chat.state] || chat.state}` : 'Starting...'}</div>
                 <h3>Latest reply</h3>
-                <p className="compare-reply">{side?.reply ? side.reply.slice(0, 600) : 'Nothing yet.'}</p>
+                {side?.reply && side.reply.length > REPLY_PREVIEW ? (
+                  <details className="compare-reply">
+                    <summary>{side.reply.slice(0, REPLY_PREVIEW)}... <span className="faint small">Show the whole reply</span></summary>
+                    <p>{side.reply}</p>
+                  </details>
+                ) : <p className="compare-reply">{side?.reply || 'Nothing yet.'}</p>}
                 <h3>Changes {side ? <span className="faint small">{side.changes.length} files, +{added} -{removed}</span> : null}</h3>
                 <ul className="tool-steps">
-                  {(side?.changes || []).slice(0, 12).map((c) => <li key={c.file}><span className="ellipsis" title={c.file}>{c.file}</span><span className="faint small">+{c.added} -{c.removed}</span></li>)}
+                  {(side?.changes || []).slice(0, allFiles[i] ? undefined : FILES_PREVIEW).map((c) => <li key={c.file}><span className="ellipsis" title={c.file}>{c.file}</span><span className="faint small">+{c.added} -{c.removed}</span></li>)}
                   {side && side.changes.length === 0 && <li className="faint">No changes yet.</li>}
                 </ul>
+                {side && side.changes.length > FILES_PREVIEW && (
+                  <button type="button" className="link-btn small" onClick={() => setAllFiles((all) => all.map((v, j) => (j === i ? !v : v)))}>
+                    {allFiles[i] ? 'Show fewer files' : `Show all ${side.changes.length} files`}
+                  </button>
+                )}
                 <div className="compare-actions">
                   <button type="button" className="btn" onClick={() => onOpenChat(ids[i])}>Open chat</button>
-                  <button type="button" className="btn primary" disabled={busy || !side} onClick={() => setConfirm(i)}>Keep this one</button>
+                  <button type="button" className="btn primary" disabled={busy || !side || chat?.state === 'running' || Boolean(loadError)} title={chat?.state === 'running' ? 'Wait for this agent to finish before keeping its result.' : loadError ? 'Refresh the comparison before keeping a result.' : undefined} onClick={() => setConfirm(i)}>Keep this one</button>
                 </div>
               </section>
             );

@@ -210,6 +210,15 @@ fn wsl_protocol_command(
     Ok(Some(command))
 }
 
+/// A saved conversation id the agent named itself: letters, digits, `-` and `_` only.
+fn valid_native_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+}
+
 /// Returns an error if validation, process creation or host startup fails.
 pub async fn run_protocol_host(
     session_id: &str,
@@ -217,6 +226,7 @@ pub async fn run_protocol_host(
     repo: &Path,
     model: Option<&str>,
     effort: Option<&str>,
+    resume: Option<&str>,
     daemon: DaemonEndpoint,
 ) -> Result<(), Error> {
     if !valid_session_id(session_id) {
@@ -224,6 +234,11 @@ pub async fn run_protocol_host(
     }
     if let Some(effort) = effort {
         crate::validate_effort(agent, effort)?;
+    }
+    if let Some(id) = resume
+        && !valid_native_id(id)
+    {
+        return Err(Error::SessionNotFound(id.to_owned()));
     }
     let kind = kind_for(agent)?;
     let launch = launch_command(agent, repo, model)?;
@@ -331,15 +346,6 @@ pub async fn run_protocol_host(
             if let Some(acknowledge) = input.written {
                 let _ = acknowledge.send(true);
             }
-            if input.bytes.starts_with(b"\0noyce-steer\0") {
-                if prompt_tx
-                    .send(String::from_utf8_lossy(&input.bytes).into_owned())
-                    .is_err()
-                {
-                    return;
-                }
-                continue;
-            }
             let mut echo = Vec::new();
             let prompts = composer.feed(&input.bytes, &mut echo);
             if !echo.is_empty() {
@@ -358,6 +364,7 @@ pub async fn run_protocol_host(
     let plan = Arc::new(crate::PlanMode::default());
     let (cancel_tx, cancel_rx) = std::sync::mpsc::channel::<()>();
     let (cancel_async_tx, cancel_async_rx) = mpsc::unbounded_channel::<()>();
+    let (steer_tx, steer_rx) = mpsc::unbounded_channel::<crate::Steer>();
     std::thread::spawn(move || {
         while cancel_rx.recv().is_ok() {
             if cancel_async_tx.send(()).is_err() {
@@ -382,6 +389,7 @@ pub async fn run_protocol_host(
             std::env::var(crate::PROJECT_TRUST_ENV).ok().as_deref(),
             Some("skip_all" | "yolo")
         ) && std::env::var(crate::UNATTENDED_ENV).is_err(),
+        resume: resume.map(ToOwned::to_owned),
     };
     let driver_term = term.clone();
     let driver_busy = Arc::clone(&busy_flag);
@@ -395,6 +403,7 @@ pub async fn run_protocol_host(
             stdin,
             prompt_rx,
             cancel_async_rx,
+            steer_rx,
             driver_busy,
             driver_plan,
         )
@@ -422,6 +431,8 @@ pub async fn run_protocol_host(
             busy: Arc::clone(&busy_flag),
             cancel: cancel_tx,
             plan,
+            // Only Codex's app-server can add a message to a running turn.
+            steer: (kind == Kind::Codex).then_some(steer_tx),
         }),
     })
     .await;
@@ -442,6 +453,8 @@ struct Context {
     tools_note: Option<String>,
     /// Explicit user-confirmed `SkipAll` (`--yolo`) project trust: never enabled by unattended runs.
     skip_all_permissions: bool,
+    /// The agent's own id of a saved conversation to continue instead of starting a new one.
+    resume: Option<String>,
 }
 
 struct Wire<W> {
@@ -543,13 +556,15 @@ fn saved_sign_in_method(init: &Value) -> Option<String> {
         .map(|id| (*id).to_owned())
 }
 
-/// Opens an ACP session: `initialize`, then `session/new`. When the agent asks for sign-in it
-/// is authenticated with the person's saved sign-in and `session/new` is retried once; an agent
-/// that would need an interactive sign-in ends the launch with [`AGY_NOT_SIGNED_IN`].
+/// Opens an ACP session: `initialize`, then `session/new`, or `session/resume` for a saved
+/// conversation (agy 1.5 offers it). When the agent asks for sign-in it is authenticated with
+/// the person's saved sign-in and the open is retried once; an agent that would need an
+/// interactive sign-in ends the launch with [`AGY_NOT_SIGNED_IN`].
 async fn open_acp_session<R, W>(
     wire: &mut Wire<W>,
     lines: &mut tokio::io::Lines<R>,
     cwd: &str,
+    resume: Option<&str>,
 ) -> Result<Value, Error>
 where
     R: AsyncBufRead + Unpin,
@@ -557,8 +572,15 @@ where
 {
     acp_approvals::send_initialize(&mut wire.out, 1).await?;
     let init = response_to(lines, 1).await?;
-    let params = json!({"cwd": cwd, "mcpServers": crate::mcp_servers::acp_servers()});
-    let id = wire.request("session/new", params.clone()).await?;
+    let mut params = json!({"cwd": cwd, "mcpServers": crate::mcp_servers::acp_servers()});
+    let open = match resume {
+        Some(session) => {
+            params["sessionId"] = json!(session);
+            "session/resume"
+        }
+        None => "session/new",
+    };
+    let id = wire.request(open, params.clone()).await?;
     match reply_to(lines, id).await? {
         Ok(session) => return Ok(session),
         Err(error) if !needs_sign_in(&error) => return Err(rejected(error)),
@@ -575,7 +597,7 @@ where
     ) {
         return Err(not_signed_in());
     }
-    let id = wire.request("session/new", params).await?;
+    let id = wire.request(open, params).await?;
     match reply_to(lines, id).await? {
         Ok(session) => Ok(session),
         Err(error) if needs_sign_in(&error) => Err(not_signed_in()),
@@ -613,6 +635,7 @@ async fn drive<R, W>(
     writer: W,
     mut prompts: mpsc::UnboundedReceiver<String>,
     mut cancels: mpsc::UnboundedReceiver<()>,
+    mut steers: mpsc::UnboundedReceiver<crate::Steer>,
     busy_flag: Arc<AtomicBool>,
     plan: Arc<crate::PlanMode>,
 ) -> Result<(), Error>
@@ -636,9 +659,18 @@ where
         Kind::Codex => {
             codex_app_server::send_initialize(&mut wire.out, 1).await?;
             response_to(&mut lines, 1).await?;
-            let params =
+            let mut params =
                 codex_thread_start_params(&ctx.cwd, model.as_deref(), ctx.skip_all_permissions);
-            let id = wire.request("thread/start", params).await?;
+            // A woken chat continues its own thread, still in protocol mode.
+            let method = match &ctx.resume {
+                Some(thread) => {
+                    params["threadId"] = json!(thread);
+                    params["excludeTurns"] = json!(true);
+                    "thread/resume"
+                }
+                None => "thread/start",
+            };
+            let id = wire.request(method, params).await?;
             let result = response_to(&mut lines, id).await?;
             thread_model = result
                 .get("model")
@@ -652,13 +684,16 @@ where
                 .map(str::to_owned)
         }
         Kind::Acp => {
-            let result = open_acp_session(&mut wire, &mut lines, &ctx.cwd).await?;
+            let result =
+                open_acp_session(&mut wire, &mut lines, &ctx.cwd, ctx.resume.as_deref()).await?;
             acp_modes = acp_plan_modes(&result);
             plan.supported.store(acp_modes.is_some(), Ordering::Relaxed);
+            // `session/resume` answers without the id: it is the one asked for.
             let session = result
                 .get("sessionId")
                 .and_then(Value::as_str)
-                .map(str::to_owned);
+                .map(str::to_owned)
+                .or_else(|| ctx.resume.clone());
             if let (Some(session), Some(model)) = (&session, &model) {
                 let id = wire
                     .request(
@@ -694,6 +729,11 @@ where
     let mut turn_request: Option<u64> = None;
     let mut active_turn: Option<String> = None;
     let mut queued: VecDeque<String> = VecDeque::new();
+    // Steers sent and waiting for the agent's answer, by request id.
+    let mut steering: std::collections::HashMap<
+        u64,
+        tokio::sync::oneshot::Sender<Result<(), String>>,
+    > = std::collections::HashMap::new();
     loop {
         tokio::select! {
             line = lines.next_line() => {
@@ -701,6 +741,15 @@ where
                     return Ok(());
                 };
                 let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+                if message.get("method").is_none()
+                    && let Some(reply) = message.get("id").and_then(Value::as_u64).and_then(|id| steering.remove(&id))
+                {
+                    let _ = reply.send(match message.get("error") {
+                        Some(error) => Err(error_text(error)),
+                        None => Ok(()),
+                    });
+                    continue;
+                }
                 if ctx.kind == Kind::Codex {
                     if let Some(id) = message.pointer("/params/turn/id").or_else(|| message.pointer("/result/turn/id")).and_then(Value::as_str) {
                         active_turn = Some(id.to_owned());
@@ -713,13 +762,21 @@ where
             }
             prompt = prompts.recv(), if !busy || ctx.kind == Kind::Codex => {
                 let Some(prompt) = prompt else { return Ok(()) };
-                if let Some(text) = prompt.strip_prefix("\0noyce-steer\0") {
-                    if let Some(turn_id) = &active_turn {
-                        wire.request("turn/steer", steer_params(&remote_id, turn_id, text)).await?;
-                    } else {
-                        term.emit("\r\n[ERROR] Active turn identity unavailable; message was not steered.\r\n");
+                queued.push_back(prompt);
+            }
+            steer = steers.recv() => {
+                let Some(steer) = steer else { continue };
+                // Refused before anything is sent when no turn is running (or it is compacting):
+                // the caller keeps the message queued for the next turn.
+                match (&active_turn, busy) {
+                    (Some(turn_id), true) => {
+                        let id = wire.request("turn/steer", steer_params(&remote_id, turn_id, &steer.text)).await?;
+                        steering.insert(id, steer.reply);
                     }
-                } else { queued.push_back(prompt); }
+                    _ => {
+                        let _ = steer.reply.send(Err("No turn is running to add the message to.".to_owned()));
+                    }
+                }
             }
             cancel = cancels.recv(), if busy => {
                 if cancel.is_none() { return Ok(()); }
@@ -729,13 +786,18 @@ where
 [CANCEL] stopping this turn...
 ");
                 match ctx.kind {
-                    Kind::Codex => {
-                        wire.send(&json!({
-                            "jsonrpc": "2.0",
-                            "method": "turn/interrupt",
-                            "params": {"threadId": remote_id},
-                        })).await?;
-                    }
+                    // Codex needs the turn id and answers a request; a notification without it is
+                    // ignored and the turn keeps running (checked live on 0.177.3).
+                    Kind::Codex => match &active_turn {
+                        Some(turn_id) => {
+                            wire.request("turn/interrupt", json!({"threadId": remote_id, "turnId": turn_id})).await?;
+                            // Ending the turn leaves commands Codex moved to background
+                            // terminals running; Stop closes them too (experimental API,
+                            // checked live on 0.177.3).
+                            wire.request("thread/backgroundTerminals/clean", json!({"threadId": remote_id})).await?;
+                        }
+                        None => term.emit("[ERROR] no running turn to stop\r\n"),
+                    },
                     Kind::Acp => {
                         wire.send(&json!({
                             "jsonrpc": "2.0",
@@ -744,7 +806,8 @@ where
                         })).await?;
                     }
                 }
-                queued.clear();
+                // Messages already handed to this host are kept: Stop ends the turn, it does not
+                // discard what the person sent next.
             }
         }
         busy_flag.store(busy, Ordering::Relaxed);
@@ -788,7 +851,9 @@ where
                 let next = next.trim();
                 if safe_model(next) {
                     model = Some(next.to_owned());
-                    effort = None;
+                    // Keep the chosen effort when the agent takes it; drop only one it does not.
+                    effort =
+                        effort.filter(|level| noyce_core::effort::supports(ctx.agent, None, level));
                     if ctx.kind == Kind::Acp {
                         let _ = wire
                             .request(
@@ -801,13 +866,6 @@ where
                 } else {
                     term.emit("[ERROR] unsupported model name\r\n\r\n> ");
                 }
-                continue;
-            }
-            // Codex's terminal app compacts on /compact; the app-server does it on request.
-            if ctx.kind == Kind::Codex && prompt.trim() == "/compact" {
-                wire.request("thread/compact/start", json!({"threadId": remote_id}))
-                    .await?;
-                term.emit("[RUN] compacting the conversation\r\n\r\n> ");
                 continue;
             }
             let id = match ctx.kind {
@@ -1186,6 +1244,13 @@ mod tests {
     /// Runs [`open_acp_session`] against a fake ACP agent whose answer to each request comes
     /// from `answer(method, session_new_count)`; returns the outcome and the requests seen.
     async fn open_against(answer: fn(&str, u32) -> Value) -> (Result<Value, Error>, Vec<String>) {
+        open_against_resuming(answer, None).await
+    }
+
+    async fn open_against_resuming(
+        answer: fn(&str, u32) -> Value,
+        resume: Option<&'static str>,
+    ) -> (Result<Value, Error>, Vec<String>) {
         let (host_out, agent_in) = duplex(64 * 1024);
         let (mut agent_out, host_in) = duplex(64 * 1024);
         let agent = tokio::spawn(async move {
@@ -1219,7 +1284,7 @@ mod tests {
             next_id: 1,
         };
         let mut lines = BufReader::new(host_in).lines();
-        let result = open_acp_session(&mut wire, &mut lines, "C:/work").await;
+        let result = open_acp_session(&mut wire, &mut lines, "C:/work", resume).await;
         drop(wire);
         drop(lines);
         (result, agent.await.expect("agent"))
@@ -1246,6 +1311,24 @@ mod tests {
         .await;
         assert_eq!(result.expect("session")["sessionId"], "s1");
         assert_eq!(seen, ["initialize", "session/new"]);
+    }
+
+    #[tokio::test]
+    async fn a_woken_acp_chat_resumes_its_own_session() {
+        let (result, seen) = open_against_resuming(
+            |method, _| match method {
+                "initialize" => agy_init(),
+                "session/resume" => json!({"result": {"modes": null}}),
+                _ => json!({"error": {"code": -32601, "message": "unexpected"}}),
+            },
+            Some("saved-1"),
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(seen, ["initialize", "session/resume"]);
+        assert!(
+            !valid_native_id("../x") && !valid_native_id("") && valid_native_id("d4813aa6-1_x")
+        );
     }
 
     #[tokio::test]
@@ -1399,6 +1482,7 @@ mod tests {
             daemon,
             tools_note: None,
             skip_all_permissions: false,
+            resume: None,
         }
     }
 
@@ -1469,6 +1553,7 @@ mod tests {
         let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
         prompt_tx.send("do it".to_owned()).expect("prompt");
         let (_cancel_tx, cancel_rx) = mpsc::unbounded_channel::<()>();
+        let (_steer_tx, steer_rx) = mpsc::unbounded_channel::<crate::Steer>();
         let driver = tokio::spawn(drive(
             context(kind, daemon),
             term(),
@@ -1476,6 +1561,7 @@ mod tests {
             host_out,
             prompt_rx,
             cancel_rx,
+            steer_rx,
             Arc::new(AtomicBool::new(false)),
             Arc::new(crate::PlanMode::default()),
         ));
@@ -1491,6 +1577,7 @@ mod tests {
         let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
         prompt_tx.send("first".to_owned()).expect("prompt");
         let (_cancel_tx, cancel_rx) = mpsc::unbounded_channel::<()>();
+        let (_steer_tx, steer_rx) = mpsc::unbounded_channel::<crate::Steer>();
         let mut ctx = context(Kind::Acp, Arc::new(|| None));
         ctx.tools_note = Some("<noyce_tools>\nnote\n</noyce_tools>".to_owned());
         let driver = tokio::spawn(drive(
@@ -1500,6 +1587,7 @@ mod tests {
             host_out,
             prompt_rx,
             cancel_rx,
+            steer_rx,
             Arc::new(AtomicBool::new(false)),
             Arc::new(crate::PlanMode::default()),
         ));
@@ -1544,6 +1632,7 @@ mod tests {
         let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
         prompt_tx.send("/compact".into()).unwrap();
         let (_cancel_tx, cancel_rx) = mpsc::unbounded_channel();
+        let (_steer_tx, steer_rx) = mpsc::unbounded_channel::<crate::Steer>();
         let driver = tokio::spawn(drive(
             context(Kind::Codex, Arc::new(|| None)),
             term(),
@@ -1551,6 +1640,7 @@ mod tests {
             host_out,
             prompt_rx,
             cancel_rx,
+            steer_rx,
             Arc::new(AtomicBool::new(false)),
             Arc::new(crate::PlanMode::default()),
         ));
@@ -1580,6 +1670,7 @@ mod tests {
         let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
         prompt_tx.send("!git status".into()).unwrap();
         let (_cancel_tx, cancel_rx) = mpsc::unbounded_channel();
+        let (_steer_tx, steer_rx) = mpsc::unbounded_channel::<crate::Steer>();
         let driver = tokio::spawn(drive(
             context(Kind::Codex, Arc::new(|| None)),
             term(),
@@ -1587,6 +1678,7 @@ mod tests {
             host_out,
             prompt_rx,
             cancel_rx,
+            steer_rx,
             Arc::new(AtomicBool::new(false)),
             Arc::new(crate::PlanMode::default()),
         ));
@@ -1695,6 +1787,7 @@ mod tests {
             prompt_tx.send(prompt.to_owned()).expect("prompt");
         }
         let (_cancel_tx, cancel_rx) = mpsc::unbounded_channel::<()>();
+        let (steer_tx, steer_rx) = mpsc::unbounded_channel::<crate::Steer>();
         let plan = Arc::new(crate::PlanMode::default());
         let driver = tokio::spawn(drive(
             context(Kind::Codex, Arc::new(|| None)),
@@ -1703,6 +1796,7 @@ mod tests {
             host_out,
             prompt_rx,
             cancel_rx,
+            steer_rx,
             Arc::new(AtomicBool::new(false)),
             Arc::clone(&plan),
         ));
@@ -1731,9 +1825,12 @@ mod tests {
                 to_host.write_all(format!("{}\n", json!({"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"active-turn"}}})).as_bytes()).await.expect("started");
                 // The wire notification must be observed before a native steering action.
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                prompt_tx
-                    .send("\0noyce-steer\0Keep working".into())
-                    .expect("steer");
+                let (reply, answer) = tokio::sync::oneshot::channel();
+                let sent = steer_tx.send(crate::Steer {
+                    text: "Keep working".into(),
+                    reply,
+                });
+                assert!(sent.is_ok(), "steer");
                 let steer =
                     tokio::time::timeout(std::time::Duration::from_secs(2), read(&mut from_host))
                         .await
@@ -1741,6 +1838,9 @@ mod tests {
                 assert_eq!(steer["method"], "turn/steer");
                 assert_eq!(steer["params"]["expectedTurnId"], "active-turn");
                 assert_eq!(steer["params"]["input"][0]["text"], "Keep working");
+                // Acknowledged only once Codex answers the steer request.
+                to_host.write_all(format!("{}\n", json!({"jsonrpc":"2.0","id":steer["id"],"result":{"turnId":"active-turn"}})).as_bytes()).await.expect("w");
+                assert_eq!(answer.await.expect("answer"), Ok(()));
             }
             to_host.write_all(format!("{}\n{}\n", json!({"jsonrpc":"2.0","id":turn["id"],"result":{}}),
                 json!({"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"status":"completed"}}})).as_bytes()).await.expect("w");
@@ -1751,6 +1851,177 @@ mod tests {
         assert_eq!(modes[0]["settings"]["model"], "m1");
         assert_eq!(modes[1]["mode"], "default");
         assert!(modes[2].is_null());
+    }
+
+    #[tokio::test]
+    async fn a_model_chosen_mid_turn_applies_from_the_next_turn() {
+        let (host_out, agent_in) = duplex(64 * 1024);
+        let (mut to_host, host_in) = duplex(64 * 1024);
+        let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
+        let (_cancel_tx, cancel_rx) = mpsc::unbounded_channel::<()>();
+        let (_steer_tx, steer_rx) = mpsc::unbounded_channel::<crate::Steer>();
+        let driver = tokio::spawn(drive(
+            context(Kind::Codex, Arc::new(|| None)),
+            term(),
+            BufReader::new(host_in),
+            host_out,
+            prompt_rx,
+            cancel_rx,
+            steer_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(crate::PlanMode::default()),
+        ));
+        let mut from_host = BufReader::new(agent_in).lines();
+        async fn read(lines: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>) -> Value {
+            serde_json::from_str(&lines.next_line().await.expect("io").expect("line"))
+                .expect("json")
+        }
+        let init = read(&mut from_host).await;
+        to_host
+            .write_all(
+                format!("{}\n", json!({"jsonrpc":"2.0","id":init["id"],"result":{}})).as_bytes(),
+            )
+            .await
+            .expect("w");
+        assert_eq!(read(&mut from_host).await["method"], "initialized");
+        let start = read(&mut from_host).await;
+        to_host
+            .write_all(
+                format!(
+                    "{}\n",
+                    json!({"jsonrpc":"2.0","id":start["id"],"result":{"thread":{"id":"t1"}}})
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("w");
+
+        prompt_tx.send("first".to_owned()).expect("prompt");
+        let first = read(&mut from_host).await;
+        assert_eq!(first["method"], "turn/start");
+        to_host.write_all(format!("{}\n", json!({"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"turn-1"}}})).as_bytes()).await.expect("w");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        // Chosen while the turn runs: nothing goes to the agent, and the running turn keeps its
+        // model (Codex's steer takes no model).
+        prompt_tx.send("/model gpt-next".to_owned()).expect("model");
+        prompt_tx.send("second".to_owned()).expect("prompt");
+        let early =
+            tokio::time::timeout(std::time::Duration::from_millis(150), read(&mut from_host)).await;
+        assert!(
+            early.is_err(),
+            "nothing is sent while the turn runs: {early:?}"
+        );
+
+        to_host.write_all(format!("{}\n", json!({"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"turn-1","status":"completed"}}})).as_bytes()).await.expect("w");
+        let next = tokio::time::timeout(std::time::Duration::from_secs(2), read(&mut from_host))
+            .await
+            .expect("the next turn starts");
+        driver.abort();
+        assert_eq!(next["method"], "turn/start");
+        assert_eq!(next["params"]["model"], "gpt-next");
+        assert_eq!(next["params"]["input"][0]["text"], "second");
+    }
+
+    #[tokio::test]
+    async fn codex_steer_refusals_reach_the_caller_and_stop_names_the_turn() {
+        let (host_out, agent_in) = duplex(64 * 1024);
+        let (agent_out, host_in) = duplex(64 * 1024);
+        let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
+        let (cancel_tx, cancel_rx) = mpsc::unbounded_channel::<()>();
+        let (steer_tx, steer_rx) = mpsc::unbounded_channel::<crate::Steer>();
+        let busy = Arc::new(AtomicBool::new(false));
+        let driver = tokio::spawn(drive(
+            context(Kind::Codex, Arc::new(|| None)),
+            term(),
+            BufReader::new(host_in),
+            host_out,
+            prompt_rx,
+            cancel_rx,
+            steer_rx,
+            Arc::clone(&busy),
+            Arc::new(crate::PlanMode::default()),
+        ));
+        let mut from_host = BufReader::new(agent_in).lines();
+        let mut to_host = agent_out;
+        async fn read(lines: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>) -> Value {
+            serde_json::from_str(&lines.next_line().await.expect("io").expect("line"))
+                .expect("json")
+        }
+        async fn steer(
+            tx: &mpsc::UnboundedSender<crate::Steer>,
+            text: &str,
+        ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            let sent = tx.send(crate::Steer {
+                text: text.into(),
+                reply,
+            });
+            assert!(sent.is_ok(), "steer");
+            answer
+        }
+        let init = read(&mut from_host).await;
+        to_host
+            .write_all(
+                format!("{}\n", json!({"jsonrpc":"2.0","id":init["id"],"result":{}})).as_bytes(),
+            )
+            .await
+            .expect("w");
+        assert_eq!(read(&mut from_host).await["method"], "initialized");
+        let start = read(&mut from_host).await;
+        to_host
+            .write_all(
+                format!(
+                    "{}\n",
+                    json!({"jsonrpc":"2.0","id":start["id"],"result":{"thread":{"id":"t1"}}})
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("w");
+
+        // Nothing running: refused without touching the wire.
+        assert!(
+            steer(&steer_tx, "early")
+                .await
+                .await
+                .expect("answer")
+                .is_err()
+        );
+
+        prompt_tx.send("work".to_owned()).expect("prompt");
+        let turn = read(&mut from_host).await;
+        assert_eq!(turn["method"], "turn/start");
+        to_host.write_all(format!("{}\n", json!({"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"turn-1"}}})).as_bytes()).await.expect("w");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        // Codex rejects the steer (the turn changed): the caller learns it was not taken.
+        let answer = steer(&steer_tx, "late").await;
+        let request = read(&mut from_host).await;
+        assert_eq!(request["method"], "turn/steer");
+        to_host.write_all(format!("{}\n", json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32600,"message":"expected turn mismatch"}})).as_bytes()).await.expect("w");
+        assert!(answer.await.expect("answer").is_err());
+
+        // A message queued behind the turn survives Stop; Stop is a request naming the turn.
+        prompt_tx.send("next".to_owned()).expect("queued");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        cancel_tx.send(()).expect("cancel");
+        let interrupt = read(&mut from_host).await;
+        assert_eq!(interrupt["method"], "turn/interrupt");
+        assert!(interrupt.get("id").is_some_and(|id| !id.is_null()));
+        assert_eq!(interrupt["params"]["turnId"], "turn-1");
+        // Stop also closes the turn's background terminals.
+        let clean = read(&mut from_host).await;
+        assert_eq!(clean["method"], "thread/backgroundTerminals/clean");
+        assert!(clean["params"]["threadId"].is_string());
+        to_host.write_all(format!("{}\n{}\n", json!({"jsonrpc":"2.0","id":interrupt["id"],"result":{}}),
+            json!({"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"turn-1","status":"interrupted"}}})).as_bytes()).await.expect("w");
+        let next = tokio::time::timeout(std::time::Duration::from_secs(2), read(&mut from_host))
+            .await
+            .expect("queued prompt still sent");
+        assert_eq!(next["method"], "turn/start");
+        assert_eq!(next["params"]["input"][0]["text"], "next");
+        driver.abort();
     }
 
     #[test]

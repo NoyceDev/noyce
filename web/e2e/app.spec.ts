@@ -143,7 +143,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) {
       await expect(approvals).toHaveAccessibleName('Approval settings');
     }
     await page.screenshot({ path: test.info().outputPath(`phone-chat-${size.width}.png`) });
-    await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
+    await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
     await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
   });
 
@@ -355,7 +355,7 @@ test('on a phone the chat list and overview open as full-width sheets', async ({
   await list.locator('.chat-row').first().click();
   await expect(list).toBeHidden();
   // Inside a chat the tabs are hidden; Show sidebar opens the list again.
-  await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
+  await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
   await list.locator('.chat-row[aria-current="page"]').click();
   await expect(list).toBeHidden();
   await page.getByRole('button', { name: 'Show overview' }).click();
@@ -460,6 +460,38 @@ test('the composer Send now button and Alt+Enter prioritize the current draft', 
   await draft.press('Alt+Enter');
   await expect.poll(() => immediate).toEqual(['first', 'second']);
   expect(drafts).toEqual(['first', 'second']);
+});
+
+test('a sent message shows at once while the computer has not answered, then stays one row', async ({ page, openApp }) => {
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const session of body.sessions ?? []) session.managed = true;
+    await route.fulfill({ response, json: body });
+  });
+  // Hold the delivery: the row must not wait for the computer, the agent or its transcript.
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/api/v1/sessions/*/prompt', async (route) => {
+    await held;
+    await route.fulfill({ json: { status: 'sent', id: 'held-1' } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const composer = page.locator('[data-pane="chat"] .chat-composer');
+  await composer.locator('textarea').fill('measure the first render');
+  const started = Date.now();
+  await composer.locator('textarea').press('Enter');
+  // The transcript only: the composer keeps its draft until the send settles.
+  const row = page.locator('[data-pane="chat"] .bubble').filter({ hasText: 'measure the first render' });
+  await expect(row).toHaveCount(1, { timeout: 1000 });
+  const shownAfter = Date.now() - started;
+  expect(shownAfter).toBeLessThan(1000);
+  console.log(`R2 submit-to-row ms: ${shownAfter}`);
+  release();
+  // Answered: still exactly one row (no duplicate when the delivery settles).
+  await page.waitForTimeout(800);
+  await expect(row).toHaveCount(1);
 });
 
 test('a chat says why its agent ended and offers Resume; an automatic restart is reported once', async ({ page, openApp }) => {
@@ -669,6 +701,35 @@ test.describe('on a touch phone', () => {
     await keys.getByRole('button', { name: 'Escape' }).tap();
     await expect.poll(() => sent.join('')).toBe('\x1b[A\x1b');
   });
+});
+
+test('the terminal pastes with Ctrl+V and right-click, and Ctrl+C with nothing selected interrupts', async ({ page, context, openApp }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await managedTerminalFixture(page);
+  const sent: string[] = [];
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'terminal_screen') return route.fulfill({ json: { type: 'terminal_screen', session_id: body.session_id, terminal_data: [], cursor: 1, reset: false } });
+    if (body.type === 'terminal_input') { sent.push(body.text); return route.fulfill({ json: { type: 'terminal_input_ack', session_id: body.session_id, request_id: body.request_id } }); }
+    return route.continue();
+  });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  const open = await overview.waitFor({ state: 'visible', timeout: 3_000 }).then(() => true, () => false);
+  if (!open) await page.getByRole('button', { name: /^Show overview$/i }).click();
+  await overview.getByRole('button', { name: 'Agent terminal' }).click();
+  const term = page.locator('.term-host').first();
+  await expect(term.locator('.xterm')).toBeVisible();
+  await term.click();
+  await page.evaluate(() => navigator.clipboard.writeText('gh auth login'));
+  await page.keyboard.press('Control+V');
+  await expect.poll(() => sent.join('')).toContain('gh auth login');
+  await page.keyboard.press('Control+C');
+  await expect.poll(() => sent.join('')).toContain('\x03');
+  await page.evaluate(() => navigator.clipboard.writeText('whoami'));
+  await term.click({ button: 'right' });
+  await expect.poll(() => sent.join('')).toContain('whoami');
 });
 
 test('typing / offers quick actions and attachments show as chips', async ({ page, openApp }) => {
@@ -1036,8 +1097,14 @@ test('images from different messages open in their own panes with their own name
   const second = (await thumbs.nth(1).getAttribute('aria-label')) ?? '';
   expect(first).not.toBe('');
   expect(second).not.toBe(first);
-  await thumbs.nth(0).click();
-  await thumbs.nth(1).click();
+  // A picture opens in the lightbox first; Open in pane gives it its own pane.
+  for (const index of [0, 1]) {
+    await thumbs.nth(index).click();
+    const box = page.getByRole('dialog', { name: index === 0 ? first : second, exact: true });
+    await expect(box).toBeVisible();
+    await box.getByRole('button', { name: 'Open in pane' }).click();
+    await expect(box).toHaveCount(0);
+  }
   await expect(page.getByRole('region', { name: `File ${first}`, exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: `File ${second}`, exact: true })).toBeVisible();
 });
@@ -1129,8 +1196,8 @@ test('images can be browsed across a whole reply, whole chat, Sources and Artifa
   await expect(firstThumb).toBeVisible();
   await firstThumb.click();
   await expect(page.locator('.img-position')).toHaveText('1 of 3');
-  await page.getByRole('combobox', { name: 'Image browsing scope' }).click();
-  await page.getByRole('option', { name: 'Whole chat' }).click();
+  // The lightbox widens from this reply to the whole chat, keeping the picture shown.
+  await page.getByRole('dialog').getByRole('button', { name: 'Whole chat' }).click();
   await expect(page.locator('.img-position')).toHaveText('2 of 4');
   await page.locator('.img-stage').focus();
   await page.keyboard.press('ArrowRight');
@@ -1958,14 +2025,27 @@ test('responsive 9x9 grid supports independent per-row ratios, state-preserving 
   await expect(page.locator('[data-pane^="file"]')).toContainText('// draft-1');
 
   // 3. Explicit sidebar collapse: focus restores to toggle, width persists across reload
-  const sidebarToggle = page.getByRole('button', { name: 'Hide sidebar' });
+  const sidebarToggle = page.getByRole('button', { name: /^(Hide sidebar|Unpin sidebar)$/ });
   await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'New chat', exact: true }).focus();
   await sidebarToggle.click();
-  await expect(page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('#app-sidebar-shell')).toHaveCSS('width', '56px');
+  // Unpinned: pointing at the rail opens the same in-layout sidebar the toggle opens.
+  await page.locator('#app-sidebar-shell').hover();
+  await expect(page.locator('#app-sidebar-shell')).toHaveAttribute('data-peek', 'true');
+  await expect(page.locator('#app-sidebar-shell')).toHaveAttribute('data-collapsed', 'false');
+  await expect.poll(async () => (await page.locator('#app-sidebar-shell').boundingBox())?.width ?? 0).toBeGreaterThan(200);
+  await page.mouse.move(900, 400);
+  await expect(page.locator('#app-sidebar-shell')).not.toHaveAttribute('data-peek', 'true');
+  // Picking something from the hover sidebar puts it away, with the pointer still on it.
+  await page.locator('#app-sidebar-shell').hover();
+  await expect(page.locator('#app-sidebar-shell')).toHaveAttribute('data-peek', 'true');
+  await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Tasks', exact: true }).click();
+  await expect(page.locator('#app-sidebar-shell')).not.toHaveAttribute('data-peek', 'true');
+  await page.mouse.move(900, 400);
 
   await page.reload();
-  await expect(page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');
 
   // 4. Light theme at 1280px
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -2640,7 +2720,7 @@ test('provider profiles: select, add with error recovery, launch with profile_id
   });
 
   await openApp();
-  await page.getByRole('button', { name: 'Profile', exact: true }).click();
+  await page.getByRole('button', { name: 'Account', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Account profile' });
   await expect(dialog).toBeVisible();
 
@@ -2663,7 +2743,7 @@ test('provider profiles: select, add with error recovery, launch with profile_id
 
 
   await dialog.getByRole('button', { name: 'Done' }).click();
-  await expect(page.getByRole('button', { name: 'Profile: Personal' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Account: Personal' })).toBeVisible();
 
   // Launch carries profile_id
   await page.getByPlaceholder(/Ask/i).fill('Check profile launch');
@@ -2672,7 +2752,7 @@ test('provider profiles: select, add with error recovery, launch with profile_id
   await expect.poll(() => savedLaunch?.profile_id).toBe('personal-claude');
 });
 
-test('tasks view: pagination, forged link stripping, worktree preview, and axe pass', async ({ page, openApp }) => {
+test('Tasks page: pagination, forged link stripping, worktree branch, and axe pass', async ({ page, openApp }) => {
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
     if (body.type === 'tasks' && body.provider === 'github') {
@@ -2694,25 +2774,26 @@ test('tasks view: pagination, forged link stripping, worktree preview, and axe p
   });
 
   await openApp();
-  await page.locator('.chat-row').first().click();
-  const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /Tasks/i }).click();
-  await expect(overview.getByText('Sanitized bug')).toBeVisible();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Tasks', exact: true }).click();
+  const tasks = page.locator('.tasks-page');
+  await page.getByRole('tab', { name: 'GitHub' }).click();
+  await expect(tasks.getByText('Sanitized bug').first()).toBeVisible();
 
-  await overview.getByRole('button', { name: 'Sanitized bug' }).click();
-  await expect(overview.getByText('task/github-11-sanitized-bug')).toBeVisible();
-  await expect(overview.getByRole('link', { name: 'Open' })).toHaveCount(0);
+  await tasks.getByRole('button', { name: /Sanitized bug/ }).click();
+  await expect(tasks.getByText('Start in worktree creates branch task/github-11-sanitized-bug.')).toBeVisible();
+  // The forged or missing link is never offered.
+  await expect(tasks.getByRole('link', { name: /Open in GitHub/ })).toHaveCount(0);
 
-  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  const axe = await new AxeBuilder({ page }).include('.tasks-page').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 
+  await tasks.getByRole('button', { name: 'Next' }).click();
+  await expect(tasks.locator('.tasks-row', { hasText: 'Page 2 item' })).toBeVisible();
+  await expect(tasks.getByText(/Showing the last list Noyce saw\. offline/)).toBeVisible();
 
-  await overview.getByRole('button', { name: 'Next' }).click();
-  await expect(overview.getByText('Page 2 item')).toBeVisible();
-  await expect(overview.getByText('Cached: offline')).toBeVisible();
-
-  await overview.getByRole('button', { name: 'Linear', exact: true }).click();
-  await expect(overview.getByText('Linear is not configured.')).toBeVisible();
+  await page.getByRole('tab', { name: 'Linear' }).click();
+  await expect(tasks.getByText('Linear is not configured.')).toBeVisible();
+  await expect(tasks.getByRole('button', { name: 'Open Linear settings' })).toBeVisible();
 });
 
 // Orchestration plans are part of the Workers pane now: see workers.spec.ts.
@@ -2813,7 +2894,7 @@ test('android device: defaults to emulator, runs logs, and passes axe', async ({
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /SSH & targets/i }).click();
+  await overview.getByRole('button', { name: /^Devices/ }).click();
   await expect(overview.getByRole('combobox', { name: 'Device' })).toContainText('emulator-5554');
   await overview.getByRole('button', { name: 'Show recent logs' }).click();
   await expect(overview.getByText(/Displayed dev\.gnomcode\.app/)).toBeVisible();
@@ -2847,7 +2928,7 @@ test('ios simulator: non-macOS capability fallback and simulator picker', async 
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /SSH & targets/i }).click();
+  await overview.getByRole('button', { name: /^Devices/ }).click();
   await overview.getByRole('tab', { name: 'iOS', exact: true }).click();
   await expect(overview.getByText(/paired Mac host in Remote/i)).toBeVisible();
 
@@ -2867,7 +2948,7 @@ test('devices: no Desktop tab, since window capture is not available', async ({ 
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /SSH & targets/i }).click();
+  await overview.getByRole('button', { name: /^Devices/ }).click();
   await expect(overview.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
   await expect(overview.getByRole('tab', { name: 'Desktop', exact: true })).toHaveCount(0);
   await expect(overview.getByRole('button', { name: 'Capture window' })).toHaveCount(0);
@@ -2893,7 +2974,7 @@ test('mobile companion: narrow viewport layout, host capabilities, and axe pass'
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp();
   await expect(page.locator('.titlebar')).toBeVisible();
-  await page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
+  await page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
   const firstChat = page.locator('.chat-row').first();
   await expect(firstChat).toBeVisible();
   await firstChat.click();
@@ -2902,24 +2983,37 @@ test('mobile companion: narrow viewport layout, host capabilities, and axe pass'
   expect(axe.violations).toEqual([]);
 });
 
-test('ssh workspaces: save target against real daemon and axe pass', async ({ page, openApp }) => {
+test('ssh workspaces: save target in Settings > Machines against real daemon and axe pass', async ({ page, openApp }) => {
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /SSH & targets/i }).click();
-  await overview.getByRole('tab', { name: 'SSH', exact: true }).click();
-  const addTarget = overview.getByRole('form', { name: 'Add SSH target' }).getByRole('button', { name: 'Add and test' });
+  // The Overview names the machine and links to Settings; it no longer administers machines.
+  await expect(overview.getByRole('group', { name: 'Machine' })).toContainText('Runs on This computer');
+  await overview.getByRole('button', { name: /^Devices/ }).click();
+  await expect(overview.getByRole('tab', { name: 'SSH', exact: true })).toHaveCount(0);
+  await overview.getByRole('button', { name: 'Manage machine' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { level: 1, name: 'Machines', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('group', { name: 'This computer' })).toContainText('Online');
+  const form = dialog.getByRole('form', { name: 'Add SSH machine' });
+  const addTarget = form.getByRole('button', { name: 'Add and test' });
   await expect(addTarget).toBeDisabled();
-  await expect(overview.getByText('Enter the host name or an alias from your SSH config.')).toBeVisible();
-  await overview.getByLabel('Host', { exact: true }).fill('buildbox.internal');
-  await overview.getByLabel('User (optional)').fill('dev');
-  await overview.getByLabel('Project folder on that machine').fill('/srv/repo');
+  await expect(dialog.getByText('Enter the host name or an alias from your SSH config.')).toBeVisible();
+  await form.getByLabel('Host', { exact: true }).fill('buildbox.internal');
+  await form.getByLabel('User (optional)').fill('dev');
+  await form.getByLabel('Project folder on that machine').fill('/srv/repo');
   await expect(addTarget).toBeEnabled();
   await addTarget.click();
-  // The target is saved and listed, then tested at once; the host is not reachable here.
-  await expect(overview.getByRole('button', { name: /^Remove .*buildbox\.internal/ })).toBeVisible();
+  // The machine is saved and listed, then tested at once; the host is not reachable here.
+  await expect(dialog.getByRole('button', { name: /^Remove .*buildbox\.internal/ })).toBeVisible();
+  // Renaming keeps the address.
+  await dialog.getByRole('button', { name: /^Edit .*buildbox\.internal/ }).click();
+  const edit = dialog.getByRole('form', { name: /^Edit / });
+  await edit.getByLabel('Name (optional)').fill('Build box');
+  await edit.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog.getByRole('group', { name: 'Build box' })).toContainText('dev@buildbox.internal');
 
-  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  const axe = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 });
 
@@ -2927,8 +3021,8 @@ test('devices: no cloud sandbox tab is offered, since none can be started', asyn
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /SSH & targets/i }).click();
-  await expect(overview.getByRole('tab', { name: 'SSH', exact: true })).toBeVisible();
+  await overview.getByRole('button', { name: /^Devices/ }).click();
+  await expect(overview.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
   await expect(overview.getByRole('tab', { name: 'Cloud', exact: true })).toHaveCount(0);
   await expect(overview.getByRole('button', { name: 'Start sandbox' })).toHaveCount(0);
   await expect(overview.getByText(/Estimated \$/)).toHaveCount(0);
@@ -2938,8 +3032,8 @@ test('devices: no MCP approvals tab, MCP servers live in Settings', async ({ pag
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /SSH & targets/i }).click();
-  await expect(overview.getByRole('tab', { name: 'SSH', exact: true })).toBeVisible();
+  await overview.getByRole('button', { name: /^Devices/ }).click();
+  await expect(overview.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
   await expect(overview.getByRole('tab', { name: 'MCP', exact: true })).toHaveCount(0);
 });
 
@@ -3117,7 +3211,12 @@ test('a sent message leaves the box at once, and comes back if the send fails', 
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   const message = page.getByRole('textbox', { name: 'Message' });
   const send = page.getByRole('button', { name: 'Send', exact: true });
-  await message.fill('Sent right away');
+  // Type once the chat has settled: a late reload of the chat under load can reset the box.
+  await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
+  await expect(async () => {
+    await message.fill('Sent right away');
+    await expect(send).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
   await send.click();
   await expect(message).toHaveValue('', { timeout: 1_000 });
   await expect(page.getByRole('region', { name: 'Conversation' })).toContainText('Sent right away');

@@ -748,6 +748,31 @@ pub fn read_from_offset(path: &Path, offset: u64) -> Result<FileReadChunk, Error
     })
 }
 
+/// Like [`read_from_offset`], but reads at most `limit` bytes, so one call never holds more than
+/// `limit` bytes of a large log in memory. `file_size` is still the whole file's size, so the
+/// caller can tell whether more remains after `effective_start_offset + bytes.len()`.
+///
+/// # Errors
+/// Returns [`Error::Io`] if opening, seeking, or reading fails.
+pub fn read_from_offset_limited(
+    path: &Path,
+    offset: u64,
+    limit: u64,
+) -> Result<FileReadChunk, Error> {
+    let mut file = open_shared_read(path)?;
+    let file_size = file.metadata()?.len();
+    let effective_start_offset = if file_size < offset { 0 } else { offset };
+    file.seek(SeekFrom::Start(effective_start_offset))?;
+    let expected = file_size.saturating_sub(effective_start_offset).min(limit);
+    let mut bytes = Vec::with_capacity(usize::try_from(expected).unwrap_or(0));
+    file.take(limit).read_to_end(&mut bytes)?;
+    Ok(FileReadChunk {
+        bytes,
+        file_size,
+        effective_start_offset,
+    })
+}
+
 /// Attaches to the parent console on Windows if invoked from a command prompt,
 /// allowing CLI output while still running as a windowless GUI subsystem binary.
 #[cfg(target_os = "windows")]
@@ -1221,7 +1246,7 @@ mod tests {
             ["staged.txt"]
         );
     }
-    use super::{open_shared_read, read_from_offset};
+    use super::{open_shared_read, read_from_offset, read_from_offset_limited};
     use std::io::Write as _;
     use tempfile::NamedTempFile;
 
@@ -1250,6 +1275,22 @@ mod tests {
         let chunk3 = read_from_offset(tmp.path(), 9999).expect("read after simulated truncation");
         assert_eq!(chunk3.effective_start_offset, 0);
         assert_eq!(chunk3.bytes, b"line1\nline2\n");
+    }
+
+    #[test]
+    fn a_limited_read_stops_at_the_limit_and_reports_the_whole_size() {
+        let mut tmp = NamedTempFile::new().expect("create temp file");
+        tmp.write_all(b"line1\nline2\nline3\n").expect("write");
+        tmp.flush().expect("flush");
+        let first = read_from_offset_limited(tmp.path(), 0, 8).expect("first");
+        assert_eq!(first.bytes, b"line1\nli");
+        assert_eq!(first.file_size, 18);
+        let rest = read_from_offset_limited(tmp.path(), 6, 100).expect("rest");
+        assert_eq!(rest.bytes, b"line2\nline3\n");
+        assert_eq!(rest.effective_start_offset, 6);
+        let truncated = read_from_offset_limited(tmp.path(), 999, 4).expect("truncated");
+        assert_eq!(truncated.effective_start_offset, 0);
+        assert_eq!(truncated.bytes, b"line");
     }
 
     #[test]

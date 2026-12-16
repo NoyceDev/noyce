@@ -132,7 +132,7 @@ for (const width of [1440, 390]) {
     const strip = pane.getByRole('group', { name: 'Browser tabs' });
     await pane.getByRole('button', { name: 'New tab', exact: true }).last().click();
     // Blank new tab shows dedicated Start Page instead of plain empty text.
-    await expect(pane.getByRole('region', { name: 'Local dev servers' })).toBeVisible();
+    await expect(pane.getByRole('region', { name: 'Project previews' })).toBeVisible();
     await address.fill('localhost:5173/second');
     await address.press('Enter');
     await expect(address).toHaveValue('http://localhost:5173/second');

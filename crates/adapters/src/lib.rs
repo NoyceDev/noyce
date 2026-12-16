@@ -254,6 +254,28 @@ mod tests {
     }
 
     #[test]
+    fn a_noyce_hosted_codex_thread_is_not_an_ide_chat() {
+        use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        // Codex tags every app-server thread `source: "vscode"`, Noyce's included.
+        let line = |originator: &str, source: &str| {
+            format!(
+                "{{\"timestamp\":\"2026-12-04T20:49:56Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"01a242d2-1ade-7a22-be9b-ae503eb6fe19\",\"cwd\":\"C:/work/app\",\"originator\":\"{originator}\",\"source\":\"{source}\"}}}}\n"
+            )
+        };
+        let ctx = FileCtx {
+            source_path: "rollout-2026-12-05T01-49-55-01a242d2-1ade-7a22-be9b-ae503eb6fe19.jsonl"
+                .into(),
+            ..FileCtx::default()
+        };
+        let noyce = CodexAdapter::new().parse(&ctx, line("noyce", "vscode").as_bytes());
+        assert_eq!(noyce.sessions[0].surface, noyce_core::Surface::Cli);
+        let editor = CodexAdapter::new().parse(&ctx, line("codex_vscode", "vscode").as_bytes());
+        assert_eq!(editor.sessions[0].surface, noyce_core::Surface::Ide);
+        let desktop = CodexAdapter::new().parse(&ctx, line("Codex Desktop", "vscode").as_bytes());
+        assert_eq!(desktop.sessions[0].surface, noyce_core::Surface::DesktopApp);
+    }
+
+    #[test]
     fn a_later_codex_chunk_never_claims_the_desktop_app() {
         use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
         let path = "rollout-2026-12-05T01-49-55-01a242d2-1ade-7a22-be9b-ae503eb6fe19.jsonl";

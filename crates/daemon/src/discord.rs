@@ -21,16 +21,22 @@ pub(crate) const DEFAULT_API: &str = "https://discord.com/api/v10";
 /// Gateway intents: servers, server messages and direct messages. No privileged intent.
 pub(crate) const INTENTS: u64 = 1 | (1 << 9) | (1 << 12);
 
-/// Permissions the install link asks for, by their names in Discord.
+/// Permissions the install link asks for, by their names in Discord, and their bit numbers.
+/// Each is for something the bot does: see channels, post replies and status messages, read
+/// what was asked while Noyce was off (catch-up), start a thread for each request and reply in
+/// it. Replies are plain text with no embeds or files, so Embed Links and Attach Files are not
+/// asked for. Slash commands come from the `applications.commands` scope, not a permission.
 pub(crate) const PERMISSIONS: &[(&str, u32)] = &[
     ("View Channels", 10),
     ("Send Messages", 11),
-    ("Embed Links", 14),
-    ("Attach Files", 15),
     ("Read Message History", 16),
     ("Create Public Threads", 35),
     ("Send Messages in Threads", 38),
 ];
+
+/// The permissions integer for the install link: the bits in [`PERMISSIONS`],
+/// 1024 + 2048 + 65536 + 34359738368 + 274877906944.
+pub(crate) const PERMISSION_BITS: u64 = 309_237_713_920;
 
 const MAX_MESSAGE: usize = 2000;
 const MAX_RETRIES: u32 = 3;
@@ -41,18 +47,23 @@ const THREAD_TYPES: [u64; 3] = [10, 11, 12];
 const UNKNOWN_CHANNEL: u64 = 10003;
 const THREAD_EXISTS: u64 = 160_004;
 
-/// The permissions integer for the install link.
+/// The bitfield of [`PERMISSIONS`], computed; tests check it equals [`PERMISSION_BITS`].
+#[cfg(test)]
 pub(crate) fn permission_bits() -> u64 {
     PERMISSIONS
         .iter()
         .fold(0, |bits, (_, bit)| bits | (1 << bit))
 }
 
+/// An application ID is a Discord snowflake: 17 to 20 digits.
+pub(crate) fn app_id_shape(value: &str) -> bool {
+    (17..=20).contains(&value.len()) && value.chars().all(|c| c.is_ascii_digit())
+}
+
 /// The link that adds the bot to a server with the scopes and permissions it needs.
 pub(crate) fn install_url(app_id: &str) -> String {
     format!(
-        "https://discord.com/oauth2/authorize?client_id={app_id}&scope=bot%20applications.commands&permissions={}",
-        permission_bits()
+        "https://discord.com/oauth2/authorize?client_id={app_id}&scope=bot%20applications.commands&permissions={PERMISSION_BITS}"
     )
 }
 
@@ -350,7 +361,7 @@ fn no_mentions() -> Value {
     json!({"parse": []})
 }
 
-async fn post_message(
+pub(crate) async fn post_message(
     client: &reqwest::Client,
     api: &str,
     token: &str,

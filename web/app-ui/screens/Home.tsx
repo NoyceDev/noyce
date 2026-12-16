@@ -1,11 +1,15 @@
 // Home: a greeting, at most two ways to pick up where you left off, and the message box.
+import { originOfDistro, projectsFor } from '../data/limits-origin';
 import { Select, SelectOption } from '../ui/Select';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { dotState } from '../data/activity';
 import type { Chat, Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { Mark } from '../ui/Icon';
-import { Composer, effortLabel, profileState, type SendOptions, type Target } from '../shell/Composer';
+import { Composer, effortLabel, profileState, seedComposer, type SendOptions, type Target } from '../shell/Composer';
+import { RepoPicker, RepoPrepProgress } from './RepoSource';
+import { Segmented } from './Settings';
+import type { RepoChoice, RepoPrep } from '../ui/repo-prep';
 import { attachmentPayload, FolderBrowser, previewLocalFile, withAttachments, type Preview } from './ChatTools';
 import { reason } from '../ui/format';
 import { Confirm } from '../ui/Confirm';
@@ -92,13 +96,22 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const compareProfiles = profiles.filter((p) => p.agent === compareWith);
   const compareName = AGENT_NAMES[compareWith] ?? compareWith;
   const [worktree, setWorktree] = useState(false);
+  // Where the new chat's files come from: a folder here, or a hosted repository Noyce prepares.
+  const [startChoice, setStartFrom] = useState<'folder' | 'repo'>('folder');
+  const startFrom = startChoice;
+  const [repo, setRepo] = useState<RepoChoice | null>(null);
+  const [prep, setPrep] = useState<RepoPrep | null>(null);
+  // The message waiting for a preparation, so Retry finishes the same start.
+  const repoSend = useRef<{ key: string; prepId: string; text: string; options: SendOptions } | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
   const [preview, setPreview] = useState<Preview | null>(null);
   const waiting = (chats || []).find((c) => c.state === 'waiting');
   const recent = (chats || []).filter((c) => c !== waiting).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
 
   // Chats already started for the message being sent: when the agent started but the message
   // did not reach it, sending again reuses them instead of starting another agent.
-  const launched = useRef<{ key: string; ids: string[]; sent?: string[] } | null>(null);
+  const launched = useRef<{ key: string; ids: string[]; sent?: string[]; sendIds?: Record<string, string> } | null>(null);
 
   // A remote host without tmux: the person chooses whether to start without it.
   const [noTmux, setNoTmux] = useState<{ text: string; files: File[]; message: string } | null>(null);
@@ -107,7 +120,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
    * are copied to the host first. With Compare on, a second agent starts on the same host, each
    * in its own worktree there.
    */
-  const startRemote = async (text: string, persistent: boolean, files: File[]) => {
+  const startRemote = async (text: string, persistent: boolean, files: File[], folder?: string) => {
     const ssh = target.ssh;
     if (!ssh) return false;
     setBusy(true);
@@ -116,7 +129,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       const attachments = files.length > 0 ? await attachmentPayload(files) : undefined;
       const compare = Boolean(compareWith && compareWith !== agent && onCompare);
       const launch = async (id: string, m: string | undefined, isolate: boolean) => {
-        const r = await source.command({ type: 'ssh_launch', target_id: ssh.id, agent: id, model: m, prompt: text, worktree: isolate, persistent, attachments }, 'ssh_launched', 120000);
+        const r = await source.command({ type: 'ssh_launch', target_id: ssh.id, agent: id, model: m, prompt: text, worktree: isolate, persistent, attachments, folder }, 'ssh_launched', 120000);
         if (typeof r.session_id !== 'string') throw new Error('Noyce did not return the new chat');
         return r.session_id;
       };
@@ -159,13 +172,120 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     return new Promise((resolve) => setTrustAsk({ folder: where, name, state, resolve }));
   };
 
-  const start = async (text: string, { files, effort, profileId }: SendOptions) => {
+  /** Follows a preparation until it finishes, showing each step as it changes. */
+  const follow = async (first: RepoPrep): Promise<RepoPrep> => {
+    let current = first;
+    let asked = false;
+    while (current.phase === 'running' && mounted.current) {
+      // The clone is ready and the launch waits: ask the project trust question, as for a folder.
+      if (current.waiting_trust && !asked) {
+        asked = true;
+        const go = await trustChosen(current.waiting_trust, current.repo.display.split('/').pop() || current.repo.display);
+        try {
+          const reply = await source.command({ type: go ? 'repo_prep_continue' : 'repo_prep_cancel', id: current.id }, 'repo_prep', 15000);
+          current = reply.prep as RepoPrep;
+          if (mounted.current) setPrep(current);
+        } catch {
+          asked = false;
+        }
+        continue;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 800));
+      try {
+        const reply = await source.command({ type: 'repo_prep_status', id: current.id }, 'repo_prep', 15000);
+        current = reply.prep as RepoPrep;
+        if (mounted.current) setPrep(current);
+      } catch {
+        // A slow answer (a phone on a weak link) is asked again; the desktop keeps working.
+      }
+    }
+    return current;
+  };
+
+  /** Prepares the chosen repository on the chosen machine, then sends the message to the new chat. */
+  const startRepo = async (text: string, options: SendOptions): Promise<boolean> => {
+    const { files, effort, profileId } = options;
+    if (!repo) {
+      setError('Choose a repository first, or switch to Folder to start in a folder.');
+      return false;
+    }
+    if (target.ssh) {
+      // Clone (or update) it on that machine, then start the chat in its folder there.
+      const ssh = target.ssh;
+      setBusy(true);
+      setError('');
+      let folderThere: string;
+      try {
+        const r = await source.command({ type: 'ssh_clone', target_id: ssh.id, clone_url: repo.cloneUrl, provider: repo.provider ?? undefined, branch: repo.branch ?? undefined }, 'ssh_cloned', 16 * 60 * 1000);
+        if (typeof r.folder !== 'string' || !r.folder) throw new Error(`${target.label} did not say where it cloned the repository`);
+        folderThere = r.folder;
+      } catch (e) {
+        setError(`${reason(e, `Cloning on ${target.label} did not finish`)}.`);
+        setBusy(false);
+        return false;
+      }
+      setBusy(false);
+      return startRemote(text, true, files, folderThere);
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const key = JSON.stringify([repo, agent, model, target.distro, effort, profileId]);
+      const again = repoSend.current?.key === key && prep && prep.phase !== 'done' && prep.phase !== 'running';
+      const reply = again && repoSend.current
+        ? await source.command({ type: 'repo_prep_retry', id: repoSend.current.prepId }, 'repo_prep', 30000)
+        : await source.command({
+          type: 'repo_prepare',
+          ask_trust: true,
+          provider: repo.provider ?? undefined,
+          clone_url: repo.cloneUrl,
+          full_name: repo.fullName,
+          branch: repo.branch ?? undefined,
+          distro: target.distro ?? undefined,
+          agent,
+          model: model ?? undefined,
+          effort,
+          profile_id: profileId,
+        }, 'repo_prep', 30000);
+      const started = reply.prep as RepoPrep;
+      repoSend.current = { key, prepId: started.id, text, options };
+      setPrep(started);
+      const finished = await follow(started);
+      if (finished.phase !== 'done' || !finished.session_id) return false;
+      const id = finished.session_id;
+      const body = await withAttachments(source, id, text, files);
+      try {
+        if (source.sendWithReceipt) await source.sendWithReceipt(id, body, `ui-${crypto.randomUUID()}`);
+        else await source.send(id, body);
+      } catch (e) {
+        // The chat exists: open it so the message can be sent there.
+        repoSend.current = null;
+        setPrep(null);
+        onLaunched(id);
+        throw new Error(`The chat started, but your message did not reach it: ${reason(e, 'no answer')}. Send it again in the chat.`);
+      }
+      repoSend.current = null;
+      seedComposer('new', '');
+      setPrep(null);
+      onLaunched(id, { prompt: body, sentAt: Date.now() });
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'The repository could not be prepared.');
+      return false;
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+
+  const start = async (text: string, sendOptions: SendOptions) => {
+    if (startFrom === 'repo') return startRepo(text, sendOptions);
+    const { files, effort, profileId } = sendOptions;
     if (target.ssh) {
       const remote = REMOTE_AGENTS.find((a) => a.agent === agent);
       const name = remote?.name ?? AGENT_NAMES[agent] ?? agent;
       if (compareWith && !target.ssh.agents.includes(compareWith)) { setError(`${AGENT_NAMES[compareWith] ?? compareWith} was not found on ${target.label} at the last Test. Compare with an agent found there, or turn Compare off.`); return false; }
       if (!remote) { setError(`Noyce cannot start ${name} on another machine. Pick an agent listed under ${target.label} in the agent menu.`); return false; }
-      if (!target.ssh.agents.includes(agent)) { setError(`${name} was not found on ${target.label} at the last Test. Install ${remote.cli} there and press Test in Devices, or pick an agent the menu lists as found there.`); return false; }
+      if (!target.ssh.agents.includes(agent)) { setError(`${name} was not found on ${target.label} at the last Test. Install ${remote.cli} there and press Test in Settings, Machines, or pick an agent the menu lists as found there.`); return false; }
       return startRemote(text, true, files);
     }
     if (!folder) {
@@ -185,11 +305,17 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       const key = JSON.stringify([where, agent, model, compare ? [compareWith, secondModel, secondEffort, secondProfile] : '', worktree]);
       const reuse = launched.current?.key === key ? launched.current.ids : [];
       const sent = new Set(launched.current?.key === key ? launched.current.sent || [] : []);
+      // One delivery id per chat for this message, kept across retries, so a send that timed out
+      // but did reach the agent is not delivered twice when you press Send again.
+      const sendIds = launched.current?.key === key ? launched.current.sendIds || {} : {};
       const deliver = async (id: string): Promise<string> => {
         const body = await withAttachments(source, id, text, files);
         if (sent.has(id)) return body;
         try {
-          await source.send(id, body);
+          sendIds[id] ||= `ui-${crypto.randomUUID()}`;
+          if (launched.current) launched.current.sendIds = sendIds;
+          if (source.sendWithReceipt) await source.sendWithReceipt(id, body, sendIds[id]);
+          else await source.send(id, body);
           sent.add(id);
           if (launched.current) launched.current.sent = [...sent];
           return body;
@@ -200,9 +326,9 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       if (compare && onCompare) {
         // Two agents, one request, each in its own worktree so neither touches your files.
         const first = reuse[0] || await source.launch(agent, where, model ?? undefined, { worktree: true, effort, profileId });
-        if (first) launched.current = { key, ids: [first] };
+        if (first) launched.current = { key, ids: [first], sendIds };
         const second = reuse[1] || await source.launch(compareWith as Chat['agent'], where, secondModel, { worktree: true, effort: secondEffort, ...(secondProfile ? { profileId: secondProfile } : {}) });
-        if (first && second) launched.current = { key, ids: [first, second] };
+        if (first && second) launched.current = { key, ids: [first, second], sendIds };
         if (!first || !second) throw new Error(`${first ? 'The second agent' : 'The first agent'} did not start. Check that both are installed and signed in, and that the folder is a git project.`);
         await Promise.all([first, second].map(deliver));
         launched.current = null;
@@ -211,7 +337,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       }
       const id = reuse[0] || await source.launch(agent, where, model ?? undefined, { effort, ...(profileId ? { profileId } : {}), ...(worktree ? { worktree: true } : {}) });
       if (!id) throw new Error('The agent did not start. Check that it is installed and signed in.');
-      launched.current = { key, ids: [id] };
+      launched.current = { key, ids: [id], sendIds };
       const body = await deliver(id);
       launched.current = null;
       onLaunched(id, { prompt: body, sentAt: Date.now() });
@@ -247,7 +373,18 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       </div>
 
       <div className="composer-wrap">
-        <div className="row-actions" style={{ justifyContent: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+        <div className="start-from">
+          <Segmented value={startFrom} label="Start from" disabled={busy}
+            options={[['folder', target.ssh ? `Folder on ${target.label}` : target.distro ? 'Folder in WSL' : 'Folder on this computer'], ['repo', 'Repository']]}
+            onChange={(next) => { setStartFrom(next); setError(''); launched.current = null; }} />
+        </div>
+        {startFrom === 'repo' && (prep
+          ? <RepoPrepProgress prep={prep} busy={busy}
+            onCancel={() => { void source.command({ type: 'repo_prep_cancel', id: prep.id }, 'repo_prep', 15000).then((r) => setPrep(r.prep as RepoPrep)).catch((e) => setError(reason(e, 'Cancel did not reach your desktop'))); }}
+            onRetry={() => { const pending = repoSend.current; if (pending) void startRepo(pending.text, pending.options); }}
+            onClose={() => { setPrep(null); repoSend.current = null; }} />
+          : <RepoPicker source={source} distro={target.distro} machine={target.ssh ? target.label : null} choice={repo} onChoice={setRepo} disabled={busy} />)}
+        {startFrom === 'folder' && <div className="row-actions" style={{ justifyContent: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
           {onCompare && (
             <label className="compare-pick faint small">
               Compare with
@@ -292,7 +429,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
               Isolate in worktree
             </label>
           )}
-        </div>
+        </div>}
         {error && <p className="error" role="alert" style={{ marginBottom: 10 }}>{error}</p>}
         <Composer
           source={source}
@@ -309,15 +446,16 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           model={model}
           effortOnLaunch={!target.distro && !target.ssh}
           onAgent={(provider, m) => { onAgent(provider); setModel(m); }}
-          project={target.ssh ? target.ssh.folder : folder?.folder ?? null}
-          projects={target.distro || target.ssh ? [] : projects}
+          folderChip={startFrom === 'folder'}
+          project={startFrom === 'repo' ? null : target.ssh ? target.ssh.folder : folder?.folder ?? null}
+          projects={target.ssh ? [] : target.distro ? projectsFor(projects, originOfDistro(target.distro)) : projects}
           onProject={setFolder}
           onBrowse={target.ssh ? undefined : () => {
             if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && useFolder(path)).catch((e: Error) => setError(`Could not open the folder picker: ${reason(e, 'no answer')}. Type the folder instead.`));
             else setBrowsing(true);
           }}
           busy={busy}
-          placeholder={busy ? 'Starting the agent...' : 'Ask anything, / for commands'}
+          placeholder={busy ? (startFrom === 'repo' ? 'Preparing the repository...' : 'Starting the agent...') : 'Ask anything, / for commands'}
           onPreviewFile={(file) => {
             void previewLocalFile(file)
               .then(setPreview)

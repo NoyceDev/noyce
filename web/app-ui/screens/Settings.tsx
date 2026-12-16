@@ -1,5 +1,9 @@
 // Settings: a modal over the app on desktop and web, a pushed screen on phone. Each row is a
 // title, one line of description and one control. Risky actions sit at the end, never first.
+import { ConnectionSignIn } from './ConnectionSignIn';
+import { AgentToolsRow } from './AgentToolsRow';
+import { onRovingKey } from '../ui/roving';
+import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { DesktopApi, Source } from '../data/source';
@@ -8,6 +12,7 @@ import { openSetup } from '../ui/Onboarding';
 import { Icon } from '../ui/Icon';
 import { PasswordInput } from '../ui/PasswordInput';
 import { LoadingState, SkInline, SkRows, SkSettings } from '../ui/Skeleton';
+import { BrandIcon } from '../ui/BrandIcon';
 import { applyAccent, applyContrast, applyThemeMode, readAccent, readContrast, readThemeMode, type Contrast, type ThemeMode } from '../../lib/theme';
 import { usePref } from '../ui/prefs';
 import { AppLockSettings } from '../../components/AppLockGate';
@@ -33,6 +38,7 @@ import { remoteTiming } from '../data/remote-timing';
 import { GenericCliSettings } from './GenericCliSettings';
 import { PluginsPanel, PluginThemes } from './PluginsSettings';
 import { WorkersSettings } from './WorkersSettings';
+import { MachinesSettings } from './MachinesSettings';
 import { ReportProblem } from './ReportProblem';
 import { AccountDevices } from './AccountDevices';
 import { SlackSettings } from './SlackSettings';
@@ -55,7 +61,7 @@ const PRIVACY_EMAIL = 'privacy@noyce.dev';
 /** Every settings page, in the groups the nav shows. A page belongs to exactly one group. */
 const GROUPS = [
   { name: 'General', sections: ['General', 'Profiles', 'Appearance', 'Notifications'] },
-  { name: 'Agents', sections: ['Agents', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins'] },
+  { name: 'Agents', sections: ['Agents', 'Machines', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins'] },
   { name: 'Integrations', sections: ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'Spotify'] },
   { name: 'Phone and account', sections: ['Devices and phone', 'Account', 'Security'] },
   { name: 'Advanced', sections: ['Advanced', 'Diagnostics'] },
@@ -73,17 +79,18 @@ const SECTION_TERMS: Record<Section, string> = {
   Appearance: 'theme mode light dark system high contrast accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
   Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce',
   Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop',
+  Machines: 'ssh remote server host computer machine runs on vm devbox test rename port forward tunnel tmux worktrees',
   'Agent habits': 'instructions check limits attach proof pull request project overrides',
   'Quick actions': 'saved prompts slash commands review',
   'MCP servers': 'mcp tools servers',
   Plugins: 'add plugin extensions install update remove',
-  GitHub: 'gh cli issues pull requests tasks sign in auth login forge',
-  Linear: 'tickets issues api key tasks LINEAR_API_KEY',
-  GitLab: 'merge requests personal access token host forge',
-  Bitbucket: 'pull requests workspace api token atlassian forge',
-  Jira: 'issues site api token transitions atlassian',
-  Slack: 'bot channels messages workspace events',
-  Discord: 'bot gateway server guild threads slash commands approval buttons token computer',
+  GitHub: 'gh cli issues pull requests tasks sign in auth login forge agent tools writes ask first allow',
+  Linear: 'tickets issues api key tasks LINEAR_API_KEY agent tools writes ask first allow',
+  GitLab: 'merge requests personal access token host forge agent tools writes ask first allow',
+  Bitbucket: 'pull requests workspace api token atlassian forge agent tools writes ask first allow',
+  Jira: 'issues site api token transitions atlassian agent tools writes ask first allow',
+  Slack: 'bot channels messages workspace events agent tools writes ask first allow',
+  Discord: 'bot gateway server guild threads slash commands approval buttons token computer agent tools writes ask first allow',
   Spotify: 'spotify music playback connect client id pkce oauth devices playlists queue',
   'Devices and phone': 'remote phone pair paired devices use this desktop from your phone',
   Account: 'sign in sign out github email publish usage back up history keep awake export delete data',
@@ -119,8 +126,8 @@ export function Switch({ on, label, onChange, disabled }: { on: boolean; label: 
 
 export function Segmented<T extends string>({ value, options, label, onChange, disabled }: { value: T; options: [T, string][]; label: string; onChange: (v: T) => void; disabled?: boolean }) {
   return (
-    <div role="radiogroup" aria-label={label} className={`segmented${options.reduce((n, [, text]) => n + text.length, 0) > 28 ? ' segmented-long' : ''}`}>
-      {options.map(([v, text]) => <button key={v} type="button" className="segment-btn" role="radio" aria-checked={value === v} disabled={disabled} onClick={() => onChange(v)}>{text}</button>)}
+    <div role="radiogroup" aria-label={label} className={`segmented${options.reduce((n, [, text]) => n + text.length, 0) > 28 ? ' segmented-long' : ''}`} onKeyDown={(e) => onRovingKey(e, (i) => onChange(options[i][0]))}>
+      {options.map(([v, text]) => <button key={v} type="button" className="segment-btn" role="radio" aria-checked={value === v} tabIndex={value === v || !options.some(([o]) => o === value) ? 0 : -1} disabled={disabled} onClick={() => onChange(v)}>{text}</button>)}
     </div>
   );
 }
@@ -146,9 +153,11 @@ const SearchQueryContext = createContext('');
 type LinearSetup = { profile_id: string; linear: { key_saved: boolean; env_key: boolean } };
 
 /** Collapsed Advanced area at the bottom of a Settings page for diagnostic or rarely changed rows. */
-export function AdvancedArea({ children }: { children: ReactNode }) {
+export function AdvancedArea({ children, label = 'Advanced', open = false }: { children: ReactNode; label?: string; open?: boolean }) {
   const query = useContext(SearchQueryContext);
   const ref = useRef<HTMLDetailsElement>(null);
+  // Opens once something inside it is in use (a saved token), and stays as the person left it.
+  useEffect(() => { if (open && ref.current) ref.current.open = true; }, [open]);
   useEffect(() => {
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length || !ref.current) return;
@@ -157,7 +166,7 @@ export function AdvancedArea({ children }: { children: ReactNode }) {
   }, [query]);
   return (
     <details ref={ref} className="set-advanced">
-      <summary className="set-advanced-toggle"><Icon name="chevronRight" size={14} /><span>Advanced</span></summary>
+      <summary className="set-advanced-toggle"><Icon name="chevronRight" size={14} /><span>{label}</span></summary>
       <div className="set-advanced-body">{children}</div>
     </details>
   );
@@ -169,21 +178,52 @@ const INTEGRATION_GUIDES: Record<string, string> = { Slack: 'slack-integration',
 /** Where each integration settles, read from the same settings the pages use; a failed read shows nothing. */
 function useIntegrationStatus(api: DesktopApi | null, section: Section | null, source?: Source) {
   const [status, setStatus] = useState<Partial<Record<Section, string>>>({});
+  // Which sections should show their token form open: a token is saved, or sign-in is unavailable.
+  const [pasted, setPasted] = useState<Partial<Record<Section, boolean>>>({});
+  // Sections changed by hand while a read was out: that read is older, so it leaves them alone.
+  const touched = useRef(new Set<Section>());
   useEffect(() => {
     if (!api) return;
     let live = true;
+    touched.current.clear();
     const read = async <T,>(path: string, connected: (v: T) => boolean) => {
       try { return connected(await api.get<T>(path)) ? 'Connected' : 'Not connected'; } catch { return undefined; }
     };
     // Read again when the page changes, so a connection made on one page shows once you move on.
-    void Promise.all([
+    // The saved settings answer at once; the sign-in service can be slow, so its answer comes on top.
+    const keep = (read: Partial<Record<Section, string | undefined>>) => {
+      for (const changed of touched.current) delete read[changed];
+      return read;
+    };
+    const local = Promise.all([
       read<{ configured?: boolean }>('settings/gitlab', (v) => Boolean(v?.configured)),
       read<{ configured?: boolean }>('settings/bitbucket', (v) => Boolean(v?.configured)),
       read<JiraConfigPublic>('jira/config', (v) => Boolean(v?.site_url && v?.has_token)),
       read<{ has_secret?: boolean }>('settings/slack', (v) => Boolean(v?.has_secret)),
       read<{ connected?: boolean }>('spotify/config', (v) => Boolean(v?.connected)),
       read<LinearSetup>('bots/setup', (v) => Boolean(v.linear?.key_saved || v.linear?.env_key)),
-    ]).then(([gitlab, bitbucket, jira, slack, spotify, linear]) => { if (live) setStatus((prev) => ({ ...prev, GitLab: gitlab, Bitbucket: bitbucket, Jira: jira, Slack: slack, Spotify: spotify, Linear: linear })); });
+    ]);
+    const signIns = api.get<{ items: { provider: string; connection: { status: string } | null; sign_in_available: boolean | null }[] }>('connections').catch(() => null);
+    void local.then(([gitlab, bitbucket, jira, slack, spotify, linear]) => {
+      if (!live) return;
+      setStatus((prev) => {
+        // Sign-in can still make a section Connected, so this first answer only fills blanks or upgrades.
+        const first = keep({ GitLab: gitlab, Bitbucket: bitbucket, Jira: jira, Linear: linear });
+        for (const [key, value] of Object.entries(first) as [Section, string | undefined][]) if (prev[key] && value !== 'Connected') delete first[key];
+        return { ...prev, ...first, ...keep({ Slack: slack, Spotify: spotify }) };
+      });
+    });
+    void Promise.all([local, signIns]).then(([[gitlab, bitbucket, jira, , , linear], connections]) => {
+      if (!live) return;
+      // The token form opens on its own when a token is saved, or when signing in cannot be used
+      // right now (the desktop or the sign-in service did not answer, or it is not set up).
+      const noSignIn = (provider: string) => !connections || connections.items.find((i) => i.provider === provider)?.sign_in_available !== true;
+      const pastedNow: Partial<Record<Section, boolean>> = { GitLab: gitlab === 'Connected' || noSignIn('gitlab'), Bitbucket: bitbucket === 'Connected' || noSignIn('bitbucket'), Jira: jira === 'Connected' || noSignIn('jira'), Linear: linear === 'Connected' || noSignIn('linear') };
+      const signedIn = (provider: string) => connections?.items.some((i) => i.provider === provider && i.connection?.status === 'ok') ?? false;
+      const either = (pastedState: string | undefined, provider: string) => (signedIn(provider) ? 'Connected' : pastedState);
+      setPasted(pastedNow);
+      setStatus((prev) => ({ ...prev, GitHub: signedIn('github') ? 'Connected' : prev.GitHub, ...keep({ GitLab: either(gitlab, 'gitlab'), Bitbucket: either(bitbucket, 'bitbucket'), Jira: either(jira, 'jira'), Linear: either(linear, 'linear') }) }));
+    });
     return () => { live = false; };
   }, [api, section]);
   useEffect(() => {
@@ -195,8 +235,11 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
       .catch(() => undefined);
     return () => { live = false; };
   }, [source, section]);
-  const setLinearConnected = (connected: boolean) => setStatus((prev) => ({ ...prev, Linear: connected ? 'Connected' : 'Not connected' }));
-  return { status, setLinearConnected };
+  const setLinearConnected = (connected: boolean) => {
+    touched.current.add('Linear');
+    setStatus((prev) => ({ ...prev, Linear: connected ? 'Connected' : 'Not connected' }));
+  };
+  return { status, pasted, setLinearConnected };
 }
 
 /** Loads a desktop setting and offers a save that reloads it; errors show inline. */
@@ -253,7 +296,9 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
   const api = source.desktop;
   const shown = matchSections(query, sections);
   const firstShown = sections.find((s) => shown.has(s));
-  const { status: integrations, setLinearConnected } = useIntegrationStatus(source.kind === 'account' ? null : api, section, source);
+  // On the phone the sign-in cannot come back to this computer's local address.
+  const remote = source.kind === 'account';
+  const { status: integrations, pasted, setLinearConnected } = useIntegrationStatus(source.kind === 'account' ? null : api, section, source);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -263,6 +308,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
     return () => mq.removeEventListener?.('change', onChange);
   }, [first]);
 
+  useFocusTrap(dialog);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     dialog.current?.focus();
@@ -276,12 +322,12 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
 
   return (
     <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`modal settings${section ? ' has-section' : ''}`} role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog} tabIndex={-1}>
+      <div className={`modal settings${section ? ' has-section' : ''}`} role="dialog" aria-modal="true" aria-labelledby={section ? 'settings-title' : 'settings-nav-title'} ref={dialog} tabIndex={-1}>
         <div className="set-side">
         <button type="button" className="set-exit" onClick={onClose}><Icon name="back" size={16} />Back</button>
         <nav className="set-nav" aria-label="Settings sections">
           <div className="set-nav-label">Settings</div>
-          <div className="set-nav-head"><h1>Settings</h1><button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button></div>
+          <div className="set-nav-head"><h1 id="settings-nav-title">Settings</h1><button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button></div>
           <div className="set-search">
             <Icon name="search" size={14} />
             <input
@@ -316,8 +362,9 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
                   const statusId = status ? `set-status-${s.replace(/\W+/g, '-')}` : undefined;
                   return (
                     <button key={s} type="button" className="nav-row" aria-describedby={statusId} aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>
+                      {g.name === 'Integrations' && <BrandIcon brand={s} size={16} />}
                       <span className="grow ellipsis">{s}</span>
-                      {status && <span className="nav-status" id={statusId} aria-hidden="true" data-on={status === 'Connected' ? true : undefined}>{status}</span>}
+                      {status && <span className="nav-status" id={statusId} aria-hidden="true" title={status} data-on={status === 'Connected' ? true : undefined}><span className="sr-only">{status}</span></span>}
                       <Icon name="chevronRight" size={14} />
                     </button>
                   );
@@ -351,26 +398,28 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
           ) : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
           {section === 'Devices and phone' && source.kind === 'account' && <AccountDevices source={source} />}
           {section === 'Quick actions' && <QuickActions source={source} />}
+          {section === 'Machines' && <MachinesSettings source={source} />}
           {section === 'Plugins' && <PluginsPanel source={source} />}
-          {section === 'Discord' && <DiscordSettings source={source} />}
+          {section === 'Discord' && <><DiscordSettings source={source} /><AgentToolsRow source={source} provider="discord" name="Discord" /></>}
           {section === 'Notifications' && <Notifications source={source} />}
-          {['Security', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
+          {['Security', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord', 'Machines'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
               {section === 'General' && api && <General api={api} />}
               {section === 'Agent habits' && api && <AgentHabits api={api} />}
               {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}{source.kind === 'local' && <WorkersSettings source={source} />}</>}
-              {section === 'Slack' && api && <SlackSettings api={api} />}
+              {section === 'Slack' && api && <><SlackSettings api={api} /><AgentToolsRow source={source} provider="slack" name="Slack" /></>}
               {section === 'MCP servers' && api && <McpServersSettings api={api} source={source} />}
-              {section === 'Bitbucket' && api && <BitbucketSettings api={api} />}
+              {section === 'Bitbucket' && api && <><ConnectionSignIn api={api} provider="bitbucket" name="Bitbucket" remote={remote} /><AgentToolsRow source={source} provider="bitbucket" name="Bitbucket" /><AdvancedArea label="Use an API token instead" open={remote || pasted.Bitbucket}><BitbucketSettings api={api} /></AdvancedArea></>}
               {section === 'Devices and phone' && api && <Devices api={api} source={source} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance source={source} />}
-              {section === 'GitHub' && <ConnectionNote name="GitHub" how={<>Noyce reads issues and pull requests through the GitHub CLI, so there is no token to paste here. Sign in once with <code>gh auth login</code> in a terminal, on the computer or WSL distro the project lives in.</>} used="Used by the Tasks list, pull request panes and merging." />}
-              {section === 'Linear' && api && <LinearSettings api={api} onKeyChanged={setLinearConnected} />}
-              {section === 'GitLab' && api && <GitLabSettings api={api} />}
-              {section === 'Jira' && api && <JiraSettings api={api} onOpenIssues={onOpenJira} />}
+              {section === 'GitHub' && api && <><ConnectionSignIn api={api} provider="github" name="GitHub" remote={remote} /><AgentToolsRow source={source} provider="github" name="GitHub" /></>}
+              {section === 'GitHub' && <ConnectionNote name="GitHub CLI" how={<>Without a sign-in here, Noyce uses the GitHub CLI&apos;s own login. Run <code>gh auth login</code> in a terminal on the computer or WSL distro the project lives in.</>} used="Used by the Tasks list, pull request panes and merging." />}
+              {section === 'Linear' && api && <><ConnectionSignIn api={api} provider="linear" name="Linear" remote={remote} onChange={(on) => { if (on) setLinearConnected(true); }} /><AgentToolsRow source={source} provider="linear" name="Linear" /><AdvancedArea label="Use an API key instead" open={remote || pasted.Linear}><LinearSettings api={api} onKeyChanged={setLinearConnected} /></AdvancedArea></>}
+              {section === 'GitLab' && api && <><ConnectionSignIn api={api} provider="gitlab" name="GitLab" remote={remote} /><AgentToolsRow source={source} provider="gitlab" name="GitLab" /><AdvancedArea label="Use a token or self-hosted GitLab instead" open={remote || pasted.GitLab}><GitLabSettings api={api} /></AdvancedArea></>}
+              {section === 'Jira' && api && <><ConnectionSignIn api={api} provider="jira" name="Jira" remote={remote} /><AgentToolsRow source={source} provider="jira" name="Jira" /><AdvancedArea label="Use an API token instead" open={remote || pasted.Jira}><JiraSettings api={api} onOpenIssues={onOpenJira} /></AdvancedArea></>}
               {section === 'Spotify' && api && <SpotifySettings api={api} />}
               {section === 'Advanced' && api && <Advanced api={api} />}
               {section === 'Diagnostics' && api && <Diagnostics api={api} />}
@@ -450,7 +499,7 @@ function AccountWeb({ source }: { source: Source }) {
               <div className="set-desc">{host.online ? 'Online' : 'Offline'}{!host.remoteEnabled ? ' · Remote off' : ''}</div>
             </div>
             {host.id === link.desktopId ? (
-              <span className="badge">Active</span>
+              <span className="badge icon-badge" title="This is the computer your phone uses now"><Icon name="check" size={13} /><span className="sr-only">Active</span></span>
             ) : (
               <button type="button" className="btn outline" disabled={!host.remoteEnabled} onClick={() => link.selectHost?.(host.id)}>Switch</button>
             )}
@@ -847,7 +896,7 @@ function WslDistros({ api }: { api: DesktopApi }) {
         <Row
           key={d.name}
           title={d.label}
-          desc={notes[d.name]?.text || (!d.running ? 'Not running. Start it (open a terminal in it), then set it up here.' : d.claude_hook === 'integrated' ? 'Claude Code limits and approvals from this distro reach Noyce.' : d.claude_hook === 'missing' ? 'Claude Code here is not set up, so its limits and approvals do not reach Noyce.' : 'No Claude Code settings found yet. Run Claude once in this distro, then set it up.')}
+          desc={notes[d.name]?.text || (!d.running ? 'Not running. Start it (open a terminal in it), then set it up here.' : d.claude_hook === 'integrated' ? 'Claude Code limits and approvals from this distro reach Noyce.' : d.claude_hook === 'missing' ? 'Claude Code here is not set up, or it points at a Noyce install that moved, so its limits and approvals do not reach Noyce. Set it up again to fix this.' : 'No Claude Code settings found yet. Run Claude once in this distro, then set it up.')}
         >
           {d.running && d.claude_hook !== 'integrated'
             ? <button type="button" className="btn outline" disabled={busy !== ''} onClick={() => void setUp(d.name)}>{busy === d.name ? 'Setting up...' : 'Set up'}</button>
@@ -1162,7 +1211,7 @@ function Account({ api }: { api: DesktopApi }) {
   );
 }
 
-const ACCENTS: [string, string][] = [['#ff4d00', 'Lahore orange'], ['#bdaee0', 'Lavender'], ['#a78bfa', 'Violet'], ['#f472b6', 'Pink'], ['#f87171', 'Red'], ['#facc15', 'Yellow'], ['#4ade80', 'Green'], ['#2dd4bf', 'Teal'], ['#38bdf8', 'Sky']];
+const ACCENTS: [string, string][] = [['#8FB7BE', 'Petrol'], ['#E08A57', 'Copper'], ['#bdaee0', 'Lavender'], ['#a78bfa', 'Violet'], ['#f472b6', 'Pink'], ['#f87171', 'Red'], ['#facc15', 'Yellow'], ['#4ade80', 'Green'], ['#2dd4bf', 'Teal'], ['#38bdf8', 'Sky']];
 
 function Appearance({ source }: { source?: Source }) {
   const [mode, setMode] = useState<ThemeMode>(readThemeMode);
@@ -1196,7 +1245,7 @@ function Appearance({ source }: { source?: Source }) {
             <button key={hex} type="button" role="radio" aria-checked={accent === hex} className="swatch" aria-label={name} title={name} style={{ ['--sw' as string]: hex }} onClick={() => pickAccent(hex)}><span /></button>
           ))}
           <label className="swatch custom" title="Custom color" data-on={accent && !ACCENTS.some(([h]) => h === accent) ? true : undefined}>
-            <input className="control-color" type="color" aria-label="Custom accent color" value={accent || '#ff4d00'} onChange={(e) => pickAccent(e.target.value)} />
+            <input className="control-color" type="color" aria-label="Custom accent color" value={accent || '#8FB7BE'} onChange={(e) => pickAccent(e.target.value)} />
           </label>
         </div>
         <div className="accent-preview" aria-hidden="true">

@@ -21,10 +21,13 @@ for(const [name,dependencyVersion] of Object.entries(shim.optionalDependencies))
 assert.match(await read('Cargo.toml'),new RegExp('\\[workspace\\.package\\][\\s\\S]*?version = "'+version.replaceAll('.','\\.')+'"'));
 // The Windows setup takes its version from apps/desktop/package.json at build time; it must not pin one.
 assert.doesNotMatch(await read('apps/desktop/installer/windows/noyce.iss'),/^AppVersion=\d/m,'Windows installer version must come from package.json');
+// macOS and Linux packages can trail the release: install.sh serves the version in web/platform-versions.json.
+const unixVersion=JSON.parse(await read('web/platform-versions.json')).unix||version;
 for(const extension of ['sh','ps1']) {
  const source=await read(`scripts/install.${extension}`);
  assert.equal(source,await read(`web/public/downloads/install.${extension}`),'public installer mirror');
- assert.ok(source.includes(`="${version}"`) || source.includes(`= "${version}"`));
+ const expected=extension==='sh'?unixVersion:version;
+ assert.ok(source.includes(`="${expected}"`) || source.includes(`= "${expected}"`),`install.${extension} version ${expected}`);
 }
 for(const path of ['web/app/downloads/page.tsx','web/app/downloads/PlatformDownloads.tsx']) {
  const source=await read(path);

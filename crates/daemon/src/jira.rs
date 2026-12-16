@@ -3,6 +3,7 @@
 //! Stores the API token exclusively via `noyce_platform::write_private_file`
 //! (never in SQLite prefs, never logged, never returned over HTTP).
 
+use crate::forge::ForgeAuth as _;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -608,7 +609,11 @@ fn save_session_links(
 /// HTTP client for Jira Cloud REST API v3.
 pub struct JiraClient {
     http: reqwest::Client,
+    /// Where the REST API is: the site itself, or `api.atlassian.com/ex/jira/{cloud id}` for a
+    /// Jira sign-in.
     site_url: String,
+    /// Where people open issues in a browser: always the site itself.
+    browse_url: String,
     email: String,
     api_token: String,
 }
@@ -641,6 +646,7 @@ impl JiraClient {
             .map_err(|err| JiraError::transport(&err))?;
         Ok(Self {
             http,
+            browse_url: normalized.clone(),
             site_url: normalized,
             email: email_trimmed.to_owned(),
             api_token: token_trimmed.to_owned(),
@@ -658,11 +664,38 @@ impl JiraClient {
         Ok((client, cfg))
     }
 
+    /// A client for the profile's Jira sign-in: the REST API through Atlassian's gateway with
+    /// the signed-in token, links on the site the person picked. `None` without a usable one.
+    fn signed_in(db: &Database, profile_id: &str) -> Option<(Self, JiraConfig)> {
+        let provider = crate::connections::Provider::Jira;
+        let site = crate::connections::connection(db, profile_id, provider)?.site?;
+        let token = crate::connections::current_token(profile_id, provider)?;
+        let browse_url = normalize_site_url(&site.url).ok()?;
+        let api = crate::connections::Endpoints::live().atlassian_api;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .build()
+            .ok()?;
+        let mut cfg = load_config_for_profile(db, profile_id).unwrap_or_default();
+        cfg.site_url.clone_from(&browse_url);
+        let client = Self {
+            http,
+            site_url: format!("{}/ex/jira/{}", api.trim_end_matches('/'), site.cloud_id),
+            browse_url,
+            email: "oauth".to_owned(),
+            api_token: format!("{}{token}", crate::connections::OAUTH_PREFIX),
+        };
+        Some((client, cfg))
+    }
+
     fn from_saved_for_profile(
         db: &Database,
         profile_id: &str,
         profile_name: &str,
     ) -> Result<(Self, JiraConfig), JiraError> {
+        if let Some(signed_in) = Self::signed_in(db, profile_id) {
+            return Ok(signed_in);
+        }
         let cfg = load_config_for_profile(db, profile_id)?;
         let token = read_secret_for_profile(profile_id)?
             .ok_or_else(|| JiraError::not_configured_for(profile_id, profile_name))?;
@@ -671,6 +704,87 @@ impl JiraClient {
         }
         let client = Self::new(&cfg.site_url, &cfg.email, &token)?;
         Ok((client, cfg))
+    }
+
+    /// The client an agent tool uses in `profile_id`, and the account it acts as: the Jira
+    /// sign-in when `signed_in` holds its token (already renewed), reached through
+    /// `atlassian_api`; otherwise the pasted API token. Never another profile's.
+    pub(crate) fn for_agent_tool(
+        db: &Database,
+        profile_id: &str,
+        profile_name: &str,
+        signed_in: Option<&str>,
+        atlassian_api: &str,
+    ) -> Result<(Self, String), JiraError> {
+        let bare = |url: &str| {
+            url.trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .to_owned()
+        };
+        if let Some(token) = signed_in
+            && let Some(connection) =
+                crate::connections::connection(db, profile_id, crate::connections::Provider::Jira)
+            && let Some(site) = connection.site
+        {
+            let browse_url = normalize_site_url(&site.url)?;
+            let http = reqwest::Client::builder()
+                .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+                .build()
+                .map_err(|err| JiraError::transport(&err))?;
+            let account = format!("{} on {}", connection.account.login, bare(&browse_url));
+            let client = Self {
+                http,
+                site_url: format!(
+                    "{}/ex/jira/{}",
+                    atlassian_api.trim_end_matches('/'),
+                    site.cloud_id
+                ),
+                browse_url,
+                email: "oauth".to_owned(),
+                api_token: format!("{}{token}", crate::connections::OAUTH_PREFIX),
+            };
+            return Ok((client, account));
+        }
+        let cfg = load_config_for_profile(db, profile_id)?;
+        let token = read_secret_for_profile(profile_id)?
+            .ok_or_else(|| JiraError::not_configured_for(profile_id, profile_name))?;
+        if cfg.site_url.trim().is_empty() || cfg.email.trim().is_empty() {
+            return Err(JiraError::not_configured_for(profile_id, profile_name));
+        }
+        let client = Self::new(&cfg.site_url, &cfg.email, &token)?;
+        let account = format!("{} on {}", client.email, bare(&client.browse_url));
+        Ok((client, account))
+    }
+
+    /// The credential this client sends, so an agent tool can make sure no result repeats it.
+    pub(crate) fn credential_for_redaction(&self) -> String {
+        self.api_token.clone()
+    }
+
+    /// Reads one issue via `GET /rest/api/3/issue/{key}`.
+    pub async fn get_issue(&self, issue_key: &str) -> Result<JiraIssue, JiraError> {
+        let key = sanitize_issue_key(issue_key)?;
+        let url = format!(
+            "{}/rest/api/3/issue/{key}?fields=summary,description,status,project,issuetype,assignee,priority,updated",
+            self.site_url
+        );
+        let resp = self
+            .http
+            .get(&url)
+            .bitbucket_auth(&self.email, &self.api_token)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|err| JiraError::transport(&err))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(Self::map_http_error(status, &text, false));
+        }
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|_| JiraError::site_unreachable("invalid JSON from Jira"))?;
+        parse_issue(&value, &self.browse_url)
+            .ok_or_else(|| JiraError::site_unreachable("unexpected issue from Jira"))
     }
 
     fn map_http_error(status: reqwest::StatusCode, body: &str, is_transition: bool) -> JiraError {
@@ -695,7 +809,7 @@ impl JiraClient {
         let resp = self
             .http
             .get(&url)
-            .basic_auth(&self.email, Some(&self.api_token))
+            .bitbucket_auth(&self.email, &self.api_token)
             .header("Accept", "application/json")
             .send()
             .await
@@ -740,7 +854,7 @@ impl JiraClient {
         let resp = self
             .http
             .post(&url)
-            .basic_auth(&self.email, Some(&self.api_token))
+            .bitbucket_auth(&self.email, &self.api_token)
             .header("Accept", "application/json")
             .json(&payload)
             .send()
@@ -760,7 +874,7 @@ impl JiraClient {
             .unwrap_or_default();
         Ok(issues
             .iter()
-            .filter_map(|item| parse_issue(item, &self.site_url))
+            .filter_map(|item| parse_issue(item, &self.browse_url))
             .collect())
     }
 
@@ -774,7 +888,7 @@ impl JiraClient {
         let resp = self
             .http
             .get(&url)
-            .basic_auth(&self.email, Some(&self.api_token))
+            .bitbucket_auth(&self.email, &self.api_token)
             .header("Accept", "application/json")
             .send()
             .await
@@ -820,7 +934,7 @@ impl JiraClient {
         let resp = self
             .http
             .post(&url)
-            .basic_auth(&self.email, Some(&self.api_token))
+            .bitbucket_auth(&self.email, &self.api_token)
             .header("Accept", "application/json")
             .json(&build_adf_comment(trimmed))
             .send()
@@ -849,7 +963,7 @@ impl JiraClient {
         let resp = self
             .http
             .post(&url)
-            .basic_auth(&self.email, Some(&self.api_token))
+            .bitbucket_auth(&self.email, &self.api_token)
             .header("Accept", "application/json")
             .json(&json!({ "transition": { "id": tid } }))
             .send()
@@ -1483,10 +1597,19 @@ pub(crate) async fn put_session_link_handler(
     };
     let db = state.db.lock().await;
     let (profile_id, profile_name) = resolve_profile_for_session(&db, &id);
-    let site_url = match load_config_for_profile(&db, &profile_id) {
-        Ok(cfg) if !cfg.site_url.is_empty() => cfg.site_url,
-        Ok(_) => return JiraError::not_configured_for(&profile_id, &profile_name).into_response(),
-        Err(err) => return err.into_response(),
+    let signed_in_site =
+        crate::connections::connection(&db, &profile_id, crate::connections::Provider::Jira)
+            .and_then(|connection| connection.site)
+            .map(|site| site.url);
+    let site_url = match signed_in_site {
+        Some(url) => url,
+        None => match load_config_for_profile(&db, &profile_id) {
+            Ok(cfg) if !cfg.site_url.is_empty() => cfg.site_url,
+            Ok(_) => {
+                return JiraError::not_configured_for(&profile_id, &profile_name).into_response();
+            }
+            Err(err) => return err.into_response(),
+        },
     };
     let link = trusted_link(&site_url, link);
     let mut links = match load_session_links_for_profile(&db, &profile_id) {

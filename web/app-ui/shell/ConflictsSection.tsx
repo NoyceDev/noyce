@@ -1,4 +1,5 @@
 // Predicted merge conflicts for this worktree: which files, who they collide with, and what to do.
+import { MetaState } from '../ui/MetaState';
 import { useCallback, useEffect, useState } from 'react';
 import type { Change, Chat, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
@@ -60,7 +61,7 @@ export function ConflictsSection({ source, chat, changes, onOpenFile, onOpenChat
         <Icon name="branch" />
         <span className="grow">Merge conflicts</span>
         {entry && conflicted && <span className="cf-badge" title={badgeTitle(entry)}>{badgeLabel(entry)}</span>}
-        {entry && entry.status === 'clean' && <span className="meta">No conflicts</span>}
+        {entry && entry.status === 'clean' && <MetaState text="No conflicts" empty />}
         {(failed || entry?.status === 'error') && <span className="meta">Not checked</span>}
         <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
       </button>

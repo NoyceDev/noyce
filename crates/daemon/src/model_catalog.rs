@@ -2,6 +2,9 @@
 
 use serde::Serialize;
 use serde_json::Value;
+#[cfg(windows)]
+#[allow(unused_imports)]
+use std::os::windows::process::CommandExt as _;
 use std::process::Stdio;
 use std::sync::{LazyLock, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -16,7 +19,9 @@ struct CachedCatalog {
     refreshed_at: Instant,
 }
 
-static CACHE: LazyLock<StdMutex<Option<CachedCatalog>>> = LazyLock::new(|| StdMutex::new(None));
+/// Catalogs by host: `""` for this computer, the distro name for a WSL distro.
+static CACHE: LazyLock<StdMutex<std::collections::HashMap<String, CachedCatalog>>> =
+    LazyLock::new(|| StdMutex::new(std::collections::HashMap::new()));
 static DISCOVER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// One selectable model with its explicit host CLI.
@@ -186,16 +191,97 @@ pub(crate) async fn claude_effort_levels(model: &str) -> Option<Vec<String>> {
         .map(|choices| choices.levels)
 }
 
+/// Where a catalog's CLIs run: this computer, or a WSL distro (with its own sign-ins).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Host {
+    Local,
+    Wsl(String),
+}
+
+impl Host {
+    /// `wsl:<distro>` selects a distro; anything else is this computer.
+    fn parse(origin: Option<&str>) -> Self {
+        match origin.and_then(|o| o.strip_prefix("wsl:")).map(str::trim) {
+            Some(distro) if !distro.is_empty() => Self::Wsl(distro.to_owned()),
+            _ => Self::Local,
+        }
+    }
+
+    fn key(&self) -> String {
+        match self {
+            Self::Local => String::new(),
+            Self::Wsl(distro) => distro.clone(),
+        }
+    }
+
+    /// The CLI started with `args`: directly here, or through `wsl.exe` in the distro's home
+    /// environment (the same non-login environment a WSL chat launch uses).
+    fn command(
+        &self,
+        agent: &str,
+        args: &[&str],
+        cwd: &std::path::Path,
+    ) -> Option<tokio::process::Command> {
+        match self {
+            Self::Local => {
+                let mut command = tokio::process::Command::from(
+                    noyce_platform::executables::background_agent_command(agent),
+                );
+                command.args(args).current_dir(cwd);
+                Some(command)
+            }
+            Self::Wsl(distro) => {
+                let inner = noyce_pty::LaunchCommand {
+                    executable: agent.to_owned(),
+                    arguments: args.iter().map(|a| (*a).to_owned()).collect(),
+                };
+                let wrapped = noyce_pty::wsl::wrap(distro, "/", &inner).ok()?;
+                let mut command = tokio::process::Command::new(wrapped.executable);
+                command.args(wrapped.arguments);
+                #[cfg(windows)]
+                command.creation_flags(0x0800_0000);
+                Some(command)
+            }
+        }
+    }
+
+    /// Whether the CLI is installed where it would run.
+    async fn has(&self, executable: &str) -> bool {
+        match self {
+            Self::Local => noyce_platform::executables::executable_available(executable),
+            Self::Wsl(distro) => {
+                let Ok(probe) = noyce_pty::wsl::probe(distro, executable) else {
+                    return false;
+                };
+                let mut command = tokio::process::Command::new(probe.executable);
+                command
+                    .args(probe.arguments)
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                #[cfg(windows)]
+                command.creation_flags(0x0800_0000);
+                tokio::time::timeout(Duration::from_secs(10), command.output())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .is_some_and(|out| {
+                        out.status.success()
+                            && noyce_pty::wsl::probe_found(&String::from_utf8_lossy(&out.stdout))
+                    })
+            }
+        }
+    }
+}
+
 async fn command_output(
+    host: &Host,
     agent: &str,
     args: &[&str],
     cwd: &std::path::Path,
 ) -> Option<(bool, Vec<u8>)> {
-    let mut command =
-        tokio::process::Command::from(noyce_platform::executables::background_agent_command(agent));
+    let mut command = host.command(agent, args, cwd)?;
     command
-        .args(args)
-        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -241,12 +327,10 @@ fn antigravity_models(bytes: &[u8]) -> Vec<ModelChoice> {
     )
 }
 
-async fn claude_models(cwd: &std::path::Path) -> Option<Vec<ModelChoice>> {
-    let mut command = tokio::process::Command::from(
-        noyce_platform::executables::background_agent_command("claude"),
-    );
-    command
-        .args([
+async fn claude_models(host: &Host, cwd: &std::path::Path) -> Option<Vec<ModelChoice>> {
+    let mut command = host.command(
+        "claude",
+        &[
             "--print",
             "--input-format",
             "stream-json",
@@ -261,8 +345,10 @@ async fn claude_models(cwd: &std::path::Path) -> Option<Vec<ModelChoice>> {
             r#"{"mcpServers":{}}"#,
             "--tools",
             "",
-        ])
-        .current_dir(cwd)
+        ],
+        cwd,
+    )?;
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -295,10 +381,14 @@ async fn claude_models(cwd: &std::path::Path) -> Option<Vec<ModelChoice>> {
     None
 }
 
-async fn discover_provider(agent: &str, name: &str) -> ProviderCatalog {
+async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCatalog {
     let mut result = ProviderCatalog::new(agent, name);
     let executable = if agent == "antigravity" { "agy" } else { agent };
-    if !noyce_platform::executables::executable_available(executable) {
+    if let Host::Wsl(distro) = host {
+        result.message =
+            format!("CLI not found in WSL ({distro}). Install it there, then refresh.");
+    }
+    if !host.has(executable).await {
         return result;
     }
     result.status = "unknown".into();
@@ -310,30 +400,34 @@ async fn discover_provider(agent: &str, name: &str) -> ProviderCatalog {
         match agent {
             "codex" => {
                 let (signed_in, _) =
-                    command_output("codex", &["login", "status"], cwd.path()).await?;
+                    command_output(host, "codex", &["login", "status"], cwd.path()).await?;
                 if !signed_in {
                     result.message = "Codex sign-in could not be confirmed. Check codex login status on your desktop, then sign in with codex login if needed.".into();
                     return Some(());
                 }
                 result.status = "authenticated".into();
-                result.models = tokio::task::spawn_blocking(crate::api::available_models)
-                    .await
-                    .ok()?
-                    .into_iter()
-                    .map(|model| ModelChoice {
-                        agent: model.agent,
-                        model: model.model,
-                        display_name: model.display_name,
-                        reasoning_effort: model.reasoning_effort,
-                        availability_source: model.availability_source,
-                        aliases: Vec::new(),
-                    })
-                    .collect();
+                let host_for_cache = host.clone();
+                result.models = tokio::task::spawn_blocking(move || match host_for_cache {
+                    Host::Local => crate::api::available_models(),
+                    Host::Wsl(distro) => crate::api::wsl_codex_models(&distro),
+                })
+                .await
+                .ok()?
+                .into_iter()
+                .map(|model| ModelChoice {
+                    agent: model.agent,
+                    model: model.model,
+                    display_name: model.display_name,
+                    reasoning_effort: model.reasoning_effort,
+                    availability_source: model.availability_source,
+                    aliases: Vec::new(),
+                })
+                .collect();
                 result.message=if result.models.is_empty() { "Signed in. Open Codex to refresh its model catalog, then try Refresh." } else { "Signed in to Codex. Models come from its fresh visible CLI catalog; access is checked by Codex when used." }.into();
             }
             "claude" => {
                 let (success, bytes) =
-                    command_output("claude", &["auth", "status"], cwd.path()).await?;
+                    command_output(host, "claude", &["auth", "status"], cwd.path()).await?;
                 let auth: Value = serde_json::from_slice(&bytes).ok()?;
                 if auth.get("loggedIn").and_then(Value::as_bool) == Some(false) {
                     result.status = "signed_out".into();
@@ -343,19 +437,19 @@ async fn discover_provider(agent: &str, name: &str) -> ProviderCatalog {
                 if !success || auth.get("loggedIn").and_then(Value::as_bool) != Some(true) {
                     return None;
                 }
-                result.models = claude_models(cwd.path()).await?;
+                result.models = claude_models(host, cwd.path()).await?;
                 result.status = "authenticated".into();
                 result.message="Signed in to Claude Code. Models and aliases come from its native model selector.".into();
             }
             _ => {
-                let mut listed = command_output("agy", &["models"], cwd.path()).await;
+                let mut listed = command_output(host, "agy", &["models"], cwd.path()).await;
                 // The Windows Antigravity CLI started from WSL finds its sign-in only from a
                 // Windows folder, and otherwise says to sign in even when it is signed in.
                 let wsl = inside_wsl();
                 if wsl && !listed.as_ref().is_some_and(|(ok, _)| *ok) {
                     let windows = std::path::Path::new("/mnt/c");
                     if windows.is_dir() {
-                        listed = command_output("agy", &["models"], windows).await;
+                        listed = command_output(host, "agy", &["models"], windows).await;
                     }
                 }
                 let Some((true, bytes)) = listed else {
@@ -409,41 +503,49 @@ fn merge_provider_catalog(
     }
 }
 
-async fn discover_uncached() -> Vec<ProviderCatalog> {
+async fn discover_uncached(host: &Host) -> Vec<ProviderCatalog> {
     let (codex, claude, antigravity) = tokio::join!(
-        discover_provider("codex", "OpenAI Codex"),
-        discover_provider("claude", "Claude Code"),
-        discover_provider("antigravity", "Antigravity")
+        discover_provider(host, "codex", "OpenAI Codex"),
+        discover_provider(host, "claude", "Claude Code"),
+        discover_provider(host, "antigravity", "Antigravity")
     );
     vec![codex, claude, antigravity]
 }
 
-fn cached_if_fresh() -> Option<Vec<ProviderCatalog>> {
+fn cached_if_fresh(key: &str) -> Option<Vec<ProviderCatalog>> {
     let guard = CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     guard
-        .as_ref()
+        .get(key)
         .filter(|entry| entry.refreshed_at.elapsed() < CACHE_TTL)
         .map(|entry| entry.providers.clone())
 }
 
-/// Discovers all supported CLI providers concurrently, without prompts or credential-file reads,
-/// caching the result in memory and coalescing concurrent refreshes.
+/// Discovers this computer's CLI providers. See [`discover_for`].
 pub async fn discover() -> Vec<ProviderCatalog> {
-    if let Some(cached) = cached_if_fresh() {
+    discover_for(None).await
+}
+
+/// Discovers the supported CLI providers where a chat runs (`wsl:<distro>` for a WSL distro,
+/// whose CLIs and sign-ins are separate from Windows), concurrently, without prompts or
+/// credential-file reads, caching per host and coalescing concurrent refreshes.
+pub async fn discover_for(origin: Option<&str>) -> Vec<ProviderCatalog> {
+    let host = Host::parse(origin);
+    let key = host.key();
+    if let Some(cached) = cached_if_fresh(&key) {
         return cached;
     }
     let _singleflight = DISCOVER_LOCK.lock().await;
-    if let Some(cached) = cached_if_fresh() {
+    if let Some(cached) = cached_if_fresh(&key) {
         return cached;
     }
-    let fresh = discover_uncached().await;
+    let fresh = discover_uncached(&host).await;
     let mut guard = CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let previous = guard
-        .take()
+        .remove(&key)
         .map(|entry| entry.providers)
         .unwrap_or_default();
     let merged: Vec<ProviderCatalog> = fresh
@@ -456,10 +558,13 @@ pub async fn discover() -> Vec<ProviderCatalog> {
             merge_provider_catalog(prev, next)
         })
         .collect();
-    *guard = Some(CachedCatalog {
-        providers: merged.clone(),
-        refreshed_at: Instant::now(),
-    });
+    guard.insert(
+        key,
+        CachedCatalog {
+            providers: merged.clone(),
+            refreshed_at: Instant::now(),
+        },
+    );
     merged
 }
 
@@ -477,6 +582,21 @@ mod tests {
 
     /// Issue: no thinking-effort control for a Claude chat. The chat records `claude-opus-5-5`,
     /// the CLI lists that model as the alias `opus` ("Opus 5.5"), and nothing matched the two.
+    #[test]
+    fn a_wsl_origin_selects_that_distros_catalog() {
+        assert_eq!(Host::parse(None), Host::Local);
+        assert_eq!(Host::parse(Some("windows")), Host::Local);
+        assert_eq!(Host::parse(Some("wsl:")), Host::Local);
+        assert_eq!(
+            Host::parse(Some("wsl:Ubuntu-22.04")),
+            Host::Wsl("Ubuntu-22.04".into())
+        );
+        assert_ne!(
+            Host::parse(Some("wsl:Ubuntu-22.04")).key(),
+            Host::Local.key()
+        );
+    }
+
     #[test]
     fn claude_aliases_name_the_full_model_id() {
         assert_eq!(

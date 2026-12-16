@@ -11,7 +11,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/health') {
-      return new Response(JSON.stringify({ ok: true, service: 'gnomcode-remote-relay' }), {
+      return new Response(JSON.stringify({ ok: true, service: 'noyce-relay' }), {
         headers: { 'Content-Type': 'application/json' },
       });
     }

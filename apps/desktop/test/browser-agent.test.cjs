@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { SENSITIVE_SOURCE, agentScript, keyInput, PageLog } = require(process.env.NOYCE_DESKTOP_TEST_DIST
+const { SENSITIVE_SOURCE, agentScript, keyInput, PageLog, viewportEmulation } = require(process.env.NOYCE_DESKTOP_TEST_DIST
   ? require('node:path').join(process.env.NOYCE_DESKTOP_TEST_DIST, 'browser-agent.js')
   : '../dist/browser-agent.js');
 
@@ -48,4 +48,16 @@ test('the page log keeps the 50 newest entries', () => {
   const list = log.list();
   assert.equal(list.length, 50);
   assert.equal(list[49].message, 'error 59');
+});
+
+test('a page asked for a phone size lays out at that size and scales down to fit the pane', () => {
+  const phone = viewportEmulation({ width: 600, height: 700 }, { width: 390, height: 844 });
+  assert.deepEqual(phone.viewSize, { width: 390, height: 844 });
+  assert.equal(phone.screenPosition, 'mobile');
+  assert.equal(phone.scale, Math.round((700 / 844) * 1000) / 1000);
+  const wide = viewportEmulation({ width: 900, height: 700 }, { width: 1600, height: 900 });
+  assert.equal(wide.screenPosition, 'desktop');
+  assert.ok(wide.scale < 1 && wide.scale > 0.5);
+  // A size that fits is shown at full scale, never enlarged.
+  assert.equal(viewportEmulation({ width: 1200, height: 900 }, { width: 800, height: 600 }).scale, 1);
 });

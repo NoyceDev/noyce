@@ -12,7 +12,7 @@
     "errorPath": "offline.html"
   },
   "android": {
-    "backgroundColor": "#050505",
+    "backgroundColor": "#040D11",
     "adjustMarginsForEdgeToEdge": "disable"
   },
   "plugins": {

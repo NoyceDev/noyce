@@ -109,3 +109,51 @@ export function shortModelName(name: string | null | undefined): string {
   const withoutBrand = /^claude\s+(?!code\b)/i.test(raw) ? raw.replace(/^claude\s+/i, '') : raw;
   return withoutBrand.replace(/-\d{8}$/, '');
 }
+
+// Claude model names. The Claude CLI lists its models by alias ("Opus", "Sonnet") without a
+// version, while a chat records the full ID it ran on (`claude-opus-5-5`). Noyce remembers the
+// version each family last ran on here, so the menu can say "Opus 5.5" and mean what runs.
+const CLAUDE_ID = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$/i;
+const CLAUDE_VERSIONS_KEY = 'noyce.claude.model-versions';
+
+const title = (word: string) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+
+/** `claude-opus-5-5` -> "Opus 5.5", `claude-sonnet-5[1m]` -> "Sonnet 5 (1M context)"; '' for anything else. */
+export function claudeModelName(id: string | null | undefined): string {
+  const m = CLAUDE_ID.exec((id ?? '').trim());
+  if (!m) return '';
+  return `${title(m[1])} ${m[2]}${m[3] ? `.${m[3]}` : ''}${m[4] ? ' (1M context)' : ''}`;
+}
+
+function claudeVersions(): Record<string, string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CLAUDE_VERSIONS_KEY) || '{}') as unknown;
+    return raw && typeof raw === 'object' ? raw as Record<string, string> : {};
+  } catch { return {}; }
+}
+
+/** Notes the version a Claude family ran on, from a full model ID a chat reported. */
+export function rememberClaudeModel(id: string | null | undefined): void {
+  const m = CLAUDE_ID.exec((id ?? '').trim());
+  if (!m) return;
+  const versions = claudeVersions();
+  const version = `${m[2]}${m[3] ? `.${m[3]}` : ''}`;
+  if (versions[m[1].toLowerCase()] === version) return;
+  try { localStorage.setItem(CLAUDE_VERSIONS_KEY, JSON.stringify({ ...versions, [m[1].toLowerCase()]: version })); } catch { /* private mode: names stay as listed */ }
+}
+
+/** The alias a full ID runs under: `claude-opus-5-5` -> `opus`, with `[1m]` kept. */
+export function claudeAliasOf(id: string | null | undefined): string {
+  const m = CLAUDE_ID.exec((id ?? '').trim());
+  return m ? `${m[1].toLowerCase()}${m[4] ? '[1m]' : ''}` : '';
+}
+
+/** A Claude alias's name with the version it last ran on: "Opus (1M context)" -> "Opus 5.5 (1M context)". */
+export function claudeAliasLabel(alias: string, name: string): string {
+  if (/\d/.test(name.replace(/\(1M context\)/i, ''))) return name;
+  const family = alias.replace(/\[1m\]$/i, '').toLowerCase();
+  const version = claudeVersions()[family];
+  if (!version) return name;
+  const [first, ...rest] = name.split(' ');
+  return first.toLowerCase() === family ? [first, version, ...rest].join(' ') : name;
+}

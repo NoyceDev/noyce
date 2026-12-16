@@ -12,7 +12,7 @@ export default function Page() {
     <DocPage
       path="/docs/settings-reference"
       title="Noyce Settings Reference"
-      answer="Settings opens from the sidebar. Its pages sit in six groups: General (General, Appearance, Notifications), Agents (Agents, Agent habits, Quick actions, MCP servers, Plugins), Integrations (GitLab, Bitbucket, Jira, Slack, each marked Connected or Not connected), Phone and account (Devices and phone, Account, Security), Advanced (Advanced, Diagnostics) and Help (Report a problem, About). The search box at the top of the list finds a page by its name or by a setting on it, such as theme or token; Enter opens the first match and Escape clears the search. The website and phone show only Appearance, Notifications, Quick actions, Devices and phone, Account and Security, in the same groups; the rest is changed on the desktop."
+      answer="Settings opens from the sidebar. Its pages sit in six groups: General (General, Profiles, Appearance, Notifications), Agents (Agents, Machines, Agent habits, Quick actions, MCP servers, Plugins), Integrations (GitHub, GitLab, Bitbucket, Jira, Linear, Slack, Discord, Spotify), Phone and account (Devices and phone, Account, Security), Advanced (Advanced, Diagnostics) and Help (Report a problem, About). The search box at the top of the list finds a page by its name or by a setting on it, such as theme or token; Enter opens the first match and Escape clears the search. The website and phone show only Appearance, Notifications, Quick actions, Devices and phone, Account and Security, in the same groups; the rest is changed on the desktop."
     >
       <section>
         <h2>{"General"}</h2>
@@ -34,6 +34,10 @@ export default function Page() {
           <li>{"Terminal agents: profiles for other coding CLIs, with presets for each known CLI; one that is not installed is marked Not installed and cannot be picked. Fill in Name, Executable and Arguments (one per line), and under Launch options a working folder, environment overrides, a resume command and an icon. Pick a Workspace folder, optionally Use a new worktree, then Save profile or Launch session."}</li>
           <li>{"Workers: stop thresholds, stall time and the project check command for lead chat workers."}</li>
         </ul>
+      </section>
+      <section>
+        <h2>{"Machines"}</h2>
+        <p>{"Add a machine you reach over SSH and test it. Each machine's card shows its status, its agents (Ready, Sign-in required or Not installed, with the command to fix it and Run in terminal), a Terminal button for a full shell there, and the agents, worktrees and port forwards Noyce started on it. See Agents on a remote machine over SSH, and its first-time SSH guide."}</p>
       </section>
       <section>
         <h2>{"Agent habits"}</h2>
@@ -67,8 +71,13 @@ export default function Page() {
         <p>{"With this off, the browser pane that Noyce tools give agents opens only pages on this computer, such as localhost. Off does not stop an agent from running a command that reaches the internet, such as curl. Commands follow the project's trust setting."}</p>
       </section>
       <section>
+        <h2>{"GitHub, GitLab, Bitbucket, Jira and Linear"}</h2>
+        <p>{"Sign in with the service's button: it opens in your browser and returns to Noyce. The tokens are kept in your system's secure storage, per account profile. Linear connects the workspace your browser is signed in to. Atlassian asks which Jira site to use on its own page. Bitbucket connects your account, so every workspace you can see is available. GitHub then shows Pick your repositories, which opens GitHub's install page for the Noyce app; without it, Noyce uses the GitHub CLI's own sign-in if it has one. GitLab, Bitbucket, Jira and Linear also take a pasted token instead."}</p>
+        <p>{"Agent tools, on each of these pages, sets what agents may write to that service: Ask first (the default), Allow, or Off. See Noyce tools for agents."}</p>
+      </section>
+      <section>
         <h2>{"Bitbucket, GitLab, Jira and Slack"}</h2>
-        <p>{"Each has a Setup guide button that opens its guide in your browser. Tokens are stored in owner-only files on this computer and never logged."}</p>
+        <p>{"Each has a Setup guide button that opens its guide in your browser. Pasted tokens are stored in owner-only files on this computer and never logged."}</p>
       </section>
       <section>
         <h2>{"Quick actions and Notifications"}</h2>
@@ -88,7 +97,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Appearance"}</h2>
-        <p>{"Mode: System, Light or Dark. High contrast. Accent color from a set or a custom color; Noyce adjusts it so text stays readable. Sidebar: Show scratch, temp and agent folders, and Show archived projects. Status bar: Show what is playing."}</p>
+        <p>{"Mode: System, Light or Dark. The default look is Petrol & Copper: a green-black dark theme and a warm light theme, with copper accents. Badges show an icon, with the words in a tooltip when you point at it, and integrations show their own brand marks. High contrast. Accent color from a set or a custom color; Noyce adjusts it so text stays readable. Sidebar: Show scratch, temp and agent folders, and Show archived projects. Status bar: Show what is playing."}</p>
       </section>
       <section>
         <h2>{"Plugins"}</h2>

@@ -3,7 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import { CopyCommand } from "../components/CopyCommand";
 import packageInfo from "../../package.json";
+import platformVersions from "../../platform-versions.json";
 const { version } = packageInfo;
+// macOS and Linux packages can trail a release by a few days; they keep serving their last version.
+const unix = platformVersions.unix || version;
+const armCli = platformVersions.windowsArm64Cli || version;
+const trailing = (name: string) => (unix === version ? "" : `Noyce ${unix} for ${name}; ${version} for ${name} is on its way. `);
 
 type DownloadAction = { label: string; href: string; detail: string };
 
@@ -14,7 +19,7 @@ const platforms = [
     actions: [
       {label: "Download Windows installer", href: "/downloads/Noyce-Setup.exe", detail: "Windows x64 setup wizard, no administrator needed"},
       {label: "Download ZIP", href: `/downloads/Noyce-v${version}-windows-x64.zip`, detail: "CLI and installer archive"},
-      {label: "Download Windows ARM64 CLI", href: `/downloads/Noyce-v${version}-windows-arm64-cli.zip`, detail: "CLI only; no desktop installer"},
+      {label: "Download Windows ARM64 CLI", href: `/downloads/Noyce-v${armCli}-windows-arm64-cli.zip`, detail: "CLI only; no desktop installer"},
     ] as DownloadAction[], command: null,
     note: "Unsigned Windows installer. Review the release notes and SHA-256 checksums before installing.",
   },
@@ -22,28 +27,28 @@ const platforms = [
     id: "macos", name: "macOS", detail: "macOS · Apple Silicon & Intel",
     body: "Bring your agent conversations, recorded usage, worktrees and model-switch workflow into one local workspace.",
     actions: [
-      {label: "Download for Apple Silicon (.dmg)", href: `/downloads/Noyce-${version}-arm64.dmg`, detail: "Open it and drag Noyce to Applications"},
-      {label: "Download for Intel (.dmg)", href: `/downloads/Noyce-${version}-x64.dmg`, detail: "Open it and drag Noyce to Applications"},
-      {label: "Download desktop ZIP (Apple Silicon)", href: `/downloads/Noyce-darwin-arm64-${version}.zip`, detail: "macOS arm64 desktop app"},
-      {label: "Download desktop ZIP (Intel)", href: `/downloads/Noyce-darwin-x64-${version}.zip`, detail: "macOS x64 desktop app"},
-      {label: "Download macOS CLI (Apple Silicon)", href: `/downloads/noyce-v${version}-darwin-aarch64.tar.gz`, detail: "macOS arm64 archive"},
-      {label: "Download macOS CLI (Intel)", href: `/downloads/noyce-v${version}-darwin-x86_64.tar.gz`, detail: "macOS x86_64 archive"},
+      {label: "Download for Apple Silicon (.dmg)", href: `/downloads/Noyce-${unix}-arm64.dmg`, detail: "Open it and drag Noyce to Applications"},
+      {label: "Download for Intel (.dmg)", href: `/downloads/Noyce-${unix}-x64.dmg`, detail: "Open it and drag Noyce to Applications"},
+      {label: "Download desktop ZIP (Apple Silicon)", href: `/downloads/Noyce-darwin-arm64-${unix}.zip`, detail: "macOS arm64 desktop app"},
+      {label: "Download desktop ZIP (Intel)", href: `/downloads/Noyce-darwin-x64-${unix}.zip`, detail: "macOS x64 desktop app"},
+      {label: "Download macOS CLI (Apple Silicon)", href: `/downloads/noyce-v${unix}-darwin-aarch64.tar.gz`, detail: "macOS arm64 archive"},
+      {label: "Download macOS CLI (Intel)", href: `/downloads/noyce-v${unix}-darwin-x86_64.tar.gz`, detail: "macOS x86_64 archive"},
     ] as DownloadAction[],
     command: "curl -fsSL https://noyce.dev/downloads/install.sh | bash",
-    note: "Unsigned, unnotarized macOS packages verified in CI. Review the release notes and SHA-256 checksums before installing.",
+    note: trailing("macOS") + "Unsigned, unnotarized macOS packages verified in CI. Review the release notes and SHA-256 checksums before installing.",
   },
   {
     id: "linux", name: "Linux", detail: "Linux · x86_64 & arm64",
     body: "Use the desktop app or the standalone CLI to run agents in parallel worktrees and inspect usage on your own machine.",
     actions: [
-      {label: "Download desktop (.deb)", href: `/downloads/noyce-desktop_${version}_amd64.deb`, detail: "Debian / Ubuntu x64"},
-      {label: "Download desktop ZIP", href: `/downloads/Noyce-linux-x64-${version}.zip`, detail: "Linux x64 portable desktop"},
-      {label: "Download Linux CLI (x86_64)", href: `/downloads/noyce-v${version}-linux-x86_64.tar.gz`, detail: "Linux x86_64 archive"},
-      {label: "Download Linux CLI (arm64)", href: `/downloads/noyce-v${version}-linux-aarch64.tar.gz`, detail: "Linux aarch64 archive"},
-      {label: "Download Linux CLI (x86_64 musl)", href: `/downloads/noyce-v${version}-linux-x86_64-musl.tar.gz`, detail: "Alpine and other musl distributions"},
+      {label: "Download desktop (.deb)", href: `/downloads/noyce-desktop_${unix}_amd64.deb`, detail: "Debian / Ubuntu x64"},
+      {label: "Download desktop ZIP", href: `/downloads/Noyce-linux-x64-${unix}.zip`, detail: "Linux x64 portable desktop"},
+      {label: "Download Linux CLI (x86_64)", href: `/downloads/noyce-v${unix}-linux-x86_64.tar.gz`, detail: "Linux x86_64 archive"},
+      {label: "Download Linux CLI (arm64)", href: `/downloads/noyce-v${unix}-linux-aarch64.tar.gz`, detail: "Linux aarch64 archive"},
+      {label: "Download Linux CLI (x86_64 musl)", href: `/downloads/noyce-v${unix}-linux-x86_64-musl.tar.gz`, detail: "Alpine and other musl distributions"},
     ] as DownloadAction[],
     command: "curl -fsSL https://noyce.dev/downloads/install.sh | bash",
-    note: "Linux desktop and CLI packages verified in CI. ARM64 and musl are CLI-only distributions.",
+    note: trailing("Linux") + "Linux desktop and CLI packages verified in CI. ARM64 and musl are CLI-only distributions.",
   },
   {
     id: "android", name: "Android", detail: "Android 8 and later",
@@ -127,7 +132,7 @@ export function PlatformDownloads() {
             ))}
           </div>
         ) : <p className="pm-dl-none">Choose your installation path in the <a href="/docs/getting-started">getting started guide</a>.</p>}
-        <p className="pm-picker-note">{active.note} <a href={`/downloads/SHA256SUMS-v${version}.txt`}>SHA-256 checksums</a></p>
+        <p className="pm-picker-note">{active.note} <a href={`/downloads/SHA256SUMS-v${active.id === "macos" || active.id === "linux" ? unix : version}.txt`}>SHA-256 checksums</a></p>
       </article>
     </section>
   );

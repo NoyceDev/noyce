@@ -208,6 +208,24 @@ pub fn route(agent: &str) -> Route {
     }
 }
 
+/// The route for an agent as this chat actually runs it. Codex's cards come from its app-server
+/// and Antigravity's from ACP: in a chat that runs the agent's own terminal instead, its prompts
+/// are answered there. Claude Code's cards come from its hook, which works in both.
+#[must_use]
+pub fn route_for(agent: &str, protocol: bool) -> Route {
+    let route = route(agent);
+    match agent {
+        "codex" | "antigravity" | "agy" if !protocol => Route {
+            permission_card: false,
+            question_card: false,
+            fallback_reason: Some(
+                "this chat runs the agent in its own terminal, so its approvals and questions are answered there",
+            ),
+        },
+        _ => route,
+    }
+}
+
 /// Claude Code tool that asks the person questions.
 pub const CLAUDE_TOOL: &str = "AskUserQuestion";
 
@@ -454,5 +472,12 @@ mod tests {
         }
         assert!(route("codex").question_card && route("claude-code").question_card);
         assert!(route("antigravity").permission_card && !route("antigravity").question_card);
+        // In their own terminal, Codex and Antigravity have no cards; Claude Code's hook still works.
+        assert!(
+            !route_for("codex", false).question_card && !route_for("codex", false).permission_card
+        );
+        assert!(!route_for("agy", false).permission_card);
+        assert_eq!(route_for("codex", true), route("codex"));
+        assert_eq!(route_for("claude-code", false), route("claude-code"));
     }
 }

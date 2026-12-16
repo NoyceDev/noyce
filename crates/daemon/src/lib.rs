@@ -32,6 +32,7 @@ mod claude_token;
 mod cloud_worktree;
 mod commit_writer;
 mod conflicts;
+pub(crate) mod connections;
 mod continue_here;
 mod desktop_control;
 mod device;
@@ -62,6 +63,7 @@ mod github_bot;
 pub mod handoff_eval;
 pub mod hibernation;
 mod host_watch;
+pub(crate) mod integration_tools;
 mod interrupt;
 
 pub mod jira;
@@ -92,6 +94,8 @@ mod remote_lane;
 pub(crate) mod remote_scope;
 mod remote_terminal;
 mod remote_trust;
+mod repo_list;
+mod repo_prep;
 mod repo_triggers;
 mod retention;
 mod running;
@@ -188,6 +192,38 @@ pub enum HandoffError {
     /// A slash command that cannot run in this chat; the text says why and what to do.
     #[error("{0}")]
     Command(String),
+    /// The chat's agent outlived its Noyce host and is still writing output.
+    #[error(
+        "This chat's agent is still running from before Noyce lost contact with it, and it wrote output in the last 2 minutes. Starting another now would run two agents on the same conversation. Wait for it to finish, then send again: Noyce ends the old agent once it has been quiet for 2 minutes."
+    )]
+    OrphanBusy,
+}
+
+/// How long an agent whose host died must be quiet before Noyce ends it to start the chat again.
+const ORPHAN_QUIET: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// An agent whose Noyce host died keeps its native session. Starting another on the same
+/// conversation would run two at once, so a quiet one is ended first and a busy one refuses.
+async fn settle_orphans(members: &[String]) -> Result<(), HandoffError> {
+    for orphan in noyce_pty::orphaned_sessions()
+        .into_iter()
+        .filter(|record| members.contains(&record.session_id))
+    {
+        let recent = noyce_pty::last_output_at(&orphan.session_id)
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age < ORPHAN_QUIET);
+        if recent {
+            return Err(HandoffError::OrphanBusy);
+        }
+        noyce_pty::stop_session(&orphan.session_id)
+            .await
+            .map_err(|error| {
+                HandoffError::Launch(format!(
+                    "the earlier agent for this chat could not be stopped ({error})"
+                ))
+            })?;
+    }
+    Ok(())
 }
 
 /// Resolve an interactive agent for a model, rejecting mismatched agent requests.
@@ -518,7 +554,7 @@ pub async fn switch_session(
     target_model: &str,
     requested_agent: Option<&str>,
 ) -> Result<noyce_pty::SessionRecord, HandoffError> {
-    let _control = CONVERSATION_CONTROL.lock().await;
+    let _control = CONVERSATION_CONTROL.for_conversation(db, session_id).await;
     let prepared = prepare_model_change(db, session_id, target_model, requested_agent).await?;
     let record = execute_switch(prepared).await?;
     remote::persist_model_change(db, session_id, &record).await?;
@@ -534,9 +570,127 @@ pub(crate) struct PreparedSwitch {
     env_overrides: Vec<(String, String)>,
     /// The chat's durable id, which names its attachment folder.
     conversation: String,
+    /// The agent is mid-turn: the new model applies from its next turn.
+    pub(crate) after_turn: bool,
 }
 
-pub(crate) static CONVERSATION_CONTROL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Serializes the work that starts, switches, stops or sends to chats. [`ControlLock::lock`]
+/// holds every chat at once, for sweeps and settings that touch many chats.
+/// [`ControlLock::for_conversation`] holds one chat only, so a slow start or model switch in one
+/// chat no longer makes sending to every other chat wait behind it.
+pub(crate) struct ControlLock {
+    all: tokio::sync::RwLock<()>,
+    chats: std::sync::Mutex<std::collections::BTreeMap<String, Arc<Mutex<()>>>>,
+}
+
+/// Held while one change to a chat (or, for [`ControlLock::lock`], every chat) is in progress.
+pub(crate) enum ControlGuard<'a> {
+    All(#[allow(dead_code)] tokio::sync::RwLockWriteGuard<'a, ()>),
+    Chat(
+        #[allow(dead_code)] tokio::sync::RwLockReadGuard<'a, ()>,
+        #[allow(dead_code)] tokio::sync::OwnedMutexGuard<()>,
+    ),
+}
+
+impl ControlLock {
+    pub(crate) const fn new() -> Self {
+        Self {
+            all: tokio::sync::RwLock::const_new(()),
+            chats: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }
+    }
+
+    /// Holds every chat: waits for any change in progress in any chat.
+    pub(crate) async fn lock(&self) -> ControlGuard<'_> {
+        ControlGuard::All(self.all.write().await)
+    }
+
+    /// Holds every chat if nothing is in progress anywhere.
+    pub(crate) fn try_lock(&self) -> Result<ControlGuard<'_>, tokio::sync::TryLockError> {
+        self.all.try_write().map(ControlGuard::All)
+    }
+
+    /// Holds one chat, named by any of its ids (the durable chat id, a host or a native
+    /// session). Changes to other chats go ahead at the same time.
+    pub(crate) async fn for_conversation(
+        &self,
+        db: &Mutex<Database>,
+        id: &str,
+    ) -> ControlGuard<'_> {
+        let key = db
+            .lock()
+            .await
+            .conversation_id(id)
+            .unwrap_or_else(|_| id.to_owned());
+        self.for_key(key).await
+    }
+
+    async fn for_key(&self, key: String) -> ControlGuard<'_> {
+        let shared = self.all.read().await;
+        let chat = {
+            let mut chats = self
+                .chats
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            chats.retain(|_, held| Arc::strong_count(held) > 1);
+            Arc::clone(chats.entry(key).or_default())
+        };
+        ControlGuard::Chat(shared, chat.lock_owned().await)
+    }
+}
+
+pub(crate) static CONVERSATION_CONTROL: ControlLock = ControlLock::new();
+
+#[cfg(test)]
+mod control_lock_tests {
+    use super::ControlLock;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn one_chat_held_never_blocks_another_but_blocks_itself_and_the_whole_lock() {
+        let control = ControlLock::new();
+        let first = control.for_key("chat-a".to_owned()).await;
+        // Another chat goes ahead while the first is held.
+        let other = tokio::time::timeout(
+            Duration::from_millis(200),
+            control.for_key("chat-b".to_owned()),
+        )
+        .await
+        .expect("another chat is not blocked");
+        drop(other);
+        // The same chat waits.
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                control.for_key("chat-a".to_owned())
+            )
+            .await
+            .is_err()
+        );
+        // Holding every chat waits too, and try_lock refuses.
+        assert!(control.try_lock().is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), control.lock())
+                .await
+                .is_err()
+        );
+        drop(first);
+        let all = control.lock().await;
+        // While every chat is held, no single chat can start.
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                control.for_key("chat-b".to_owned())
+            )
+            .await
+            .is_err()
+        );
+        drop(all);
+        let _again = control.for_key("chat-a".to_owned()).await;
+        // Released holds are forgotten instead of piling up.
+        assert_eq!(control.chats.lock().expect("map").len(), 1);
+    }
+}
 
 pub(crate) async fn prepare_model_change(
     db: &Mutex<Database>,
@@ -563,27 +717,58 @@ pub(crate) async fn prepare_model_change(
     if resume_same_agent {
         let _ = ensure_conversation_running(db, id).await?;
     }
-    let (host_unblocked, current_is_protocol) = if let Some(record) = current_host.as_ref() {
-        let (limit, busy, protocol) = tokio::join!(
-            noyce_pty::limit_message(record),
-            noyce_pty::turn_busy(record),
-            noyce_pty::is_protocol(record),
-        );
-        (
-            limit.is_some() || busy == Some(false),
-            protocol == Some(true),
-        )
-    } else {
-        (false, false)
-    };
-    prepare_switch_with_host_state(
+    let (host_unblocked, current_is_protocol, was_planning, busy_now, terminal_mode) =
+        if let Some(record) = current_host.as_ref() {
+            let (limit, busy, protocol, planning, terminal_mode) = tokio::join!(
+                noyce_pty::limit_message(record),
+                noyce_pty::turn_busy(record),
+                noyce_pty::is_protocol(record),
+                noyce_pty::plan_mode(record),
+                noyce_pty::terminal_mode(record),
+            );
+            let busy_now = limit.is_none() && busy == Some(true);
+            let protocol = protocol == Some(true);
+            (
+                // A protocol host holds an in-place `/model` until the turn ends (checked below).
+                limit.is_some() || busy == Some(false) || (busy_now && protocol),
+                protocol,
+                planning,
+                busy_now,
+                terminal_mode,
+            )
+        } else {
+            (false, false, None, false, None)
+        };
+    let mut prepared = prepare_switch_with_host_state(
         &*db.lock().await,
         id,
         model,
         requested_agent,
         host_unblocked,
         current_is_protocol,
-    )
+    )?;
+    // The agent's own screen says a turn is running. Only a protocol chat's in-place switch can
+    // wait for the turn to end (its host applies `/model` at the boundary, like the CLI does);
+    // replacing or restarting the agent, or typing into a working terminal, would cut it off.
+    if busy_now {
+        if !(current_is_protocol && prepared.native.is_some()) {
+            return Err(HandoffError::Busy);
+        }
+        prepared.after_turn = true;
+    }
+    // The agent being replaced was not planning: the resumed one must not reopen in plan mode.
+    if prepared.resume_native.is_some() && was_planning == Some(false) {
+        prepared
+            .env_overrides
+            .push((noyce_pty::RESUME_KEEPS_MODE_ENV.to_owned(), "1".to_owned()));
+    } else if prepared.resume_native.is_some()
+        && let Some(mode) = terminal_mode
+    {
+        prepared
+            .env_overrides
+            .push((noyce_pty::RESUME_MODE_ENV.to_owned(), mode));
+    }
+    Ok(prepared)
 }
 
 /// Prompt delivery ids seen in the last ten minutes, so a send retried after a timeout is
@@ -651,7 +836,7 @@ pub(crate) async fn resume_conversation(
     db: &Mutex<Database>,
     id: &str,
 ) -> Result<noyce_pty::SessionRecord, HandoffError> {
-    let _control = CONVERSATION_CONTROL.lock().await;
+    let _control = CONVERSATION_CONTROL.for_conversation(db, id).await;
     ensure_conversation_running(db, id).await
 }
 
@@ -659,7 +844,7 @@ pub(crate) async fn ensure_conversation_running(
     db: &Mutex<Database>,
     id: &str,
 ) -> Result<noyce_pty::SessionRecord, HandoffError> {
-    let (native, agent, repo, model, bound_profile) = {
+    let members = {
         let guard = db.lock().await;
         let sessions = guard.list_active_sessions(usize::MAX)?;
         let hosted = noyce_pty::list_active_sessions();
@@ -669,6 +854,13 @@ pub(crate) async fn ensure_conversation_running(
             }
             return Ok(record.clone());
         }
+        let mut members = guard.conversation_member_ids(id)?;
+        members.push(id.to_owned());
+        members
+    };
+    settle_orphans(&members).await?;
+    let (native, agent, repo, model, bound_profile) = {
+        let guard = db.lock().await;
         if guard.conversation_launch(id)?.is_none() {
             return Err(if guard.get_session_focus_target(id)?.is_some() {
                 HandoffError::ImportedSession
@@ -793,6 +985,11 @@ fn first_prompt_tools_note(
     noyce_pty::agent_tools::first_prompt_note(&record.agent, tools_attached)
 }
 
+/// Keeps signed-in GitHub, GitLab, Linear, Jira and Bitbucket tokens renewed ahead of expiry.
+pub fn spawn_connection_refresher(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
+    connections::spawn_refresher(db)
+}
+
 pub(crate) async fn deliver_conversation_prompt(
     db: &Arc<Mutex<Database>>,
     id: &str,
@@ -809,7 +1006,7 @@ pub(crate) async fn deliver_conversation_prompt_as(
     text: &str,
     shell: bool,
 ) -> Result<(), HandoffError> {
-    let _control = CONVERSATION_CONTROL.lock().await;
+    let _control = CONVERSATION_CONTROL.for_conversation(db, id).await;
     deliver_conversation_prompt_locked(db, id, text, shell).await
 }
 
@@ -834,8 +1031,8 @@ pub(crate) async fn conversation_accepts_prompt(
     let conversation = id.to_owned();
     let (host, transcript_ready, blocked) = tokio::task::spawn_blocking(move || {
         let guard = database.blocking_lock();
-        let sessions = guard.list_active_sessions(usize::MAX)?;
         let hosted = noyce_pty::list_active_sessions();
+        let sessions = remote::binding_sessions(&guard, &[conversation.as_str()], &hosted)?;
         let native = remote::active_conversation_id(&guard, &conversation, &sessions, &hosted)?;
         let host = remote::conversation_host(&guard, &conversation, &sessions, &hosted)?.cloned();
         let observed = sessions.iter().find(|session| session.id == native);
@@ -894,8 +1091,8 @@ pub(crate) async fn deliver_conversation_prompt_locked(
             let id = conversation.as_str();
             let text = message.as_str();
             let guard = database.blocking_lock();
-            let sessions = guard.list_active_sessions(usize::MAX)?;
             let hosted = noyce_pty::list_active_sessions();
+            let sessions = remote::binding_sessions(&guard, &[id], &hosted)?;
             let record = remote::conversation_host(&guard, id, &sessions, &hosted)?
                 .ok_or(HandoffError::MissingSession)?
                 .clone();
@@ -995,7 +1192,7 @@ pub(crate) async fn reopen_in_terminal(
     id: &str,
     text: &str,
 ) -> Result<(), HandoffError> {
-    let _control = CONVERSATION_CONTROL.lock().await;
+    let _control = CONVERSATION_CONTROL.for_conversation(db, id).await;
     let record = {
         let guard = db.lock().await;
         let sessions = guard.list_active_sessions(usize::MAX)?;
@@ -1104,20 +1301,43 @@ async fn slash_command_prompt(
 /// An agent can swallow the Enter that follows a long paste (a big note, an image path). The
 /// host presses Enter again only while its screen still shows this prompt unsent, so a prompt
 /// that went through, or one the person is editing, is left alone.
+///
+/// A chat's first message can also vanish entirely: pasted while the agent was still drawing
+/// its start-up, it never reaches the composer, and pressing Enter again finds nothing. For a
+/// first message only, when the agent was never seen working and its screen shows it ready with
+/// no trace of the text, the host pastes it once more (the same check automations rely on).
 fn spawn_enter_follow_up(record: noyce_pty::SessionRecord, prompt: String) {
     if matches!(record.agent.as_str(), "terminal" | "shell") {
         return;
     }
+    let first = record.first_input_at.is_none();
     tokio::spawn(async move {
+        let mut saw_busy = false;
         for wait in ENTER_FOLLOW_UP_SECS {
             tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
             if matches!(noyce_pty::retry_enter(&record, &prompt).await, Ok(true)) {
                 tracing::info!("chat prompt was still unsent; pressed Enter again");
                 return;
             }
+            saw_busy |= noyce_pty::turn_busy(&record).await == Some(true);
+        }
+        if !first || saw_busy {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(LOST_FIRST_PROMPT_SECS)).await;
+        if noyce_pty::turn_busy(&record).await != Some(true)
+            && matches!(
+                noyce_pty::resend_lost_prompt(&record, &prompt).await,
+                Ok(true)
+            )
+        {
+            tracing::info!("chat's first prompt never reached the agent; pasted it again");
         }
     });
 }
+
+/// Extra seconds before a first message that left no trace is pasted again (15 s after send).
+const LOST_FIRST_PROMPT_SECS: u64 = 7;
 
 /// Seconds between follow-up checks after a chat send (3 s, then 5 s more).
 const ENTER_FOLLOW_UP_SECS: [u64; 2] = [3, 5];
@@ -1291,14 +1511,21 @@ fn prepare_switch_with_host_state(
                     || (agent == "antigravity" && current_is_protocol))
         })
         .cloned();
+    // Same agent, but no in-place `/model`: reopen this conversation with the new model (agy),
+    // or without one for "Default", instead of starting a new agent from a handoff.
     let resume_native =
-        if native.is_none() && agent == "antigravity" && target_model != "@default" && same_agent {
+        if native.is_none() && same_agent && (target_model == "@default" || agent == "antigravity")
+        {
             let candidate = current
                 .and_then(|record| record.native_id.as_deref())
                 .unwrap_or(&native_id);
             candidate
-                .strip_prefix("antigravity:")
-                .or_else(|| candidate.strip_prefix("agy:"))
+                .strip_prefix(&format!("{agent}:"))
+                .or_else(|| {
+                    (agent == "antigravity")
+                        .then(|| candidate.strip_prefix("agy:"))
+                        .flatten()
+                })
                 .filter(|raw| !raw.is_empty())
                 .map(str::to_owned)
         } else {
@@ -1312,6 +1539,7 @@ fn prepare_switch_with_host_state(
         resume_native,
         env_overrides,
         conversation: db.conversation_id(session_id)?,
+        after_turn: false,
     })
 }
 
@@ -1324,6 +1552,7 @@ pub(crate) async fn execute_switch(
         resume_native,
         env_overrides,
         conversation,
+        after_turn: _,
     }: PreparedSwitch,
 ) -> Result<noyce_pty::SessionRecord, HandoffError> {
     if let Some(mut record) = native {
@@ -1348,7 +1577,7 @@ pub(crate) async fn execute_switch(
             agent,
             Path::new(&repo),
             &raw_native,
-            Some(model.as_str()),
+            (model != "@default").then_some(model.as_str()),
             None,
             &env_overrides,
         )
@@ -2251,6 +2480,18 @@ mod tests {
         .expect("terminal antigravity resume");
         assert!(term.native.is_none());
         assert_eq!(term.resume_native.as_deref(), Some("conv-agy-1"));
+
+        // "Default" reopens the same conversation without a model instead of a new agent.
+        let default = super::prepare_switch_with_protocol(
+            &db,
+            "agy-host",
+            "@default",
+            Some("antigravity"),
+            true,
+        )
+        .expect("default model resume");
+        assert!(default.native.is_none());
+        assert_eq!(default.resume_native.as_deref(), Some("conv-agy-1"));
     }
     #[test]
     fn handoff_preparation_rejects_unknown_session() {

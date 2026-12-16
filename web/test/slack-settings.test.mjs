@@ -4,6 +4,10 @@ import {
   EMPTY_SLACK_SETTINGS,
   filterSlackChannels,
   formatSlackStatusLabel,
+  manifestFromSlackUrl,
+  slackManifestUrl,
+  validateSlackAppToken,
+  validateSlackBotToken,
   validateSlackCredentialInput,
 } from '../app-ui/ui/slack-helpers.ts';
 
@@ -56,4 +60,31 @@ test('formatSlackStatusLabel reflects connection state and mode', () => {
     }),
     'Connected via incoming webhook',
   );
+});
+
+test('slackManifestUrl opens Slack new-app with the manifest, and it round-trips', () => {
+  const manifest = {
+    display_information: { name: 'Noyce', description: 'Ask your agents & more: 100% "local" #1?' },
+    oauth_config: { scopes: { bot: ['app_mentions:read', 'chat:write'] } },
+    settings: { event_subscriptions: { bot_events: ['app_mention', 'message.im'] }, socket_mode_enabled: true },
+  };
+  const url = slackManifestUrl(manifest);
+  assert.ok(url.startsWith('https://api.slack.com/apps?new_app=1&manifest_json='));
+  const encoded = url.slice('https://api.slack.com/apps?new_app=1&manifest_json='.length);
+  assert.doesNotMatch(encoded, /[&#"{} ]/, 'every reserved character is escaped');
+  assert.deepEqual(manifestFromSlackUrl(url), manifest);
+  assert.equal(new URL(url).searchParams.get('new_app'), '1');
+  assert.equal(manifestFromSlackUrl('https://api.slack.com/apps?new_app=1'), null);
+});
+
+test('Slack token checks say which token goes where', () => {
+  assert.equal(validateSlackBotToken(' xoxb-1-2-abc '), null);
+  assert.match(validateSlackBotToken(''), /xoxb-/);
+  assert.match(validateSlackBotToken('xapp-1-A-1-abc'), /step 3/);
+  assert.match(validateSlackBotToken('xoxp-123'), /user token/);
+  assert.match(validateSlackBotToken('hello'), /OAuth & Permissions/);
+  assert.equal(validateSlackAppToken('xapp-1-A-1-abc'), null);
+  assert.match(validateSlackAppToken(''), /xapp-/);
+  assert.match(validateSlackAppToken('xoxb-1-2'), /step 2/);
+  assert.match(validateSlackAppToken('nope'), /connections:write/);
 });

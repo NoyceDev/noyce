@@ -524,7 +524,7 @@ function Detail({ source, node, graph, busy, narrow, onClose, onDecide, onLink }
           {node.updated_at && node.updated_at !== node.started_at && <><dt>{node.kind === 'permission' ? 'Expires' : 'Last update'}</dt><dd>{fullTime(node.updated_at)}</dd></>}
           {stats && stats.duration_ms != null && <><dt>Duration</dt><dd>{formatDuration(stats.duration_ms)}</dd></>}
           {stats && stats.cost_usd != null && stats.cost_trust !== 'unknown' && (
-            <><dt>Cost</dt><dd>{stats.cost_trust === 'exact' ? '' : '~'}${stats.cost_usd.toFixed(2)} ({stats.cost_trust})</dd></>
+            <><dt>Cost</dt><dd>{stats.cost_trust === 'exact' ? '' : 'About '}${stats.cost_usd.toFixed(2)}</dd></>
           )}
           {stats && <><dt>Activity</dt><dd>{[
             `${stats.turns} ${stats.turns === 1 ? 'turn' : 'turns'}`,

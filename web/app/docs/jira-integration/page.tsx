@@ -19,7 +19,7 @@ const howto = buildHowToJsonLd(
     { name: "Open Jira settings in Noyce", text: "Open Settings, then Jira." },
     { name: "Enter your site, email and token", text: "Enter your site URL such as https://your-team.atlassian.net, your Atlassian account email and the API token." },
     { name: "Test and save", text: "Select Test connection, check that Noyce shows your Jira name, then select Save." },
-    { name: "Start work from an issue", text: "Open Jira issues in the sidebar, select an issue, choose a project folder and an agent, and select Start chat or Start in worktree." },
+    { name: "Start work from an issue", text: "Open Tasks in the left pane and choose Jira, select an issue, choose a project folder and an agent, and select Start chat or Start in worktree." },
   ],
 );
 
@@ -81,7 +81,7 @@ export default function Page() {
     <DocPage
       path={path}
       title={title}
-      answer="Connect Jira Cloud to Noyce with your site URL, your Atlassian account email and an API token. Then you can pick a Jira issue and start a Claude Code, Codex or Antigravity chat with the issue text as the first prompt, link issues to existing chats, and let Noyce comment on and move the issue when you open a pull request or merge the work."
+      answer="Connect Jira Cloud to Noyce with Sign in with Jira, or with your site URL, your Atlassian account email and an API token. Then you can pick a Jira issue and start a Claude Code, Codex or Antigravity chat with the issue text as the first prompt, link issues to existing chats, and let Noyce comment on and move the issue when you open a pull request or merge the work."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
 
@@ -92,6 +92,12 @@ export default function Page() {
           <li>An Atlassian account that can browse the projects you work in. To use automatic comments and transitions, it also needs permission to comment on and transition issues.</li>
           <li>The Noyce desktop app. Jira settings and the issue picker run on the desktop.</li>
         </ul>
+      </section>
+
+      <section id="sign-in">
+        <h2>Sign in with Jira</h2>
+        <p>In Settings, Jira, select Sign in with Jira. Atlassian opens in your browser and asks which site to use on its own page; pick the one with your projects. No API token is needed. The steps below are for connecting with an API token instead.</p>
+        <p>Agents in Noyce chats can also use a typed Jira tool through this sign-in: search and read issues, comment, and move an issue with a transition. Each write asks you first, unless you change Agent tools on the same Settings page. See <Link href="/docs/mcp-tools">Noyce tools for agents</Link>.</p>
       </section>
 
       <section>
@@ -121,7 +127,7 @@ export default function Page() {
       <section>
         <h2>Start an agent chat from a Jira issue</h2>
         <ol>
-          <li>Select Jira issues in the sidebar, or Browse issues in Settings, Jira.</li>
+          <li>Select Tasks in the left pane and choose Jira, or Browse issues in Settings, Jira.</li>
           <li>By default the list shows unresolved issues assigned to you, newest first. Type a key or words from the summary to filter, or turn off Assigned to me.</li>
           <li>For a custom search, select JQL and enter a query. While a JQL query is set, the search box and Assigned to me are paused.</li>
           <li>Select an issue, then choose the Project folder and the Agent: Claude Code, Codex or Antigravity.</li>

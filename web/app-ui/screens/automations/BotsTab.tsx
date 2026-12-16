@@ -9,6 +9,7 @@ import { useDataChanged } from '../../data/changes';
 import { useBusy } from '../../ui/busy';
 import { LoadError } from '../../ui/Skeleton';
 import { PasswordInput } from '../../ui/PasswordInput';
+import { BrandIcon } from '../../ui/BrandIcon';
 import { Switch } from '../Settings';
 import { effortLabel } from '../../shell/Composer';
 
@@ -45,7 +46,7 @@ const NAMES: Record<Kind, string> = { slack: 'Slack', discord: 'Discord', github
 const isChat = (kind: Kind) => kind === 'slack' || kind === 'discord';
 const AGENTS: [string, string][] = [['claude-code', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['opencode', 'OpenCode']];
 const SECRET: Record<Kind, string> = { slack: 'slack_app', discord: 'discord', github: 'github', linear: 'linear' };
-const SLACK_SCOPES = ['app_mentions:read', 'chat:write', 'im:history', 'users:read', 'channels:read'];
+const SLACK_SCOPES = ['app_mentions:read', 'channels:history', 'channels:read', 'chat:write', 'groups:history', 'groups:read', 'im:history', 'im:read', 'users:read'];
 const SLACK_EVENTS = ['app_mention', 'message.im'];
 const NAME_SCOPE = 'chat:write.customize';
 
@@ -159,7 +160,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
           <article key={botId(bot)} className="bots-card" aria-label={botName(bot)}>
             <div className="bots-card-head">
               <div className="grow">
-                <h3>{botName(bot)} <span className="bots-source">{NAMES[bot.kind]}{bot.alias ? ` · start with "${bot.alias}"` : ''}</span></h3>
+                <h3>{botName(bot)} <span className="bots-source"><BrandIcon brand={bot.kind} size={13} />{NAMES[bot.kind]}{bot.alias ? ` · start with "${bot.alias}"` : ''}</span></h3>
                 <p className={`bots-status bots-status-${words.tone}`} role={words.tone === 'error' ? 'alert' : undefined}>{words.text}</p>
                 {words.fix && <p className="set-desc">To fix: {words.fix}</p>}
                 {note && <p className="set-desc">{note}</p>}
@@ -456,7 +457,7 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
             {KINDS.map((option) => (
               <label key={option} className="auto-choice">
                 <input type="radio" name="bot-kind" value={option} checked={kind === option} onChange={() => setKind(option)} />
-                <span><b>{NAMES[option]}</b></span>
+                <span className="bots-kind-name"><BrandIcon brand={option} size={15} /><b>{NAMES[option]}</b></span>
               </label>
             ))}
           </div>
@@ -465,11 +466,12 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
         {kind === 'slack' && (
           <div className="auto-field">
             <ol className="bots-steps">
-              <li>In your Slack app settings, turn on Socket Mode and create an app-level token with the <code>connections:write</code> scope. Paste it below.</li>
-              <li>Add these bot token scopes, then reinstall the app: {(setup?.slack.scopes ?? SLACK_SCOPES).map((scope) => <code key={scope}>{scope}</code>)}</li>
+              <li>The quickest way: Settings, Slack, <b>Create the Slack app</b>. Noyce fills in the Slack app for you, then you paste two tokens and test them.</li>
+              <li>Using an app you already have: turn on Socket Mode and create an app-level token with the <code>connections:write</code> scope. Paste it below.</li>
+              <li>Give it these bot token scopes, then reinstall the app: {(setup?.slack.scopes ?? SLACK_SCOPES).map((scope) => <code key={scope}>{scope}</code>)}</li>
               <li>To show each bot's own name on replies, also add <code>{setup?.slack.name_scope ?? NAME_SCOPE}</code>. Without it, replies show your Slack app's name.</li>
               <li>Under Event Subscriptions, subscribe to the bot events {(setup?.slack.events ?? SLACK_EVENTS).map((event) => <code key={event}>{event}</code>)}. To allow direct messages, turn on the Messages tab in App Home.</li>
-              <li>Save the bot token (it starts with xoxb-) in Settings, Slack, with Bot token chosen. {setup?.slack.bot_token_saved ? 'It is saved.' : <b>It is not saved yet.</b>}</li>
+              <li>Save the bot token (it starts with xoxb-) in Settings, Slack. {setup?.slack.bot_token_saved ? 'It is saved.' : <b>It is not saved yet.</b>}</li>
               <li>Invite the bot to each channel where people will mention it.</li>
             </ol>
             <label htmlFor="bot-secret">App-level token {setup?.slack.app_token_saved && <small>(saved; paste a new one to replace it)</small>}</label>
@@ -479,9 +481,9 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
         {kind === 'discord' && (
           <div className="auto-field">
             <ol className="bots-steps">
-              <li>In the Discord developer portal, create an application and open its Bot page. The Message Content intent can stay off: Noyce reads mentions, direct messages and the <code>/noyce</code> command.</li>
+              <li>Follow the steps in Settings, Discord: create an application in the Discord Developer Portal and paste its Application ID. The Message Content intent can stay off: Noyce reads mentions, direct messages and the <code>/noyce</code> command.</li>
               <li>Paste the bot token in Settings, Discord. {setup?.discord?.token_saved ? 'It is saved.' : <b>It is not saved yet.</b>}</li>
-              <li>Add the bot to your server with {setup?.discord?.install_url ? <a href={setup.discord.install_url} target="_blank" rel="noreferrer">the install link</a> : 'the install link in Settings, Discord (shown after Test connection)'}. It asks for these permissions: {(setup?.discord?.permissions ?? []).map((name) => <code key={name}>{name}</code>)}</li>
+              <li>Add the bot to your server with {setup?.discord?.install_url ? <a href={setup.discord.install_url} target="_blank" rel="noreferrer">the install link</a> : 'the install link in Settings, Discord (ready once the Application ID is saved)'}. It asks for these permissions: {(setup?.discord?.permissions ?? []).map((name) => <code key={name}>{name}</code>)}</li>
               <li>People mention the bot, message it directly, or type <code>/noyce run</code>. Replies go in a thread for each request.</li>
             </ol>
           </div>

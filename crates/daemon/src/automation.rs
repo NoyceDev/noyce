@@ -59,14 +59,104 @@ async fn try_deliver_now(db: &Arc<Mutex<Database>>, conversation: &str, id: &str
     }
 }
 
-/// Puts a queued message first and stops the running turn, so it is delivered next. Runs
-/// outside the conversation lock because the interrupt takes it.
+/// Status of a scheduled message, or `None` when it is gone.
+async fn message_status(db: &Arc<Mutex<Database>>, conversation: &str, id: &str) -> Option<String> {
+    let conversation = conversation.to_owned();
+    let id = id.to_owned();
+    store(db, move |db| {
+        Ok(db
+            .get_scheduled_message(&conversation, &id)?
+            .map(|m| m.status))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The receipt Send now returns: what was done, where the message is, and plain words for it.
+fn send_now_ack(
+    conversation: &str,
+    id: &str,
+    mode: &str,
+    delivery: &str,
+    interrupted: bool,
+    needs_interrupt: bool,
+) -> Value {
+    let message = match (mode, delivery) {
+        (_, "uncertain") => {
+            "Could not confirm the agent received the message. It is kept in the queue to send again or dismiss."
+        }
+        ("steer" | "native_queue", "delivered") => "Added to the running turn.",
+        ("background", "delivered") => "Moved the running command to the background and sent.",
+        ("background", _) => "Moved the running command to the background. The message goes next.",
+        ("interrupt", "delivered") => "Stopped the turn and sent.",
+        ("interrupt", _) if interrupted => "Stopped the turn. The message goes next.",
+        (_, "delivered") => "Sent.",
+        _ if needs_interrupt => {
+            "Queued for when the agent finishes. Interrupt and send to stop it now."
+        }
+        _ => "Queued for when the agent is ready.",
+    };
+    json!({
+        "type": "send_now_ack",
+        "session_id": conversation,
+        "id": id,
+        "send_now_mode": mode,
+        "delivery": delivery,
+        "interrupted": interrupted,
+        "needs_interrupt": needs_interrupt,
+        "message": message,
+    })
+}
+
+/// Sends a queued message now without stopping work unless the request says `interrupt`.
+///
+/// Order: the agent's native non-destructive path (background the running command, steer the
+/// running turn, or type into the agent's own queue), else deliver if idle, else keep it queued
+/// and report `needs_interrupt` so the person can choose Interrupt and send. Unknown capability
+/// never becomes a stop. Runs outside the conversation lock because the interrupt takes it.
+/// Chats whose queued messages wait because the person pressed Stop. The agents' own CLIs keep
+/// queued messages unsent after Esc; Noyce sent them about two seconds after the turn ended,
+/// so Stop could not stop the work the person had lined up. Keyed by conversation root and
+/// released by the person's next message, Send now or Send all. Kept in memory: a restarted
+/// daemon delivers the queue as before.
+static HELD_AFTER_STOP: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Holds a chat's queue after the person stopped its turn.
+pub(crate) fn hold_after_stop(root: &str) {
+    if let Ok(mut held) = HELD_AFTER_STOP.lock() {
+        held.insert(root.to_owned());
+    }
+}
+
+/// Lets a chat's queue deliver again.
+pub(crate) fn release_hold(root: &str) {
+    if let Ok(mut held) = HELD_AFTER_STOP.lock() {
+        held.remove(root);
+    }
+}
+
+fn held_after_stop(root: &str) -> bool {
+    HELD_AFTER_STOP.lock().is_ok_and(|held| held.contains(root))
+}
+
+/// Lets a chat's queue deliver again after the person acted in it.
+pub(crate) async fn release_hold_for(db: &Arc<Mutex<Database>>, conversation: &str) {
+    let id = conversation.to_owned();
+    if let Ok(root) = store(db, move |db| db.conversation_id(&id)).await {
+        release_hold(&root);
+    }
+}
+
 async fn send_now(
     db: &Arc<Mutex<Database>>,
     conversation: String,
     request: &Value,
 ) -> Result<Value, String> {
     let id = schedule_id(request)?;
+    let interrupt = request["interrupt"].as_bool() == Some(true);
+    release_hold_for(db, &conversation).await;
     let moved = store(db, {
         let conversation = conversation.clone();
         let id = id.clone();
@@ -85,64 +175,153 @@ async fn send_now(
         }
     })
     .await?;
-    if let Some(ref host_record) = host
-        && let Some(controls) = noyce_pty::native_turn_controls(host_record).await
-    {
+    let controls = match &host {
+        Some(record) => noyce_pty::native_turn_controls(record).await,
+        None => None,
+    };
+    let busy = controls.as_ref().and_then(|c| c.busy);
+    if interrupt {
+        let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+        let stop = crate::interrupt::command(
+            db,
+            json!({"session_id": conversation, "request_id": format!("now-{nanos}")}),
+        )
+        .await;
+        let interrupted = stop["sent"].as_bool().unwrap_or(false);
+        if host.is_some() {
+            try_deliver_now(db, &conversation, &id).await;
+        }
+        let delivery = delivery_of(message_status(db, &conversation, &id).await);
+        return Ok(send_now_ack(
+            &conversation,
+            &id,
+            "interrupt",
+            delivery,
+            interrupted,
+            false,
+        ));
+    }
+    if let (Some(record), Some(controls)) = (&host, &controls) {
         if controls.can_background {
-            noyce_pty::native_turn_action(host_record, "background", "")
+            noyce_pty::native_turn_action(record, "background", "")
                 .await
                 .map_err(|e| e.to_string())?;
             try_deliver_now(db, &conversation, &id).await;
-            return Ok(
-                json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":false,"send_now_mode":"background"}),
-            );
+            // Claude keeps working after backgrounding; its own queue takes the message.
+            if message_status(db, &conversation, &id).await.as_deref() == Some("pending")
+                && let Some(state) = noyce_pty::native_turn_controls(record).await
+                && state.send_now_mode == "native_queue"
+                && state.busy == Some(true)
+            {
+                let delivery = native_send(db, &conversation, &id, record, "native_queue").await?;
+                return Ok(send_now_ack(
+                    &conversation,
+                    &id,
+                    "background",
+                    delivery,
+                    false,
+                    false,
+                ));
+            }
+            let delivery = delivery_of(message_status(db, &conversation, &id).await);
+            return Ok(send_now_ack(
+                &conversation,
+                &id,
+                "background",
+                delivery,
+                false,
+                false,
+            ));
         }
-        if controls.send_now_mode == "steer" && controls.busy == Some(true) {
-            let message = store(db, {
-                let conversation = conversation.clone();
-                let id = id.clone();
-                move |db| {
-                    let message = db.get_scheduled_message(&conversation, &id)?;
-                    Ok(if db.claim_message(&id)? {
-                        message
-                    } else {
-                        None
-                    })
-                }
-            })
-            .await?
-            .ok_or("That message was already sent.")?;
-            let result = noyce_pty::native_turn_action(host_record, "steer", &message.text).await;
-            let status = if result.is_ok() {
-                "delivered"
-            } else {
-                "uncertain"
-            };
-            store(db, {
-                let id = id.clone();
-                move |db| db.finish_message(&id, status)
-            })
-            .await?;
-            result.map_err(|e| e.to_string())?;
-            return Ok(
-                json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":false,"send_now_mode":"steer"}),
-            );
+        if busy == Some(true) && matches!(controls.send_now_mode.as_str(), "steer" | "native_queue")
+        {
+            let mode = controls.send_now_mode.clone();
+            let delivery = native_send(db, &conversation, &id, record, &mode).await?;
+            if delivery != "queued" {
+                return Ok(send_now_ack(
+                    &conversation,
+                    &id,
+                    &mode,
+                    delivery,
+                    false,
+                    false,
+                ));
+            }
         }
     }
-    let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
-    let stop = crate::interrupt::command(
-        db,
-        json!({"session_id": conversation, "request_id": format!("now-{nanos}")}),
-    )
-    .await;
-    // Bypass REACTION_GRACE_MS and deliver immediately when a live host is present.
-    let interrupted = stop["sent"].as_bool().unwrap_or(false);
+    // No non-destructive native path: deliver when the agent is at its prompt, else it waits.
     if host.is_some() {
         try_deliver_now(db, &conversation, &id).await;
     }
-    Ok(
-        json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":interrupted,"send_now_mode":"interrupt"}),
-    )
+    let delivery = delivery_of(message_status(db, &conversation, &id).await);
+    let mode = if delivery == "delivered" {
+        "direct"
+    } else {
+        "queue"
+    };
+    let needs_interrupt = delivery == "queued" && busy != Some(false) && host.is_some();
+    Ok(send_now_ack(
+        &conversation,
+        &id,
+        mode,
+        delivery,
+        false,
+        needs_interrupt,
+    ))
+}
+
+/// Maps a stored status to the receipt's delivery state.
+fn delivery_of(status: Option<String>) -> &'static str {
+    match status.as_deref() {
+        Some("delivered") => "delivered",
+        Some("uncertain" | "failed") => "uncertain",
+        _ => "queued",
+    }
+}
+
+/// Hands a claimed message to the agent's native steer or queue. A refusal before anything
+/// was sent returns it to the queue; an unknown outcome keeps its text as uncertain.
+async fn native_send(
+    db: &Arc<Mutex<Database>>,
+    conversation: &str,
+    id: &str,
+    record: &noyce_pty::SessionRecord,
+    action: &str,
+) -> Result<&'static str, String> {
+    let message = store(db, {
+        let conversation = conversation.to_owned();
+        let id = id.to_owned();
+        move |db| {
+            let message = db.get_scheduled_message(&conversation, &id)?;
+            Ok(if db.claim_message(&id)? {
+                message
+            } else {
+                None
+            })
+        }
+    })
+    .await?
+    .ok_or("That message was already sent.")?;
+    let id = id.to_owned();
+    let Some(words) = message.deliverable_text() else {
+        store(db, move |db| db.finish_message(&id, "failed")).await?;
+        return Err(SECRET_GONE.into());
+    };
+    let result = noyce_pty::native_turn_action(record, action, &words).await;
+    match result {
+        Ok(()) => {
+            store(db, move |db| db.finish_message(&id, "delivered")).await?;
+            Ok("delivered")
+        }
+        Err(noyce_pty::Error::NotReady) => {
+            store(db, move |db| db.release_message(&id)).await?;
+            Ok("queued")
+        }
+        Err(_) => {
+            store(db, move |db| db.finish_message(&id, "uncertain")).await?;
+            Ok("uncertain")
+        }
+    }
 }
 
 async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Value, String> {
@@ -176,7 +355,7 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
         None => return Err("Choose a conversation".into()),
     };
     if kind == "schedules" {
-        let (messages, armed) = store(db, {
+        let (messages, armed, held) = store(db, {
             let id = conversation.clone();
             move |db| {
                 let root = db.conversation_id(&id)?;
@@ -187,12 +366,12 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
                         break;
                     }
                 }
-                Ok((db.scheduled_messages(&id)?, armed))
+                Ok((db.scheduled_messages(&id)?, armed, held_after_stop(&root)))
             }
         })
         .await?;
         return Ok(
-            json!({"type":"schedules","session_id":conversation,"messages":messages,"reset_armed":armed}),
+            json!({"type":"schedules","session_id":conversation,"messages":messages,"reset_armed":armed,"held_after_stop":held}),
         );
     }
     if kind == "schedule" || (kind == "resume_on_reset" && request["enabled"] != false) {
@@ -205,46 +384,49 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
         return send_now(db, conversation, &request).await;
     }
     if kind == "send_all" {
-        let messages = store(db, {
+        release_hold_for(db, &conversation).await;
+        // The batch is durable: every waiting message becomes due now in its order, the first
+        // goes through Send now (never stopping work), and the queue delivers the rest one per
+        // turn as the agent finishes each. Nothing is interrupted between messages.
+        let total = store(db, {
+            let conversation = conversation.clone();
+            move |db| db.make_queue_due(&conversation)
+        })
+        .await?;
+        let first = store(db, {
             let conversation = conversation.clone();
             move |db| db.scheduled_messages(&conversation)
         })
-        .await?;
-        let mut sent = 0;
-        // Store returns newest first; preserve queue order, including equal deadlines.
-        for message in messages.into_iter().rev().filter(|m| m.status == "pending") {
-            send_now(db, conversation.clone(), &json!({"id": message.id})).await?;
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-            loop {
-                deliver_due_inner(db, Some(&message.id)).await;
-                let status = store(db, {
-                    let conversation = conversation.clone();
-                    let id = message.id.clone();
-                    move |db| {
-                        Ok(db
-                            .get_scheduled_message(&conversation, &id)?
-                            .map(|m| m.status))
-                    }
-                })
-                .await?;
-                match status.as_deref() {
-                    Some("delivered") => break,
-                    Some("pending" | "delivering") => {}
-                    _ => {
-                        return Err(
-                            "Delivery stopped. Check the terminal; remaining messages stay queued."
-                                .into(),
-                        );
-                    }
-                }
-                if tokio::time::Instant::now() >= deadline {
-                    return Err("The agent is not ready. Remaining messages stay queued.".into());
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        .await?
+        .into_iter()
+        .rev()
+        .find(|m| m.status == "pending");
+        let first_ack = match first {
+            Some(message) => {
+                Some(send_now(db, conversation.clone(), &json!({"id": message.id})).await?)
             }
-            sent += 1;
-        }
-        return Ok(json!({"type":"send_all_ack","session_id":conversation,"count":sent}));
+            None => None,
+        };
+        let delivered = usize::from(
+            first_ack
+                .as_ref()
+                .is_some_and(|ack| ack["delivery"] == "delivered"),
+        );
+        return Ok(json!({
+            "type": "send_all_ack",
+            "session_id": conversation,
+            "count": delivered,
+            "total": total,
+            "remaining": total.saturating_sub(delivered),
+            "first": first_ack,
+            "message": if total == 0 {
+                "Nothing is waiting to send.".to_owned()
+            } else if total == delivered {
+                "Sent.".to_owned()
+            } else {
+                format!("Sending {total} messages in order, one per turn as the agent finishes each.")
+            },
+        }));
     }
     let _control = crate::CONVERSATION_CONTROL.lock().await;
     if kind == "resume_on_reset" {
@@ -317,6 +499,26 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
         return Ok(json!({"type":"resume_on_reset_ack","session_id":conversation}));
     }
     let id = schedule_id(&request)?;
+    if kind == "requeue_message" || kind == "dismiss_message" {
+        let id = schedule_id(&request)?;
+        let requeue = kind == "requeue_message";
+        let changed = store(db, {
+            let conversation = conversation.clone();
+            let id = id.clone();
+            move |db| {
+                if requeue {
+                    db.requeue_message(&conversation, &id)
+                } else {
+                    db.dismiss_message(&conversation, &id)
+                }
+            }
+        })
+        .await?;
+        if !changed {
+            return Err("That message is no longer waiting for a decision.".into());
+        }
+        return Ok(json!({"type": format!("{kind}_ack"), "session_id": conversation, "id": id}));
+    }
     if kind == "cancel_schedule" {
         let cancelled = store(db, {
             let conversation = conversation.clone();
@@ -970,6 +1172,16 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
         }
     }
     for (conversation, batch) in batches {
+        // Stop held this chat's queue; only the person's own action sends it now.
+        if forced.is_none() {
+            let id = conversation.clone();
+            if store(db, move |db| db.conversation_id(&id))
+                .await
+                .is_ok_and(|root| held_after_stop(&root))
+            {
+                continue;
+            }
+        }
         let Ok(_control) = crate::CONVERSATION_CONTROL.try_lock() else {
             break;
         };
@@ -1035,12 +1247,24 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
             continue;
         };
         let notice_key = format!("outcome:{}", first.id);
-        let text = first.text.clone();
+        let Some(text) = first.deliverable_text() else {
+            let id = first.id.clone();
+            if store(db, move |db| db.finish_message(&id, "failed"))
+                .await
+                .is_err()
+            {
+                tracing::warn!("scheduled delivery outcome could not be saved");
+            }
+            notice(db, &notice_key, &conversation, SECRET_GONE).await;
+            continue;
+        };
         let result =
             crate::deliver_conversation_prompt_locked(db, &conversation, &text, false).await;
         if matches!(
             result,
-            Err(crate::HandoffError::Busy | crate::HandoffError::NotReady)
+            Err(crate::HandoffError::Busy
+                | crate::HandoffError::NotReady
+                | crate::HandoffError::OrphanBusy)
         ) {
             // The agent refused the messages before any of them was sent, so they are still
             // unsent: queue them again rather than burning them as an uncertain delivery.
@@ -1072,6 +1296,10 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
         notice(db,&notice_key,&conversation,if result.is_ok(){accepted.as_str()}else{"Scheduled delivery could not be confirmed. Check the agent terminal before retrying; it will not be replayed."}).await;
     }
 }
+
+/// Said when a queued message held a secret and Noyce restarted before sending it: the store
+/// keeps only the copy with the secret removed, which is not what was written.
+const SECRET_GONE: &str = "A queued message was not sent: it contained a secret, and Noyce restarted before sending it, so only a copy with the secret removed is left. Write it again in the chat.";
 
 async fn resume_due(db: &Arc<Mutex<Database>>) {
     // This runs every second: read the limits only when a chat is waiting for a reset.
@@ -1880,6 +2108,146 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn send_now_steers_only_on_the_agents_acknowledgment() {
+        const CHILD: &str = "NOYCE_SEND_NOW_STEER_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().expect("isolated home");
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "automation::tests::send_now_steers_only_on_the_agents_acknowledgment",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("NOYCE_HOME", home.path())
+                .status()
+                .expect("isolated process");
+            assert!(status.success());
+            return;
+        }
+        use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+        let steer_status = Arc::new(AtomicU16::new(409));
+        let interrupts = Arc::new(AtomicUsize::new(0));
+        let (answer, stops) = (Arc::clone(&steer_status), Arc::clone(&interrupts));
+        let app = axum::Router::new()
+            .route("/health", axum::routing::get(|| async {
+                axum::Json(json!({"protocol":true,"busy":true,"can_background":false,"native_queue":false,
+                    "background_tasks":[],"send_now_mode":"steer"}))
+            }))
+            .route("/steer", axum::routing::post(move || {
+                let answer = Arc::clone(&answer);
+                async move { axum::http::StatusCode::from_u16(answer.load(Ordering::SeqCst)).expect("status") }
+            }))
+            .route("/interrupt", axum::routing::post(move || {
+                let stops = Arc::clone(&stops);
+                async move { stops.fetch_add(1, Ordering::SeqCst); axum::http::StatusCode::OK }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("server") });
+        let repo = tempfile::tempdir().expect("repo");
+        let host_id = format!("steer-{port}");
+        noyce_pty::save_session_record(&noyce_pty::SessionRecord {
+            session_id: host_id.clone(),
+            agent: "codex".into(),
+            repo_path: repo.path().to_string_lossy().into_owned(),
+            model: None,
+            host_pid: std::process::id(),
+            child_pid: std::process::id(),
+            port,
+            token: "fixture".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            native_id: None,
+            first_input_at: None,
+        })
+        .expect("host");
+        let database = Database::open_in_memory().expect("db");
+        database
+            .save_conversation_launch(&host_id, "codex", &repo.path().to_string_lossy(), None)
+            .expect("launch");
+        database
+            .set_feature_toggles(&noyce_core::FeatureToggles {
+                scheduled_messages_enabled: true,
+                ..Default::default()
+            })
+            .expect("queue on");
+        let now = chrono::Utc::now().timestamp();
+        database
+            .schedule_message("m1", &host_id, "steer me", now + 600)
+            .expect("queue");
+        let db = Arc::new(Mutex::new(database));
+        let status = |db: Arc<Mutex<Database>>, host: String| async move {
+            db.lock().await.scheduled_messages(&host).expect("list")[0]
+                .status
+                .clone()
+        };
+
+        // The turn ended before the steer landed: Codex refused, so the message stays queued.
+        let reply = command(
+            &db,
+            json!({"type":"send_now","session_id":host_id,"id":"m1"}),
+        )
+        .await;
+        assert_eq!(reply["delivery"], "queued", "{reply}");
+        assert_eq!(reply["interrupted"], false);
+        assert_eq!(status(Arc::clone(&db), host_id.clone()).await, "pending");
+
+        // Accepted by Codex: delivered, and nothing was stopped at any point.
+        steer_status.store(200, Ordering::SeqCst);
+        let reply = command(
+            &db,
+            json!({"type":"send_now","session_id":host_id,"id":"m1"}),
+        )
+        .await;
+        assert_eq!(reply["delivery"], "delivered", "{reply}");
+        assert_eq!(reply["send_now_mode"], "steer");
+        assert_eq!(status(Arc::clone(&db), host_id.clone()).await, "delivered");
+        assert_eq!(interrupts.load(Ordering::SeqCst), 0);
+
+        // An unknown outcome keeps the text for the person to resend or dismiss.
+        database_message(&db, &host_id, "m2", "maybe lost", now + 600).await;
+        steer_status.store(504, Ordering::SeqCst);
+        let reply = command(
+            &db,
+            json!({"type":"send_now","session_id":host_id,"id":"m2"}),
+        )
+        .await;
+        assert_eq!(reply["delivery"], "uncertain", "{reply}");
+        let kept = db
+            .lock()
+            .await
+            .get_scheduled_message(&host_id, "m2")
+            .expect("get")
+            .expect("row");
+        assert_eq!(
+            (kept.status.as_str(), kept.text.as_str()),
+            ("uncertain", "maybe lost")
+        );
+        let again = command(
+            &db,
+            json!({"type":"requeue_message","session_id":host_id,"id":"m2"}),
+        )
+        .await;
+        assert_eq!(again["type"], "requeue_message_ack");
+        assert_eq!(interrupts.load(Ordering::SeqCst), 0);
+    }
+
+    async fn database_message(
+        db: &Arc<Mutex<Database>>,
+        chat: &str,
+        id: &str,
+        text: &str,
+        due: i64,
+    ) {
+        db.lock()
+            .await
+            .schedule_message(id, chat, text, due)
+            .expect("queue");
+    }
+
+    #[tokio::test]
     async fn send_now_delivers_after_protocol_interrupt_with_stale_running_transcript() {
         const CHILD: &str = "NOYCE_SEND_NOW_TEST";
         if std::env::var_os(CHILD).is_none() {
@@ -2019,12 +2387,28 @@ mod tests {
                     inputs.lock().await.is_empty(),
                     "running agents receive no queued input"
                 );
+                // Unknown native capability never becomes a stop: the message waits.
                 let reply = command(
                     &db,
                     json!({"type":"send_now","session_id":host_id,"id":"queued"}),
                 )
                 .await;
+                assert_eq!(reply["interrupted"], false, "{} {model:?}", agent.as_str());
+                assert_eq!(reply["delivery"], "queued");
+                assert_eq!(reply["needs_interrupt"], true);
+                assert!(
+                    busy.load(Ordering::SeqCst),
+                    "the running turn was not stopped"
+                );
+                assert!(inputs.lock().await.is_empty());
+                // Interrupt and send is the explicit choice.
+                let reply = command(
+                    &db,
+                    json!({"type":"send_now","session_id":host_id,"id":"queued","interrupt":true}),
+                )
+                .await;
                 assert_eq!(reply["interrupted"], true, "{} {model:?}", agent.as_str());
+                assert_eq!(reply["send_now_mode"], "interrupt");
                 deliver_due(&db).await;
                 assert!(
                     !inputs.lock().await.is_empty(),
@@ -2479,6 +2863,31 @@ mod tests {
         let messages = guard.scheduled_messages("conversation").expect("list");
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].text, "hello");
+    }
+
+    /// Stop held the queue (live run: a queued message went out two seconds after Stop). The
+    /// queue panel says so, and the person's own Send all lets it go again.
+    #[tokio::test]
+    async fn a_stop_holds_the_queue_until_the_person_sends_it() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let root = {
+            let guard = db.lock().await;
+            guard
+                .reattach_conversation("held-chat", "held-host", None)
+                .expect("bind");
+            guard
+                .save_conversation_launch("held-host", "codex", "fixture", None)
+                .expect("launch");
+            guard.conversation_id("held-chat").expect("root")
+        };
+        let listed = command(&db, json!({"type":"schedules","session_id":"held-chat"})).await;
+        assert_eq!(listed["held_after_stop"], false, "{listed}");
+        hold_after_stop(&root);
+        assert!(held_after_stop(&root));
+        let listed = command(&db, json!({"type":"schedules","session_id":"held-chat"})).await;
+        assert_eq!(listed["held_after_stop"], true, "{listed}");
+        let _ = command(&db, json!({"type":"send_all","session_id":"held-chat"})).await;
+        assert!(!held_after_stop(&root));
     }
 
     #[tokio::test]

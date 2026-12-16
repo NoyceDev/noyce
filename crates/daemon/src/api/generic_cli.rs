@@ -184,13 +184,6 @@ fn working_folder(workspace: &FsPath, relative: &str) -> Option<PathBuf> {
 }
 
 // The same session ID identifies the PTY, conversation and workspace activity.
-pub(super) async fn launch(
-    state: AppState,
-    request: super::LaunchSessionRequest,
-) -> Result<axum::response::Response, StatusCode> {
-    launch_with_db(state.db, request).await
-}
-
 /// The launch itself, needing only the database so lead-chat workers use the same path.
 pub(crate) async fn launch_with_db(
     db: std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
@@ -212,18 +205,28 @@ pub(crate) async fn launch_with_db(
     };
     let resume = request.agent == "generic-cli-resume";
     let stamp = chrono::Utc::now();
-    let id = format!(
-        "generic-cli-{}",
-        stamp.timestamp_nanos_opt().unwrap_or_default()
-    );
-    let isolated = match crate::worktree_api::prepare_launch(
-        repo,
-        &id,
-        request.worktree,
-        request.worktree_branch.as_deref(),
-    )
-    .await
-    {
+    let (id, prepared) = match request.prepared.clone() {
+        Some(record) => (record.session_id.clone(), Some(record)),
+        None => (
+            format!(
+                "generic-cli-{}",
+                stamp.timestamp_nanos_opt().unwrap_or_default()
+            ),
+            None,
+        ),
+    };
+    let isolated = match match prepared {
+        Some(record) => Ok(Some(record)),
+        None => {
+            crate::worktree_api::prepare_launch(
+                repo,
+                &id,
+                request.worktree,
+                request.worktree_branch.as_deref(),
+            )
+            .await
+        }
+    } {
         Ok(record) => record,
         Err(error) => return Ok(message(error.status(), &error.to_string()).into_response()),
     };

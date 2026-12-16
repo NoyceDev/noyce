@@ -591,3 +591,108 @@ async fn poll_drops_a_device_idle_for_ninety_days_and_deletes_its_directory_row(
     );
     assert!(!trust_file.exists(), "the device's saved key is deleted");
 }
+
+/// A stub directory that records every heartbeat body; `legacy` refuses the `accepting` field the
+/// way an account schema without that column does.
+async fn heartbeat_directory(
+    owner: &str,
+    legacy: bool,
+) -> (
+    CloudAuth,
+    Arc<Mutex<Vec<Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let capture = bodies.clone();
+    let app = axum::Router::new().fallback(axum::routing::any(
+        move |request: axum::extract::Request| {
+            let capture = capture.clone();
+            async move {
+                let method = request.method().clone();
+                let uri = request.uri().to_string();
+                let bytes = axum::body::to_bytes(request.into_body(), 1 << 16)
+                    .await
+                    .unwrap_or_default();
+                let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                if method == axum::http::Method::PATCH && uri.contains("spawnt_desktops") {
+                    capture.lock().await.push(body.clone());
+                    if legacy && body.get("accepting").is_some() {
+                        return (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            axum::Json(json!({"code":"PGRST204"})),
+                        );
+                    }
+                }
+                let reply = if method != axum::http::Method::GET {
+                    json!({})
+                } else if uri.contains("spawnt_device_requests") {
+                    json!([])
+                } else {
+                    json!([{"remote_enabled": true}])
+                };
+                (axum::http::StatusCode::OK, axum::Json(reply))
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("cloud fixture");
+    let address = listener.local_addr().expect("address");
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve");
+    });
+    let auth = CloudAuth {
+        user_id: owner.into(),
+        access_token: "synthetic".into(),
+        public_key: "synthetic".into(),
+        base_url: format!("http://{address}"),
+    };
+    (auth, bodies, server)
+}
+
+#[tokio::test]
+async fn heartbeat_publishes_whether_this_computer_accepts_remote() {
+    if !in_temp_home("heartbeat_publishes_whether_this_computer_accepts_remote") {
+        return;
+    }
+    let owner = "70000000-0000-0000-0000-000000000007";
+    let mut state = load_state(owner).await.expect("load");
+    state.account_access = true;
+    save_state(&state).await.expect("save");
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+    let devices = Arc::new(AccountDevices::default());
+    let client = reqwest::Client::new();
+
+    for enabled in [false, true] {
+        crate::remote_scope::save_settings(
+            &*db.lock().await,
+            &crate::remote_scope::DesktopRemoteSettings {
+                enabled,
+                auto_on_lock: false,
+            },
+        )
+        .expect("toggle");
+        let (auth, bodies, server) = heartbeat_directory(owner, false).await;
+        devices
+            .poll(&client, &auth, db.clone())
+            .await
+            .expect("poll");
+        server.abort();
+        let sent = bodies.lock().await.clone();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["accepting"], enabled, "{sent:?}");
+        assert!(sent[0]["last_seen_at"].is_string());
+    }
+
+    // An account directory that predates the column still gets its heartbeat.
+    let (auth, bodies, server) = heartbeat_directory(owner, true).await;
+    devices
+        .poll(&client, &auth, db.clone())
+        .await
+        .expect("legacy poll");
+    server.abort();
+    let sent = bodies.lock().await.clone();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[1].get("accepting").is_none(), "{sent:?}");
+    assert!(sent[1]["last_seen_at"].is_string());
+}

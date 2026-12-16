@@ -678,7 +678,7 @@ fn cmd_protocol_approvals(action: &str, agent: &str) -> Result<()> {
         "enable" | "disable" => {
             noyce_pty::protocol_host::set_protocol_approvals(agent, action == "enable")?;
             println!(
-                "{agent} protocol approvals {action}d. New {agent} sessions {} run through the agent's JSON-RPC protocol in a plain-text terminal; approvals are answered from the console or phone and anything unanswered is cancelled. Resumed sessions keep the normal terminal.",
+                "{agent} protocol approvals {action}d. New and resumed {agent} sessions {} run through the agent's JSON-RPC protocol in a plain-text terminal; approvals are answered from the console or phone and anything unanswered is cancelled.",
                 if action == "enable" {
                     "will"
                 } else {
@@ -1479,6 +1479,7 @@ async fn cmd_daemon(
     let _cloud_sync_handle =
         noyce_daemon::sync::spawn_cloud_sync(orchestrator.db(), remote.clone());
     let _update_handle = noyce_daemon::update::spawn(orchestrator.db());
+    let _connections_handle = noyce_daemon::spawn_connection_refresher(orchestrator.db());
     noyce_daemon::model_catalog::warm();
 
     let state = noyce_daemon::api::AppState {
@@ -1983,22 +1984,27 @@ async fn cmd_pty_host(
             tracing::warn!("MCP servers not attached: the list could not be read: {error}");
         }
     }
-    // Opt-in protocol mode (ADR 0057) applies to new launches only; the terminal stays the default.
-    // A run nobody is watching (a scheduled task) takes the terminal with its own permission
-    // arguments: protocol mode would hold each tool call for an answer that never comes.
+    // Opt-in protocol mode (ADR 0057); the terminal stays the default. A resumed chat stays in
+    // protocol mode too (Codex `thread/resume`, Antigravity `session/resume`), so approvals keep
+    // coming to the console and phone after a wake. A run nobody is watching (a scheduled task)
+    // takes the terminal with its own permission arguments: protocol mode would hold each tool
+    // call for an answer that never comes.
     let unattended = env_pairs
         .iter()
         .any(|(key, _)| key == noyce_pty::UNATTENDED_ENV);
-    if resume_session.is_none()
-        && !unattended
-        && noyce_pty::protocol_host::protocol_approvals_enabled(agent)
-    {
+    if !unattended && noyce_pty::protocol_host::protocol_approvals_enabled(agent) {
         let daemon: noyce_pty::protocol_host::DaemonEndpoint = std::sync::Arc::new(|| {
             noyce_daemon::approvals::client::Endpoint::from_daemon_info()
                 .map(|endpoint| (endpoint.port, endpoint.token))
         });
         return noyce_pty::protocol_host::run_protocol_host(
-            session_id, agent, repo, model, effort, daemon,
+            session_id,
+            agent,
+            repo,
+            model,
+            effort,
+            resume_session,
+            daemon,
         )
         .await
         .map_err(|e| anyhow::anyhow!("Protocol session host failed: {e}"));

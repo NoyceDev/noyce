@@ -55,8 +55,8 @@ const CATALOG: Record<SlashProvider, readonly CommandSpec[]> = {
     ['learn', 'Persist a behavior or fix for future tasks'],
     ['boost', 'Deep thinking and rigorous verification'],
   ],
-  opencode: [BTW, COMPACT, CLEAR, ['help', 'Show available commands']],
-  'generic-cli': [BTW, COMPACT, CLEAR, ['help', 'Show available commands']],
+  opencode: [BTW, ['help', 'Show available commands']],
+  'generic-cli': [BTW],
 };
 
 /** Maps provider aliases and custom CLI ids to their slash-command catalog key. */
@@ -83,12 +83,16 @@ export function filterProviderSlashCommands(agent: string, query: string): Agent
     .sort((a, b) => Number(b.name.toLowerCase().startsWith(q)) - Number(a.name.toLowerCase().startsWith(q)));
 }
 
-/** Combines daemon-discovered commands with built-in provider commands without duplicating names. */
+/**
+ * The commands to offer. What the agent reported through Noyce is the list: the built-in catalog
+ * fills in only while that list is not available (still loading, offline) or empty, so a command
+ * the agent does not have is never offered. `/btw` runs in Noyce, so it is always there.
+ */
 export function mergeProviderCommands(agent: string, daemonCommands: AgentCommand[] | null): AgentCommand[] {
   const builtin = providerSlashCommands(agent);
   if (!daemonCommands?.length) return builtin;
   const seen = new Set(daemonCommands.map((c) => c.name.toLowerCase()));
-  return [...daemonCommands, ...builtin.filter((c) => !seen.has(c.name.toLowerCase()))];
+  return [...daemonCommands, ...builtin.filter((c) => c.name === 'btw' && !seen.has('btw'))];
 }
 
 /**

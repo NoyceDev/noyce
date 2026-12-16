@@ -75,3 +75,12 @@ test('an existing aria-label is never overwritten or removed', () => {
   guard.restore();
   assert.equal(button.getAttribute('aria-label'), 'Real name');
 });
+
+test('a control with its own text keeps that text as its name while the title is hidden', () => {
+  const guard = createTooltipGuard();
+  const chip = { ...el('Show the brief'), textContent: 'Context from main chat' };
+  guard.suppress(chip);
+  assert.equal(chip.getAttribute('aria-label'), null);
+  guard.restore();
+  assert.equal(chip.getAttribute('title'), 'Show the brief');
+});

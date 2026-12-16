@@ -15,6 +15,43 @@ pub struct ScheduledMessage {
     pub status: String,
 }
 
+/// The words of queued messages whose stored copy had secrets removed, by message id. Kept in
+/// this process only: the store never holds a secret, but the agent gets what was written.
+static QUEUED_WORDS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, String>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn queued_words() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, String>> {
+    QUEUED_WORDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn remember_words(id: &str, raw: &str, redacted: &str) {
+    if raw == redacted {
+        queued_words().remove(id);
+    } else {
+        queued_words().insert(id.to_owned(), raw.to_owned());
+    }
+}
+
+fn forget_words(id: &str) {
+    queued_words().remove(id);
+}
+
+impl ScheduledMessage {
+    /// The text to give the agent: the words as written while this process still holds them,
+    /// else the stored text. `None` when the stored copy had a secret removed and the words
+    /// are gone (Noyce restarted): sending it would give the agent `<REDACTED>` instead.
+    #[must_use]
+    pub fn deliverable_text(&self) -> Option<String> {
+        if let Some(words) = queued_words().get(&self.id) {
+            return Some(words.clone());
+        }
+        (!self.text.contains("<REDACTED>")).then(|| self.text.clone())
+    }
+}
+
 /// Generic durable lifecycle feedback, without conversation content.
 #[derive(serde::Serialize)]
 pub struct AutomationNotice {
@@ -66,7 +103,11 @@ impl Database {
             }
             return Ok(false);
         }
-        Ok(self.conn.execute("INSERT INTO scheduled_message(id,conversation_id,text,due_at,status,created_at) VALUES (?1,?2,?3,?4,'pending',?5)", params![id,root,redacted,due,Utc::now().timestamp()])? == 1)
+        let saved = self.conn.execute("INSERT INTO scheduled_message(id,conversation_id,text,due_at,status,created_at) VALUES (?1,?2,?3,?4,'pending',?5)", params![id,root,redacted,due,Utc::now().timestamp()])? == 1;
+        if saved {
+            remember_words(id, text, &redacted);
+        }
+        Ok(saved)
     }
 
     /// Reads local schedules, bounded to the most recent 200 entries.
@@ -111,13 +152,47 @@ impl Database {
         )? == 1)
     }
 
-    /// Erases message text and records delivery, failure, or uncertainty.
+    /// Records delivery, failure, or uncertainty. Text is erased only once delivered (the
+    /// agent's transcript holds it); a failed or uncertain message keeps its text so the
+    /// person can read it and choose to send it again. It is never replayed on its own.
     pub fn finish_message(&self, id: &str, status: &str) -> Result<(), Error> {
+        if status == "delivered" {
+            forget_words(id);
+        }
         self.conn.execute(
-            "UPDATE scheduled_message SET status=?2,text='',finished_at=unixepoch() WHERE id=?1 AND status='delivering'",
+            "UPDATE scheduled_message SET status=?2,text=CASE WHEN ?2='delivered' THEN '' ELSE text END,finished_at=unixepoch() WHERE id=?1 AND status='delivering'",
             params![id, status],
         )?;
         Ok(())
+    }
+
+    /// Puts a failed or uncertain message back in its conversation's queue because the
+    /// person asked to send it again. False when it is not in such a state there.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite failure.
+    pub fn requeue_message(&self, conversation: &str, id: &str) -> Result<bool, Error> {
+        let root = self.conversation_id(conversation)?;
+        Ok(self.conn.execute(
+            "UPDATE scheduled_message SET status='pending',due_at=?3,finished_at=NULL WHERE id=?1 AND conversation_id=?2 AND status IN ('failed','uncertain') AND text<>''",
+            params![id, root, Utc::now().timestamp()],
+        )? == 1)
+    }
+
+    /// Clears a failed or uncertain message the person has dealt with, erasing its text.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite failure.
+    pub fn dismiss_message(&self, conversation: &str, id: &str) -> Result<bool, Error> {
+        let root = self.conversation_id(conversation)?;
+        let dismissed = self.conn.execute(
+            "UPDATE scheduled_message SET status='dismissed',text='' WHERE id=?1 AND conversation_id=?2 AND status IN ('failed','uncertain')",
+            params![id, root],
+        )? == 1;
+        if dismissed {
+            forget_words(id);
+        }
+        Ok(dismissed)
     }
 
     /// Returns a claimed message to the queue after the agent refused to take it, so the
@@ -138,7 +213,11 @@ impl Database {
     /// Cancels a pending message only within its owning conversation.
     pub fn cancel_message(&self, conversation: &str, id: &str) -> Result<bool, Error> {
         let root = self.conversation_id(conversation)?;
-        Ok(self.conn.execute("UPDATE scheduled_message SET status='cancelled',text='',finished_at=unixepoch() WHERE id=?1 AND conversation_id=?2 AND status='pending'",params![id,root])? == 1)
+        let cancelled = self.conn.execute("UPDATE scheduled_message SET status='cancelled',text='',finished_at=unixepoch() WHERE id=?1 AND conversation_id=?2 AND status='pending'",params![id,root])? == 1;
+        if cancelled {
+            forget_words(id);
+        }
+        Ok(cancelled)
     }
 
     /// Moves a pending message ahead of everything else waiting in its conversation and makes
@@ -152,6 +231,24 @@ impl Database {
             "UPDATE scheduled_message SET due_at=MIN(?3,(SELECT MIN(due_at) FROM scheduled_message WHERE conversation_id=?2 AND status='pending'))-1 WHERE id=?1 AND conversation_id=?2 AND status='pending'",
             params![id, root, Utc::now().timestamp()],
         )? == 1)
+    }
+
+    /// Makes every pending message in a conversation due now, keeping their order: all deadlines
+    /// move back by the same amount. Returns how many are waiting.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite failure.
+    pub fn make_queue_due(&self, conversation: &str) -> Result<usize, Error> {
+        let root = self.conversation_id(conversation)?;
+        self.conn.execute(
+            "UPDATE scheduled_message SET due_at=due_at-MAX(0,(SELECT MAX(due_at) FROM scheduled_message WHERE conversation_id=?1 AND status='pending')-?2) WHERE conversation_id=?1 AND status='pending'",
+            params![root, Utc::now().timestamp()],
+        )?;
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM scheduled_message WHERE conversation_id=?1 AND status='pending'",
+            [root],
+            |r| r.get::<_, i64>(0),
+        )? as usize)
     }
 
     /// Moves a pending message to a new delivery time within its owning conversation. False if it
@@ -184,10 +281,14 @@ impl Database {
     ) -> Result<bool, Error> {
         let root = self.conversation_id(conversation)?;
         let redacted = noyce_core::redact::redact_chat_content(text);
-        Ok(self.conn.execute(
+        let updated = self.conn.execute(
             "UPDATE scheduled_message SET text=?3 WHERE id=?1 AND conversation_id=?2 AND status='pending'",
             params![id, root, redacted],
-        )? == 1)
+        )? == 1;
+        if updated {
+            remember_words(id, text, &redacted);
+        }
+        Ok(updated)
     }
 
     /// Looks up a single scheduled/queued message by id within its owning conversation.
@@ -243,9 +344,9 @@ impl Database {
 
     /// Recovers interrupted delivery without replay and expires terminal metadata.
     pub fn recover_scheduled_messages(&self) -> Result<(), Error> {
-        self.conn.execute("INSERT OR IGNORE INTO automation_notice(id,conversation_id,message,created_at) SELECT 'interrupted:'||id,conversation_id,'Scheduled delivery was interrupted. Check the terminal before retrying; it will not be replayed.',unixepoch() FROM scheduled_message WHERE status='delivering'",[])?;
+        self.conn.execute("INSERT OR IGNORE INTO automation_notice(id,conversation_id,message,created_at) SELECT 'interrupted:'||id,conversation_id,'Delivery of a queued message was interrupted. Its text is kept in the queue: check the chat, then send it again or dismiss it.',unixepoch() FROM scheduled_message WHERE status='delivering'",[])?;
         self.conn.execute(
-            "UPDATE scheduled_message SET status='uncertain',text='',finished_at=unixepoch() WHERE status='delivering'",
+            "UPDATE scheduled_message SET status='uncertain',finished_at=unixepoch() WHERE status='delivering'",
             [],
         )?;
         self.conn.execute("DELETE FROM scheduled_message WHERE status NOT IN ('pending','delivering') AND COALESCE(finished_at,created_at)<?1",[Utc::now().timestamp()-30*86400])?;
@@ -684,7 +785,89 @@ mod tests {
         assert!(db.due_messages(now + 1).expect("no replay").is_empty());
         let messages = db.scheduled_messages("conversation").expect("list");
         assert_eq!(messages[0].status, "uncertain");
-        assert!(messages[0].text.is_empty());
+        // Kept so the person can recover it; only an explicit request queues it again.
+        assert_eq!(messages[0].text, "hello");
+        assert!(!db.requeue_message("other", "one").expect("wrong owner"));
+        assert!(db.requeue_message("conversation", "one").expect("resend"));
+        // Requeued for now: read the clock again, since a slow run can pass a second boundary.
+        assert_eq!(
+            db.due_messages(Utc::now().timestamp() + 1)
+                .expect("due again")[0]
+                .text,
+            "hello"
+        );
+    }
+    #[test]
+    fn queued_words_with_a_secret_reach_the_agent_but_are_never_stored() {
+        let db = Database::open_in_memory().expect("db");
+        let now = Utc::now().timestamp();
+        let words = "use OPENAI_API_KEY=sk-live-abcdefghijklmnopqrstuvwxyz0123456789 for the test";
+        assert!(
+            db.schedule_message("secret-1", "chat", words, now)
+                .expect("save")
+        );
+        let stored = db
+            .get_scheduled_message("chat", "secret-1")
+            .expect("read")
+            .expect("row");
+        assert!(!stored.text.contains("sk-live"), "{}", stored.text);
+        assert_eq!(stored.deliverable_text().as_deref(), Some(words));
+        // After a restart the words are gone: the redacted copy is not offered as the message.
+        forget_words("secret-1");
+        assert_eq!(stored.deliverable_text(), None);
+        // A message with nothing to remove is delivered from the store as before.
+        assert!(
+            db.schedule_message("plain-1", "chat", "hello", now)
+                .expect("save")
+        );
+        let plain = db
+            .get_scheduled_message("chat", "plain-1")
+            .expect("read")
+            .expect("row");
+        assert_eq!(plain.deliverable_text().as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn making_the_queue_due_keeps_its_order() {
+        let db = Database::open_in_memory().expect("db");
+        let now = Utc::now().timestamp();
+        db.schedule_message("c", "chat", "third", now + 300)
+            .expect("c");
+        db.schedule_message("a", "chat", "first", now + 100)
+            .expect("a");
+        db.schedule_message("b", "chat", "second", now + 200)
+            .expect("b");
+        assert_eq!(db.make_queue_due("chat").expect("due"), 3);
+        let order: Vec<String> = db
+            .due_messages(now)
+            .expect("due")
+            .into_iter()
+            .map(|m| m.text)
+            .collect();
+        assert_eq!(order, ["first", "second", "third"]);
+    }
+    #[test]
+    fn delivered_text_is_erased_but_failed_text_is_kept_until_dismissed() {
+        let db = Database::open_in_memory().expect("db");
+        db.schedule_message("a", "c", "sent", 1).expect("a");
+        db.schedule_message("b", "c", "lost", 1).expect("b");
+        assert!(db.claim_message("a").expect("claim a"));
+        assert!(db.claim_message("b").expect("claim b"));
+        db.finish_message("a", "delivered").expect("finish a");
+        db.finish_message("b", "uncertain").expect("finish b");
+        let text = |id: &str| {
+            db.scheduled_messages("c")
+                .expect("list")
+                .into_iter()
+                .find(|m| m.id == id)
+                .map(|m| m.text)
+        };
+        assert_eq!(text("a").as_deref(), Some(""));
+        assert_eq!(text("b").as_deref(), Some("lost"));
+        assert!(!db.requeue_message("c", "a").expect("delivered stays"));
+        assert!(db.dismiss_message("c", "b").expect("dismiss"));
+        assert_eq!(text("b").as_deref(), Some(""));
+        assert!(!db.requeue_message("c", "b").expect("dismissed stays"));
     }
     #[test]
     fn cancellation_is_scoped_and_chat_deletion_erases_scheduled_text() {

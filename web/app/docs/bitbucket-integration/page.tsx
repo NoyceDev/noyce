@@ -81,7 +81,7 @@ export default function Page() {
     <DocPage
       path={path}
       title={title}
-      answer="Connect Bitbucket Cloud to Noyce with your Atlassian account email and a Bitbucket API token. Noyce then opens pull requests from agent branches, shows Bitbucket Pipelines results, approvals and comments, and lets you approve, mark as draft and merge pull requests without leaving the app."
+      answer="Connect Bitbucket Cloud to Noyce with Sign in with Bitbucket, or with your Atlassian account email and a Bitbucket API token. Noyce then opens pull requests from agent branches, shows Bitbucket Pipelines results, approvals and comments, and lets you approve, mark as draft and merge pull requests without leaving the app."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
 
@@ -92,6 +92,12 @@ export default function Page() {
           <li>Git credentials that can already push to that remote, such as an SSH key. Noyce pushes with your normal Git setup. The token in Noyce is used only for the Bitbucket API.</li>
           <li>A Bitbucket API token. Atlassian has retired app passwords for Bitbucket Cloud, so use an API token.</li>
         </ul>
+      </section>
+
+      <section id="sign-in">
+        <h2>Sign in with Bitbucket</h2>
+        <p>In Settings, Bitbucket, select Sign in with Bitbucket and approve in your browser. Bitbucket connects your account, so every workspace you can see is available, and its repositories show in the Repository picker when you start a chat. The steps below are for connecting with an API token instead.</p>
+        <p>Agents in Noyce chats can also use a typed Bitbucket tool through this sign-in: list and read pull requests, and comment. Each write asks you first, unless you change Agent tools on the same Settings page. See <Link href="/docs/mcp-tools">Noyce tools for agents</Link>.</p>
       </section>
 
       <section>

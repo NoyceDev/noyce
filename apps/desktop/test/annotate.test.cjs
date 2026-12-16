@@ -47,9 +47,9 @@ test('the note box opens below, flips above near the bottom, and never leaves th
 test('theme colours reach the page only as plain colour values', () => {
   const colors = annotateColors({ accent: '#b83800', text: 'red; } body { display:none', surface: 'rgb(23, 18, 26)', line: 'url(x)' });
   assert.equal(colors.accent, '#b83800');
-  assert.equal(colors.text, '#fff1e0');
+  assert.equal(colors.text, '#f5eee5');
   assert.equal(colors.surface, 'rgb(23, 18, 26)');
-  assert.equal(colors.line, '#3a2e3d');
+  assert.equal(colors.line, '#15282e');
   const script = annotateScript(colors, 'start()');
   assert.ok(script.includes('attachShadow({ mode: \'closed\' })'));
   assert.equal(/require\(|exports\./.test(script), false, 'the page script is self-contained');
@@ -93,7 +93,7 @@ function annotatedPage() {
 test('a note added on the page is pictured at its zoomed rect, numbered, and cleared when the page changes', async () => {
   const page = annotatedPage();
   await page.controller.open('repo', 'http://localhost:3000/', { x: 0, y: 0, width: 800, height: 600 });
-  assert.equal(await page.controller.setAnnotate(true, { accent: '#ff4d00' }), true);
+  assert.equal(await page.controller.setAnnotate(true, { accent: '#dd9064' }), true);
   assert.deepEqual(page.controller.state().annotate, { active: true, count: 0, revision: 1 });
   page.push({ type: 'add', id: 'n1', kind: 'element', note: 'Bigger', selector: 'button.cta', tagName: 'BUTTON', markup: '<button>Go</button>', styles: { color: 'red' } });
   page.push({ type: 'add', id: 'n2', kind: 'area', note: 'Cramped' });

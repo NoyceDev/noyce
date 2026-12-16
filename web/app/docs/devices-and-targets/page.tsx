@@ -12,11 +12,11 @@ export default function Page() {
     <DocPage
       path="/docs/devices-and-targets"
       title="Test on Devices: Android, iOS and SSH"
-      answer="The Devices section in a chat's Overview connects Noyce to things outside the window: an Android phone or emulator, an iOS Simulator, and machines you reach over SSH. Pick a tab to see what it needs."
+      answer="The Devices section in a chat's Overview connects Noyce to an Android phone or emulator and an iOS Simulator. Machines you reach over SSH are in Settings, under Machines."
     >
       <section>
         <h2>{"Where is it?"}</h2>
-        <p>{"Open a chat, open Overview and expand Devices. Choose a tab: Android, iOS or SSH. The refresh button next to the tabs looks for devices again. These tools run on the desktop app."}</p>
+        <p>{"Open a chat, open Overview and expand Devices. Choose a tab: Android or iOS. The refresh button next to the tabs looks for devices again. These tools run on the desktop app."}</p>
       </section>
       <section>
         <h2>{"Android"}</h2>
@@ -32,17 +32,17 @@ export default function Page() {
       </section>
       <section>
         <h2>{"SSH"}</h2>
-        <p>{"Save a machine you reach over SSH to run agents there, and forward one of its ports to this computer to open a dev server running there. Running agents on it is covered in the remote SSH guide linked below."}</p>
+        <p>{"Open Settings and choose Machines (or select Manage machine in a chat's Overview). Save a machine you reach over SSH to run agents there, and forward one of its ports to this computer to open a dev server running there. Running agents on it is covered in the remote SSH guide linked below."}</p>
         <ol>
           <li>{"Under Add a machine, fill in Host (for example devbox.example.com), User and Port (optional; empty uses your SSH config) and Project folder on that machine, then select Add and test. The card shows whether it is reachable, the agents and tmux it found and when it was last tested; press Test to look again."}</li>
-          <li>{"Under Forward a port, pick the Saved target, type Port there and Port here (1 to 65535), then select Forward port."}</li>
+          <li>{"Under Forward a port, pick the Machine, type Port there and Port here (1 to 65535), then select Forward port."}</li>
           <li>{"The tunnel shows as localhost:PORT, the host and remote port, and its status. Select Close to end it."}</li>
         </ol>
         <p>{"Noyce runs your system ssh command in batch mode, with your SSH config and keys. It cannot answer a password prompt, so the host must accept key-based sign-in."}</p>
       </section>
       <section>
         <h2>{"Can agents run in a cloud sandbox?"}</h2>
-        <p>{"Not in this version. Noyce has no cloud sandboxes, so Devices has no Cloud tab. Agents run on this computer, or on a machine you reach over SSH with the SSH tab."}</p>
+        <p>{"Not in this version. Noyce has no cloud sandboxes, so Devices has no Cloud tab. Agents run on this computer, or on a machine you reach over SSH, added in Settings, Machines."}</p>
       </section>
       <section>
         <h2>{"Where are MCP servers?"}</h2>

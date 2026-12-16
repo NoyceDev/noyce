@@ -236,7 +236,12 @@ impl SourceAdapter for CodexAdapter {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let source = payload.get("source").and_then(Value::as_str).unwrap_or("");
-                let surface = if originator.to_ascii_lowercase().contains("desktop") {
+                // Noyce's own app-server threads name Noyce as their originator, while Codex
+                // still tags every app-server thread `source: "vscode"`. Those chats are
+                // Noyce-hosted terminal sessions, never an editor's.
+                let surface = if originator.eq_ignore_ascii_case("noyce") {
+                    Surface::Cli
+                } else if originator.to_ascii_lowercase().contains("desktop") {
                     Surface::DesktopApp
                 } else if source.contains("vscode") || source.contains("cursor") {
                     Surface::Ide

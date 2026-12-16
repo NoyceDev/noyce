@@ -21,7 +21,9 @@ pub(super) async fn switch_session_handler(
     Json(payload): Json<SwitchSessionRequest>,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let _control = crate::CONVERSATION_CONTROL.lock().await;
+    let _control = crate::CONVERSATION_CONTROL
+        .for_conversation(&state.db, &id)
+        .await;
     let prepared = crate::prepare_model_change(
         &state.db,
         &id,
@@ -33,6 +35,7 @@ pub(super) async fn switch_session_handler(
         Ok(value) => value,
         Err(error) => return Ok(handoff_error_response(error)),
     };
+    let after_turn = prepared.after_turn;
     let record = match crate::execute_switch(prepared).await {
         Ok(value) => value,
         Err(error) => return Ok(handoff_error_response(error)),
@@ -58,7 +61,8 @@ pub(super) async fn switch_session_handler(
         "source_session_id": id,
         "session_id": id,
         "agent": record.agent,
-        "model": record.model
+        "model": record.model,
+        "after_turn": after_turn
     }))
     .into_response())
 }
@@ -361,6 +365,13 @@ pub(super) fn handoff_error_response(error: crate::HandoffError) -> axum::respon
     if let crate::HandoffError::Command(message) = &error {
         return (StatusCode::BAD_REQUEST, Json(json!({"message": message}))).into_response();
     }
+    if matches!(error, crate::HandoffError::OrphanBusy) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"message": error.to_string()})),
+        )
+            .into_response();
+    }
     let (status, message) = match error {
         crate::HandoffError::ImportedSession => (
             StatusCode::FORBIDDEN,
@@ -390,7 +401,9 @@ pub(super) fn handoff_error_response(error: crate::HandoffError) -> axum::respon
             StatusCode::INTERNAL_SERVER_ERROR,
             "Conversation metadata could not be read. Reload and retry.",
         ),
-        crate::HandoffError::Launch(_) | crate::HandoffError::Command(_) => (
+        crate::HandoffError::Launch(_)
+        | crate::HandoffError::Command(_)
+        | crate::HandoffError::OrphanBusy => (
             StatusCode::BAD_GATEWAY,
             "The target agent could not start or accept the handoff. Check its installation and desktop login.",
         ),

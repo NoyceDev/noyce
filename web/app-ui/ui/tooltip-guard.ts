@@ -9,6 +9,7 @@ export type TitledNode = {
   setAttribute(name: string, value: string): void;
   removeAttribute(name: string): void;
   parentElement: TitledNode | null;
+  textContent?: string | null;
 };
 
 export type TooltipGuard = {
@@ -36,7 +37,9 @@ export function createTooltipGuard(): TooltipGuard {
         const title = node.getAttribute('title');
         if (title === null) continue;
         // The title can be an icon control's only accessible name: keep it as the name while hidden.
-        const named = node.getAttribute('aria-label') === null && node.getAttribute('aria-labelledby') === null;
+        // A control with its own text is named by that text, so it keeps it.
+        const named = node.getAttribute('aria-label') === null && node.getAttribute('aria-labelledby') === null
+          && !(node.textContent ?? '').trim();
         if (named) node.setAttribute('aria-label', title);
         held.push({ node, title, named });
         node.removeAttribute('title');

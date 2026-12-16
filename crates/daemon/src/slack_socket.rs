@@ -17,18 +17,60 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::Message;
 
-/// Bot token scopes the setup lists, by their exact Slack names.
+/// Bot token scopes, by their exact Slack names, each for a call or event Noyce uses:
+/// - `app_mentions:read`: the `app_mention` event.
+/// - `channels:history`, `groups:history`, `im:history`: catch-up reads public channels,
+///   private channels and direct messages (`conversations.history` and `.replies`);
+///   `im:history` also delivers the `message.im` event.
+/// - `channels:read`, `groups:read`, `im:read`: `users.conversations` for catch-up,
+///   `conversations.list` for the notification channel picker, and `conversations.info`.
+/// - `chat:write`: `chat.postMessage` and `chat.update` for replies and notifications.
+/// - `users:read`: `users.info`, so requests show the asker's name.
 pub(crate) const BOT_SCOPES: &[&str] = &[
     "app_mentions:read",
-    "chat:write",
-    "im:history",
-    "users:read",
+    "channels:history",
     "channels:read",
+    "chat:write",
+    "groups:history",
+    "groups:read",
+    "im:history",
+    "im:read",
+    "users:read",
 ];
 /// Optional scope that lets replies show each bot's own name.
 pub(crate) const NAME_SCOPE: &str = "chat:write.customize";
-/// Events the Slack app must subscribe to.
+/// Events the Slack app must subscribe to: mentions in channels and direct messages. Other
+/// channel messages are ignored, so `message.channels` is not asked for.
 pub(crate) const BOT_EVENTS: &[&str] = &["app_mention", "message.im"];
+
+/// The Slack app manifest for "Create from manifest": a bot user that people can message
+/// directly, Socket Mode on, and exactly the scopes and events above. No interactivity: Noyce's
+/// Slack replies have no buttons.
+pub(crate) fn app_manifest() -> Value {
+    let mut scopes: Vec<&str> = BOT_SCOPES.to_vec();
+    scopes.push(NAME_SCOPE);
+    json!({
+        "display_information": {
+            "name": "Noyce",
+            "description": "Ask your Noyce coding agents from Slack. Runs on your own computer.",
+        },
+        "features": {
+            "app_home": {
+                "home_tab_enabled": false,
+                "messages_tab_enabled": true,
+                "messages_tab_read_only_enabled": false,
+            },
+            "bot_user": {"display_name": "Noyce", "always_online": true},
+        },
+        "oauth_config": {"scopes": {"bot": scopes}},
+        "settings": {
+            "event_subscriptions": {"bot_events": BOT_EVENTS},
+            "org_deploy_enabled": false,
+            "socket_mode_enabled": true,
+            "token_rotation_enabled": false,
+        },
+    })
+}
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(30);
@@ -559,4 +601,66 @@ pub(crate) async fn test(
         "bot_user": user,
         "message": format!("Socket Mode works. Connected to {team} as @{user}."),
     }))
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn manifest_has_exactly_the_scopes_and_events_noyce_uses() {
+        let manifest = app_manifest();
+        let scopes: Vec<&str> = manifest["oauth_config"]["scopes"]["bot"]
+            .as_array()
+            .expect("scopes")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            scopes,
+            [
+                "app_mentions:read",
+                "channels:history",
+                "channels:read",
+                "chat:write",
+                "groups:history",
+                "groups:read",
+                "im:history",
+                "im:read",
+                "users:read",
+                "chat:write.customize",
+            ]
+        );
+        assert_eq!(
+            manifest["settings"]["event_subscriptions"]["bot_events"],
+            json!(["app_mention", "message.im"])
+        );
+        assert_eq!(manifest["settings"]["socket_mode_enabled"], true);
+        assert_eq!(manifest["settings"]["org_deploy_enabled"], false);
+        assert_eq!(manifest["settings"]["token_rotation_enabled"], false);
+        assert!(manifest["settings"].get("interactivity").is_none());
+        assert_eq!(manifest["display_information"]["name"], "Noyce");
+        assert!(manifest["features"]["bot_user"].is_object());
+        assert_eq!(
+            manifest["features"]["app_home"]["messages_tab_enabled"],
+            true
+        );
+        let description = manifest["display_information"]["description"]
+            .as_str()
+            .expect("description");
+        assert!(description.len() <= 140, "Slack caps the short description");
+    }
+
+    #[test]
+    fn manifest_covers_every_scope_catch_up_can_ask_for() {
+        // The scopes catch-up names when Slack refuses a call must all be in the manifest.
+        for scope in [
+            "channels:read",
+            "channels:history",
+            "groups:history",
+            "im:history",
+        ] {
+            assert!(BOT_SCOPES.contains(&scope), "{scope} missing");
+        }
+    }
 }

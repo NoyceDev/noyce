@@ -183,19 +183,27 @@ export function DevicePane({
   }, [kind, deviceId, targetApp, bindToChat, refreshReadiness]);
 
   // Poll agent activity for the "Agent is using this device" bar and tap ripple.
+  // One request at a time, none while the window is hidden, and no reply applied after the pane
+  // moved on: a slow answer used to land on top of a newer one.
   useEffect(() => {
+    let live = true;
+    let inFlight = false;
     const timer = window.setInterval(() => {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
       source.command({ type: 'device_binding', session_id: chat.id }, 'device_binding', 3000)
         .then((res) => {
+          if (!live) return;
           const act = res.activity as AgentActivity | null | undefined;
           setAgentActivity(act ?? null);
           if (act && typeof act.x === 'number' && typeof act.y === 'number') {
             setRipple({ x: act.x, y: act.y });
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => { inFlight = false; });
     }, 800);
-    return () => window.clearInterval(timer);
+    return () => { live = false; window.clearInterval(timer); };
   }, [source, chat.id]);
 
   // Screenshot fallback loop (used when mode === 'frames').
@@ -719,7 +727,7 @@ export function DevicePane({
                 <ul className="device-checklist">
                   {passed.map((item) => (
                     <li key={item.id} className="device-check-ok">
-                      <span className="device-check-badge">OK</span>
+                      <span className="device-check-badge icon-badge" title="OK"><Icon name="check" size={13} /><span className="sr-only">OK</span></span>
                       <div className="device-check-body"><div className="device-check-label">{item.label}</div></div>
                     </li>
                   ))}

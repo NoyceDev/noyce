@@ -143,7 +143,7 @@ pub(super) async fn bot_setup_handler(
     Query(query): Query<SetupQuery>,
 ) -> Result<Json<Value>, BotError> {
     authorize(&headers, &state)?;
-    let (profile_id, slack_settings, profiles, lease) = {
+    let (profile_id, slack_settings, profiles, lease, discord_install_url) = {
         let guard = state.db.lock().await;
         let profile_id = crate::profiles::effective_profile_id(&guard, query.profile_id.as_deref())
             .map_err(|msg| fail(StatusCode::NOT_FOUND, &msg, "Choose an existing profile."))?;
@@ -156,7 +156,14 @@ pub(super) async fn bot_setup_handler(
             .collect();
         let lease =
             crate::bot_lease::profile_snapshot(&guard, &noyce_platform::noyce_home(), &profile_id);
-        (profile_id, slack_settings, profiles, lease)
+        let discord_install_url = crate::discord_settings::install_url_for(&guard, &profile_id);
+        (
+            profile_id,
+            slack_settings,
+            profiles,
+            lease,
+            discord_install_url,
+        )
     };
     let is_default = profile_id == DEFAULT_PROFILE_ID;
     let bot_token_mode =
@@ -169,6 +176,7 @@ pub(super) async fn bot_setup_handler(
             "scopes": crate::slack_socket::BOT_SCOPES,
             "name_scope": crate::slack_socket::NAME_SCOPE,
             "events": crate::slack_socket::BOT_EVENTS,
+            "manifest": crate::slack_socket::app_manifest(),
         },
         "github": {
             "token_saved": stored_for_profile(&profile_id, GITHUB_TOKEN_KEY).await,
@@ -176,7 +184,7 @@ pub(super) async fn bot_setup_handler(
         },
         "discord": {
             "token_saved": stored_for_profile(&profile_id, DISCORD_TOKEN_KEY).await,
-            "install_url": crate::discord::known_app_id_for_profile(&profile_id).map(|id| crate::discord::install_url(&id)),
+            "install_url": discord_install_url,
             "permissions": crate::discord::PERMISSIONS.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
         },
         "linear": {
@@ -197,6 +205,9 @@ pub(super) struct TestBody {
     places: Vec<String>,
     #[serde(default)]
     profile_id: Option<String>,
+    /// Slack: check only the app-level token, so a bad bot token is not blamed on it.
+    #[serde(default)]
+    app_only: bool,
 }
 
 /// `POST /api/v1/bots/test`: proves the profile's connection against the real service.
@@ -232,7 +243,8 @@ pub(super) async fn bot_test_handler(
                     "Create an app-level token with the connections:write scope on your Slack app's Basic Information page, paste it, and save.",
                 ));
             };
-            crate::slack_socket::test(&endpoints, app, creds.slack_bot.as_deref())
+            let bot = creds.slack_bot.as_deref().filter(|_| !body.app_only);
+            crate::slack_socket::test(&endpoints, app, bot)
                 .await
                 .map_err(|error| fail(StatusCode::OK, &error.message, &error.recovery))?
         }

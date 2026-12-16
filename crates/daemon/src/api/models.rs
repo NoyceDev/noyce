@@ -73,6 +73,9 @@ pub(super) struct ProfileFilterQuery {
     profile_id: Option<String>,
     #[serde(default)]
     include_disabled: Option<bool>,
+    /// `wsl:<distro>` for the catalog of a WSL distro's CLIs; this computer otherwise.
+    #[serde(default)]
+    origin: Option<String>,
 }
 
 fn resolve_filter_profile(
@@ -252,6 +255,31 @@ pub fn available_models() -> Vec<ModelCatalogItem> {
     codex_models_from_cache(&bytes, chrono::Utc::now())
 }
 
+/// Codex models from a WSL distro's own `~/.codex/models_cache.json` (its sign-in and catalog
+/// are separate from Windows). Empty when no home in the distro has one.
+pub fn wsl_codex_models(distro: &str) -> Vec<ModelCatalogItem> {
+    use std::io::Read as _;
+    for home in noyce_platform::wsl::distro_homes(&noyce_platform::wsl::distro_share(distro)) {
+        let path = home.join(".codex").join("models_cache.json");
+        let Ok(file) = noyce_platform::open_shared_read(&path) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if file
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .is_ok()
+            && bytes.len() <= 8 * 1024 * 1024
+        {
+            let models = codex_models_from_cache(&bytes, chrono::Utc::now());
+            if !models.is_empty() {
+                return models;
+            }
+        }
+    }
+    Vec::new()
+}
+
 /// Effort levels the catalog reports for this agent's model, or `None` when the catalog does
 /// not list the model or says nothing about its effort.
 pub(crate) async fn effort_levels(agent: &str, model: Option<&str>) -> Option<Vec<String>> {
@@ -302,7 +330,7 @@ pub(super) async fn model_catalog_handler(
         resolve_filter_profile(&guard, query.profile_id.as_deref())?
     };
     let include_disabled = query.include_disabled.unwrap_or(false);
-    let mut providers = crate::model_catalog::discover().await;
+    let mut providers = crate::model_catalog::discover_for(query.origin.as_deref()).await;
     if !include_disabled {
         providers.retain(|p| agent_enabled_in_profile(profile.as_ref(), &p.agent));
     }

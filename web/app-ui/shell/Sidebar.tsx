@@ -1,10 +1,12 @@
 // Projects as folders with their chats nested, newest first. Scratch, temp and per-agent
 // folders stay hidden until asked for.
+import { BrandIcon } from '../ui/BrandIcon';
 import { useEffect, useMemo, useState } from 'react';
 import { type Chat, type Project, isHiddenProject } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { ChatActions } from '../ui/ChatActions';
 import type { DeleteChatOptions, Source } from '../data/source';
+import { emptyChatListText } from '../ui/link-status';
 import { dotState } from '../data/activity';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -12,6 +14,8 @@ import { openProjectTrust } from '../ui/ProjectTrust';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { usePref } from '../ui/prefs';
 import { badgeLabel, badgeTitle, type ConflictEntry } from '../ui/conflicts';
+import { chatMachine, chatMachineLine, isRemoteChat } from '../data/machines';
+import { useMachines } from '../data/use-machines';
 
 const PER_PROJECT = 5;
 const PROJECT_PAGE = 12;
@@ -20,7 +24,8 @@ const STATES: [string, string][] = [['all', 'Any status'], ['running', 'Running'
 
 type Group = { project: string; chats: Chat[]; latest: number };
 
-export function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onOpenJira, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts }:  {
+
+export function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts }:  {
   /** True when the sidebar shows icons only; the nav rows then need a tooltip for their name. */
   collapsed?: boolean;
   /** Predicted merge conflicts by worktree session id. */
@@ -36,7 +41,6 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
   onNavigate: (view: string) => void;
   onOpenChat: (id: string) => void;
   onSettings: () => void;
-  onOpenJira?: () => void;
   projects: Project[];
   onNewChatIn: (p: Project) => void;
   onArchive: (p: Project, archived: boolean) => void;
@@ -78,6 +82,9 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
     return () => { live = false; window.clearTimeout(timer); };
   }, [query, searchContent]);
   const byName = useMemo(() => new Map(projects.map((p) => [p.name, p])), [projects]);
+  // Chats on an SSH machine name it under their title; the list is read only when there are some.
+  const anyRemote = useMemo(() => (chats || []).some((c) => isRemoteChat(c)), [chats]);
+  const { inventory: machines } = useMachines(source, { enabled: anyRemote, pollMs: anyRemote ? 15000 : undefined });
 
   const { groups, hiddenTemp, hiddenArchived } = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -118,9 +125,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
       <button type="button" className="nav-row" title={collapsed ? "Insights" : undefined} aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Browser" : undefined} aria-label="Browser" aria-current={view === 'browser' ? 'page' : undefined} onClick={() => onNavigate('browser')}><Icon name="globe" size={18} /><span className="nav-label">Browser</span></button>
-      {source.desktop && onOpenJira && (
-        <button type="button" className="nav-row" title={collapsed ? "Jira issues" : undefined} aria-label="Jira issues" onClick={onOpenJira}><Icon name="issue" size={18} /><span className="nav-label">Jira issues</span></button>
-      )}
+      <button type="button" className="nav-row" title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
 
       <div className="sidebar-tree-wrap">
       <div className="section-head">
@@ -150,7 +155,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
 
       <div className="tree">
         <LoadingState loading={chats === null} what="your chats" compact skeleton={<SkRows n={9} />} />
-        {chats !== null && groups.length === 0 && <p className="empty">{filtering ? 'No chats match these filters.' : 'No chats yet. Start one with New chat.'}</p>}
+        {chats !== null && groups.length === 0 && <p className="empty">{filtering ? 'No chats match these filters.' : emptyChatListText(source.remoteSharing?.()?.unshared ?? 0)}</p>}
         {groups.slice(0, projectLimit).map((g, i) => {
           const isOpen = open[g.project] ?? (filtering || i < 3);
           const list = expanded[g.project] ? g.chats : g.chats.slice(0, PER_PROJECT);
@@ -181,19 +186,28 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
                   </div>
                 )}
               </div>
-              {isOpen && list.map((c) => (
-                <div className="chat-row-wrap" key={c.id}><button type="button" className="chat-row" aria-current={chatId === c.id || (chatId && chatId === c.hostedId) ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
+              {isOpen && list.map((c) => {
+                const where = chatMachine(c, machines);
+                const line = where ? chatMachineLine(where) : null;
+                return (
+                <div className="chat-row-wrap" key={c.id}><button type="button" className="chat-row" data-machine={where ? 'remote' : undefined} aria-current={chatId === c.id || (chatId && chatId === c.hostedId) ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
                   <span className={`dot ${dotState(c)}`} aria-label={dotState(c) === 'none' ? undefined : dotState(c) === 'running' ? 'Running' : 'Needs you'} />
                   <span className="title">{c.title}</span>
-                  {source.kind === 'local' && c.remoteExposed && <span className="remote-chat-badge" title="Shared with Remote">Remote</span>}
+                  {source.kind === 'local' && c.remoteExposed && <span className="remote-chat-badge" title="Shared with Remote"><Icon name="cloud" size={13} /><span className="sr-only">Remote</span></span>}
                   {(() => { const cf = conflicts?.get(c.id) ?? (c.hostedId ? conflicts?.get(c.hostedId) : undefined); return cf ? <span className="cf-badge" title={badgeTitle(cf)}>{badgeLabel(cf)}</span> : null; })()}
-                  {c.hibernated && <span className="hibernated-badge">Hibernated</span>}
+                  {c.hibernated && <span className="hibernated-badge" title="Hibernated: paused to save memory"><Icon name="moon" size={12} /><span className="sr-only">Hibernated</span></span>}
                   <span className="when">{ago(c.lastAt)}</span>
+                  {where && line && (
+                    <span className="chat-machine" data-disconnected={where.disconnected || undefined} title={line.title}>
+                      <Icon name={where.disconnected ? 'wifi-off' : 'server'} size={12} /><span className="ellipsis">{line.text}</span>
+                    </span>
+                  )}
                   {found.get(c.id) && <span className="hit">{found.get(c.id)}</span>}
                 </button>
                   <ChatActions chat={c} source={source} onChanged={onChanged} />
                 </div>
-              ))}
+                );
+              })}
               {isOpen && g.chats.length > PER_PROJECT && !expanded[g.project] && (
                 <button type="button" className="hidden-note" style={{ paddingLeft: 40 }} onClick={() => setExpanded({ ...expanded, [g.project]: true })}>
                   Show {g.chats.length - PER_PROJECT} more

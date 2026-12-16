@@ -65,7 +65,7 @@ export const test = base.extend<{ shape: Shape }, { daemon: Daemon; fresh: Daemo
         if (document.getElementById('rr-cursor') || !document.body) return;
         const dot = document.createElement('div');
         dot.id = 'rr-cursor';
-        dot.style.cssText = 'position:fixed;left:-40px;top:-40px;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(255,255,255,.55);border:2px solid #ff4d00;z-index:2147483647;pointer-events:none;transition:transform .08s';
+        dot.style.cssText = 'position:fixed;left:-40px;top:-40px;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(255,255,255,.55);border:2px solid #DD9064;z-index:2147483647;pointer-events:none;transition:transform .08s';
         document.body.appendChild(dot);
         addEventListener('mousemove', (e) => { dot.style.left = e.clientX + 'px'; dot.style.top = e.clientY + 'px'; }, true);
         addEventListener('mousedown', () => { dot.style.transform = 'scale(.7)'; }, true);
@@ -141,15 +141,23 @@ export async function featurePane(page: Page, row: RegExp, label: string) {
 
 /** Hide the sidebar and overview, then make an open pane a tab with the chat. */
 export async function tabPane(page: Page, label: string) {
-  await page.getByRole('button', { name: 'Hide sidebar' }).click();
+  await unpinSidebar(page);
   await page.getByRole('button', { name: 'Hide overview' }).click();
   await hold(page, 500);
   await movePane(page, label, 'Tab with', 'Chat');
 }
 
 export async function hideChrome(page: Page) {
-  await page.getByRole('button', { name: 'Hide sidebar' }).click();
+  await unpinSidebar(page);
   await hold(page, 400);
+}
+
+/** Unpin the sidebar, then move the pointer away from the edge so it does not peek back open. */
+export async function unpinSidebar(page: Page) {
+  await page.getByRole('button', { name: 'Unpin sidebar' }).click();
+  const size = page.viewportSize() ?? { width: 1280, height: 800 };
+  pos = { x: size.width / 2, y: size.height / 2 };
+  await page.mouse.move(pos.x, pos.y);
 }
 
 let t0 = 0;
@@ -173,6 +181,8 @@ export async function openDaemon(page: Page, daemon: Daemon, hash = '') {
     css.textContent = '.account-banner{display:none!important}';
     document.addEventListener('DOMContentLoaded', () => document.head.appendChild(css));
   });
+  // The status bar names this computer: show a made-up name, never the recording machine's own.
+  await page.route('**/api/v1/host', (route) => route.fulfill({ json: { name: 'devbox' } }));
   await page.goto(`${daemon.consoleUrl}${hash}`);
   await page.locator('.app').waitFor();
   await hold(page, 900);

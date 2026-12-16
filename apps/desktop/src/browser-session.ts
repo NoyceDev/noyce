@@ -56,6 +56,7 @@ export function configureBrowserProfile(getWindow: () => BrowserWindow | null, p
   ses.cookies.on('changed', (_event, cookie, _cause, removed) => {
     if (removed) clock.forget(CookieClock.key(cookie)); else clock.note(CookieClock.key(cookie), Date.now());
   });
+  app.once('before-quit', () => clock.flush());
 
   ses.on('will-download', (event, item) => {
     const parent = getWindow();

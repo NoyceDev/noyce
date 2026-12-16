@@ -11,6 +11,7 @@ Public documentation for Noyce. The project's engineering rules are in [AGENTS.m
 - [Remote pairing threat model](remote-threat-model.md): assets, trust boundaries and the encrypted-relay model.
 - [Headless Remote host](REMOTE-HOST.md): running the daemon on a server and enrolling it.
 - [Noyce MCP server](MCP-SERVER.md): the stdio tools agents can use.
+- [Sign-in service](oauth-broker.md): the noyce.dev OAuth endpoints, env vars and callback URLs.
 - [Console files, trust and attachments](console-files-and-trust.md): previews, project trust, attachments and device removal.
 - [Legacy identifiers](noyce-cutover.md): names and folders kept for upgrades from 1.x, for maintainers.
 - ADRs: [worktree setup recipe](adr-worktree-setup-recipe.md) and [worktree preview ports](ADR-worktree-preview-ports.md).

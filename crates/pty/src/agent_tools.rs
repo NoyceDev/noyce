@@ -73,16 +73,28 @@ pub(crate) fn launch_env_for(session_id: &str, repo: &Path) -> Vec<(String, Stri
 }
 
 /// Names of the tools `noyce mcp-server` offers (the daemon's tests keep this in step).
-pub const TOOL_NAMES: [&str; 8] = [
+pub const TOOL_NAMES: [&str; 16] = [
     "ask_question",
     "noyce_quota_status",
     "noyce_propose_handoff",
     "noyce_proof_add",
     "noyce_proof_list",
     "noyce_browser",
+    "noyce_workspace",
     "noyce_device",
     "noyce_session_status",
+    "noyce_github",
+    "noyce_gitlab",
+    "noyce_bitbucket",
+    "noyce_jira",
+    "noyce_linear",
+    "noyce_slack",
+    "noyce_discord",
 ];
+
+/// Seconds Codex waits for one Noyce tool call. Its default (60) is shorter than an integration
+/// write waits for the person to approve it (five minutes), so the call would fail first.
+pub const CODEX_TOOL_TIMEOUT_SECS: u64 = 400;
 
 /// Whether `agent` loads MCP tools lazily: it lists servers by name and leaves each tool's
 /// schema in a file the model must read first, so models that skip that step report the server
@@ -306,6 +318,8 @@ impl ToolServer {
             format!("mcp_servers.{MCP_KEY}.args=[\"mcp-server\"]"),
             "-c".into(),
             format!("mcp_servers.{MCP_KEY}.env={{{env}}}"),
+            "-c".into(),
+            format!("mcp_servers.{MCP_KEY}.tool_timeout_sec={CODEX_TOOL_TIMEOUT_SECS}"),
         ]
     }
 
@@ -1002,6 +1016,8 @@ mod tests {
                 r#"mcp_servers.noyce.args=["mcp-server"]"#,
                 "-c",
                 r#"mcp_servers.noyce.env={NOYCE_HOST_SESSION_ID="host-1"}"#,
+                "-c",
+                "mcp_servers.noyce.tool_timeout_sec=400",
             ]
         );
         assert!(launch_args(false, "codex", Some(&s), false, |_| None).is_empty());
@@ -1115,8 +1131,8 @@ mod tests {
         let s = server(false);
         let plan = managed();
         let args = launch_args_with(true, "codex", Some(&s), false, &plan, |_| None);
-        assert_eq!(args.len(), 8);
-        assert_eq!(args[6..], plan.codex_args[..]);
+        assert_eq!(args.len(), 10);
+        assert_eq!(args[8..], plan.codex_args[..]);
         assert_eq!(
             launch_args_with(false, "codex", Some(&s), false, &plan, |_| None),
             plan.codex_args

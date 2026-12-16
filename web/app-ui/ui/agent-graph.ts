@@ -482,9 +482,9 @@ export function formatStatsLine(stats: SessionStats): string {
   const dur = formatDuration(stats.duration_ms);
   if (dur) parts.push(dur);
   if (stats.cost_usd != null && stats.cost_trust !== 'unknown') {
+    // Uncertainty shows as "~" on the number, never as a confidence label.
     const prefix = stats.cost_trust === 'exact' ? '' : '~';
-    const label = stats.cost_trust === 'exact' ? 'exact' : stats.cost_trust === 'api' ? 'API' : 'est.';
-    parts.push(`${prefix}$${stats.cost_usd.toFixed(2)} ${label}`);
+    parts.push(`${prefix}$${stats.cost_usd.toFixed(2)}`);
   }
   return parts.join(' · ');
 }

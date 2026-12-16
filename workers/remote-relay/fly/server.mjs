@@ -15,6 +15,10 @@ import { applyLease, EPOCH_RETENTION_MS, LEASE_PATH, MAX_BODY } from './lease.mj
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const MAX_FRAME_BYTES = 65536;
+// Most bytes waiting to reach one receiver. A phone on a slow or stalled link stops reading;
+// past this its link is dropped (both devices reconnect and resend from their receipts) rather
+// than the relay holding an ever-growing queue for it. 64 full frames by default.
+const MAX_PEER_BUFFER_BYTES = parseInt(process.env.MAX_PEER_BUFFER_BYTES || String(64 * MAX_FRAME_BYTES), 10);
 const HEARTBEAT_MS = parseInt(process.env.HEARTBEAT_MS || '20000', 10);
 const ROOM_PATH = /^\/relay\/([a-zA-Z0-9_-]{16,128})$/;
 
@@ -68,7 +72,7 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, service: 'gnomcode-remote-relay', rooms: rooms.size }));
+    res.end(JSON.stringify({ ok: true, service: 'noyce-relay', rooms: rooms.size }));
     return;
   }
   res.writeHead(404);
@@ -163,6 +167,15 @@ server.on('upgrade', async (req, socket, head) => {
       }
       for (const [peer] of room) {
         if (peer !== ws && peer.readyState === peer.OPEN) {
+          if (peer.bufferedAmount + len > MAX_PEER_BUFFER_BYTES) {
+            // The receiver is not keeping up. Drop it at once (a stalled socket would not finish a
+            // close handshake) and tell the sender, so both reconnect instead of queueing forever.
+            room.delete(peer);
+            try { peer.terminate(); } catch { /* already gone */ }
+            ws.close(1013, 'Peer too slow');
+            cleanup();
+            return;
+          }
           try {
             peer.send(data, { binary: isBinary });
           } catch {

@@ -7,7 +7,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 type Item = { id: string; tab: string; title: string; body: string; fit?: "contain" };
 
 export const showcaseItems: Item[] = [
-  { id: "workspace", tab: "Workspace", title: "A grid for everything you are running.", body: "Chats, terminals, files and the editor tile into a grid up to nine by nine. Quick Open jumps to any file, and layouts save." },
+  { id: "workspace", tab: "Workspace", title: "A grid for everything you are running.", body: "Chats, terminals, files and the editor tile into a grid up to nine by nine. Quick Open jumps to any file, layouts save, and agents can open, split and resize panes too." },
+  { id: "repository", tab: "From a repository", title: "Start from any repository.", body: "Pick a repository on GitHub, GitLab or Bitbucket, or paste a clone address. Noyce clones it, makes the chat's worktree and asks how far to trust the project. It can clone onto an SSH machine too." },
+  { id: "machines", tab: "SSH machines", title: "Run agents on your other machines.", body: "Add a machine you reach over SSH and see which agents are installed and signed in there. Open a full terminal on it, run a sign-in command with one button, and start chats or clone repositories there." },
   { id: "review", tab: "Review", title: "Comment on a line, and the agent fixes it.", body: "Read every change as an inline or side-by-side diff. Line comments go back to the agent as its next instruction." },
   { id: "git", tab: "Git pane", title: "Stage, commit and push without leaving.", body: "See what changed in each worktree, write the commit message or have it written, and push from the Git pane." },
   { id: "pr", tab: "Pull requests", title: "From branch to merged pull request.", body: "Open the pull request, read its checks and review comments, and send the fixes back to the agent, on GitHub, GitLab and Bitbucket." },
@@ -18,8 +20,8 @@ export const showcaseItems: Item[] = [
   { id: "automations", tab: "Automations", title: "Work that starts without you.", body: "Scheduled prompts and pull request triggers run in their own worktree, with a record of every run and why it failed." },
   { id: "bots", tab: "Bots", title: "Take requests from your team.", body: "Bots on Slack, Discord, GitHub and Linear take requests from people on your allow list and start the work on your machine." },
   { id: "plugins", tab: "Plugins and MCP", title: "Extend it once, for every agent.", body: "Install plugins after a review of what they can do, and add an MCP server once so every agent can use it." },
-  { id: "trust", tab: "Trust", title: "Decide how far each project is trusted.", body: "Set each project to Ask, Trust edits or Trust fully, and see every permission an agent asks for before it runs." },
-  { id: "phone", tab: "Phone remote", title: "Your desk, in your pocket.", body: "Follow chats, send instructions and answer approvals and questions from the Android app or any phone browser, over an end-to-end encrypted connection. Recent chats stay readable while the desktop is off.", fit: "contain" },
+  { id: "trust", tab: "Trust", title: "Decide how far each project is trusted.", body: "Set each project to Ask, Trust edits, Trust fully or Skip all permissions. The stronger levels warn you first, and a new repository asks before its first agent starts." },
+  { id: "phone", tab: "Phone remote", title: "Your desk, in your pocket.", body: "Follow chats, send instructions, answer approvals and questions, and use terminals from the Android app or any phone browser, over an end-to-end encrypted connection. Recent chats stay readable while the desktop is off.", fit: "contain" },
 ];
 
 const DURATION = 8000;

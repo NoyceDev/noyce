@@ -535,15 +535,15 @@ for (const theme of ['dark', 'light'] as const) {
   });
 }
 
-test('PR 4A QA: phone 390px PRs & Linear hub (stress)', async ({ page }) => {
+test('PR 4A QA: phone 390px Tasks (stress)', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mountPr4aApp(page, 'stress', 'dark');
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'PRs & Linear' }).click();
-  await expect(page.locator('.mobile-hub-page')).toContainText('#412');
-  await expect(page.locator('.mobile-hub-page')).toContainText('#409');
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Tasks' }).click();
+  await expect(page.locator('.tasks-page')).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'GitHub' })).toBeVisible();
   await page.waitForTimeout(200);
-  await assertCleanLayout(page, 390, 'phone-prs-linear');
-  await page.screenshot({ path: path.join(screenshotDir, 'phone-prs-linear-390-dark.png') });
+  await assertCleanLayout(page, 390, 'phone-tasks');
+  await page.screenshot({ path: path.join(screenshotDir, 'phone-tasks-390-dark.png') });
 });
 
 test('PR 4A QA: phone 390px Hosts tab', async ({ page }) => {

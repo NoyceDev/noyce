@@ -15,6 +15,10 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::Mutex;
 
 pub(crate) const MAX_LIST_ENTRIES: usize = 200;
+/// Most directories one recursive listing reads before it reports truncation.
+const MAX_RECURSIVE_DIRS: usize = 5_000;
+/// Most directory entries one recursive listing examines before it reports truncation.
+const MAX_RECURSIVE_ITEMS: usize = 50_000;
 static SAVE_LOCK: StdMutex<()> = StdMutex::new(());
 
 /// Query parameters for listing a directory inside a workspace.
@@ -182,8 +186,11 @@ pub(crate) fn workspace_relative(root: &Path, raw: &str) -> Result<String, FileA
         FileAccessError::BadPath("That file is outside this chat's folder, so it cannot open here");
     let (target, is_url) =
         decode_file_link(raw).ok_or(FileAccessError::BadPath("Invalid workspace path"))?;
+    let wsl_root = noyce_core::wsl::unc_to_linux(&root.to_string_lossy()).is_some();
+    // In a WSL chat a path starting with one `/` is a Linux absolute path the agent wrote.
+    let linux_absolute = wsl_root && target.starts_with('/') && !target.starts_with("//");
     // Relative paths (and paths rooted at the chat folder, as the app sends them) pass through.
-    if !(is_url || has_drive(&target) || target.starts_with("//")) {
+    if !(is_url || linux_absolute || has_drive(&target) || target.starts_with("//")) {
         return Ok(target);
     }
     let root_text = root.to_string_lossy().replace('\\', "/");
@@ -324,14 +331,32 @@ fn list_workspace_files_recursive(
         return Err(FileAccessError::BadPath("Target is not a directory"));
     }
     let mut entries = Vec::new();
+    // Directory links may point back at an ancestor or alias a sibling, so a
+    // canonical directory is listed once (under the first path reaching it),
+    // and the total number of directories and entries examined is capped so a
+    // directory-only tree cannot keep this blocking worker busy.
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(canonical_dir.clone());
     let mut queue = std::collections::VecDeque::new();
     queue.push_back((canonical_dir, rel.to_string_lossy().replace('\\', "/")));
     let mut truncated = false;
+    let mut dirs_read = 0usize;
+    let mut items_seen = 0usize;
     while let Some((dir_path, dir_rel)) = queue.pop_front() {
+        dirs_read += 1;
+        if dirs_read > MAX_RECURSIVE_DIRS {
+            truncated = true;
+            break;
+        }
         let Ok(read_dir) = std::fs::read_dir(&dir_path) else {
             continue;
         };
         for item in read_dir.flatten() {
+            items_seen += 1;
+            if items_seen > MAX_RECURSIVE_ITEMS {
+                truncated = true;
+                break;
+            }
             let name = item.file_name().to_string_lossy().into_owned();
             if matches!(
                 name.as_str(),
@@ -354,7 +379,9 @@ fn list_workspace_files_recursive(
                 format!("{dir_rel}/{name}")
             };
             if metadata.is_dir() {
-                queue.push_back((canonical_entry, entry_rel));
+                if visited.insert(canonical_entry.clone()) {
+                    queue.push_back((canonical_entry, entry_rel));
+                }
             } else if metadata.is_file() {
                 if entries.len() >= MAX_LIST_ENTRIES {
                     truncated = true;
@@ -457,51 +484,96 @@ pub(crate) fn save_workspace_file_versioned(
     Ok(revision(content.as_bytes()))
 }
 
-fn find_workspace_filename(root: &Path, name: &str) -> Result<String, FileAccessError> {
-    const MAX_SEARCH_ENTRIES: usize = 8192;
-    const SKIP: &[&str] = &[".git", "node_modules", "target", ".next", "dist", ".venv"];
+/// What a bare filename resolved to inside a workspace.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NameLookup {
+    /// One file has this name. `complete` is false when the search budget ran out after finding
+    /// it, so another copy deeper in the tree is possible.
+    Found { path: String, complete: bool },
+    /// More than one file has this name: their workspace paths, shallowest first.
+    Ambiguous(Vec<String>),
+}
+
+/// Finds a bare filename in a workspace, deterministically: a breadth-first search in name
+/// order (shallow folders first, so a root file is seen first), skipping dependency, build and
+/// hidden folders and any folder that cannot be read. Never picks between duplicates.
+pub(crate) fn find_workspace_filename(
+    root: &Path,
+    name: &str,
+) -> Result<NameLookup, FileAccessError> {
+    const MAX_SEARCH_ENTRIES: usize = 20_000;
+    const MAX_CANDIDATES: usize = 10;
+    const SKIP: &[&str] = &[
+        "node_modules",
+        "target",
+        "dist",
+        "build",
+        "out",
+        "vendor",
+        "__pycache__",
+        "venv",
+        "bower_components",
+        "Pods",
+        "DerivedData",
+    ];
     let rel = validate_relative_path(name, false)?;
     if rel.components().count() != 1 {
         return Err(FileAccessError::BadPath("A single filename is required"));
     }
     let (root, _) = canonical_confined_path(root, Path::new(""))?;
-    let mut dirs = vec![root.clone()];
-    let mut found = None;
+    let mut queue = std::collections::VecDeque::from([root.clone()]);
+    let mut found: Vec<String> = Vec::new();
     let mut scanned = 0;
-    while let Some(dir) = dirs.pop() {
-        let entries = std::fs::read_dir(&dir).map_err(|_| FileAccessError::Io)?;
+    let mut complete = true;
+    'search: while let Some(dir) = queue.pop_front() {
+        // A folder that cannot be read (permissions, a vanished worktree) is skipped, not fatal.
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
             scanned += 1;
             if scanned > MAX_SEARCH_ENTRIES {
-                return Err(FileAccessError::BadPath(
-                    "Workspace search limit reached. Use the file's workspace path.",
-                ));
+                complete = false;
+                break 'search;
             }
-            let entry = entry.map_err(|_| FileAccessError::Io)?;
-            let kind = entry.file_type().map_err(|_| FileAccessError::Io)?;
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             let entry_name = entry.file_name();
             let path = entry.path();
             if kind.is_dir() {
+                let hidden = entry_name.to_string_lossy().starts_with('.');
                 // Avoid traversing symlinks or junctions, including aliases to a workspace subtree.
-                if !SKIP
-                    .iter()
-                    .any(|skip| entry_name.eq_ignore_ascii_case(skip))
+                if !hidden
+                    && !SKIP
+                        .iter()
+                        .any(|skip| entry_name.eq_ignore_ascii_case(skip))
                     && path.canonicalize().is_ok_and(|canonical| canonical == path)
                 {
-                    dirs.push(path);
+                    queue.push_back(path);
                 }
             } else if kind.is_file() && entry_name == rel.as_os_str() {
-                if found.is_some() {
-                    return Err(FileAccessError::BadPath(
-                        "More than one file has this name. Use its workspace path.",
-                    ));
-                }
                 let relative = path.strip_prefix(&root).map_err(|_| FileAccessError::Io)?;
-                found = Some(relative.to_string_lossy().replace('\\', "/"));
+                found.push(relative.to_string_lossy().replace('\\', "/"));
+                if found.len() > MAX_CANDIDATES {
+                    break 'search;
+                }
             }
         }
     }
-    found.ok_or(FileAccessError::NotFound)
+    match found.len() {
+        0 if complete => Err(FileAccessError::NotFound),
+        0 => Err(FileAccessError::BadPath(
+            "This workspace is too large to search for that name. Open it from Files, or use its workspace path.",
+        )),
+        1 => Ok(NameLookup::Found {
+            path: found.remove(0),
+            complete,
+        }),
+        _ => Ok(NameLookup::Ambiguous(found)),
+    }
 }
 
 /// Reads a confined workspace file for preview using the `core::file_preview` policy.
@@ -884,17 +956,31 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 {
                     return preview_attachment(&file, &rel_path);
                 }
-                let path = if lookup_by_name {
-                    find_workspace_filename(&workspace, &rel_path)?
+                let (path, complete) = if lookup_by_name {
+                    match find_workspace_filename(&workspace, &rel_path)? {
+                        NameLookup::Found { path, complete } => (path, complete),
+                        // The person picks; the console lists the paths to open.
+                        NameLookup::Ambiguous(paths) => {
+                            return Ok(json!({"type": "error", "ambiguous": true, "candidates": paths,
+                                "message": "More than one file has this name. Use its workspace path."}));
+                        }
+                    }
                 } else {
-                    workspace_relative(&workspace, &rel_path)?
+                    (workspace_relative(&workspace, &rel_path)?, true)
                 };
-                preview_workspace_file(&workspace, &path)
+                let mut preview = preview_workspace_file(&workspace, &path)?;
+                preview["path"] = json!(path);
+                if !complete {
+                    preview["search_incomplete"] = json!(true);
+                }
+                Ok(preview)
             })
             .await
             {
                 Ok(Ok(mut preview)) => {
-                    preview["type"] = json!("repo_file");
+                    if preview["ambiguous"] != true {
+                        preview["type"] = json!("repo_file");
+                    }
                     preview["session_id"] = json!(session_owned);
                     preview
                 }
@@ -1064,6 +1150,12 @@ mod workspace_relative_tests {
             workspace_relative(wsl, "file:///home/a/proj/app.py").as_deref(),
             Ok("app.py")
         );
+        // A Linux absolute path an agent wrote in a WSL chat maps into the folder.
+        assert_eq!(
+            workspace_relative(wsl, "/home/a/proj/src/app.py:12").as_deref(),
+            Ok("src/app.py")
+        );
+        assert!(workspace_relative(wsl, "/home/a/other/app.py").is_err());
         assert!(workspace_relative(wsl, "file:///etc/passwd").is_err());
     }
 
@@ -1155,6 +1247,53 @@ mod workspace_relative_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bare_filename_resolves_deterministically_in_large_workspaces() {
+        use super::{NameLookup, find_workspace_filename};
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        std::fs::write(root.join("README.md"), "root").expect("root file");
+        std::fs::create_dir_all(root.join("docs/deep")).expect("docs");
+        std::fs::write(root.join("docs/deep/README.md"), "nested").expect("nested");
+        // A root copy does not hide a nested one.
+        assert_eq!(
+            find_workspace_filename(root, "README.md").expect("both"),
+            NameLookup::Ambiguous(vec!["README.md".into(), "docs/deep/README.md".into()])
+        );
+        // A unique file near the top is found even when the tree is larger than the budget.
+        std::fs::create_dir_all(root.join("a")).expect("a");
+        std::fs::write(root.join("a/FYT-196-linear-update.md"), "x").expect("target");
+        std::fs::create_dir_all(root.join("zz/bulk")).expect("bulk");
+        for n in 0..20_100 {
+            std::fs::write(root.join(format!("zz/bulk/f{n}.txt")), "").expect("filler");
+        }
+        std::fs::create_dir_all(root.join("zz/bulk/more")).expect("more");
+        std::fs::write(root.join("zz/bulk/more/FYT-196-linear-update.md"), "y").expect("late copy");
+        assert_eq!(
+            find_workspace_filename(root, "FYT-196-linear-update.md").expect("found early"),
+            NameLookup::Found {
+                path: "a/FYT-196-linear-update.md".into(),
+                complete: false
+            }
+        );
+        // Duplicates are never picked between.
+        std::fs::create_dir_all(root.join("b")).expect("b");
+        std::fs::write(root.join("b/notes.md"), "1").expect("one");
+        std::fs::create_dir_all(root.join("c")).expect("c");
+        std::fs::write(root.join("c/notes.md"), "2").expect("two");
+        assert_eq!(
+            find_workspace_filename(root, "notes.md").expect("ambiguous"),
+            NameLookup::Ambiguous(vec!["b/notes.md".into(), "c/notes.md".into()])
+        );
+        // Hidden and dependency folders are not searched.
+        std::fs::create_dir_all(root.join(".cache")).expect("hidden");
+        std::fs::write(root.join(".cache/only.md"), "").expect("hidden file");
+        std::fs::create_dir_all(root.join("node_modules/x")).expect("deps");
+        std::fs::write(root.join("node_modules/x/dep.md"), "").expect("dep file");
+        assert!(find_workspace_filename(root, "only.md").is_err());
+        assert!(find_workspace_filename(root, "dep.md").is_err());
+    }
+
     use super::*;
 
     #[test]
@@ -1389,6 +1528,7 @@ mod tests {
             ambiguous["message"],
             "More than one file has this name. Use its workspace path."
         );
+        assert_eq!(ambiguous["candidates"], json!(["lib.rs", "src/lib.rs"]));
 
         let traversal = remote_command(
             &db,
@@ -1493,5 +1633,91 @@ mod tests {
         )
         .await;
         assert_eq!(read["type"], "error");
+    }
+
+    /// Links `link` to the directory `target`: a symlink on Unix, a junction on
+    /// Windows (junctions need no extra privilege). Returns false when the OS
+    /// refuses, so the caller can skip instead of failing for the environment.
+    fn link_dir(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::process::Command::new("cmd")
+                .arg("/C")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(target)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        }
+    }
+
+    fn run_with_deadline<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+            .expect("recursive listing finished in time")
+    }
+
+    #[test]
+    fn recursive_listing_survives_self_ancestor_and_alias_directory_links() {
+        let root = tempfile::tempdir().expect("workspace");
+        let src = root.path().join("src");
+        std::fs::create_dir_all(src.join("deep")).expect("dirs");
+        std::fs::write(root.path().join("README.md"), "hi").expect("readme");
+        std::fs::write(src.join("lib.rs"), "x").expect("lib");
+        std::fs::write(src.join("deep").join("mod.rs"), "y").expect("mod");
+        if !link_dir(root.path(), &root.path().join("self"))
+            || !link_dir(root.path(), &src.join("deep").join("up"))
+            || !link_dir(&src, &root.path().join("alias"))
+        {
+            eprintln!("directory links unavailable here; skipping");
+            return;
+        }
+        let path = root.path().to_path_buf();
+        let listing =
+            run_with_deadline(move || list_workspace_files_recursive(&path, "")).expect("listing");
+        let mut paths: Vec<_> = listing.entries.iter().map(|e| e.path.clone()).collect();
+        paths.sort();
+        // Each real file appears once, under the first path that reached it.
+        assert_eq!(paths.len(), 3, "{paths:?}");
+        assert!(paths.contains(&"README.md".to_string()));
+        assert!(paths.iter().any(|p| p.ends_with("lib.rs")));
+        assert!(paths.iter().any(|p| p.ends_with("mod.rs")));
+        assert!(!listing.truncated);
+    }
+
+    #[test]
+    fn recursive_listing_of_a_root_holding_only_a_self_link_terminates() {
+        let root = tempfile::tempdir().expect("workspace");
+        if !link_dir(root.path(), &root.path().join("loop")) {
+            eprintln!("directory links unavailable here; skipping");
+            return;
+        }
+        let path = root.path().to_path_buf();
+        let listing =
+            run_with_deadline(move || list_workspace_files_recursive(&path, "")).expect("listing");
+        assert!(listing.entries.is_empty());
+    }
+
+    #[test]
+    fn recursive_listing_bounds_a_large_directory_only_tree() {
+        let root = tempfile::tempdir().expect("workspace");
+        for i in 0..(MAX_RECURSIVE_DIRS + 10) {
+            std::fs::create_dir(root.path().join(format!("d{i}"))).expect("dir");
+        }
+        std::fs::write(root.path().join("top.txt"), "t").expect("file");
+        let listing = list_workspace_files_recursive(root.path(), "").expect("listing");
+        assert!(listing.truncated, "a capped walk must say it is partial");
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(listing.entries[0].path, "top.txt");
     }
 }

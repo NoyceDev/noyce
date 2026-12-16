@@ -95,7 +95,7 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
             {running === 'hibernate' || running === 'wake' ? BUSY_LABEL[running] : chat.hibernated ? 'Wake session' : 'Hibernate'}
           </button>
         )}
-        {source.setChatRemote && (
+        {source.setChatRemote && (source.kind === 'local' || chat.remoteExposed) && (
           <button type="button" className="menu-item" disabled={busy}
             onClick={() => void apply('remote')}>
             {running === 'remote' ? BUSY_LABEL.remote : chat.remoteExposed ? 'Remove from Remote' : 'Share with Remote'}

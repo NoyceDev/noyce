@@ -190,6 +190,11 @@ fn find_in<'a>(entries: &'a [Entry], path: &Path) -> Option<&'a Entry> {
         .max_by_key(|entry| normalize(&entry.folder).len())
 }
 
+/// Whether the person chose a level for a project that covers `path` (Ask included).
+pub(crate) fn chosen(path: &Path) -> bool {
+    find_in(&cached(), path).is_some()
+}
+
 /// The level that applies in `path` (Ask when no project around it chose one).
 pub(crate) fn level_for(path: &Path) -> Level {
     find_in(&cached(), path).map_or(Level::Ask, |entry| entry.level)

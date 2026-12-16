@@ -1,5 +1,14 @@
 use super::*;
 
+/// SQL condition true when the session id in `{id}` belongs to a chat shared with Remote. Mirrors
+/// [`crate::Database::conversation_id`]: a member or native alias resolves to its root.
+pub(crate) const REMOTE_EXPOSED_SQL: &str = "EXISTS (SELECT 1 FROM conversation_presentation rx \
+    WHERE rx.remote_exposed = 1 AND rx.id = COALESCE(\
+    (SELECT cm.conversation_id FROM conversation_member cm \
+     WHERE cm.host_id = {id} OR cm.native_id = {id} OR cm.conversation_id = {id} LIMIT 1), \
+    (SELECT na.conversation_id FROM conversation_native_alias na WHERE na.native_id = {id}), \
+    {id}))";
+
 /// Saved launch metadata for a conversation's current official agent.
 pub struct ConversationLaunch {
     /// Official CLI identifier.
@@ -118,10 +127,30 @@ impl Database {
     }
 
     /// Returns whether a conversation is marked exposed for Remote / Phone access (`false` by default).
+    /// A subagent session follows the chat that started it.
     ///
     /// # Errors
     /// Returns an error if the marker cannot be queried.
     pub fn is_conversation_remote_exposed(&self, id: &str) -> Result<bool, Error> {
+        if self.root_remote_exposed(id)? {
+            return Ok(true);
+        }
+        let parent: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT parent_session_id FROM session WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        match parent.filter(|parent| parent != id) {
+            Some(parent) => self.root_remote_exposed(&parent),
+            None => Ok(false),
+        }
+    }
+
+    fn root_remote_exposed(&self, id: &str) -> Result<bool, Error> {
         let root = self.conversation_id(id)?;
         Ok(self
             .conn
@@ -311,6 +340,12 @@ impl Database {
     /// Returns an error if the binding conflicts with an existing native identity.
     pub fn bind_conversation_host(&self, host: &str, native: &str) -> Result<(), Error> {
         self.conn.execute("INSERT INTO conversation_member(host_id,conversation_id,native_id,position) VALUES (?1,?1,?2,0) ON CONFLICT(host_id) DO UPDATE SET native_id=excluded.native_id WHERE conversation_member.native_id IS NULL OR conversation_member.native_id=excluded.native_id", params![host,native])?;
+        // A session Noyce hosts runs as a terminal agent, whatever its transcript first claimed
+        // (Codex tags app-server threads as an editor's): it is not an outside IDE chat.
+        self.conn.execute(
+            "UPDATE session SET surface='cli' WHERE id=?1 AND surface='ide'",
+            [native],
+        )?;
         // The host already has another native session (the agent started a new one on a later
         // turn): keep the first as the conversation's source and let this one resolve to it.
         let bound: Option<(String, Option<String>)> = self
@@ -710,6 +745,31 @@ mod tests {
         db.reattach_conversation("run-1", "root", None)
             .expect_err("a chat's root is not moved");
         assert_eq!(db.conversation_id("next").expect("id"), "root");
+    }
+
+    #[test]
+    fn a_session_noyce_hosts_is_never_an_outside_ide_chat() {
+        let db = Database::open_in_memory().expect("database");
+        db.conn
+            .execute_batch(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES ('p','p','/w','w');
+                 INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at)
+                 VALUES ('codex:hosted','codex','ide','p','idle','2026-12-16T00:00:00Z','2026-12-16T00:00:00Z'),
+                        ('codex:editor','codex','ide','p','idle','2026-12-16T00:00:00Z','2026-12-16T00:00:00Z');",
+            )
+            .expect("seed");
+        let surface = |id: &str| -> String {
+            db.conn
+                .query_row("SELECT surface FROM session WHERE id=?1", [id], |row| {
+                    row.get(0)
+                })
+                .expect("surface")
+        };
+        db.bind_conversation_host("host-a", "codex:hosted")
+            .expect("bind");
+        assert_eq!(surface("codex:hosted"), "cli");
+        // A genuine editor chat Noyce never hosted keeps its label.
+        assert_eq!(surface("codex:editor"), "ide");
     }
 
     #[test]

@@ -1,5 +1,7 @@
 // Noyce Progressive Web App Service Worker
-const CACHE_NAME = 'noyce-pwa-v2';
+// Bump the name whenever cached assets change look (icons, marks, images): activating a new
+// worker deletes every older cache, so returning visitors and the phone app see the new ones.
+const CACHE_NAME = 'noyce-pwa-v3';
 const PRECACHE_ASSETS = [
   '/',
   '/console',
@@ -46,14 +48,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets (fonts, icons, svg, images): cache first, fallback to network
-  if (
-    url.pathname.startsWith('/fonts/') ||
-    url.pathname.startsWith('/icons/') ||
-    url.pathname.endsWith('.svg') ||
-    url.pathname.endsWith('.png') ||
-    url.pathname.endsWith('.woff2')
-  ) {
+  // Fonts never change under the same name: cache first. Icons, marks and images go through the
+  // stale-while-revalidate path below, so a changed file shows on the next visit.
+  if (url.pathname.startsWith('/fonts/') || url.pathname.endsWith('.woff2')) {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached;

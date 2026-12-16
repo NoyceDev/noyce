@@ -268,58 +268,41 @@ impl Database {
 
         // `usize::MAX` means every session; a limit too big for SQLite must not shrink to a page.
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
-        let rows = stmt.query_map(params![limit_i64], |row| {
-            let agent_str: String = row.get(1)?;
-            // Rows from unknown or removed agents stay stored but are never relabeled.
-            let Some(agent) = AgentId::parse(&agent_str) else {
-                return Ok(None);
-            };
-            let surface_str: String = row.get(2)?;
-            let surface = match surface_str.as_str() {
-                "ide" => Surface::Ide,
-                "desktop_app" => Surface::DesktopApp,
-                _ => Surface::Cli,
-            };
-            let state_str: String = row.get(7)?;
-            let raw_state = match state_str.as_str() {
-                "thinking" => SessionState::Thinking,
-                "tool" => SessionState::Tool,
-                "awaiting_approval" => SessionState::AwaitingApproval,
-                "error" => SessionState::Error,
-                "ended" => SessionState::Ended,
-                _ => SessionState::Idle,
-            };
-            let s_at_str: String = row.get(9)?;
-            let l_at_str: String = row.get(10)?;
-            let started_at = DateTime::parse_from_rfc3339(&s_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-            let last_event_at = DateTime::parse_from_rfc3339(&l_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
+        let rows = stmt.query_map(params![limit_i64], session_from_row)?;
 
-            let state = raw_state;
-            let raw_model: Option<String> = row.get(5)?;
-            let model = match raw_model {
-                Some(ref model) if model.contains("MODEL_PLACEHOLDER") => None,
-                other => other,
-            };
+        let mut out = Vec::new();
+        for r in rows {
+            out.extend(r?);
+        }
+        Ok(out)
+    }
 
-            Ok(Some(Session {
-                id: row.get(0)?,
-                agent,
-                surface,
-                project_id: row.get(3)?,
-                parent_session_id: row.get(4)?,
-                model,
-                title: row.get(6)?,
-                state,
-                pid: row.get(8)?,
-                started_at,
-                last_event_at,
-            }))
-        })?;
-
+    /// The active sessions that could belong to a running Noyce host: the named ids, the hosts'
+    /// child processes, and any session active since `since`. Binding a host to its native
+    /// session only ever matches these, so a send reads a handful of rows instead of every chat
+    /// ever recorded while it holds the database.
+    pub fn list_binding_candidates(
+        &self,
+        ids: &[String],
+        pids: &[u32],
+        since: Option<DateTime<Utc>>,
+    ) -> Result<Vec<Session>, Error> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT id, agent, surface, coalesce((SELECT p.project_id FROM session p WHERE p.id = session.parent_session_id), project_id), parent_session_id, model, title, state, pid, started_at, last_event_at
+            FROM session
+            WHERE surface <> 'cloud' AND id NOT GLOB 'codex:ctc_*' AND id NOT GLOB 'codex:ctco_*' AND id NOT GLOB 'codex:fc_*' AND id NOT GLOB 'codex:call_*' AND id NOT GLOB 'codex:rs_*' AND id NOT GLOB 'codex:msg_*'
+              AND (id IN (SELECT value FROM json_each(?1))
+                   OR pid IN (SELECT value FROM json_each(?2))
+                   OR (?3 IS NOT NULL AND last_event_at >= ?3))
+            ORDER BY last_event_at DESC
+            "#,
+        )?;
+        let ids = serde_json::to_string(ids).unwrap_or_else(|_| "[]".into());
+        let pids = serde_json::to_string(pids).unwrap_or_else(|_| "[]".into());
+        // Stored times are RFC 3339 text in UTC; a minute's margin covers their mixed spellings.
+        let since = since.map(|at| (at - chrono::Duration::minutes(1)).to_rfc3339());
+        let rows = stmt.query_map(params![ids, pids, since], session_from_row)?;
         let mut out = Vec::new();
         for r in rows {
             out.extend(r?);
@@ -988,12 +971,97 @@ impl Database {
     }
 }
 
+/// One `session` row in the column order the session lists select; unknown agents read as none.
+fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Session>> {
+    let agent_str: String = row.get(1)?;
+    // Rows from unknown or removed agents stay stored but are never relabeled.
+    let Some(agent) = AgentId::parse(&agent_str) else {
+        return Ok(None);
+    };
+    let surface_str: String = row.get(2)?;
+    let surface = match surface_str.as_str() {
+        "ide" => Surface::Ide,
+        "desktop_app" => Surface::DesktopApp,
+        _ => Surface::Cli,
+    };
+    let state_str: String = row.get(7)?;
+    let raw_state = match state_str.as_str() {
+        "thinking" => SessionState::Thinking,
+        "tool" => SessionState::Tool,
+        "awaiting_approval" => SessionState::AwaitingApproval,
+        "error" => SessionState::Error,
+        "ended" => SessionState::Ended,
+        _ => SessionState::Idle,
+    };
+    let s_at_str: String = row.get(9)?;
+    let l_at_str: String = row.get(10)?;
+    let started_at = DateTime::parse_from_rfc3339(&s_at_str)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now());
+    let last_event_at = DateTime::parse_from_rfc3339(&l_at_str)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now());
+
+    let state = raw_state;
+    let raw_model: Option<String> = row.get(5)?;
+    let model = match raw_model {
+        Some(ref model) if model.contains("MODEL_PLACEHOLDER") => None,
+        other => other,
+    };
+
+    Ok(Some(Session {
+        id: row.get(0)?,
+        agent,
+        surface,
+        project_id: row.get(3)?,
+        parent_session_id: row.get(4)?,
+        model,
+        title: row.get(6)?,
+        state,
+        pid: row.get(8)?,
+        started_at,
+        last_event_at,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use super::{Database, SourceCheckpoint};
     use chrono::Utc;
     use noyce_core::{AgentId, Project, Session, SessionState, Surface, TrustLevel, UsageRecord};
+
+    #[test]
+    fn binding_candidates_are_named_owned_or_recent_sessions_only() {
+        let db = Database::open_in_memory().expect("db");
+        db.conn
+            .execute_batch(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES ('p','p','/w','w');
+                 INSERT INTO session(id,agent,surface,project_id,state,pid,started_at,last_event_at) VALUES
+                   ('codex:named','codex','cli','p','idle',NULL,'2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00'),
+                   ('codex:child','codex','cli','p','idle',4242,'2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00'),
+                   ('codex:recent','codex','cli','p','idle',NULL,'2026-12-16T10:00:00+00:00','2026-12-16T10:00:05Z'),
+                   ('codex:old','codex','cli','p','idle',7,'2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00');",
+            )
+            .expect("seed");
+        let since = chrono::DateTime::parse_from_rfc3339("2026-12-16T10:00:00+00:00")
+            .expect("time")
+            .with_timezone(&Utc);
+        let mut ids: Vec<String> = db
+            .list_binding_candidates(&["codex:named".into()], &[4242], Some(since))
+            .expect("candidates")
+            .into_iter()
+            .map(|session| session.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["codex:child", "codex:named", "codex:recent"]);
+        // No live host: only the named sessions.
+        let named = db
+            .list_binding_candidates(&["codex:old".into()], &[], None)
+            .expect("named");
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].id, "codex:old");
+    }
 
     #[test]
     fn unresolved_tool_step_is_running_only_within_ten_minutes() {

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Tint of the Noyce mark on notifications (the brand blue). -->
-    <color name="notification_accent">#FF4D00</color>
+    <color name="notification_accent">#DD9064</color>
 </resources>

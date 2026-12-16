@@ -87,7 +87,8 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
                     .split_once(':')
                     .is_some_and(|(_, id)| approval.session_id == id)
         });
-        Ok::<_, noyce_store::Error>((host, running, waiting))
+        let root = guard.conversation_id(&requested_id)?;
+        Ok::<_, noyce_store::Error>((host, running, waiting, root))
     })
     .await;
     let acknowledged = |sent: bool| json!({"type":"interrupt_ack", "session_id":id, "request_id":request_id, "sent":sent});
@@ -97,7 +98,15 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
         )
     };
     let response = match target {
-        Ok(Ok((Some(record), transcript_says_running, approval_pending))) => {
+        Ok(Ok((Some(record), transcript_says_running, approval_pending, root))) => {
+            // The agents' own CLIs keep queued messages unsent after a Stop: so does Noyce,
+            // until the person writes again or sends them.
+            let stopped = |sent: bool| {
+                if sent {
+                    crate::automation::hold_after_stop(&root);
+                }
+                acknowledged(sent)
+            };
             // A protocol host knows whether a turn is running and cancels it through the
             // agent's own protocol. The PTY sends Esc, using terminal evidence first and the
             // transcript when the screen cannot say.
@@ -120,7 +129,7 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
             };
             match (protocol, busy) {
                 (true, Some(true)) => match noyce_pty::interrupt_turn(&record).await {
-                    Ok(sent) => acknowledged(sent),
+                    Ok(sent) => stopped(sent),
                     Err(_) => unconfirmed(),
                 },
                 (false, busy)
@@ -128,15 +137,28 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
                         && waiting.is_none()
                         && !approval_pending =>
                 {
-                    match noyce_pty::send_input(&record, b"\x1b").await {
-                        Ok(()) => acknowledged(true),
+                    // When the screen shows the turn working, the host sends Esc itself and
+                    // then closes what the turn left running (Codex background terminals). Only
+                    // a host that typed nothing hands Esc back to this path: a second Esc would
+                    // open Codex's edit-previous-message mode.
+                    let host = if busy == Some(true) {
+                        noyce_pty::interrupt_terminal(&record).await
+                    } else {
+                        Ok(None)
+                    };
+                    match host {
+                        Ok(Some(sent)) => stopped(sent),
+                        Ok(None) => match noyce_pty::send_input(&record, b"\x1b").await {
+                            Ok(()) => stopped(true),
+                            Err(_) => unconfirmed(),
+                        },
                         Err(_) => unconfirmed(),
                     }
                 }
                 _ => not_running(),
             }
         }
-        Ok(Ok((None, _, _))) => acknowledged(false),
+        Ok(Ok((None, _, _, _))) => acknowledged(false),
         _ => error("Could not inspect this conversation"),
     };
     // Retain ambiguous writes too: retrying a timed-out Esc could affect a later composer.

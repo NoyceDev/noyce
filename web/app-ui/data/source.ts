@@ -12,7 +12,8 @@ export type ProofSource = 'agent' | 'terminal' | 'user';
 
 export type HandoffSummaryMode = 'ask' | 'ai' | 'noyce';
 
-export type SwitchResult = { sessionId?: string } | void;
+/** `afterTurn`: the agent is mid-turn and the new model applies from its next turn. */
+export type SwitchResult = { sessionId?: string; afterTurn?: boolean } | void;
 
 export type HandoffPrepare = {
   needs_question: boolean;
@@ -116,6 +117,15 @@ export interface Chat {
   remoteExposed?: boolean;
 }
 
+/**
+ * A read that failed, as opposed to one that found nothing: queued messages or a chat's changes
+ * that could not be read are never shown as an empty list. The message says what happened and
+ * how to recover.
+ */
+export class ReadFailure extends Error {
+  readonly readFailure = true;
+}
+
 export interface RemoteToggleState {
   enabled: boolean;
   auto_on_lock: boolean;
@@ -212,6 +222,10 @@ export interface Approval {
   chatId: string;
   summary: string;
   nativeSessionScope?: string;
+  /** The whole request when one line cannot hold it: an agent's write to GitHub, Slack and the
+   * like names the service, the account, the target and the full text. Read it before allowing;
+   * no "always" answer covers it. */
+  detail?: string;
   /** A request someone sent a bot from Slack, Discord, GitHub or Linear (not an agent tool call). */
   bot?: boolean;
   /** Set when the agent asks questions instead of asking to run a tool. */
@@ -219,13 +233,14 @@ export interface Approval {
 }
 
 /** An approval as the daemon lists it, locally and over Remote. */
-export interface ApprovalWire { id: string; session_id: string; summary?: string; tool?: string; agent?: string; native_session_scope?: string; questions?: Question[] }
+export interface ApprovalWire { id: string; session_id: string; summary?: string; tool?: string; agent?: string; native_session_scope?: string; detail?: string; questions?: Question[] }
 
 export const approvalFromWire = (i: ApprovalWire): Approval => ({
   id: i.id,
   chatId: i.session_id,
   summary: i.questions?.length ? (i.questions.length === 1 ? 'The agent is asking a question' : `The agent is asking ${i.questions.length} questions`) : i.summary || i.tool || 'The agent wants to continue',
   nativeSessionScope: i.native_session_scope,
+  ...(i.detail ? { detail: i.detail } : {}),
   bot: i.agent === 'bot',
   ...(i.questions?.length ? { questions: i.questions } : {}),
 });
@@ -299,6 +314,10 @@ interface ReasoningEffort {
 
 export interface ProviderModels {
   agent: string;
+  /** authenticated, configured, signed_out, unavailable or unknown. */
+  status?: string;
+  /** Why the provider lists what it lists (sign-in, install, catalog state), in plain words. */
+  message?: string;
   models?: { model: string; display_name: string; reasoning_effort?: ReasoningEffort; aliases?: string[] }[];
 }
 
@@ -322,6 +341,18 @@ export function catalogModels(providers: ProviderModels[] = []): Model[] {
     })),
   );
 }
+
+/** Each agent's catalog explanation, for an agent that lists no models, keyed like `Model.agent`. */
+export function catalogNotes(providers: ProviderModels[] = []): Record<string, string> {
+  const notes: Record<string, string> = {};
+  for (const { agent, models = [], message } of providers) {
+    if (message && !models.some((m) => m.model !== '@default')) notes[agent === 'claude' ? 'claude-code' : agent] = message;
+  }
+  return notes;
+}
+
+/** Models plus the reason an agent lists none, for where a chat runs. */
+export type ModelCatalog = { models: Model[]; notes: Record<string, string> };
 
 export interface Change {
   file: string;
@@ -507,7 +538,10 @@ export interface Source {
   switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<SwitchResult>;
   prepareHandoffSummary?(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare>;
   generateAiHandoffSummary?(chatId: string): Promise<HandoffSummaryResult>;
-  models(): Promise<Model[]>;
+  /** Models the CLIs report where a chat runs: `wsl:<distro>` for a WSL distro, this computer otherwise. */
+  models(origin?: string): Promise<Model[]>;
+  /** The same, with each empty provider's explanation. */
+  modelCatalog?(origin?: string): Promise<ModelCatalog>;
   changes(chatId: string): Promise<Change[]>;
   proofList?(chatId: string): Promise<ProofListResponse>;
   proofAdd?(chatId: string, input: AddProofInput): Promise<{ item: ProofAttachment; summary: ProofSummary }>;
@@ -557,6 +591,10 @@ export interface Source {
   setRemoteToggle?(patch: { enabled?: boolean; auto_on_lock?: boolean }): Promise<RemoteToggleState>;
   /** Marks or unmarks a chat as exposed to paired Remote/mobile devices. */
   setChatRemote?(id: string, exposed: boolean): Promise<boolean>;
+  /** Over Remote: how many chats on the computer are not shared with it, once known. */
+  remoteSharing?(): { unshared: number } | null;
+  /** Why a chat's latest messages (or, without one, any chat's) are not saved for offline reading. */
+  offlineSaveProblem?(chatId?: string): string | undefined;
   /** Null when the desktop is not reachable from here. */
   desktop: DesktopApi | null;
   /**

@@ -58,6 +58,9 @@ test('Jira Settings form tests connection, saves config, and surfaces plain-Engl
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Jira', exact: true }).click();
 
+  // With Jira sign-in available the token form sits under "Use an API token instead".
+  const tokenForm = page.locator('details', { has: page.locator('summary', { hasText: 'Use an API token instead' }) });
+  if (await tokenForm.count() && !(await tokenForm.evaluate((el) => (el as HTMLDetailsElement).open))) await tokenForm.locator('summary').click();
   await page.getByLabel('Jira site URL').fill('https://acme.atlassian.net');
   await page.getByLabel('Jira account email').fill('ada@example.com');
   await page.getByLabel('Jira API token').fill('bad-token');
@@ -129,13 +132,13 @@ test('Jira issue picker filters issues, starts a chat, and shows linked issue in
   });
 
   await openApp();
-  await page.getByRole('button', { name: 'Jira issues' }).click();
-  await expect(page.getByRole('dialog', { name: 'Jira issues' })).toBeVisible();
+  await page.getByRole('button', { name: 'Tasks', exact: true }).click();
+  await page.getByRole('tab', { name: 'Jira' }).click();
   await expect(page.getByRole('combobox', { name: 'Project folder' })).toBeEnabled();
   const issueRow = page.getByRole('button', { name: /ENG-42/ });
   await expect(issueRow).toContainText('Fix login timeout');
 
-  await expect(page.getByText('Creates branch eng-42 when started in a worktree.')).toBeVisible();
+  await expect(page.getByText('Start in worktree creates branch eng-42.')).toBeVisible();
   await page.getByRole('button', { name: 'Start in worktree' }).click();
   await expect.poll(() => launchBody.worktree_branch).toBe('eng-42');
   expect(launchBody.worktree).toBe(true);
@@ -219,36 +222,34 @@ test('Jira picker shows a failed start beside the buttons, with a reason and Ret
   });
   await page.route(/\/api\/v1\/sessions\/[^/]+\/(jira|prompt)$/, (route) => route.fulfill({ json: { ok: true, issue: null } }));
   await openApp();
-  await page.getByRole('button', { name: 'Jira issues' }).click();
+  await page.getByRole('button', { name: 'Tasks', exact: true }).click();
+  await page.getByRole('tab', { name: 'Jira' }).click();
   // The project list loads after the console opens; under load, starting before it arrives is refused with "No project folder is chosen".
   await expect(page.getByRole('combobox', { name: 'Project folder' })).toBeEnabled();
   await page.getByRole('button', { name: 'Start chat' }).click();
 
-  const footer = page.locator('.jira-picker-footer');
-  const alert = footer.getByRole('alert');
+  const alert = page.locator('.tasks-actions').getByRole('alert');
   await expect(alert).toContainText('Could not start a chat for ENG-42: Could not create worktree.');
-  await expect(alert).toContainText('project folder is accessible');
+  await expect(alert).toContainText('project folder is there');
   await alert.getByRole('button', { name: 'Retry' }).click();
-  await expect(page.getByRole('dialog', { name: 'Jira issues' })).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/chat\/jira-chat-1/);
   expect(launches).toBe(2);
 });
 
-test('Jira picker is reachable on a phone and its toggles and Test connection look like buttons', async ({ page, openApp }) => {
+test('Jira tasks are reachable on a phone and its toggles and Test connection look like buttons', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route('**/api/v1/jira/config', (route) =>
     route.fulfill({ json: { site_url: 'https://acme.atlassian.net', email: 'ada@example.com', has_token: true, project_transitions: {} } }),
   );
   await page.route('**/api/v1/jira/issues*', (route) => route.fulfill({ json: { jql: 'x', issues: [] } }));
   await openApp();
-  await page.getByRole('button', { name: 'Chats' }).click();
-  await page.getByRole('button', { name: 'Jira issues' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Jira issues' });
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: 'Close Jira picker' }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Tasks' }).click();
+  const tasks = page.locator('.tasks-page');
+  await expect(tasks).toBeVisible();
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Jira', exact: true }).click();
   await page.getByRole('button', { name: 'Browse issues' }).click();
-  await expect(dialog).toBeVisible();
-  const border = await dialog.getByRole('button', { name: 'Assigned to me' }).evaluate((el) => getComputedStyle(el).borderTopWidth);
+  await expect(page.getByRole('tab', { name: 'Jira' })).toHaveAttribute('aria-selected', 'true');
+  const border = await tasks.getByRole('button', { name: 'Assigned to me' }).evaluate((el) => getComputedStyle(el).borderTopWidth);
   expect(border).toBe('1px');
 });

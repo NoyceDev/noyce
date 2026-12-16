@@ -16,7 +16,7 @@ export default function Page() {
   return (
     <DocPage
       path="/privacy"
-      updated="2026-12-05"
+      updated="2026-12-16"
       title="Privacy"
       answer="Noyce runs on your computer and keeps your chats, code and history there. Nothing leaves it unless you sign in, use Remote from a phone or browser, turn on notifications, connect an integration or send a problem report. Each of those is described below, with what is sent and where."
     >
@@ -107,16 +107,48 @@ export default function Page() {
         </p>
       </section>
 
+      <section id="sign-in">
+        <h2>Signing in to GitHub, GitLab, Bitbucket, Linear and Jira</h2>
+        <p>
+          Sign in with GitHub, GitLab, Bitbucket, Linear or Jira in Settings uses a small sign-in service on
+          noyce.dev at <code>/api/oauth</code>. It exists so the app does not have to carry the services&apos; app
+          secrets. Your browser goes to the service you chose, approves there, and comes back through noyce.dev to
+          Noyce on your computer. Noyce then trades the one-time code for tokens through the same service, and
+          renews them through it when they expire.
+        </p>
+        <ul>
+          <li>The sign-in service stores nothing. The tokens pass through it on their way to your computer and are not kept there.</li>
+          <li>Its logs hold only which service, which step and whether it worked. Codes, tokens and secrets are never logged.</li>
+          <li>To limit abuse it counts requests per network address in memory for one minute; it does not store that count.</li>
+          <li>On your computer, the tokens are kept in your operating system&apos;s secret store, per account profile. Signing out in Settings removes them, and asks the service to revoke them where it supports that.</li>
+        </ul>
+        <p>
+          For GitHub, you also install the Noyce GitHub App on your GitHub account and choose which repositories
+          it may use. You can change or remove that choice on GitHub at any time. If you do not install it and the
+          GitHub CLI (<code>gh</code>) is signed in on your computer, Noyce uses that sign-in instead.
+        </p>
+      </section>
+
       <section>
         <h2>Integrations you connect</h2>
         <ul>
-          <li><strong>GitHub:</strong> Noyce uses your own <code>gh</code> command and its sign-in for pull requests and tasks.</li>
-          <li><strong>GitLab, Bitbucket and Jira:</strong> the token you enter is kept on your computer and sent only to that service. With Jira automation on, Noyce comments on the linked issue when a pull request opens or merges, and can move the issue to another status.</li>
-          <li><strong>Linear:</strong> read-only, with the key in your <code>LINEAR_API_KEY</code> environment variable.</li>
+          <li><strong>GitHub:</strong> Noyce uses your Sign in with GitHub, or your own <code>gh</code> command and its sign-in, for repositories, pull requests and tasks.</li>
+          <li><strong>GitLab, Bitbucket and Jira:</strong> your sign-in, or a token you enter, is kept on your computer and sent only to that service. With Jira automation on, Noyce comments on the linked issue when a pull request opens or merges, and can move the issue to another status.</li>
+          <li><strong>Linear:</strong> your sign-in, or a personal API key you enter, is kept on your computer and sent only to Linear.</li>
+          <li><strong>Agent tools:</strong> agents in chats Noyce starts can read GitHub, GitLab, Bitbucket, Linear and Jira through these sign-ins, and never see the token. Before an agent writes, such as posting a comment, Noyce asks you and shows the account, the target and the exact text, unless you set that service to Allow under Agent tools.</li>
           <li><strong>Slack:</strong> the bot token or webhook is kept in your operating system&apos;s secret store. Messages name the project, agent and event, and link the pull request when there is one. They never include chat text or session titles.</li>
           <li><strong>Spotify:</strong> desktop-only, using your own Spotify Developer Client ID with PKCE. OAuth tokens are kept in your operating system&apos;s secret store (falling back to a private credential file only when no secret store is available) and never synced to your Noyce account or Remote phones. When connected, Noyce requests playback state, Connect devices, playlists, saved status, and search results from Spotify, and the daemon fetches album art from <code>i.scdn.co</code>, <code>mosaic.scdn.co</code>, and <code>image-cdn-*.spotifycdn.com</code>.</li>
         </ul>
         <p>No integration sends your chats. What each service does with the data is governed by its own terms.</p>
+      </section>
+
+      <section id="ssh">
+        <h2>Your SSH machines</h2>
+        <ul>
+          <li>Noyce connects to machines you add in Settings &gt; Machines with your own <code>ssh</code> command, SSH config, keys and ssh-agent. It never asks for or stores a password, and never accepts an unknown host key for you.</li>
+          <li>Agents on a machine use the sign-ins made on that machine. Noyce does not copy this computer&apos;s agent sign-ins there.</li>
+          <li>When you start a chat from a repository on a machine, your GitHub, GitLab or Bitbucket sign-in from this computer is handed to git on the machine for that one clone or update, through the SSH connection. It is not put on the command line or in the repository address, and is not saved on the machine.</li>
+        </ul>
       </section>
 
       <section>
@@ -129,7 +161,7 @@ export default function Page() {
         </ul>
         <p>
           <code>noyce doctor --network</code> lists every destination in this notice and shows which ones are
-          on for your install. Without an account, Remote, notifications, integrations, the update check and a report you send,
+          on for your install. Without an account, Remote, notifications, integrations, SSH machines you add, the update check and a report you send,
           Noyce makes no network requests of its own.
         </p>
       </section>
@@ -179,7 +211,7 @@ export default function Page() {
         <ul>
           <li>Supabase: accounts, devices, desktop summaries and push addresses.</li>
           <li>Fly.io: the Remote relay.</li>
-          <li>Vercel: the website, the notification service and the report endpoint.</li>
+          <li>Vercel: the website, the sign-in service, the notification service and the report endpoint.</li>
           <li>Resend: email delivery of problem reports and their confirmation copies.</li>
           <li>Google Firebase Cloud Messaging and browser push services: notification delivery.</li>
           <li>GitHub: downloads and source code.</li>

@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, mkdirSync } from 'fs';
+import { readFileSync, writeFileSync, mkdirSync, renameSync, promises as fsp } from 'fs';
 import path from 'path';
 
 /** Built-in default profile identifier matching `noyce_core::profiles::DEFAULT_PROFILE_ID`. */
@@ -48,12 +48,66 @@ export class JsonFile<T extends object> {
       return value && typeof value === 'object' && !Array.isArray(value) ? value as T : this.empty();
     } catch { return this.empty(); }
   }
+  /** Set when the last save failed; the value still applies until restart. Cleared by a good save. */
+  lastError: string | null = null;
+  private pending: T | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private writing: Promise<void> | null = null;
+
+  /**
+   * Saves now. The file is written beside the old one and renamed over it, so an interrupted
+   * save leaves the previous settings rather than a truncated file.
+   */
   write(value: T): void {
     if (!this.file) return;
     try {
       mkdirSync(path.dirname(this.file), { recursive: true });
-      writeFileSync(this.file, JSON.stringify(value), { mode: 0o600 });
-    } catch { /* The setting still applies until restart. */ }
+      const temp = `${this.file}.tmp`;
+      writeFileSync(temp, JSON.stringify(value), { mode: 0o600 });
+      renameSync(temp, this.file);
+      this.lastError = null;
+    } catch (cause) {
+      this.lastError = cause instanceof Error ? cause.message : String(cause);
+    }
+  }
+
+  /**
+   * Saves soon, off the main thread's critical path: many changes in a burst (a page setting
+   * dozens of cookies) become one write instead of rewriting the whole file each time.
+   */
+  writeSoon(value: T, delayMs = 750): void {
+    if (!this.file) return;
+    this.pending = value;
+    if (this.timer) return;
+    this.timer = setTimeout(() => { this.timer = null; void this.drain(); }, delayMs);
+  }
+
+  private async drain(): Promise<void> {
+    if (this.writing) { await this.writing; }
+    const value = this.pending;
+    if (!value || !this.file) return;
+    this.pending = null;
+    const file = this.file;
+    this.writing = (async () => {
+      try {
+        await fsp.mkdir(path.dirname(file), { recursive: true });
+        const temp = `${file}.tmp`;
+        await fsp.writeFile(temp, JSON.stringify(value), { mode: 0o600 });
+        await fsp.rename(temp, file);
+        this.lastError = null;
+      } catch (cause) {
+        this.lastError = cause instanceof Error ? cause.message : String(cause);
+      }
+    })();
+    await this.writing;
+    this.writing = null;
+    if (this.pending) await this.drain();
+  }
+
+  /** Writes anything still waiting, synchronously; for app quit. */
+  flush(): void {
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    if (this.pending) { const value = this.pending; this.pending = null; this.write(value); }
   }
 }
 
@@ -111,9 +165,15 @@ export class CookieClock {
   note(key: string, time: number): void {
     if (this.seen[key] !== undefined) return;
     this.seen[key] = time;
-    this.store.write(this.seen);
+    this.store.writeSoon(this.seen);
   }
-  forget(key: string): void { delete this.seen[key]; this.store.write(this.seen); }
+  forget(key: string): void {
+    if (this.seen[key] === undefined) return;
+    delete this.seen[key];
+    this.store.writeSoon(this.seen);
+  }
+  /** Saves anything still waiting; called when the app quits. */
+  flush(): void { this.store.flush(); }
   /** Cookies first seen at or after the cutoff; cookies from before tracking began are never included. */
   since(cutoff: number): string[] { return Object.entries(this.seen).filter(([, time]) => time >= cutoff).map(([key]) => key); }
 }

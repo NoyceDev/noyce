@@ -24,22 +24,47 @@ export default function Page() {
           <li>{"git on the machine for the Changes list and for worktrees."}</li>
         </ul>
       </section>
+      <section id="first-time">
+        <h2>{"Never used SSH before? Set it up in five steps"}</h2>
+        <p>{"You need three things from whoever runs the machine (or from your cloud provider's dashboard): its address, such as 203.0.113.10 or box.example.com, your user name on it, and a way to sign in once, usually a password or a key file they gave you. Run the commands below in PowerShell on Windows or in Terminal on macOS and Linux. Replace user and host with your own."}</p>
+        <ol>
+          <li>{"Make a key on this computer. Press Enter at every question to accept the defaults (a passphrase is optional)."}<pre><code>{"ssh-keygen -t ed25519"}</code></pre>{"This creates two files in the .ssh folder in your home folder: id_ed25519 is private and never leaves this computer, id_ed25519.pub is the public half you give to machines."}</li>
+          <li>{"Put the public key on the machine. On macOS and Linux:"}<pre><code>{"ssh-copy-id user@host"}</code></pre>{"On Windows, in PowerShell:"}<pre><code>{'type $env:USERPROFILE\\.ssh\\id_ed25519.pub | ssh user@host "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"'}</code></pre>{"Both ask for your password on the machine one last time. On a cloud server you can instead paste the contents of id_ed25519.pub into the provider's SSH keys page when you create the server."}</li>
+          <li>{"Sign in once by hand, so this computer learns the machine's fingerprint. Answer yes when ssh asks whether to continue connecting. It should now sign you in without a password. Type exit to leave."}<pre><code>{"ssh user@host"}</code></pre></li>
+          <li>{"Optional: give the machine a short name. Add these lines to the file named config in the same .ssh folder (create it if it is not there), then ssh mybox works on its own and you can type mybox as the Host in Noyce. If your provider gave you a key file instead, point IdentityFile at that file."}<pre><code>{"Host mybox\n  HostName 203.0.113.10\n  User ubuntu\n  IdentityFile ~/.ssh/id_ed25519"}</code></pre></li>
+          <li>{"In Noyce, open Settings and choose Machines. Under Add a machine, fill in Host (the address or the short name), User, and the Project folder on the machine, then select Add and test. When the card says Online you can pick the machine under Runs on in a new chat."}</li>
+        </ol>
+        <p>{"If ssh user@host in step 3 still asks for a password, the key did not get copied: repeat step 2. If Noyce says an agent is not found, install that agent on the machine and sign in to it there, then press Test."}</p>
+      </section>
       <section>
         <h2>{"Add a machine"}</h2>
         <ol>
-          <li>{"Open a chat, open Overview, expand Devices and pick the SSH tab."}</li>
+          <li>{"Open Settings and choose Machines, or select Manage machine in a chat's Overview."}</li>
           <li>{"Under Add a machine, fill in Host (a name from your SSH config works), User and Port if your config does not set them, and the Project folder on that machine. Select Add and test."}</li>
-          <li>{"The card shows Connection, Agents, tmux and Folder, with the time of the last test. Press Test again any time to look again."}</li>
+          <li>{"The card shows the status in words (Online, Offline or Not tested) with the time of the last test, and the Agents, tmux and Folder it found. Press Test again any time to look again. Edit changes the address or folder, or gives the machine a name; Remove forgets it without deleting anything on it."}</li>
+          <li>{"Under Agents the card lists each agent on that machine as Ready, Sign-in required, Installed, sign-in not checked, or Not installed. An agent that needs installing or signing in shows the command to run there."}</li>
         </ol>
+      </section>
+      <section id="terminal">
+        <h2>{"Open a terminal, install and sign in"}</h2>
+        <p>{"Terminal on the machine's card opens a full shell on that machine, starting in its project folder. Hide terminal keeps it running so you can come back to it; End shell closes it."}</p>
+        <p>{"Next to an install or sign-in command, Run in terminal opens that terminal and types the command for you. Finish any browser step or prompt the agent shows, then press Test. Agent sign-ins are kept per machine: sign in once on each machine, because Noyce never copies the sign-ins from this computer."}</p>
       </section>
       <section>
         <h2>{"Start an agent there"}</h2>
         <ol>
-          <li>{"On the new chat screen, open Runs on and pick the machine. Only machines whose last Test passed and found an agent are listed."}</li>
+          <li>{"On the new chat screen, open Runs on and pick the machine. Machines whose last Test did not pass, or found no agent, stay listed with their status and the reason a chat cannot start there."}</li>
           <li>{"Pick the agent. Agents the Test did not find on that machine are marked Not found on it; other agent CLIs it found are listed under Also found on, followed by the machine name."}</li>
           <li>{"Turn on Isolate in worktree to give the agent its own git worktree on that machine, then send your first message."}</li>
         </ol>
-        <p>{"Noyce opens ssh -t to the machine, changes to the project folder and starts the agent in a tmux session named noyce-ssh- followed by the chat id. The chat shows the agent terminal and a bar that says where it runs and whether it is connected."}</p>
+        <p>{"Noyce opens ssh -t to the machine, changes to the project folder and starts the agent in a tmux session named noyce-ssh- followed by the chat id. The chat shows the agent terminal and a bar that says where it runs and whether it is connected. Its name says where it runs, such as Codex on build-box."}</p>
+        <p>{"The first time Codex opens a folder on a machine it asks its own question about trusting that folder. Answer it in the chat's terminal."}</p>
+        <p>{"On the Tasks page, Runs on works the same way: pick the machine to start a chat for an issue there, with that machine's agents."}</p>
+      </section>
+      <section id="repository">
+        <h2>{"Start from a repository on the machine"}</h2>
+        <p>{"With a machine picked under Runs on, choose Repository instead of the folder, then pick a GitHub, GitLab or Bitbucket repository or paste a clone address. Noyce clones it on the machine into ~/noyce/repos/ followed by the host, owner and name, or updates the copy already there, and starts the chat in it."}</p>
+        <p>{"Your GitHub, GitLab or Bitbucket sign-in on this computer is used for that clone only and is never saved on the machine. Pushing from the machine later uses the machine's own git sign-in, so set that up there if you want to push."}</p>
       </section>
       <section>
         <h2>{"Which agents work?"}</h2>
@@ -54,7 +79,7 @@ export default function Page() {
       <section>
         <h2>{"Connection drops, Detach and Reattach"}</h2>
         <p>{"When the connection drops, the bar says Reconnecting and Noyce tries again, waiting longer between tries, for up to 30 minutes. If the tmux session is still there it reattaches and the terminal picks up where it was. Detach closes the connection on purpose and leaves the agent running. Reattach connects again. End agent stops the agent and closes its tmux session; files and worktrees stay on the machine."}</p>
-        <p>{"After Noyce restarts, open the chat and it reconnects on its own. The machine's card in Devices also lists Running agents, the tmux sessions Noyce started there, with Reattach and End."}</p>
+        <p>{"After Noyce restarts, open the chat and it reconnects on its own. The machine's card in Settings, Machines also lists Running agents, the tmux sessions Noyce started there, with Reattach and End."}</p>
       </section>
       <section>
         <h2>{"Changes, Git and Files"}</h2>
@@ -86,11 +111,11 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Limits in this version"}</h2>
-        <p>{"Archive and Recover worktree, Open in IDE, diagnostics and the browser preview work with folders on this computer, so they are hidden for a remote chat. Usage limits shown in Noyce are for agents on this computer. For Claude Code and Codex your first message is passed as a command argument, so other users on that machine could see it in the process list while the agent runs."}</p>
+        <p>{"Archive and Recover worktree, Open in IDE, diagnostics and the browser preview work with folders on this computer, so they are hidden for a remote chat. Usage limits shown in Noyce are for agents on this computer. Automations run on this computer or in WSL only, not on SSH machines yet. For Claude Code and Codex your first message is passed as a command argument, so other users on that machine could see it in the process list while the agent runs."}</p>
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/devices-and-targets">Devices and targets</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/terminals">Terminals</a> · <a href="/docs/supported-agents">Supported agents</a></p>
+        <p><a href="/docs/devices-and-targets">Devices and targets</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/terminals">Terminals</a> · <a href="/docs/tasks">Tasks</a> · <a href="/docs/supported-agents">Supported agents</a></p>
       </section>
     </DocPage>
   );

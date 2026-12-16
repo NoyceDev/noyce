@@ -7,8 +7,8 @@
 <p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">다운로드</a></b> &middot; <a href="https://noyce.dev">웹사이트</a> &middot; <a href="https://noyce.dev/docs">문서</a> &middot; <a href="https://noyce.dev/changelog">변경 내역</a> &middot; <a href="https://discord.gg/PbGx9hz766">Discord</a></p>
 
 <p align="center">
-  <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=ff4d00" alt="Latest release"></a>
-  <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=ff4d00" alt="Downloads"></a>
+  <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=B85A2A" alt="Latest release"></a>
+  <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=B85A2A" alt="Downloads"></a>
   <a href="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml"><img src="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
   <a href="https://discord.gg/PbGx9hz766"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Join the Noyce Discord"></a>
@@ -21,16 +21,17 @@
 
 ## Noyce란
 
-Noyce, the open-source Agentic Development Environment(오픈 소스 에이전트 개발 환경)는 이미 쓰고 있는 AI 코딩 에이전트를 실행하는 데스크톱 앱입니다. Claude Code, Codex, Antigravity, OpenCode와 그 밖의 모든 CLI 에이전트를 지원합니다. 각 에이전트는 자신만의 Git worktree, 브랜치, 터미널을 갖습니다. diff를 검토하고, 풀 리퀘스트를 열고, 나머지는 휴대폰에서 이어서 할 수 있습니다. 내 컴퓨터에서 실행되며, 시작할 때 계정이 필요 없고, 텔레메트리도 없습니다. 코딩은 에이전트와 그 제공업체가 하며, Noyce는 제공업체 로그인 정보를 저장하거나 대체하지 않습니다.
+Noyce, the open-source Agentic Development Environment(오픈 소스 에이전트 개발 환경)는 이미 쓰고 있는 AI 코딩 에이전트를 실행하는 데스크톱 앱입니다. Claude Code, Codex, Antigravity, OpenCode와 그 밖의 모든 CLI 에이전트를 지원합니다. 각 에이전트는 자신만의 Git worktree, 브랜치, 터미널을 갖습니다. diff를 검토하고, 풀 리퀘스트를 열고, 나머지는 휴대폰에서 이어서 할 수 있습니다. 내 컴퓨터에서 실행되며, SSH로 접속하는 내 다른 머신에서도 에이전트를 실행할 수 있습니다. 시작할 때 계정이 필요 없고, 텔레메트리도 없습니다. 코딩은 에이전트와 그 제공업체가 하며, Noyce는 제공업체 로그인 정보를 저장하거나 대체하지 않습니다.
 
 **상태:** Noyce는 새 프로젝트이며 빠르게 바뀌고 있습니다. 문제가 생기면 [이슈를 열거나](https://github.com/NoyceDev/noyce/issues/new/choose) [Discord](https://discord.gg/PbGx9hz766)에서 알려 주세요.
 
 ## Noyce를 쓰는 이유
 
 - **에이전트마다 worktree 하나.** 같은 체크아웃을 건드리지 않고 에이전트를 병렬로 실행합니다.
+- **내 머신에서.** 이 컴퓨터, WSL, SSH 머신에서 에이전트를 실행하고, 머신마다 완전한 터미널을 씁니다.
 - **검토는 한곳에서.** 줄 단위 댓글이 달린 diff, Git 패널, 풀 리퀘스트 검토가 채팅 옆에 있습니다.
 - **한도와 인수인계.** 에이전트별 사용량과 한도를 보고, 한도가 다 되면 짧은 요약으로 다른 에이전트가 작업을 이어받습니다.
-- **휴대폰 원격 제어.** 종단간 암호화 연결로 휴대폰이나 브라우저에서 채팅을 보고 승인 요청에 응답합니다.
+- **휴대폰 원격 제어.** 종단간 암호화 연결로 휴대폰이나 브라우저에서 채팅을 보고, 승인 요청에 응답하고, 터미널을 씁니다.
 - **로컬 실행, 텔레메트리 없음.** 서버는 `127.0.0.1`에만 바인딩하며, `noyce doctor --network`로 Noyce가 만들 수 있는 모든 연결을 확인할 수 있습니다.
 
 ## 다운로드
@@ -38,8 +39,8 @@ Noyce, the open-source Agentic Development Environment(오픈 소스 에이전�
 | 플랫폼 | Noyce 받기 |
 | :--- | :--- |
 | **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (사용자 단위 설치, 관리자 권한 불필요) |
-| **macOS** | `Noyce-<version>-arm64.dmg` (Apple 실리콘), `Noyce-<version>-x64.dmg` (Intel), 받는 곳: [최신 릴리스](https://github.com/NoyceDev/noyce/releases/latest) |
-| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 받는 곳: [최신 릴리스](https://github.com/NoyceDev/noyce/releases/latest) |
+| **macOS** | `Noyce-<version>-arm64.dmg` (Apple 실리콘), `Noyce-<version>-x64.dmg` (Intel), 받는 곳: [최신 릴리스](https://noyce.dev/downloads) |
+| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 받는 곳: [최신 릴리스](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 이상, 브라우저가 물어보면 설치를 허용하세요) |
 | **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, 또는 릴리스 페이지의 CLI 압축 파일과 `SHA256SUMS` |
 
@@ -64,7 +65,7 @@ Windows 설치 프로그램에는 Authenticode 서명이 없어서 SmartScreen�
 
 1. `claude`, `codex`, `agy`, `opencode` 같은 에이전트 CLI를 하나 이상 직접 설치하고 로그인합니다.
 2. 데스크톱 앱에서 Noyce를 실행하거나, `noyce console`을 실행해 브라우저에서 엽니다. 로컬 데몬은 `127.0.0.1`에만 바인딩합니다.
-3. 프로젝트 폴더와 에이전트를 고르고, 처음 실행할 때 나오는 안내는 작업 공간 터미널에서 마친 뒤 채팅을 시작합니다.
+3. 프로젝트 폴더나 저장소와 에이전트를 고르고, 처음 실행할 때 나오는 안내는 작업 공간 터미널에서 마친 뒤 채팅을 시작합니다.
 4. `noyce doctor`를 실행해 감지된 CLI, 로그 폴더, 모든 외부 연결을 확인합니다.
 
 ## 실제 동작 보기
@@ -85,6 +86,38 @@ Claude Code가 한도에 가까워졌습니다. 한 번 누르면 목표와 변�
 <td width="60%">
 
 <picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="한도 알림에서 Switch to Codex를 누르면 채팅이 Codex로 이어지는 모습" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>SSH 머신의 에이전트</h3>
+
+SSH로 접속하는 머신을 추가하면 Noyce가 그곳에 어떤 에이전트가 설치되어 있고 로그인되어 있는지 확인합니다. 그 머신에서 완전한 터미널을 열거나, 설치나 로그인 명령을 버튼 하나로 실행합니다. 그 머신의 채팅에는 "Codex on build-box"처럼 머신 이름이 붙습니다.
+
+<a href="https://noyce.dev/docs">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/machines.webp" type="image/webp"><img src="media/machines.poster.jpg" alt="설정의 Machines: SSH 머신과 그 에이전트, 그 머신에서 연 터미널, Run in terminal이 Codex 로그인 명령을 입력하는 모습" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>저장소에서 시작</h3>
+
+GitHub, GitLab, Bitbucket에서 저장소를 고르거나 클론 주소를 붙여 넣습니다. Noyce가 클론하고, 채팅용 worktree를 만들고, 에이전트가 시작되기 전에 프로젝트를 얼마나 신뢰할지 묻습니다. SSH 머신에서도 됩니다. 클론은 그 머신에 만들어지고, 이 컴퓨터의 로그인은 그 클론에만 쓰이며 머신에 저장되지 않습니다.
+
+<a href="https://noyce.dev/docs">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/repository.webp" type="image/webp"><img src="media/repository.poster.jpg" alt="새 채팅에 쓸 GitHub 저장소를 고르고, 클론 단계가 진행되고, 에이전트가 시작되기 전에 프로젝트 신뢰 질문이 나오는 모습" width="100%"></picture>
 
 </td>
 </tr>
@@ -141,7 +174,7 @@ Noyce를 떠나지 않고 풀 리퀘스트의 상태, 검사, 검토 스레드�
 
 <h3>휴대폰 원격 제어</h3>
 
-컴퓨터가 온라인인 동안 종단간 암호화 릴레이를 통해 휴대폰이나 모든 브라우저에서 같은 작업 공간을 엽니다.
+컴퓨터가 온라인인 동안 종단간 암호화 릴레이를 통해 휴대폰이나 모든 브라우저에서 같은 작업 공간을 엽니다. 채팅, 승인, 터미널 모두 그곳에서 쓸 수 있습니다.
 
 <a href="https://noyce.dev/docs">자세히 보기</a>
 
@@ -275,14 +308,14 @@ Slack, GitHub, Linear의 요청을 받는 봇을 추가합니다. 목록에 올�
 
 <h3>MCP 서버</h3>
 
-MCP 서버 목록을 하나만 관리하면, 어떤 에이전트가 실행하는 채팅이든 Noyce가 추가합니다.
+MCP 서버 목록을 하나만 관리하면, 어떤 에이전트가 실행하는 채팅이든 Noyce가 추가합니다. 채팅마다 그 에이전트가 받은 서버와, 빠진 서버와 그 이유가 표시됩니다.
 
 <a href="https://noyce.dev/docs">자세히 보기</a>
 
 </td>
 <td width="60%">
 
-<picture><source srcset="media/mcp.webp" type="image/webp"><img src="media/mcp.poster.jpg" alt="설정의 MCP 서버 페이지" width="100%"></picture>
+<picture><source srcset="media/mcp.webp" type="image/webp"><img src="media/mcp.poster.jpg" alt="채팅 개요에 에이전트가 받은 MCP 서버와, 이유와 함께 빠진 서버 하나가 표시된 모습" width="100%"></picture>
 
 </td>
 </tr>
@@ -291,7 +324,7 @@ MCP 서버 목록을 하나만 관리하면, 어떤 에이전트가 실행하는
 
 <h3>프로젝트 신뢰</h3>
 
-프로젝트마다 Ask, Trust edits, Trust fully 중에서 고릅니다. Trust fully는 저장하기 전에 경고가 표시됩니다.
+프로젝트마다 Ask, Trust edits, Trust fully, Skip all permissions 중에서 고릅니다. 뒤의 두 가지는 저장하기 전에 경고가 표시됩니다.
 
 <a href="https://noyce.dev/docs">자세히 보기</a>
 
@@ -307,7 +340,7 @@ MCP 서버 목록을 하나만 관리하면, 어떤 에이전트가 실행하는
 
 <h3>문제 신고</h3>
 
-상태 표시줄에서 버그 신고나 의견을 보냅니다. 로그는 직접 체크해야만 첨부되며, 먼저 민감 정보를 가린 미리보기가 표시됩니다.
+상태 표시줄에서 버그 신고나 의견을 보냅니다. 로그는 직접 체크해야만 첨부되며, 민감 정보를 가린 내용을 먼저 미리 볼 수 있습니다.
 
 <a href="https://noyce.dev/docs">자세히 보기</a>
 
@@ -338,13 +371,19 @@ MCP 서버 목록을 하나만 관리하면, 어떤 에이전트가 실행하는
 
 ### 그 밖의 기능
 
+- **작업.** GitHub 이슈, Linear, Jira를 한 페이지에서 봅니다. 나에게 할당된 것만 걸러 보고, 이슈마다 채팅이나 worktree를 이 컴퓨터 또는 SSH 머신에서 시작하거나, 이미 작업 중인 채팅으로 보낼 수 있습니다.
 - **Worktree.** 에이전트마다 자신의 worktree에서 실행할 수 있고, 브랜치는 채팅 헤더에 표시됩니다.
 - **비교.** 하나의 요청을 두 에이전트에게 보내 각자의 worktree에서 실행하고, 마음에 드는 답을 남깁니다.
 - **사이드 채팅.** 답변의 글을 선택해 메인 채팅을 방해하지 않고 사이드 채팅에서 질문합니다.
 - **활동 피드.** 여러 worktree에서 에이전트가 한 일을 하나의 피드로 모아 보여 주고, 내가 처리할 항목을 맨 위에 둡니다.
 - **브라우저 패널과 Annotate.** 데스크톱 앱에서 페이지에 메모를 고정하고, 스크린샷과 요소 코드와 함께 에이전트에게 보냅니다.
-- **원격 호스트.** `noyce host`로 헤드리스 호스트를 등록하거나 SSH로 에이전트를 실행합니다.
+- **원격 호스트.** `noyce host`로 헤드리스 호스트를 등록하거나 Settings > Machines에서 SSH 머신을 추가합니다.
 - **`noyce` CLI.** worktree, 세션, 워커, 일정, 브라우저를 스크립트로 제어합니다.
+- **연동 도구.** GitHub, GitLab, Bitbucket, Jira, Linear에 로그인합니다. 에이전트는 이들을 타입이 정해진 도구로 쓰고, Agent tools에서 허용하지 않는 한 쓰기 작업은 매번 먼저 묻습니다. Linear에서는 에이전트가 이슈를 나열하고, 읽고, 댓글을 달 수 있습니다.
+- **에이전트의 패널 배치.** 에이전트는 자기 채팅의 작업 공간 패널을 보고, 열고, 분할하고, 크기를 바꿀 수 있습니다.
+- **터미널 복사와 붙여넣기.** Ctrl+C는 선택한 내용을 복사하고 선택이 없으면 중단하며, Ctrl+V나 Shift+Insert로 붙여 넣고, 오른쪽 클릭으로 복사하거나 붙여 넣습니다.
+- **Claude 모델 버전.** 모델 메뉴는 채팅이 실제로 실행한 버전(예: Opus 5.5)으로 Claude 모델을 표시합니다.
+- **Petrol & Copper.** 녹색빛 검정의 다크 테마와 따뜻한 라이트 테마에 구리색 강조. 배지는 아이콘으로 표시되고, 설명은 툴팁에 나옵니다.
 
 </details>
 
@@ -380,7 +419,7 @@ Noyce는 설치되어 있는 공식 CLI를 실행합니다. 각 에이전트에�
 - **루프백만 사용.** 로컬 서버는 `127.0.0.1`에 바인딩하며 bearer 토큰과 `Host`, `Origin` 검사를 요구합니다.
 - **텔레메트리 없음.** 분석도, 자동 전송도 없습니다. `noyce doctor --network`가 업데이트 확인, 선택 사항인 제공업체 한도 갱신, 선택 사항인 암호화 릴레이 등 모든 외부 엔드포인트를 보여 줍니다.
 - **민감 정보를 가린 기록.** 활동 요약은 저장되기 전에 민감 정보가 가려집니다. 노출을 줄여 주지만 기밀성을 보장하지는 않습니다. 에이전트가 소유한 로그는 읽기 전용입니다.
-- **권한을 임의로 올리지 않음.** Noyce는 `--dangerously-skip-permissions`, `--yolo` 같은 옵션을 절대 넘기지 않습니다.
+- **스스로 권한을 올리지 않음.** Noyce는 Skip all permissions로 설정한 프로젝트에서만 `--dangerously-skip-permissions`, `--yolo` 같은 옵션을 넘기며, 자동 재개나 예약 실행에서는 절대 넘기지 않습니다.
 - **신뢰도 표시.** 모든 토큰 수, 비용, 한도에 정확한 값인지, 추정값인지, 알 수 없는 값인지 표시됩니다.
 - **암호화된 원격 접속.** 휴대폰과 브라우저 접속은 종단간 암호화 릴레이를 거칩니다. 독립적인 보안 검토는 아직 받지 않았습니다.
 

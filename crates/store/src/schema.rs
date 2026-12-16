@@ -512,6 +512,14 @@ impl Database {
         crate::profiles::migrate_v20(&mut self.conn)?;
         migrate_v21(&mut self.conn)?;
         migrate_v22(&mut self.conn)?;
+        // Chats Noyce hosted before their Codex threads were read as terminal sessions were
+        // stored as IDE chats and asked to be resumed: put back every one Noyce owns.
+        self.conn.execute_batch(
+            "UPDATE session SET surface='cli' WHERE surface='ide' AND id IN (
+                SELECT native_id FROM conversation_member WHERE native_id IS NOT NULL
+                UNION SELECT native_id FROM conversation_native_alias
+            );",
+        )?;
         Ok(())
     }
 }

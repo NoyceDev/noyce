@@ -74,6 +74,7 @@ pub const PROFILE_ALL_PREF_SCOPES: &[&str] = &[
     "bot_defaults",
     "mcp_servers",
     "jira_session_links",
+    "connections",
     "bot_inbox",
     "bot_seen_events",
     "bot_memory_meta",
@@ -84,6 +85,7 @@ pub const PROFILE_ALL_PREF_SCOPES: &[&str] = &[
     "bot_discord_listening_until",
     "claude_token",
     "k8s_monitor_config",
+    "agent_tool_policy",
 ];
 
 /// All profile-scoped OS secret-store keys.
@@ -95,6 +97,11 @@ pub const PROFILE_ALL_SECRET_KEYS: &[&str] = &[
     "linear_api_key",
     "mcp_server_values",
     "claude-oauth-token",
+    "conn_github",
+    "conn_gitlab",
+    "conn_linear",
+    "conn_jira",
+    "conn_bitbucket",
 ];
 
 /// All profile-scoped owner-private JSON credential files.

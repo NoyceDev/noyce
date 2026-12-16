@@ -46,7 +46,7 @@ test('screens reuse Skeleton.tsx instead of raw Loading... strings or legacy .sk
     'app-ui/shell/WorkersPane.tsx',
     'app-ui/shell/Search.tsx',
     'app-ui/shell/SessionToolbar.tsx',
-    'app-ui/shell/TasksSection.tsx',
+    'app-ui/screens/Tasks.tsx',
     'app-ui/ui/ImageViewer.tsx',
   ];
   for (const rel of files) {

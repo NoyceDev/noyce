@@ -5,7 +5,7 @@ import { createChannel, generateKeyPair } from '../../lib/remote-crypto.mjs';
 import { deviceProof, enrollmentDevice, forgetDevice, rememberDevice, savedDevice, type DeviceOffer } from '../../lib/remote-device';
 import { remoteRequestParts } from '../../lib/remote-upload.mjs';
 import { supabase } from '../../lib/supabase';
-import { parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost } from './host-selection';
+import { hostPaused, parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost } from './host-selection';
 import { offlineChatStore } from './offline-history';
 import { ago } from '../ui/format';
 import { CommandError } from './source';
@@ -370,8 +370,13 @@ export class RemoteLink {
   }
 
   /** Picks the newest desktop with account access on and returns its approved offer. */
-  private async findOffer(owner: string, epoch: number): Promise<{ offer: DeviceOffer; name: string } | 'pending' | 'away' | 'remote-off' | null> {
-    const hosts = await this.share(`hosts:${owner}`, async () => this.deps.supabase.from('spawnt_desktops').select('id,name,last_seen_at,remote_enabled').eq('user_id', owner).abortSignal(AbortSignal.timeout(10000)));
+  private async findOffer(owner: string, epoch: number): Promise<{ offer: DeviceOffer; name: string } | 'pending' | 'away' | 'remote-off' | 'paused' | null> {
+    const hosts = await this.share(`hosts:${owner}`, async () => {
+      const read = (columns: string) => this.deps.supabase.from('spawnt_desktops').select(columns).eq('user_id', owner).abortSignal(AbortSignal.timeout(10000));
+      const withAccepting = await read('id,name,last_seen_at,remote_enabled,accepting');
+      // An account directory without the newer column answers without it.
+      return withAccepting.error ? read('id,name,last_seen_at,remote_enabled') : withAccepting;
+    }) as { data: { id: string; name: string; last_seen_at: string; remote_enabled: boolean; accepting?: boolean | null }[] | null; error: unknown };
     if (hosts.error) throw new Error('Directory unavailable');
     const nowMs = Date.now();
     this.hosts = [...(hosts.data || [])]
@@ -382,6 +387,7 @@ export class RemoteLink {
         lastSeenAt: h.last_seen_at,
         online: Number.isFinite(Date.parse(h.last_seen_at)) && nowMs - Date.parse(h.last_seen_at) < ONLINE_WINDOW_MS,
         remoteEnabled: Boolean(h.remote_enabled),
+        accepting: typeof h.accepting === 'boolean' ? h.accepting : null,
       }));
     let preferredId = this.desktopId;
     if (!preferredId) {
@@ -397,6 +403,8 @@ export class RemoteLink {
     }
     this.desktopId = desktop.id;
     this.desktopName = desktop.name || 'Your desktop';
+    // Its own Remote switch is off: asking it to approve this phone would only repeat until it is on.
+    if (hostPaused(desktop)) return 'paused';
     for (let attempt = 0; attempt < 10; attempt++) {
       if (epoch !== this.epoch) return null;
       let saved = await within(this.deps.enrollmentDevice(owner, desktop.id), 10000);
@@ -482,6 +490,12 @@ export class RemoteLink {
         this.reason = 'Your desktop has not approved this phone yet. Open Noyce on it and accept, then it connects on its own.';
         this.set('offline');
         this.retry = setTimeout(() => void this.connect(), 5000);
+        return;
+      }
+      if (found === 'paused') {
+        this.reason = `Remote is paused on ${this.desktopName}. Turn on Remote in Noyce on that computer; this connects on its own once it is on.`;
+        this.set('offline');
+        this.retry = setTimeout(() => void this.connect(), 15000);
         return;
       }
       if (found === 'away' || found === 'remote-off') {

@@ -329,3 +329,16 @@ fn folder_lookups_are_reused_between_passes_and_refreshed_later() {
     );
     assert!(after.has_remote_key());
 }
+
+#[test]
+fn a_chat_on_an_ssh_machine_keeps_its_project_whatever_the_host_is_called() {
+    let counts = recompute(&[
+        ("noyce-oci/home/ubuntu", ""),
+        ("devbox/srv/app", ""),
+        ("dev@build.example.com/work/api", ""),
+    ]);
+    assert_eq!(
+        counts,
+        BTreeMap::from([("api".into(), 1), ("app".into(), 1), ("ubuntu".into(), 1)])
+    );
+}
