@@ -8,7 +8,9 @@ export interface SshTarget { id: string; host: string; user?: string | null; por
 export interface SshCheck {
   reachable: boolean;
   checked_at: string;
-  agents: { id: string; path: string }[];
+  agents: { id: string; path: string; signed_in?: 'yes' | 'no' | 'timeout' }[];
+  /** Every agent Noyce can run there, with its setup state and the commands to run on that machine. */
+  setup?: AgentSetupRow[];
   tmux?: string | null;
   git: boolean;
   folder?: string | null;
@@ -18,6 +20,8 @@ export interface SshCheck {
   error_code?: string | null;
   error?: string | null;
 }
+export type AgentSetupState = 'ready' | 'sign_in_required' | 'not_checked' | 'not_installed' | 'error';
+export interface AgentSetupRow { cli: string; name: string; state: AgentSetupState; install: string; sign_in: string; status_check?: string | null }
 export interface SshTunnel { id: string; target_id: string; host: string; local_port: number; remote_port: number; status: 'active' | 'stale' }
 /** Connection state of a chat whose agent runs on an SSH target. */
 export type RemoteState = 'connected' | 'reconnecting' | 'detached' | 'disconnected' | 'ended';

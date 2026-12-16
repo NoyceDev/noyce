@@ -6,12 +6,13 @@ import type { Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { useBusy } from '../ui/busy';
 import { Icon } from '../ui/Icon';
+import { CopyButton } from '../ui/Copy';
 import { Confirm } from '../ui/Confirm';
 import { SkRows } from '../ui/Skeleton';
 import { Select, SelectOption } from '../ui/Select';
 import { ago, reason } from '../ui/format';
 
-import { loadMachines, machineName, machineStatus, REMOTE_AGENTS, STATUS_TEXT, targetLabel, type RemoteState, type SshCheck, type SshTarget, type SshTunnel } from '../data/machines';
+import { loadMachines, machineName, machineStatus, REMOTE_AGENTS, STATUS_TEXT, targetLabel, type RemoteState, type AgentSetupRow, type AgentSetupState, type SshCheck, type SshTarget, type SshTunnel } from '../data/machines';
 
 export { REMOTE_AGENTS, isRemoteChat, machineName, startable, targetLabel } from '../data/machines';
 export type { SshCheck, SshTarget } from '../data/machines';
@@ -163,6 +164,44 @@ export function MachineState({ status, checkedAt }: { status: 'online' | 'offlin
  * The SSH machines in Settings > Machines: each target with Test, Edit (which also renames it)
  * and Remove, running remote agents, worktrees and port forwards.
  */
+const SETUP_TEXT: Record<AgentSetupState, string> = {
+  ready: 'Ready',
+  sign_in_required: 'Sign-in required',
+  not_checked: 'Installed, sign-in not checked',
+  not_installed: 'Not installed',
+  error: 'Sign-in check did not answer',
+};
+
+/**
+ * Each agent on a machine: Ready only when the agent's own status check said so there. Install and
+ * sign-in run on that machine, in a terminal there; Noyce never copies this computer's sign-ins.
+ */
+function MachineAgents({ machine, rows }: { machine: string; rows: AgentSetupRow[] }) {
+  const [showAll, setShowAll] = useState(false);
+  const installed = rows.filter((row) => row.state !== 'not_installed');
+  const missing = rows.filter((row) => row.state === 'not_installed');
+  const command = (text: string, what: string) => /^[a-z]/.test(text) && !text.startsWith('Install ') && !text.startsWith('Set ') && !text.startsWith('Follow ')
+    ? <span className="setup-cmd-line"><code>{text}</code><CopyButton text={text.replace(/ {2}\(.*\)$/, '')} label={`Copy ${what}`} /></span>
+    : <span>{text}</span>;
+  return (
+    <div className="machine-agents" role="list" aria-label={`Agents on ${machine}`}>
+      {installed.length === 0 && <p className="dev-note">No agents found there yet.</p>}
+      {[...installed, ...(showAll || installed.length === 0 ? missing : [])].map((row) => (
+        <div key={row.cli} role="listitem" className="machine-agent" data-state={row.state}>
+          <span className="machine-agent-head"><strong>{row.name}</strong><span className={`status ${row.state === 'ready' ? 'ok' : row.state === 'not_installed' || row.state === 'not_checked' ? 'muted' : 'warn'}`}>{SETUP_TEXT[row.state]}</span></span>
+          {row.state === 'not_installed' && <span className="setup-cmd"><span>In a terminal on {machine}:</span>{command(row.install, `${row.name} install command`)}</span>}
+          {(row.state === 'sign_in_required' || row.state === 'error') && <span className="setup-cmd"><span>Sign in on {machine}, in a terminal there:</span>{command(row.sign_in, `${row.name} sign-in command`)}</span>}
+          {row.state === 'not_checked' && <span className="setup-cmd"><span>Noyce cannot check this agent's sign-in. If it asks, sign in on {machine}:</span>{command(row.sign_in, `${row.name} sign-in command`)}</span>}
+        </div>
+      ))}
+      {installed.length > 0 && missing.length > 0 && (
+        <button type="button" className="btn sm ghost" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>{showAll ? 'Hide agents that are not installed' : `Install another agent (${missing.length})`}</button>
+      )}
+      <p className="faint small">Noyce does not copy this computer's sign-ins to other machines. After installing or signing in there, press Test.</p>
+    </div>
+  );
+}
+
 export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source; refreshKey?: number; onLoading?: (loading: boolean) => void }) {
   const uid = useId();
   const [targets, setTargets] = useState<SshTarget[] | null>(null);
@@ -350,7 +389,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
               <dl className="ssh-facts">
                 {c.reachable && <>
                   <dt>Agents</dt>
-                  <dd>{found.length ? found.join(', ') : 'None found. Install Claude Code or Codex there, then press Test.'}</dd>
+                  <dd>{c.setup ? <MachineAgents machine={machineName(t)} rows={c.setup} /> : found.length ? found.join(', ') : 'None found. Install Claude Code or Codex there, then press Test.'}</dd>
                   <dt>tmux</dt>
                   <dd>{c.tmux ? 'Found: agents keep running after a disconnect' : 'Not found: agents stop when the connection closes'}</dd>
                   <dt>Folder</dt>

@@ -224,13 +224,31 @@ fn check_script() -> String {
 {RESOLVE_DIR}
 printf 'folder=%s\n' "$d"
 for a in {agents}; do p=$(command -v "$a" 2>/dev/null) && printf 'agent=%s=%s\n' "$a" "$p"; done
+t=; command -v timeout >/dev/null 2>&1 && t="timeout 10"
+{checks}
 p=$(command -v tmux 2>/dev/null) && printf 'tmux=%s\n' "$p"
 command -v git >/dev/null 2>&1 && echo git=yes
 if [ -d "$d" ]; then echo folder_exists=yes; git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1 && echo git_repo=yes; fi
 printf 'system=%s\n' "$(uname -sm 2>/dev/null)"
 exit 0"#,
-        agents = AGENTS.iter().map(|a| a.cli).collect::<Vec<_>>().join(" ")
+        agents = AGENTS.iter().map(|a| a.cli).collect::<Vec<_>>().join(" "),
+        checks = sign_in_checks(),
     )
+}
+
+/// One line per agent with a status check: run it with no input and print only its exit code,
+/// so nothing the agent prints about the account leaves the machine.
+fn sign_in_checks() -> String {
+    AGENTS
+        .iter()
+        .filter_map(|agent| agent_setup(agent.cli).status.map(|status| (agent.cli, status)))
+        .map(|(cli, status)| {
+            format!(
+                r#"if command -v {cli} >/dev/null 2>&1; then $t {status} </dev/null >/dev/null 2>&1; printf 'signin=%s=%s\n' {cli} $?; fi"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `$1` folder, `$2` tmux session name (empty: no tmux), `$3` the agent command line.
@@ -381,6 +399,86 @@ pub(crate) fn parse_tmux_list(stdout: &str) -> Option<Vec<TmuxSession>> {
 pub(crate) struct FoundAgent {
     pub id: String,
     pub path: String,
+    /// What the agent's own sign-in check said on that machine: `yes`, `no` or `timeout`.
+    /// `None` when the agent has no check Noyce trusts, so it never reads as ready by guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in: Option<String>,
+}
+
+/// How to set an agent up on a machine Noyce reaches over SSH: the official install command, the
+/// sign-in that works without a browser on that machine, and the provider's own status check.
+/// Run on the machine by the person, never copied from this computer.
+pub(crate) struct AgentSetup {
+    pub install: &'static str,
+    pub sign_in: &'static str,
+    /// Exits 0 when signed in, nonzero otherwise. `None`: no check Noyce has verified.
+    pub status: Option<&'static str>,
+}
+
+pub(crate) fn agent_setup(cli: &str) -> AgentSetup {
+    match cli {
+        "claude" => AgentSetup {
+            install: "curl -fsSL https://claude.ai/install.sh | bash",
+            sign_in: "claude auth login",
+            status: Some("claude auth status"),
+        },
+        "codex" => AgentSetup {
+            install: "npm install -g @openai/codex",
+            sign_in: "codex login --device-auth",
+            status: Some("codex login status"),
+        },
+        "agy" => AgentSetup {
+            install: "Install the Antigravity CLI for Linux from https://antigravity.google/download",
+            sign_in: "agy login --no-browser",
+            status: Some("agy login --status"),
+        },
+        "opencode" => AgentSetup {
+            install: "curl -fsSL https://opencode.ai/install | bash",
+            sign_in: "opencode auth login",
+            status: None,
+        },
+        "aider" => AgentSetup {
+            install: "python -m pip install aider-install && aider-install",
+            sign_in: "Set the API key aider uses for your model in ~/.profile on that machine",
+            status: None,
+        },
+        "gemini" => AgentSetup {
+            install: "npm install -g @google/gemini-cli",
+            sign_in: "gemini  (then choose a sign-in method)",
+            status: None,
+        },
+        _ => AgentSetup {
+            install: "Follow the agent's own install guide",
+            sign_in: "Follow the agent's own sign-in guide",
+            status: None,
+        },
+    }
+}
+
+/// The per-agent setup the console shows for a machine, in the order of [`AGENTS`].
+pub(crate) fn setup_rows(check: &TargetCheck) -> Vec<serde_json::Value> {
+    AGENTS
+        .iter()
+        .map(|agent| {
+            let setup = agent_setup(agent.cli);
+            let found = check.agents.iter().find(|a| a.id == agent.cli);
+            let state = match found.map(|a| a.signed_in.as_deref()) {
+                None => "not_installed",
+                Some(Some("yes")) => "ready",
+                Some(Some("no")) => "sign_in_required",
+                Some(Some(_)) => "error",
+                Some(None) => "not_checked",
+            };
+            serde_json::json!({
+                "cli": agent.cli,
+                "name": agent.name,
+                "state": state,
+                "install": setup.install,
+                "sign_in": setup.sign_in,
+                "status_check": setup.status,
+            })
+        })
+        .collect()
 }
 
 /// What the last Test found on a target.
@@ -441,7 +539,23 @@ pub(crate) fn parse_check(stdout: &str, checked_at: &str) -> Option<TargetCheck>
                     check.agents.push(FoundAgent {
                         id: id.to_owned(),
                         path: path.to_owned(),
+                        signed_in: None,
                     });
+                }
+            }
+            "signin" => {
+                if let Some((id, code)) = value.split_once('=')
+                    && let Some(agent) = check.agents.iter_mut().find(|a| a.id == id)
+                    && agent_setup(id).status.is_some()
+                {
+                    agent.signed_in = Some(
+                        match code.trim() {
+                            "0" => "yes",
+                            "124" => "timeout",
+                            _ => "no",
+                        }
+                        .to_owned(),
+                    );
                 }
             }
             "tmux" if value.starts_with('/') => check.tmux = Some(value.to_owned()),
@@ -849,6 +963,15 @@ pub(crate) async fn run_raw(
 // Stored state: last checks and remote chats.
 // ---------------------------------------------------------------------------------------
 
+/// A check as the console reads it: what was found plus each agent's setup state and commands.
+pub(crate) fn check_view(check: &TargetCheck) -> Value {
+    let mut view = serde_json::to_value(check).unwrap_or_else(|_| json!({}));
+    if check.reachable {
+        view["setup"] = Value::Array(setup_rows(check));
+    }
+    view
+}
+
 pub(crate) fn load_checks(db: &Database) -> BTreeMap<String, TargetCheck> {
     db.conn_query_pref(CHECKS_KEY)
         .ok()
@@ -1057,7 +1180,7 @@ pub(crate) async fn remote_command(db: &Db, request: &Value) -> Value {
             };
             let check = run_check(&target).await;
             save_check(&*db.lock().await, &target.id, &check);
-            json!({"type": "ssh_check", "target_id": target.id, "check": check})
+            json!({"type": "ssh_check", "target_id": target.id, "check": check_view(&check)})
         }
         "ssh_launch" => launch(db, request).await,
         "ssh_session" => {
@@ -2570,6 +2693,53 @@ mod tests {
         assert!(check.git && check.folder_exists && check.git_repo);
         assert_eq!(check.system.as_deref(), Some("Linux x86_64"));
         assert!(parse_check("no marker", "x").is_none());
+    }
+
+    /// Phase 2: each agent on a machine reads as Ready only when its own sign-in check said so.
+    /// Agents without a check Noyce has verified say "not checked", never Ready.
+    #[test]
+    fn machine_agents_read_ready_only_from_their_own_sign_in_check() {
+        let out = "\u{1e}NOYCE-CHECK\u{1e}\nagent=claude=/usr/bin/claude\nagent=codex=/usr/bin/codex\nagent=agy=/usr/bin/agy\nagent=opencode=/usr/bin/opencode\nsignin=claude=0\nsignin=codex=1\nsignin=agy=124\nsignin=opencode=0\nsignin=gemini=0\n";
+        let check = parse_check(out, "2026-12-16T00:00:00Z").expect("check");
+        let rows = setup_rows(&check);
+        let state = |cli: &str| {
+            rows.iter()
+                .find(|row| row["cli"] == cli)
+                .map(|row| row["state"].as_str().unwrap_or_default().to_owned())
+                .unwrap_or_default()
+        };
+        assert_eq!(state("claude"), "ready");
+        assert_eq!(state("codex"), "sign_in_required");
+        assert_eq!(state("agy"), "error", "a check that timed out is not a sign-in answer");
+        assert_eq!(state("opencode"), "not_checked", "no verified check: never ready by guess");
+        assert_eq!(state("gemini"), "not_installed", "a sign-in line alone is not an install");
+        assert_eq!(rows.len(), AGENTS.len());
+        let codex = rows.iter().find(|row| row["cli"] == "codex").expect("codex");
+        assert_eq!(codex["sign_in"], "codex login --device-auth");
+        assert_eq!(codex["status_check"], "codex login status");
+        // Older saved checks have no sign-in field and still load.
+        let old: TargetCheck = serde_json::from_str(r#"{"reachable":true,"checked_at":"x","agents":[{"id":"claude","path":"/c"}]}"#).expect("old check");
+        assert_eq!(old.agents[0].signed_in, None);
+        assert_eq!(check_view(&old)["setup"][0]["state"], "not_checked");
+    }
+
+    /// The sign-in checks keep the account to the machine: only exit codes come back, nothing
+    /// reads from the terminal, and each is bounded in time.
+    #[test]
+    fn sign_in_checks_send_back_exit_codes_only() {
+        let script = check_script();
+        for cli in ["claude", "codex", "agy"] {
+            let status = agent_setup(cli).status.expect("status");
+            let line = script.lines().find(|line| line.contains(status)).expect(status);
+            assert!(line.contains("</dev/null >/dev/null 2>&1"), "{line}");
+            assert!(line.contains("$t "), "{line}");
+        }
+        assert!(script.contains(r#"t="timeout 10""#));
+        assert!(!script.contains("opencode auth"), "no unverified checks");
+        for agent in AGENTS {
+            let setup = agent_setup(agent.cli);
+            assert!(!setup.install.contains('\u{2014}') && !setup.sign_in.contains('\u{2014}'));
+        }
     }
 
     #[test]

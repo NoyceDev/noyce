@@ -683,6 +683,10 @@ a.btn { text-decoration: none; cursor: pointer; }
 .ssh-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px var(--s3); margin: 0; font-size: var(--t-small); }
 .ssh-facts dt { color: var(--muted); }
 .ssh-facts dd { margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
+.machine-agents { display: flex; flex-direction: column; gap: var(--s2); }
+.machine-agent { display: flex; flex-direction: column; gap: 2px; }
+.machine-agent-head { display: flex; align-items: baseline; gap: var(--s2); flex-wrap: wrap; }
+.machine-agents > .btn { align-self: flex-start; }
 .ssh-error { color: var(--danger); }
 .ssh-list { display: grid; gap: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--line); }
 /* Machines: status is a word with its own icon; colour only repeats it. */

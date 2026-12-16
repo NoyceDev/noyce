@@ -333,7 +333,10 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
                 let guard = db.lock().await;
                 (
                     load_targets(&guard),
-                    crate::ssh_remote::load_checks(&guard),
+                    crate::ssh_remote::load_checks(&guard)
+                        .iter()
+                        .map(|(id, check)| (id.clone(), crate::ssh_remote::check_view(check)))
+                        .collect::<std::collections::BTreeMap<_, _>>(),
                     crate::ssh_remote::session_summaries(&guard),
                 )
             };
