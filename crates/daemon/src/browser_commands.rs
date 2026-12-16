@@ -21,6 +21,9 @@ const PANE_CLAIM_WAIT: Duration = Duration::from_millis(1500);
 const NO_PANE: &str = "This chat is not open in Noyce Desktop, so nothing picked up the browser action. Open this chat in the Noyce Desktop window (the browser pane opens by itself), then request the action again.";
 /// The chat picked the job up and never came back. The pane runs the action whether or not it
 /// is on screen, so this is the page or the pane itself taking too long.
+/// A pane action reached no desktop window. Panes exist only in Noyce Desktop, so unlike page
+/// actions there is no headless stand-in.
+const NO_DESKTOP: &str = "No Noyce Desktop window has this chat open, so there are no panes to inspect or arrange. Ask the user to open this chat in Noyce Desktop, then request the action again.";
 const NO_REPLY: &str = "The browser action started but did not finish within 30 seconds. The page is probably still loading, or is waiting for something the action cannot answer. Open this chat's Browser pane to see where it stopped, then request the action again.";
 
 fn error(message: &str) -> Value {
@@ -29,8 +32,12 @@ fn error(message: &str) -> Value {
 
 /// What to say when a queued browser action ran out of time, told apart by whether a browser
 /// pane ever claimed it. The two have different causes and different things to do about them.
-const fn timeout_message(claimed: bool) -> &'static str {
-    if claimed { NO_REPLY } else { NO_PANE }
+const fn timeout_message(claimed: bool, pane_action: bool) -> &'static str {
+    match (claimed, pane_action) {
+        (true, _) => NO_REPLY,
+        (false, true) => NO_DESKTOP,
+        (false, false) => NO_PANE,
+    }
 }
 
 fn resolve_browser_profile(db: &noyce_store::Database, request: &Value) -> Result<String, String> {
@@ -125,8 +132,9 @@ pub(crate) async fn handle_with_profile(request: Value, profile_id: String) -> V
                 Ok(queued) => queued,
                 Err(message) => return error(message),
             };
-            let force_headless =
-                crate::browser_headless::force_headless_env() || request["headless"] == true;
+            let pane_action = PANE_ACTIONS.contains(&action.as_str());
+            let force_headless = !pane_action
+                && (crate::browser_headless::force_headless_env() || request["headless"] == true);
             if force_headless && crate::browser_headless::enabled() {
                 drop(jobs);
                 let reply = crate::browser_headless::execute(
@@ -174,7 +182,20 @@ pub(crate) async fn handle_with_profile(request: Value, profile_id: String) -> V
                 }
                 _ = claimed_notify.notified() => {}
                 _ = tokio::time::sleep(PANE_CLAIM_WAIT) => {
-                    if crate::browser_headless::enabled() {
+                    if pane_action {
+                        let unclaimed = {
+                            let mut jobs = JOBS.lock().await;
+                            if jobs.get(session).is_some_and(|job| !job.claimed) {
+                                jobs.remove(session);
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if unclaimed {
+                            return error(NO_DESKTOP);
+                        }
+                    } else if crate::browser_headless::enabled() {
                         let maybe_queued = {
                             let mut jobs = JOBS.lock().await;
                             if jobs.get(session).is_some_and(|job| !job.claimed) {
@@ -207,7 +228,7 @@ pub(crate) async fn handle_with_profile(request: Value, profile_id: String) -> V
                         .await
                         .remove(session)
                         .is_none_or(|job| job.claimed);
-                    error(timeout_message(claimed))
+                    error(timeout_message(claimed, pane_action))
                 }
             }
         }
@@ -277,6 +298,55 @@ pub const ACTIONS: [&str; 14] = [
     "viewport",
 ];
 
+/// Workspace pane actions (the `noyce_workspace` tool). They ride the browser queue because the
+/// same open chat window answers them, but they only open, select and resize panes: closing a
+/// pane or resetting the layout stays with the user.
+pub const PANE_ACTIONS: [&str; 3] = ["panes", "pane_open", "pane_split"];
+
+/// Panes an agent may open or resize.
+pub const PANES: [&str; 6] = ["browser", "terminal", "diff", "files", "overview", "git"];
+
+/// Bounds of a pane's share of the split it sits in.
+pub(crate) const SPLIT_MIN: f64 = 0.2;
+pub(crate) const SPLIT_MAX: f64 = 0.8;
+
+fn pane_request(action: &str, request: &Value) -> Result<Value, &'static str> {
+    let mut job = json!({ "action": action });
+    if action == "panes" {
+        return Ok(job);
+    }
+    let pane = request["pane"].as_str().filter(|pane| PANES.contains(pane)).ok_or(
+        "Could not queue the pane action because pane is missing or unknown. Use browser, terminal, diff, files, overview or git.",
+    )?;
+    job["pane"] = json!(pane);
+    if action == "pane_split" {
+        let ratio = request["ratio"]
+            .as_f64()
+            .filter(|ratio| (SPLIT_MIN..=SPLIT_MAX).contains(ratio))
+            .ok_or("Could not resize the pane because ratio must be a number from 0.2 to 0.8: the share of its split the pane takes.")?;
+        job["ratio"] = json!(ratio);
+        return Ok(job);
+    }
+    if pane == "browser" && !request["url"].is_null() {
+        if !request["url"].as_str().is_some_and(allowed_url) {
+            return Err(
+                "Could not open the browser pane because the URL is invalid. Pass an HTTP or HTTPS address without a user name or password.",
+            );
+        }
+        job["url"] = request["url"].clone();
+    }
+    if pane == "files" {
+        let path = short_text(&request["path"], 1024)
+            .filter(|path| !path.trim().is_empty() && !path.contains('\n'))
+            .ok_or("Could not open the file because path is missing. Pass a file path inside this chat's folder.")?;
+        if path.split(['/', '\\']).any(|part| part == "..") {
+            return Err("Could not open the file because the path leaves this chat's folder. Pass a path inside it.");
+        }
+        job["path"] = json!(path);
+    }
+    Ok(job)
+}
+
 /// Smallest and largest emulated page size an agent may ask for, in CSS pixels.
 pub(crate) const VIEWPORT_MIN: u64 = 200;
 pub(crate) const VIEWPORT_MAX: u64 = 4000;
@@ -343,6 +413,9 @@ pub fn agent_request(request: &Value) -> Result<Value, &'static str> {
     const BAD_TAB: &str = "Could not queue the browser action because tab_id is missing or invalid. Run list and pass one of its tab IDs.";
     const BAD_TARGET: &str = "Could not queue the browser action because it needs an element. Pass ref from snapshot (such as e12) or a CSS selector up to 512 characters.";
     let action = request["action"].as_str().unwrap_or_default();
+    if PANE_ACTIONS.contains(&action) {
+        return pane_request(action, request);
+    }
     let mut job = json!({ "action": action });
     match action {
         "list" => {}
@@ -446,7 +519,10 @@ pub fn agent_request(request: &Value) -> Result<Value, &'static str> {
 /// Moves anything the page wrote under `page_content` with a notice, so an agent can tell page
 /// data from Noyce's own words. `list` and `open` return only addresses Noyce or the agent chose.
 fn mark_page_content(action: &str, reply: Value) -> Value {
-    if reply["type"] != "browser_agent" || matches!(action, "list" | "open") {
+    if reply["type"] != "browser_agent"
+        || matches!(action, "list" | "open")
+        || PANE_ACTIONS.contains(&action)
+    {
         return reply;
     }
     let mut result = reply["result"].clone();
@@ -558,8 +634,9 @@ mod tests {
     /// was never there.
     #[test]
     fn an_expired_browser_action_says_whether_a_pane_was_listening() {
-        assert_eq!(timeout_message(false), NO_PANE);
-        assert_eq!(timeout_message(true), NO_REPLY);
+        assert_eq!(timeout_message(false, false), NO_PANE);
+        assert_eq!(timeout_message(true, false), NO_REPLY);
+        assert_eq!(timeout_message(false, true), NO_DESKTOP);
         assert!(NO_PANE.contains("not open in Noyce Desktop"));
         assert!(NO_REPLY.contains("did not finish"));
         // The pane runs the action off screen too, so the advice must not be "go and look".
@@ -603,6 +680,84 @@ mod tests {
         assert!(job["id"].is_string(), "the native id must reach the queue");
         handle_for_conversation(&db, json!({"type":"browser_reply", "session_id":"native-host", "id":job["id"], "result":{"tabs":[]}})).await;
         assert_eq!(submit.await.expect("submit")["result"]["tabs"], json!([]));
+    }
+
+    /// R3: agents may look at, open, select and resize panes, within bounds, and nothing else.
+    #[test]
+    fn pane_actions_pass_on_only_checked_fields() {
+        assert_eq!(
+            agent_request(&json!({"action": "panes", "pane": "x", "extra": 1})).expect("panes"),
+            json!({"action": "panes"})
+        );
+        assert_eq!(
+            agent_request(&json!({"action": "pane_open", "pane": "git", "url": "https://x.test"}))
+                .expect("git"),
+            json!({"action": "pane_open", "pane": "git"})
+        );
+        assert_eq!(
+            agent_request(&json!({"action": "pane_open", "pane": "browser", "url": "http://localhost:3000"}))
+                .expect("browser"),
+            json!({"action": "pane_open", "pane": "browser", "url": "http://localhost:3000"})
+        );
+        assert!(agent_request(&json!({"action": "pane_open", "pane": "browser", "url": "file:///etc"})).is_err());
+        assert!(agent_request(&json!({"action": "pane_open", "pane": "files"})).is_err());
+        assert!(agent_request(&json!({"action": "pane_open", "pane": "files", "path": "../secret"})).is_err());
+        assert!(agent_request(&json!({"action": "pane_open", "pane": "files", "path": "src\\..\\x"})).is_err());
+        assert_eq!(
+            agent_request(&json!({"action": "pane_open", "pane": "files", "path": "src/main.rs"}))
+                .expect("files")["path"],
+            "src/main.rs"
+        );
+        // Closing and resetting are never agent actions.
+        for action in ["pane_close", "layout_reset"] {
+            assert!(agent_request(&json!({"action": action, "pane": "git"})).is_err(), "{action}");
+        }
+        assert!(agent_request(&json!({"action": "pane_open", "pane": "chat"})).is_err());
+        assert!(agent_request(&json!({"action": "pane_split", "pane": "diff", "ratio": 0.19})).is_err());
+        assert!(agent_request(&json!({"action": "pane_split", "pane": "diff", "ratio": 0.81})).is_err());
+        assert!(agent_request(&json!({"action": "pane_split", "pane": "diff", "ratio": "0.5"})).is_err());
+        assert_eq!(
+            agent_request(&json!({"action": "pane_split", "pane": "diff", "ratio": 0.2})).expect("min")["ratio"],
+            0.2
+        );
+        assert_eq!(
+            agent_request(&json!({"action": "pane_split", "pane": "terminal", "ratio": 0.8})).expect("max")["ratio"],
+            0.8
+        );
+    }
+
+    /// R3: with no desktop window for the chat, a pane action fails at once with what to do,
+    /// rather than falling back to the headless browser or waiting 30 seconds.
+    #[tokio::test]
+    async fn a_pane_action_without_a_desktop_window_fails_clearly() {
+        let started = std::time::Instant::now();
+        let reply = handle(json!({"type":"browser_agent", "session_id":"pane-nobody", "action":"panes"})).await;
+        assert_eq!(reply["type"], "error");
+        assert_eq!(reply["message"], NO_DESKTOP);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(JOBS.lock().await.get("pane-nobody").is_none(), "the job must not linger");
+    }
+
+    /// A desktop window that polls gets the pane job and its observed layout goes back as is.
+    #[tokio::test]
+    async fn a_pane_action_reaches_the_open_window_and_returns_its_layout() {
+        let submit = tokio::spawn(handle(json!({"type":"browser_agent", "session_id":"pane-open",
+            "action":"pane_split", "pane":"diff", "ratio":0.4})));
+        let mut job = Value::Null;
+        for _ in 0..200 {
+            let poll = handle(json!({"type":"browser_poll", "session_id":"pane-open"})).await;
+            if !poll["request"].is_null() {
+                job = poll["request"].clone();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(job["action"], "pane_split");
+        assert_eq!(job["ratio"], 0.4);
+        let layout = json!({"panes":[{"pane":"diff","title":"Diff","x":60,"y":0,"w":40,"h":100}]});
+        handle(json!({"type":"browser_reply", "session_id":"pane-open", "id":job["id"], "result":layout})).await;
+        let reply = submit.await.expect("submit");
+        assert_eq!(reply["result"], layout, "no page_content wrapping for pane results");
     }
 
     #[test]

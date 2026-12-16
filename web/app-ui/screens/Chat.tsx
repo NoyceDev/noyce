@@ -36,6 +36,8 @@ import {
   isToolPane,
   readPinnedPanes,
   renamePane,
+  resizeGridColumn,
+  resizeGridRow,
   resolvePaneTarget,
   togglePanePin,
   type PinnedPaneTarget,
@@ -43,6 +45,7 @@ import {
   type WorkspacePane,
 } from '../ui/workspace-layout';
 import { registerLinkHost } from '../ui/links';
+import { isPaneAgentRequest, observePanes, planSplit, resolveAgentPane, type PaneAgentRequest } from '../ui/pane-agent';
 import { BrowserPane, desktopBrowser, useBrowserStatus, type BrowserReply, type BrowserRequest } from '../ui/BrowserPane';
 import { DevicePane } from '../ui/DevicePane';
 import { ANNOTATE_TOGGLE, notesLabel } from '../ui/annotate';
@@ -1681,7 +1684,10 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       try {
         const reply = await source.command({ type: 'browser_poll', session_id: browserSession }, 'browser_poll', 3000);
         if (!alive) return;
-        const pending = reply.request as BrowserRequest | null;
+        const queued = reply.request as BrowserRequest | PaneAgentRequest | null;
+        // Pane actions are answered here and never take over the browser pane.
+        if (isPaneAgentRequest(queued)) { void paneAgent.current(queued); return void (timer = window.setTimeout(poll, 500)); }
+        const pending = queued as BrowserRequest | null;
         if (pending) revealBrowser.current();
         setBrowserAgent((current) => pending ?? (current?.id === reply.active_id ? current : null));
       } catch { /* Keep browsing while the daemon reconnects. */ }
@@ -1690,6 +1696,71 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     timer = window.setTimeout(poll, 500);
     return () => { alive = false; clearTimeout(timer); };
   }, [source, browserSession, restoringResources]);
+  // noyce_workspace: report, open and resize panes for an agent. It never closes a pane or
+  // resets the layout, and it answers with the layout read back from the window.
+  const workspaceRoot = useRef<HTMLDivElement | null>(null);
+  const paneState = useRef({ splitPanes, layout, panes, activePreviewPath, panelOpen });
+  paneState.current = { splitPanes, layout, panes, activePreviewPath, panelOpen };
+  const settle = () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 220))));
+  const observed = () => {
+    const root = workspaceRoot.current;
+    if (!root) throw new Error('The workspace is not on screen. Ask the user to bring this chat to the front.');
+    const { splitPanes: split } = paneState.current;
+    return observePanes(root, (pane) => paneTitles.get(pane) ?? paneLabels[pane as keyof typeof paneLabels] ?? pane, (pane) => pane === split.activePane);
+  };
+  const openForAgent = async (request: PaneAgentRequest) => {
+    const name = request.pane;
+    if (name === 'browser') openBrowser(request.url);
+    else if (name === 'terminal') {
+      if (conv.isOffline) throw new Error('This chat is not running, so it has no agent terminal. Ask the user to resume it first.');
+      openTerminal('agent');
+    } else if (name === 'git') openGitPane();
+    else if (name === 'overview') { if (!paneState.current.panelOpen) onOpenPanel?.(); activatePane('overview'); }
+    else if (name === 'files') openPreview(await openWorkspaceFile(source, chat.hostedId || chat.id, request.path ?? ''));
+    else if (name === 'diff') {
+      const reply = await source.command({ type: 'session_changes', session_id: chat.id }, 'session_changes', 30000);
+      const first = changesFromReply(reply)[0];
+      if (!first) throw new Error('This chat has no changes to show, so there is no diff to open.');
+      if (first.pending) openPendingChange(first); else setOpenDiff(first);
+    }
+  };
+  const runPaneAgent = async (request: PaneAgentRequest): Promise<BrowserReply> => {
+    try {
+      if (request.action === 'pane_open' && request.pane) {
+        await openForAgent(request);
+        await settle();
+        if (!resolveAgentPane(request.pane, paneState.current.panes, { browser: recentBrowsers.current[0], file: paneState.current.activePreviewPath })) {
+          return { error: roomFor ? 'The workspace is full, so Noyce asked the user which pane to close to make room. Ask the user, then request it again.' : `Noyce could not open the ${request.pane} pane.` };
+        }
+      }
+      if (request.action === 'pane_split' && request.pane && typeof request.ratio === 'number') {
+        const target = resolveAgentPane(request.pane, paneState.current.panes, { browser: recentBrowsers.current[0], file: paneState.current.activePreviewPath });
+        if (!target) return { error: `The ${request.pane} pane is not open. Open it with pane_open first.` };
+        if (target === 'overview' && !paneState.current.layout.maximized) {
+          paneState.current.layout.setDock(paneState.current.layout.edge, Math.min(0.75, request.ratio));
+        } else {
+          activatePane(target);
+          await settle();
+          const { splitPanes: split, layout: current } = paneState.current;
+          const plan = planSplit(target, request.ratio, split.colDividers, split.rowDividers);
+          if (!plan) return { error: `The ${request.pane} pane has no neighbour to share a split with (it may be the only pane, a tab, or the window is too narrow). Nothing changed.` };
+          const grid = plan.kind === 'column'
+            ? resizeGridColumn(current.saved.grid, plan.divider.row, { left: plan.divider.leftPane, right: plan.divider.rightPane, open: plan.divider.open }, plan.next)
+            : resizeGridRow(current.saved.grid, plan.divider.row, plan.next);
+          current.apply({ ...current.saved, grid });
+        }
+        await settle();
+      }
+      return { result: observed() };
+    } catch (e) {
+      return { error: e instanceof Error ? e.message.slice(0, 1000) : 'The pane action failed.' };
+    }
+  };
+  const paneAgent = useRef(async (_request: PaneAgentRequest) => {});
+  paneAgent.current = async (request: PaneAgentRequest) => {
+    const reply = await runPaneAgent(request);
+    void source.command({ type: 'browser_reply', session_id: browserSession, id: request.id, ...reply }, 'browser_reply', 3000).catch(() => undefined);
+  };
   const replyToBrowserAgent = (id: string, reply: BrowserReply) => {
     setBrowserAgent((current) => current?.id === id ? null : current);
     void source.command({ type: 'browser_reply', session_id: browserSession, id, ...reply }, 'browser_reply', 3000)
@@ -1951,7 +2022,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const moveControl = <MovePaneControl panes={panes} move={(pane, target, placement) => { layout.move(pane, target, placement, new Set(panes)); activatePane(pane); }} canUndo={layout.canUndo} onUndo={layout.undo} />;
 
   return (
-    <div className="chat-workspace" {...paneDrop.events} data-drop-pane={paneDrop.hint?.pane} data-drop-placement={paneDrop.hint?.placement} data-drop-label={paneDrop.hint?.label} data-dock={layout.edge} data-overview={panelOpen}
+    <div className="chat-workspace" ref={workspaceRoot} {...paneDrop.events} data-drop-pane={paneDrop.hint?.pane} data-drop-placement={paneDrop.hint?.placement} data-drop-label={paneDrop.hint?.label} data-dock={layout.edge} data-overview={panelOpen}
       data-split-tree={String(!layout.maximized)} data-maximized={panelOpen && layout.maximized} style={{ '--overview-size': layout.ratio * 100 + '%' } as CSSProperties}>
       {splitPanes.activePane !== 'chat' && splitPanes.activePane !== 'overview' && !splitPanes.activePane.startsWith('browser:') && <nav className="mobile-tool-nav" aria-label="Tool navigation"><button type="button" className="btn" onClick={() => activatePane('chat')}><Icon name="back" size={16} />Back to chat</button><span className="grow ellipsis">{paneLabels[splitPanes.activePane]}</span></nav>}
       {titlebarSlot ? createPortal(moveControl, titlebarSlot) : moveControl}
