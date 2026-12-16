@@ -12,6 +12,21 @@ Follow this runbook when cutting any release. Publishing steps (the GitHub relea
 
 What ships: the Windows setup wizard (`Noyce-Setup.exe`, Inno Setup) and the Android APK are built locally; macOS (`.dmg`, `.zip`), Linux (`.deb`, `.zip`) and the CLI archives come from CI; npm packages and the website follow. Sign the Android APK with the consistent release keystore (kept outside the repo, passed through `NOYCE_ANDROID_SIGNING`) so it updates in place instead of reinstalling.
 
+## Release inputs on the release machine
+
+Keys, signing files and tool paths live outside the repository. On the owner's Windows machine they are listed in `localdocs/release-local.md` (gitignored): the update public key file, the Android keystore and its properties file, `google-services.json`, the reference APK for signer continuity, the JDK, Inno Setup's `ISCC.exe`, the warm release cargo target and the local build driver. Read that file first. Use paths only: never print, paste or commit a key, password or properties file.
+
+| Variable | What it points at |
+| :--- | :--- |
+| `NOYCE_UPDATE_PUBLIC_KEY` | the 64-hex Ed25519 update public key, set before any release `cargo build` |
+| `NOYCE_ANDROID_SIGNING` | the signing properties file (absolute `storeFile`) for the release keystore |
+| `NOYCE_GOOGLE_SERVICES` | `google-services.json` for push |
+| `JAVA_HOME`, `ANDROID_HOME` | JDK 21 and the Android SDK (platform 36) |
+| `INNO_SETUP_COMPILER` | `ISCC.exe` when Inno Setup is not installed system-wide |
+| `CARGO_TARGET_DIR` | a warm release target on a drive with room (a cold release build takes about 30 minutes) |
+
+After every APK build, compare `apksigner verify --print-certs` with the previous release APK. The certificate SHA-256 must match, or phones must uninstall to update. A keystore inside a checkout is not the release key.
+
 ## Automated version synchronization
 
 Noyce keeps one version across the repository. Run the bumper instead of editing by hand:
@@ -118,6 +133,23 @@ Signing `latest.json` is a separate owner step (`docs/release-signing.md`).
    gh release upload vX.Y.Z dist/noyce-android-X.Y.Z.apk
    ```
    The APK loads the hosted `/remote` page, so web-only changes reach the app after the website deploy without a new APK; ship a new APK when anything under `mobile/` changes, and with every release so versions stay aligned. Before uploading, install it on a phone (`adb install -r`), open it, sign in, and add the Activity, Limits, Today and Waiting widgets to confirm they fill and show "Updated ... ago". Never commit the keystore, its properties file or `google-services.json`. Losing the keystore means users must uninstall to update, so back it up.
+
+## Pre-release (Windows setup and APK only)
+
+For a test build that must not reach stable users (the v2.2.2 and v2.3.0 pattern):
+
+1. Deploy the website first, from the commit before the version bump. `web/app/downloads/[asset]` redirects to the release named by `web/package.json`'s version, so a site deployed after the bump would send every download link to the pre-release.
+2. Bump with `bump-version.mjs` and commit on the working branch (never on `main`).
+3. Build locally: Windows with `cargo build --release --locked -p noyce`, the Electron package and `installer/windows/inno.cjs` (`buildInstaller`); Android with `mobile/scripts/build-apk.mjs`. The local driver named in `localdocs/release-local.md` does both and checks versions and the APK signer.
+4. Name the files `Noyce-Setup-X.Y.Z.exe` and `noyce-android-X.Y.Z.apk`, write `SHA256SUMS.txt` for both, push the branch and tag, then `gh release create vX.Y.Z --prerelease --target <bump commit> --title "Noyce vX.Y.Z pre-release"` with those three files.
+5. Do not touch `latest.json`, npm or the download page. After upload, compare each GitHub asset digest with the local file.
+
+The Android version code is `major*10000+minor*100+patch`, so a pre-release installs over the last stable APK. The stable release after it takes the next patch version.
+
+## Other services
+
+- Relay (relay.noyce.dev): Fly app in `workers/remote-relay/fly` (`fly deploy` there). Deploy only when `workers/remote-relay` changed since the live version; `curl https://relay.noyce.dev/health` names the service.
+- Database: new files in `supabase/migrations/` are run by the owner in the Supabase SQL editor. The daemon must keep working without a new column (it drops unknown fields), so a release never blocks on a migration.
 
 ## Website deploys (manual)
 
