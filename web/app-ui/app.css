@@ -688,6 +688,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 .machine-agent { display: flex; flex-direction: column; gap: 2px; }
 .machine-agent .setup-cmd { margin-top: 2px; }
 .machine-agent .setup-cmd > span:not(.setup-cmd-line) { color: var(--muted); }
+.machine-agent .setup-cmd-line { display: flex; flex-wrap: wrap; gap: 4px var(--s2); }
+.machine-agent .setup-cmd-line code { white-space: pre; overflow-wrap: normal; overflow-x: auto; min-width: 0; max-width: calc(100% - 36px); }
 .machine-agents > .btn.ghost { padding-inline: 0; }
 .machine-terminal { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s2); }
 .machine-terminal .term-host { flex: none; height: 320px; border: 1px solid var(--line); border-radius: 6px; }
