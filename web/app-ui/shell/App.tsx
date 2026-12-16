@@ -992,7 +992,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
       <div className="body" data-sidebar-open={sidebarOpen}>
         <div id="app-sidebar-shell" ref={sidebarShellRef} className="sidebar-shell" data-collapsed={!sidebarOpen && !sidebarPeek} data-peek={!sidebarOpen && sidebarPeek ? 'true' : undefined}
           style={{ '--sidebar-width': sidebarWidth + 'px' } as CSSProperties}
-          onPointerEnter={() => { if (!sidebarOpen && canPeek()) schedulePeek(true, 220); }}
+          onPointerEnter={() => { if (!sidebarOpen && canPeek()) schedulePeek(true, 400); }}
           onPointerLeave={() => { if (!sidebarOpen) schedulePeek(false, 280); }}
           onFocus={() => { if (!sidebarOpen && !phone()) schedulePeek(true, 0); }}
           onBlur={(event) => { if (!sidebarOpen && !event.currentTarget.contains(event.relatedTarget as Node | null)) schedulePeek(false, 120); }}

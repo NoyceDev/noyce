@@ -4377,3 +4377,20 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
    lines it scrolls over never show above it. */
 .set-head { top: -28px; }
 @media (max-width: 760px) { .set-head { top: calc(var(--s4) * -1); } }
+/* The unpinned rail opens by growing out of its own 56px edge, with the labels fading in a beat
+   later, instead of jumping to full width in one frame. Waits for the pointer to rest (App.tsx). */
+@keyframes sidebar-peek-grow {
+  from { clip-path: inset(0 calc(100% - 56px) 0 0); box-shadow: none; }
+  to { clip-path: inset(0 0 0 0); }
+}
+@keyframes sidebar-peek-fade { from { opacity: 0; } to { opacity: 1; } }
+@media (min-width: 761px) {
+  .sidebar-shell[data-peek='true'] > .sidebar { animation: sidebar-peek-grow 200ms cubic-bezier(0.2, 0, 0, 1); }
+  .sidebar-shell[data-peek='true'] .nav-label,
+  .sidebar-shell[data-peek='true'] .sidebar-tree-wrap { animation: sidebar-peek-fade 160ms 70ms ease-out both; }
+}
+@media (min-width: 761px) and (prefers-reduced-motion: reduce) {
+  .sidebar-shell[data-peek='true'] > .sidebar,
+  .sidebar-shell[data-peek='true'] .nav-label,
+  .sidebar-shell[data-peek='true'] .sidebar-tree-wrap { animation: none; }
+}
