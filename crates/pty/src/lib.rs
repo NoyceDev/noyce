@@ -3750,6 +3750,29 @@ pub async fn interrupt_turn(record: &SessionRecord) -> Result<bool, Error> {
     }
 }
 
+/// Asks a terminal host to stop the turn its screen shows working: it sends Esc and then closes
+/// what the turn left running (Codex background terminals). `Ok(Some(true))` when Esc went in,
+/// `Ok(None)` when the host saw no working turn (nothing was typed, so the caller may send Esc
+/// itself), `Ok(Some(false))` when the terminal refused input. `Err` when the outcome is
+/// unknown: Esc may have gone in, so it must not be sent again.
+///
+/// # Errors
+/// Returns [`Error`] if the host cannot be reached or does not answer in time.
+pub async fn interrupt_terminal(record: &SessionRecord) -> Result<Option<bool>, Error> {
+    let response = host_client()?
+        .post(format!("http://127.0.0.1:{}/interrupt", record.port))
+        .bearer_auth(&record.token)
+        .send()
+        .await
+        .map_err(|error| Error::Process(error.to_string()))?;
+    match response.status() {
+        StatusCode::OK => Ok(Some(true)),
+        StatusCode::NOT_FOUND => Ok(None),
+        StatusCode::CONFLICT => Ok(Some(false)),
+        other => Err(Error::Process(format!("interrupt status {other}"))),
+    }
+}
+
 /// Whether the hosted agent is working on a turn right now. `None` when the host cannot say
 /// (a PTY host) or cannot be reached.
 pub async fn turn_busy(record: &SessionRecord) -> Option<bool> {

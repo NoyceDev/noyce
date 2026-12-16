@@ -137,8 +137,21 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
                         && waiting.is_none()
                         && !approval_pending =>
                 {
-                    match noyce_pty::send_input(&record, b"\x1b").await {
-                        Ok(()) => stopped(true),
+                    // When the screen shows the turn working, the host sends Esc itself and
+                    // then closes what the turn left running (Codex background terminals). Only
+                    // a host that typed nothing hands Esc back to this path: a second Esc would
+                    // open Codex's edit-previous-message mode.
+                    let host = if busy == Some(true) {
+                        noyce_pty::interrupt_terminal(&record).await
+                    } else {
+                        Ok(None)
+                    };
+                    match host {
+                        Ok(Some(sent)) => stopped(sent),
+                        Ok(None) => match noyce_pty::send_input(&record, b"\x1b").await {
+                            Ok(()) => stopped(true),
+                            Err(_) => unconfirmed(),
+                        },
                         Err(_) => unconfirmed(),
                     }
                 }

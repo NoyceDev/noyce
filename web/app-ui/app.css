@@ -4040,7 +4040,9 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 @media (min-width: 761px) and (max-width: 1100px) {
   .titlebar .today { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 1; }
   .chat-workspace[data-overview="true"]:not([data-maximized="true"]):not([data-dock="left"]):not([data-dock="top"]):not([data-dock="bottom"]) > .overview {
-    position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; flex: none; width: min(420px, 62%) !important;
+    /* The split layout places panes by their left edge; the overlay is anchored to the right, so
+       it clears that edge (it ran off the screen at 768 px). */
+    position: absolute; top: 0; right: 0; bottom: 0; left: auto; height: auto; z-index: 5; flex: none; width: min(420px, 62%) !important;
     background: var(--panel); border-left: 1px solid var(--line-strong); box-shadow: var(--shadow);
   }
   .chat-workspace[data-overview="true"]:not([data-maximized="true"]):not([data-dock="left"]):not([data-dock="top"]):not([data-dock="bottom"]) > .overview-divider { display: none; }
