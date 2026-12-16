@@ -291,20 +291,26 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "GitHub",
             &["github.com", "api.github.com"],
-            "Pull requests and tasks, through your own gh command and its sign-in.",
+            "Pull requests and tasks through your sign-in or gh, and listing and cloning repositories when you start a chat from one.",
             Use::OnRequest,
         ),
         entry(
             "GitLab",
             &["gitlab.com or your GitLab host"],
-            "Merge requests and pipelines, with the token you saved.",
+            "Merge requests and pipelines, and listing and cloning repositories for a new chat, with your sign-in or saved token.",
             Use::from(setup.gitlab),
         ),
         entry(
             "Bitbucket",
-            &["api.bitbucket.org"],
-            "Pull requests and pipelines, with the token you saved.",
+            &["api.bitbucket.org", "bitbucket.org"],
+            "Pull requests and pipelines, and listing and cloning repositories for a new chat, with your sign-in or saved token.",
             Use::from(setup.bitbucket),
+        ),
+        entry(
+            "Clone URL",
+            &["the Git host you enter"],
+            "Clones a repository from an address you type in New chat, with your own Git credentials.",
+            Use::OnRequest,
         ),
         entry(
             "Jira",

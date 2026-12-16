@@ -52,7 +52,7 @@ pub struct ScopedAffinityRule {
     pub offline_policy: AffinityOfflinePolicy,
 }
 
-fn agent_cli_binary(canonical: &str) -> Option<&'static str> {
+pub(crate) fn agent_cli_binary(canonical: &str) -> Option<&'static str> {
     match canonical {
         "claude-code" => Some("claude"),
         "codex" => Some("codex"),

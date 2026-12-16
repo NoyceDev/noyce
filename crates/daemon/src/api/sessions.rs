@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// The part of the app state a launch needs.
+struct LaunchDb {
+    db: std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
+}
+
 /// Query parameters for listing sessions with pagination & filters.
 #[derive(Debug, Deserialize, Default)]
 pub struct SessionQueryParams {
@@ -77,14 +82,28 @@ pub struct LaunchSessionRequest {
     /// Optional provider account profile identifier.
     #[serde(default)]
     pub profile_id: Option<String>,
+    /// A worktree a repository preparation already made for this chat (`repo_prep`): the chat
+    /// takes its session id, and no other worktree is made. Never read from a request body.
+    #[serde(skip)]
+    pub(crate) prepared: Option<crate::worktree_session::WorktreeRecord>,
 }
 
 pub(super) async fn launch_session_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
-    Json(mut payload): Json<LaunchSessionRequest>,
+    Json(payload): Json<LaunchSessionRequest>,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    launch_with_db(state.db.clone(), payload).await
+}
+
+/// The launch itself, needing only the database, so a prepared repository starts its chat the
+/// same way the New chat box does.
+pub(crate) async fn launch_with_db(
+    db: std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
+    mut payload: LaunchSessionRequest,
+) -> Result<axum::response::Response, StatusCode> {
+    let state = LaunchDb { db };
     // A plugin agent preset from the agent picker starts like a saved terminal agent profile.
     if let Some(profile) = payload
         .agent
@@ -95,7 +114,7 @@ pub(super) async fn launch_session_handler(
         payload.agent = "generic-cli".to_owned();
     }
     if matches!(payload.agent.as_str(), "generic-cli" | "generic-cli-resume") {
-        return super::generic_cli::launch(state, payload).await;
+        return super::generic_cli::launch_with_db(state.db, payload).await;
     }
     if let Some(effort) = &payload.effort
         && !crate::api::allows_effort(&payload.agent, payload.model.as_deref(), effort).await
@@ -110,13 +129,18 @@ pub(super) async fn launch_session_handler(
         )
             .into_response());
     }
-    let session_id = format!(
-        "{}-{}",
-        payload.agent,
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+    let session_id = payload.prepared.as_ref().map_or_else(
+        || {
+            format!(
+                "{}-{}",
+                payload.agent,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            )
+        },
+        |record| record.session_id.clone(),
     );
     let repo = std::path::Path::new(&payload.repo_path);
     let starting = match crate::wsl_launch::preflight(&payload.agent, repo).await {
@@ -139,14 +163,19 @@ pub(super) async fn launch_session_handler(
                 .into_response());
         }
     };
-    let isolated = match crate::worktree_api::prepare_launch(
-        repo,
-        &session_id,
-        payload.worktree,
-        payload.worktree_branch.as_deref(),
-    )
-    .await
-    {
+    let prepared = payload.prepared.take();
+    let isolated = match match prepared {
+        Some(record) => Ok(Some(record)),
+        None => {
+            crate::worktree_api::prepare_launch(
+                repo,
+                &session_id,
+                payload.worktree,
+                payload.worktree_branch.as_deref(),
+            )
+            .await
+        }
+    } {
         Ok(record) => record,
         Err(error) => {
             return Ok((

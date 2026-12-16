@@ -94,6 +94,8 @@ mod remote_lane;
 pub(crate) mod remote_scope;
 mod remote_terminal;
 mod remote_trust;
+mod repo_list;
+mod repo_prep;
 mod repo_triggers;
 mod retention;
 mod running;

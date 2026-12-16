@@ -502,6 +502,7 @@ impl Host for LiveHost {
                     worktree: true,
                     worktree_branch: Some(request.branch.clone()),
                     profile_id: Some(profile.to_owned()),
+                    prepared: None,
                 };
                 let response = crate::api::generic_cli::launch_with_db(self.db.clone(), launch)
                     .await

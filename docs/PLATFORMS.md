@@ -43,6 +43,14 @@ Windows x64 is the only platform whose desktop app installs updates itself. The 
 - Onboarding checks each agent inside the distro and names it, with the command to run there.
 - Known gaps: WSL 1 distros and distros without a `\\wsl.localhost` share are unverified. The Claude hook inside a distro needs `noyce integrate claude` run there; without it, sessions still ingest (fail open).
 
+## New chat from a repository
+
+New chat can start from a GitHub, GitLab or Bitbucket repository (listed with the profile's sign-in, a saved token, or `gh` for GitHub) or from any clone URL. Noyce clones into `~/noyce/repos/<host>/<owner>/<repo>` (or `$NOYCE_HOME/repos/...`), reuses a clone whose `origin` matches, fetches the chosen branch and gives the chat its own worktree. A token reaches Git only through the child environment, read by a one-command credential helper; it is never in a URL, an argument or `.git/config`. Nothing is reset or pulled, and setup scripts in the repository are not run.
+
+- Windows, macOS and Linux: clones on this computer.
+- WSL: clones into the distro's `~/noyce/repos` with the distro's Git; the token crosses through `WSLENV`. The distro must be running.
+- SSH machines: not supported yet. The SSH launch starts in the machine's configured folder and has no way to hand a token to the remote Git without putting it on that machine; start a chat there from its folder instead.
+
 ## Workspace terminal shells
 
 The new-terminal menu lists only shells found on the computer, and each project keeps its own default (stored in Noyce's local database). Changing the default leaves open terminals running. Every shell starts interactive so the user's profile loads (nvm, pyenv, PATH changes); Noyce does not activate tool environments itself.

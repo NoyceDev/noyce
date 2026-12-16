@@ -2401,6 +2401,10 @@ async fn dispatch_request(
         Some(
             "desktop_qa_windows" | "desktop_qa_authorize" | "desktop_qa_action" | "desktop_qa_stop",
         ) => crate::desktop_control::remote_command(&request).await,
+        Some(
+            "repo_sources" | "repo_list" | "repo_branches" | "repo_prepare" | "repo_prep_status"
+            | "repo_prep_cancel" | "repo_prep_retry",
+        ) => crate::repo_prep::command(db, &request, origin == CommandOrigin::Remote).await,
         Some("host_capabilities") => crate::byovm::host_capabilities(),
         Some(
             "host_readiness"

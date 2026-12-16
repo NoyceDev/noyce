@@ -44,7 +44,7 @@ pub(crate) mod providers;
 pub(crate) mod quota;
 mod remote;
 mod report;
-mod sessions;
+pub(crate) mod sessions;
 mod settings;
 mod slack;
 mod support;

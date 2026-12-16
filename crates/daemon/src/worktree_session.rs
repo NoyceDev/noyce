@@ -365,6 +365,25 @@ pub(crate) async fn create(
     session_id: &str,
     branch: Option<&str>,
 ) -> Result<WorktreeRecord, WorktreeError> {
+    create_from(root, repo_path, session_id, branch, None).await
+}
+
+/// A commit to cut a worktree from instead of the checked-out branch, and the branch it belongs
+/// to (the merge target). A repository prepared for a new chat uses the fetched branch here, so
+/// the clone's own checkout is never switched.
+pub(crate) struct BaseRef<'a> {
+    pub(crate) branch: &'a str,
+    pub(crate) commit: &'a str,
+}
+
+/// Like [`create`], cut from `base` when given.
+pub(crate) async fn create_from(
+    root: &Path,
+    repo_path: &Path,
+    session_id: &str,
+    branch: Option<&str>,
+    base: Option<BaseRef<'_>>,
+) -> Result<WorktreeRecord, WorktreeError> {
     if !valid_session_id(session_id) {
         return Err(WorktreeError::Io("invalid session id".into()));
     }
@@ -379,12 +398,30 @@ pub(crate) async fn create(
             _ => WorktreeError::NotGit,
         })?;
     let top = PathBuf::from(top);
-    let base_commit = git(&top, &["rev-parse", "--verify", "HEAD"])
-        .await
-        .map_err(|_| WorktreeError::NoCommits)?;
-    let base_branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .await
-        .map_err(|_| WorktreeError::DetachedHead)?;
+    let (base_commit, base_branch) = match base {
+        Some(base) => {
+            let commit = git(
+                &top,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    &format!("{}^{{commit}}", base.commit),
+                ],
+            )
+            .await
+            .map_err(|_| WorktreeError::NoCommits)?;
+            (commit, base.branch.to_owned())
+        }
+        None => {
+            let commit = git(&top, &["rev-parse", "--verify", "HEAD"])
+                .await
+                .map_err(|_| WorktreeError::NoCommits)?;
+            let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
+                .await
+                .map_err(|_| WorktreeError::DetachedHead)?;
+            (commit, branch)
+        }
+    };
     let branch = match branch.map(str::trim).filter(|name| !name.is_empty()) {
         Some(name) => {
             if name.chars().count() > MAX_BRANCH_CHARS
