@@ -180,9 +180,12 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
   const [status, setStatus] = useState<Partial<Record<Section, string>>>({});
   // Which sections should show their token form open: a token is saved, or sign-in is unavailable.
   const [pasted, setPasted] = useState<Partial<Record<Section, boolean>>>({});
+  // Sections changed by hand while a read was out: that read is older, so it leaves them alone.
+  const touched = useRef(new Set<Section>());
   useEffect(() => {
     if (!api) return;
     let live = true;
+    touched.current.clear();
     const read = async <T,>(path: string, connected: (v: T) => boolean) => {
       try { return connected(await api.get<T>(path)) ? 'Connected' : 'Not connected'; } catch { return undefined; }
     };
@@ -204,7 +207,9 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
       const signedIn = (provider: string) => connections?.items.some((i) => i.provider === provider && i.connection?.status === 'ok') ?? false;
       const either = (pastedState: string | undefined, provider: string) => (signedIn(provider) ? 'Connected' : pastedState);
       setPasted(pastedNow);
-      setStatus((prev) => ({ ...prev, GitHub: signedIn('github') ? 'Connected' : prev.GitHub, GitLab: either(gitlab, 'gitlab'), Bitbucket: either(bitbucket, 'bitbucket'), Jira: either(jira, 'jira'), Slack: slack, Spotify: spotify, Linear: either(linear, 'linear') }));
+      const read: Partial<Record<Section, string | undefined>> = { GitLab: either(gitlab, 'gitlab'), Bitbucket: either(bitbucket, 'bitbucket'), Jira: either(jira, 'jira'), Slack: slack, Spotify: spotify, Linear: either(linear, 'linear') };
+      for (const changed of touched.current) delete read[changed];
+      setStatus((prev) => ({ ...prev, GitHub: signedIn('github') ? 'Connected' : prev.GitHub, ...read }));
     });
     return () => { live = false; };
   }, [api, section]);
@@ -217,7 +222,10 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
       .catch(() => undefined);
     return () => { live = false; };
   }, [source, section]);
-  const setLinearConnected = (connected: boolean) => setStatus((prev) => ({ ...prev, Linear: connected ? 'Connected' : 'Not connected' }));
+  const setLinearConnected = (connected: boolean) => {
+    touched.current.add('Linear');
+    setStatus((prev) => ({ ...prev, Linear: connected ? 'Connected' : 'Not connected' }));
+  };
   return { status, pasted, setLinearConnected };
 }
 

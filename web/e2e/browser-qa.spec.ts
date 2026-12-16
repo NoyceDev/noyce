@@ -13,7 +13,8 @@ async function openBrowser(page: import('@playwright/test').Page, width: number)
   } else {
     if (width === 390) await page.getByRole('button', { name: 'Chats', exact: true }).click();
     await page.locator('.chat-row').first().click();
-    if (width === 390) await page.getByRole('button', { name: 'Show overview', exact: true }).click();
+    // Phones and tablets start with the Overview closed.
+    await page.getByRole('button', { name: 'Show overview', exact: true }).click();
     await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: /^Browser\b/ }).click();
   }
   return page.getByRole('region', { name: 'Browser preview' });
@@ -259,6 +260,7 @@ test('PR 4B-UI QA: Compact 960px chat Browser pane (Dark & Light, WCAG AA)', asy
   await seedQaData(page);
   await openApp();
   await page.locator('.chat-row').first().click();
+  await page.getByRole('button', { name: 'Show overview', exact: true }).click();
   await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: /^Browser\b/ }).click();
   const pane = page.getByRole('region', { name: 'Browser preview' });
   await expect(pane).toBeVisible();
