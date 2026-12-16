@@ -25,11 +25,12 @@ export function MachineRow({ source, chat, onManage }: { source: Source; chat: C
   return (
     <div className="ov-row ov-machine" role="group" aria-label="Machine">
       <Icon name={where ? (where.disconnected ? 'wifi-off' : 'server') : 'computer'} />
-      <span className="grow">
-        <span className="ellipsis">Runs on {name}</span>
-        {status && <span className="machine-state small" data-state={status.state}>{status.text}</span>}
+      <span className="grow machine-name" title={`Runs on ${name}${status ? `: ${status.text}` : ''}`}>
+        <span className="ellipsis"><span className="sr-only">Runs on </span>{name}</span>
+        {status && <span className="machine-dot" data-state={status.state} aria-hidden="true" />}
+        {status && <span className="sr-only">{status.text}</span>}
       </span>
-      {onManage && <button type="button" className="link-btn small" onClick={onManage}>Manage machine</button>}
+      {onManage && <button type="button" className="icon-btn" aria-label="Manage machine" title="Manage machine in Settings" onClick={onManage}><Icon name="settings" size={15} /></button>}
     </div>
   );
 }

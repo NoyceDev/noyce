@@ -1258,8 +1258,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             <button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button>
           )}
           {canSendNow && (
-            <button type="button" className="btn sm send-now-btn" aria-keyshortcuts="Alt+Enter" title="Send now (Alt+Enter). May interrupt the current turn."
-              disabled={busy || sending || sendBlocked || disabled} onClick={() => void send(undefined, true)}>Send now</button>
+            <button type="button" className="icon-btn send-now-btn" aria-keyshortcuts="Alt+Enter" aria-label="Send now" title="Send now (Alt+Enter): jumps the queue and may interrupt the current turn."
+              disabled={busy || sending || sendBlocked || disabled} onClick={() => void send(undefined, true)}><Icon name="send-now" size={17} /></button>
           )}
           {running && !text.trim() && files.length === 0 && onStop ? (
             <button type="button" className="send stop" aria-label={stopping ? 'Stopping...' : 'Stop the agent'} title={stopping ? 'Stopping...' : undefined} disabled={stopping} onClick={onStop}><span className="stop-square" /></button>

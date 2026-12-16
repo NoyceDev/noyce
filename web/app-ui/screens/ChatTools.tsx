@@ -1,4 +1,5 @@
 import { buildListGallery, cacheBounded, type ImageGallery } from '../data/image-gallery';
+import { MetaState } from '../ui/MetaState';
 import { agentTerminalAvailable, terminalNote } from './terminal-note';
 import { attachmentPreviewKind, collectSessionSources, splitAttachmentsText } from '../shell/sources';
 import { OpenExternalFile } from '../ui/OpenExternalFile';
@@ -138,7 +139,7 @@ export function PlanModeToggle({ source, chat, on, onChanged, onError }: { sourc
           .catch((e: Error) => onError(`Could not ${on ? 'turn off' : 'turn on'} plan mode: ${e.message}`))
           .finally(() => setBusy(false));
       }}>
-      <Icon name="flag" size={14} /><span className="plan-toggle-label">{label}</span>
+      <Icon name="flag" size={15} /><span className="sr-only">{label}</span>
     </button>
   );
 }
@@ -851,7 +852,7 @@ export function SourcesSection({ source, chat, messages, onOpen, onUpdatePreview
     <>
       <button type="button" className="ov-row" aria-expanded={open} title="Files attached to this chat" onClick={() => setOpen((v) => !v)}>
         <Icon name="attach" /><span className="grow">Sources</span>
-        <span className="meta">{items.length ? String(items.length) : 'None yet'}</span>
+        <MetaState text={items.length ? String(items.length) : 'None yet'} empty={!items.length} />
         <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
       </button>
       {(open || error) && (
@@ -890,8 +891,9 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
       })
       .catch((e: Error) => {
         if (!current) return;
-        // No project folder: nothing to link, which reads the same as no artifacts.
-        if (hasNoFolder(e.message || '')) { setItems([]); setFailed(''); return; }
+        // No project folder, or it is missing: nothing to link, which reads the same as no artifacts.
+        // The Changes row already says the folder is missing, so this row does not repeat it in red.
+        if (hasNoFolder(e.message || '') || /project folder is missing/i.test(e.message || '')) { setItems([]); setFailed(''); return; }
         setFailed(e.message || 'Noyce did not answer.');
       });
     return () => { current = false; };
@@ -1103,7 +1105,7 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
       })}
       {nativeItems.map((q) => (
         <div key={q.id} className="ov-queued ov-queued-native">
-          <p className="meta"><span className="ov-badge">In terminal</span></p>
+          <p className="meta"><span className="ov-badge icon-badge" title="Typed in the agent terminal"><Icon name="terminal" size={13} /><span className="sr-only">In terminal</span></span></p>
           <p>{q.text}</p>
         </div>
       ))}

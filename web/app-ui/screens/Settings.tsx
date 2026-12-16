@@ -12,6 +12,7 @@ import { openSetup } from '../ui/Onboarding';
 import { Icon } from '../ui/Icon';
 import { PasswordInput } from '../ui/PasswordInput';
 import { LoadingState, SkInline, SkRows, SkSettings } from '../ui/Skeleton';
+import { BrandIcon } from '../ui/BrandIcon';
 import { applyAccent, applyContrast, applyThemeMode, readAccent, readContrast, readThemeMode, type Contrast, type ThemeMode } from '../../lib/theme';
 import { usePref } from '../ui/prefs';
 import { AppLockSettings } from '../../components/AppLockGate';
@@ -340,8 +341,9 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
                   const statusId = status ? `set-status-${s.replace(/\W+/g, '-')}` : undefined;
                   return (
                     <button key={s} type="button" className="nav-row" aria-describedby={statusId} aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>
+                      {g.name === 'Integrations' && <BrandIcon brand={s} size={16} />}
                       <span className="grow ellipsis">{s}</span>
-                      {status && <span className="nav-status" id={statusId} aria-hidden="true" data-on={status === 'Connected' ? true : undefined}>{status}</span>}
+                      {status && <span className="nav-status" id={statusId} aria-hidden="true" title={status} data-on={status === 'Connected' ? true : undefined}><span className="sr-only">{status}</span></span>}
                       <Icon name="chevronRight" size={14} />
                     </button>
                   );
@@ -476,7 +478,7 @@ function AccountWeb({ source }: { source: Source }) {
               <div className="set-desc">{host.online ? 'Online' : 'Offline'}{!host.remoteEnabled ? ' · Remote off' : ''}</div>
             </div>
             {host.id === link.desktopId ? (
-              <span className="badge">Active</span>
+              <span className="badge icon-badge" title="This is the computer your phone uses now"><Icon name="check" size={13} /><span className="sr-only">Active</span></span>
             ) : (
               <button type="button" className="btn outline" disabled={!host.remoteEnabled} onClick={() => link.selectHost?.(host.id)}>Switch</button>
             )}
@@ -1188,7 +1190,7 @@ function Account({ api }: { api: DesktopApi }) {
   );
 }
 
-const ACCENTS: [string, string][] = [['#ff4d00', 'Lahore orange'], ['#bdaee0', 'Lavender'], ['#a78bfa', 'Violet'], ['#f472b6', 'Pink'], ['#f87171', 'Red'], ['#facc15', 'Yellow'], ['#4ade80', 'Green'], ['#2dd4bf', 'Teal'], ['#38bdf8', 'Sky']];
+const ACCENTS: [string, string][] = [['#8FB7BE', 'Petrol'], ['#E08A57', 'Copper'], ['#bdaee0', 'Lavender'], ['#a78bfa', 'Violet'], ['#f472b6', 'Pink'], ['#f87171', 'Red'], ['#facc15', 'Yellow'], ['#4ade80', 'Green'], ['#2dd4bf', 'Teal'], ['#38bdf8', 'Sky']];
 
 function Appearance({ source }: { source?: Source }) {
   const [mode, setMode] = useState<ThemeMode>(readThemeMode);
@@ -1222,7 +1224,7 @@ function Appearance({ source }: { source?: Source }) {
             <button key={hex} type="button" role="radio" aria-checked={accent === hex} className="swatch" aria-label={name} title={name} style={{ ['--sw' as string]: hex }} onClick={() => pickAccent(hex)}><span /></button>
           ))}
           <label className="swatch custom" title="Custom color" data-on={accent && !ACCENTS.some(([h]) => h === accent) ? true : undefined}>
-            <input className="control-color" type="color" aria-label="Custom accent color" value={accent || '#ff4d00'} onChange={(e) => pickAccent(e.target.value)} />
+            <input className="control-color" type="color" aria-label="Custom accent color" value={accent || '#8FB7BE'} onChange={(e) => pickAccent(e.target.value)} />
           </label>
         </div>
         <div className="accent-preview" aria-hidden="true">

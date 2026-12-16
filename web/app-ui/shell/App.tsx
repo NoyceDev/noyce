@@ -119,12 +119,13 @@ function DesktopRemotePill({
         aria-haspopup="dialog"
         aria-expanded={open}
         title={remoteToggle.effective_enabled
-          ? 'Desktop Remote is active for exposed chats'
-          : 'Desktop Remote is paused - no remote access or phone push notifications'}
+          ? `${label}. Your phone can reach the chats you share with it.`
+          : `${label}. Paused: no phone access and no push notifications.`}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className={`host-dot ${remoteToggle.effective_enabled ? 'online' : 'offline'}`} aria-hidden="true" />
-        <span>{label}</span>
+        <Icon name={!remoteToggle.effective_enabled ? 'cloud-off' : remoteToggle.screen_locked && !remoteToggle.enabled ? 'lock' : 'cloud'} size={16} />
+        {remoteToggle.effective_enabled && <span className="host-dot online" aria-hidden="true" />}
+        <span className="sr-only">{label}</span>
       </button>
       {open && (
         <div className="menu desktop-remote-popover" role="dialog" aria-label="Remote access">
@@ -847,7 +848,10 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             onOpenSettings={() => { setSettingsInitial('Devices and phone'); setSettingsOpen(true); }}
           />
         )}
-        {today && <span className="today">Today {money(today.costUsd, today.basis)} · {compact(today.tokens)} tokens</span>}
+        {today && (() => {
+          const said = `Today: ${money(today.costUsd, today.basis)}, ${compact(today.tokens)} tokens`;
+          return <span className="today" title={said}><Icon name="insights" size={14} /><span aria-hidden="true">{money(today.costUsd, today.basis)}</span><span className="sr-only">{said}</span></span>;
+        })()}
         <span id="titlebar-workspace-actions" className="titlebar-workspace-actions" />
         <button
           type="button"

@@ -1,4 +1,5 @@
 import { planWorkspaceShells, workspaceShellFailure } from './workspace-shell';
+import { MetaState } from '../ui/MetaState';
 import { Lightbox, type LightboxImage } from '../ui/Lightbox';
 import { LiveActivityPill } from '../ui/LiveActivityPill';
 // A conversation: readable centred column, quiet tool activity, approvals and the
@@ -1043,7 +1044,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         {setup && !(approvals.length > 0 && (setup.blocker === 'permission' || setup.blocker === 'setup')) && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
         {chat.hibernated && (
           <div className="hibernated-banner" role="status">
-            <span className="hibernated-badge">Hibernated</span>
+            <span className="hibernated-badge" title="Hibernated"><Icon name="moon" size={12} /><span className="sr-only">Hibernated</span></span>
             <span className="grow">
               Session paused to save memory
               {chat.freedMemoryBytes ? ` (${Math.max(1, Math.round(chat.freedMemoryBytes / (1024 * 1024)))} MB freed)` : ''}.
@@ -2423,7 +2424,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <button type="button" className="ov-row" disabled={terminalDisabled} aria-pressed={workspaceTerminalOpen} title={remote ? 'Shows shells in the chat folder on the remote host, or starts one' : 'Shows your workspace shells in a pane, or starts one'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span>{workspaceTerminalOpen && <span className="meta">Open</span>}<Icon name="forward" size={14} /></button>
       <button type="button" className="ov-row" aria-expanded={showFiles} title={changesError && !noFolder ? `Could not read changes: ${changesError}` : noFolder ? 'This chat has no project folder' : undefined} onClick={() => setShowFiles((v) => !v)}>
         <Icon name="diff" /><span className="grow">Changes</span>
-        {changes === null ? <span className="meta"><SkInline /></span> : changes.length === 0 ? <span className="meta">{changesError && !noFolder ? 'Not loaded' : 'None'}</span> : changes.some((c) => c.pending) ? <span className="meta">{changes.length} {changes.length === 1 ? 'file' : 'files'}</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}
+        {changes === null ? <span className="meta"><SkInline /></span> : changes.length === 0 ? (changesError && !noFolder ? <span className="meta">Not loaded</span> : <MetaState text="No changes" empty />) : changes.some((c) => c.pending) ? <span className="meta">{changes.length} {changes.length === 1 ? 'file' : 'files'}</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}
         <Icon name={showFiles ? 'chevronDown' : 'chevronRight'} size={14} />
       </button>
       {(gitBranch?.name || branch) && (
@@ -2482,6 +2483,6 @@ function BrowserRow({ chatId, previewUrl, hidden, onBrowser }: { chatId: string;
   // With no browser yet, the worktree's own preview opens first.
   const target = !status && previewUrl ? previewUrl : undefined;
   return <button type="button" className="ov-row" title={hidden ? 'Show the browser again with the tabs you left open' : target ? `Open ${host(target)} in the Browser pane` : 'Open the Browser pane'} onClick={() => onBrowser(target)}>
-    <Icon name="globe" /><span className="grow">Browser</span><span className="meta">{meta}</span><Icon name="forward" size={14} />
+    <Icon name="globe" /><span className="grow">Browser</span><MetaState text={meta} empty={meta === 'Not open'} /><Icon name="forward" size={14} />
   </button>;
 }

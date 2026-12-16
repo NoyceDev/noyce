@@ -10,7 +10,7 @@ import {
 } from './git-actions';
 import { ago } from './format';
 import { diffStats } from '../data/local';
-import { Icon } from './Icon';
+import { Icon, Mark } from './Icon';
 import { forgeLabels, type ForgeKind } from '../shell/forge';
 import { PaneDragHandle } from './WorkspaceLayout';
 import { buildFeedbackPrompt, threadLocation, type PrView, type ReviewThread } from './pr-review';
@@ -1001,7 +1001,7 @@ export function GitPane({
                     <div className="git-stash-sub small faint">
                       {s.branch && <span className="mono">{s.branch}</span>}
                       {s.created_at && <span>{ago(s.created_at)}</span>}
-                      {s.noyce && <span className="badge">Noyce</span>}
+                      {s.noyce && <span className="stash-noyce" title="Saved by Noyce"><Mark size={12} /></span>}
                     </div>
                   </div>
                   <div className="row-actions">

@@ -3,6 +3,7 @@
 // browser to come back to the desktop, and shows who is connected. Pasted tokens stay available
 // below it as the fallback (self-hosted servers, companies that block outside apps).
 
+import { BrandIcon } from '../ui/BrandIcon';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopApi } from '../data/source';
 import { desktopSpotifyBridge } from '../ui/spotify';
@@ -164,12 +165,12 @@ export function ConnectionSignIn({ api, provider, name, onChange, remote = false
             <button type="button" className="btn outline sm" onClick={cancelWait}>Cancel</button>
           ) : (
             <button type="button" className="btn sm" disabled={busy !== '' || unavailable} onClick={() => void signIn()}>
-              {busy === 'start' ? 'Opening...' : `Sign in with ${name}`}
+              {busy !== 'start' && <BrandIcon brand={provider} size={15} />}{busy === 'start' ? 'Opening...' : `Sign in with ${name}`}
             </button>
           )}
         </Row>
       )}
-      {unreachable && !connection && <p className="set-desc">Noyce could not reach its sign-in service. Signing in may not work until your internet connection is back.</p>}
+      {unreachable && !connection && <p className="set-desc set-card-note" role="status">Noyce could not reach its sign-in service. Signing in may not work until your internet connection is back.</p>}
       {(notice || error) && (
         <div className="set-row">
           {error ? <p className="error small" role="alert">{error}</p> : <p className="small" role="status">{notice}</p>}

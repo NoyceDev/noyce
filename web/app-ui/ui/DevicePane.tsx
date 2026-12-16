@@ -727,7 +727,7 @@ export function DevicePane({
                 <ul className="device-checklist">
                   {passed.map((item) => (
                     <li key={item.id} className="device-check-ok">
-                      <span className="device-check-badge">OK</span>
+                      <span className="device-check-badge icon-badge" title="OK"><Icon name="check" size={13} /><span className="sr-only">OK</span></span>
                       <div className="device-check-body"><div className="device-check-label">{item.label}</div></div>
                     </li>
                   ))}

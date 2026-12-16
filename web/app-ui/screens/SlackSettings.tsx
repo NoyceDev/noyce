@@ -152,7 +152,7 @@ function ChannelPicker({
                 >
                   <span className="grow">
                     <strong>#{ch.name}</strong>
-                    {ch.is_private && <span className="slack-badge">Private</span>}
+                    {ch.is_private && <span className="slack-badge icon-badge" title="Private channel"><Icon name="lock" size={12} /><span className="sr-only">Private</span></span>}
                     {!ch.is_member && (
                       <span className="sub slack-invite">Bot not in this channel. Invite it in Slack first with /invite.</span>
                     )}

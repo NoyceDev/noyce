@@ -289,7 +289,7 @@ export function PluginThemes({ source, onPicked }: { source: Source; onPicked?: 
   return (
     <Group title="Plugin themes">
       <Row title="Colour theme" desc="Themes from your plugins. Picking one replaces a custom accent. High contrast keeps Noyce's own colours.">
-        <Segmented label="Colour theme" value={current} options={[['', 'Lahore Heat (default)'], ...themes.map((t): [string, string] => [t.key, t.label])]} onChange={pick} />
+        <Segmented label="Colour theme" value={current} options={[['', 'Petrol & Copper (default)'], ...themes.map((t): [string, string] => [t.key, t.label])]} onChange={pick} />
       </Row>
     </Group>
   );

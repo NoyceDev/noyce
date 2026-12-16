@@ -26,7 +26,7 @@ test('Settings is a full page on desktop, not a small modal', async ({ page, ope
   expect(box?.height ?? 0).toBeGreaterThan(780);
 });
 
-test('a switch that is on is not the brand orange, and a disabled primary is neutral', async ({ page, openApp }) => {
+test('a switch that is on is not the copper call to action, and a disabled primary is neutral', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await openApp('#settings');
   const colors = await page.evaluate(() => {
@@ -37,18 +37,20 @@ test('a switch that is on is not the brand orange, and a disabled primary is neu
     document.body.append(probe);
     const disabledBg = getComputedStyle(probe).backgroundColor;
     probe.remove();
-    return { accent: root.getPropertyValue('--accent').trim(), toggle: root.getPropertyValue('--toggle-on').trim(), disabledBg };
+    return { copper: root.getPropertyValue('--copper').trim(), toggle: root.getPropertyValue('--toggle-on').trim(), disabledBg };
   });
-  expect(colors.toggle).not.toBe(colors.accent);
-  expect(colors.disabledBg).not.toBe('rgb(255, 77, 0)');
+  expect(colors.copper).not.toBe('');
+  expect(colors.toggle.toUpperCase()).not.toBe(colors.copper.toUpperCase());
+  expect(colors.disabledBg).not.toBe('rgb(184, 90, 42)');
 });
 
-test('the light theme is neutral rather than beige', async ({ page, openApp }) => {
+// Petrol & Copper: the light ground is the approved warm paper, not the old cream or a stark white.
+test('the light theme is the warm paper ground with dark petrol text', async ({ page, openApp }) => {
   await page.emulateMedia({ colorScheme: 'light' });
   await openApp('');
-  const canvas = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim());
-  const [r, g, b] = [1, 3, 5].map((i) => parseInt(canvas.slice(i, i + 2), 16));
-  expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThanOrEqual(12);
+  const [canvas, text] = await page.evaluate(() => ['--canvas', '--text'].map((v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim().toUpperCase()));
+  expect(canvas).toBe('#F5EEE5');
+  expect(text).toBe('#07171D');
 });
 
 const noSideScroll = (page: import('@playwright/test').Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

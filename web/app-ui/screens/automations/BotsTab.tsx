@@ -9,6 +9,7 @@ import { useDataChanged } from '../../data/changes';
 import { useBusy } from '../../ui/busy';
 import { LoadError } from '../../ui/Skeleton';
 import { PasswordInput } from '../../ui/PasswordInput';
+import { BrandIcon } from '../../ui/BrandIcon';
 import { Switch } from '../Settings';
 import { effortLabel } from '../../shell/Composer';
 
@@ -159,7 +160,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
           <article key={botId(bot)} className="bots-card" aria-label={botName(bot)}>
             <div className="bots-card-head">
               <div className="grow">
-                <h3>{botName(bot)} <span className="bots-source">{NAMES[bot.kind]}{bot.alias ? ` · start with "${bot.alias}"` : ''}</span></h3>
+                <h3>{botName(bot)} <span className="bots-source"><BrandIcon brand={bot.kind} size={13} />{NAMES[bot.kind]}{bot.alias ? ` · start with "${bot.alias}"` : ''}</span></h3>
                 <p className={`bots-status bots-status-${words.tone}`} role={words.tone === 'error' ? 'alert' : undefined}>{words.text}</p>
                 {words.fix && <p className="set-desc">To fix: {words.fix}</p>}
                 {note && <p className="set-desc">{note}</p>}
@@ -456,7 +457,7 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
             {KINDS.map((option) => (
               <label key={option} className="auto-choice">
                 <input type="radio" name="bot-kind" value={option} checked={kind === option} onChange={() => setKind(option)} />
-                <span><b>{NAMES[option]}</b></span>
+                <span className="bots-kind-name"><BrandIcon brand={option} size={15} /><b>{NAMES[option]}</b></span>
               </label>
             ))}
           </div>
