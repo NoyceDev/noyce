@@ -1,6 +1,7 @@
 // Settings: a modal over the app on desktop and web, a pushed screen on phone. Each row is a
 // title, one line of description and one control. Risky actions sit at the end, never first.
 import { ConnectionSignIn } from './ConnectionSignIn';
+import { AgentToolsRow } from './AgentToolsRow';
 import { onRovingKey } from '../ui/roving';
 import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
@@ -82,13 +83,13 @@ const SECTION_TERMS: Record<Section, string> = {
   'Quick actions': 'saved prompts slash commands review',
   'MCP servers': 'mcp tools servers',
   Plugins: 'add plugin extensions install update remove',
-  GitHub: 'gh cli issues pull requests tasks sign in auth login forge',
-  Linear: 'tickets issues api key tasks LINEAR_API_KEY',
-  GitLab: 'merge requests personal access token host forge',
-  Bitbucket: 'pull requests workspace api token atlassian forge',
-  Jira: 'issues site api token transitions atlassian',
-  Slack: 'bot channels messages workspace events',
-  Discord: 'bot gateway server guild threads slash commands approval buttons token computer',
+  GitHub: 'gh cli issues pull requests tasks sign in auth login forge agent tools writes ask first allow',
+  Linear: 'tickets issues api key tasks LINEAR_API_KEY agent tools writes ask first allow',
+  GitLab: 'merge requests personal access token host forge agent tools writes ask first allow',
+  Bitbucket: 'pull requests workspace api token atlassian forge agent tools writes ask first allow',
+  Jira: 'issues site api token transitions atlassian agent tools writes ask first allow',
+  Slack: 'bot channels messages workspace events agent tools writes ask first allow',
+  Discord: 'bot gateway server guild threads slash commands approval buttons token computer agent tools writes ask first allow',
   Spotify: 'spotify music playback connect client id pkce oauth devices playlists queue',
   'Devices and phone': 'remote phone pair paired devices use this desktop from your phone',
   Account: 'sign in sign out github email publish usage back up history keep awake export delete data',
@@ -376,7 +377,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
           {section === 'Quick actions' && <QuickActions source={source} />}
           {section === 'Machines' && <MachinesSettings source={source} />}
           {section === 'Plugins' && <PluginsPanel source={source} />}
-          {section === 'Discord' && <DiscordSettings source={source} />}
+          {section === 'Discord' && <><DiscordSettings source={source} /><AgentToolsRow source={source} provider="discord" name="Discord" /></>}
           {section === 'Notifications' && <Notifications source={source} />}
           {['Security', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord', 'Machines'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
@@ -385,17 +386,17 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
               {section === 'General' && api && <General api={api} />}
               {section === 'Agent habits' && api && <AgentHabits api={api} />}
               {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}{source.kind === 'local' && <WorkersSettings source={source} />}</>}
-              {section === 'Slack' && api && <SlackSettings api={api} />}
+              {section === 'Slack' && api && <><SlackSettings api={api} /><AgentToolsRow source={source} provider="slack" name="Slack" /></>}
               {section === 'MCP servers' && api && <McpServersSettings api={api} source={source} />}
-              {section === 'Bitbucket' && api && <><ConnectionSignIn api={api} provider="bitbucket" name="Bitbucket" remote={remote} /><AdvancedArea label="Use an API token instead" open={remote || pasted.Bitbucket}><BitbucketSettings api={api} /></AdvancedArea></>}
+              {section === 'Bitbucket' && api && <><ConnectionSignIn api={api} provider="bitbucket" name="Bitbucket" remote={remote} /><AgentToolsRow source={source} provider="bitbucket" name="Bitbucket" /><AdvancedArea label="Use an API token instead" open={remote || pasted.Bitbucket}><BitbucketSettings api={api} /></AdvancedArea></>}
               {section === 'Devices and phone' && api && <Devices api={api} source={source} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance source={source} />}
-              {section === 'GitHub' && api && <ConnectionSignIn api={api} provider="github" name="GitHub" remote={remote} />}
+              {section === 'GitHub' && api && <><ConnectionSignIn api={api} provider="github" name="GitHub" remote={remote} /><AgentToolsRow source={source} provider="github" name="GitHub" /></>}
               {section === 'GitHub' && <ConnectionNote name="GitHub CLI" how={<>Without a sign-in here, Noyce uses the GitHub CLI&apos;s own login. Run <code>gh auth login</code> in a terminal on the computer or WSL distro the project lives in.</>} used="Used by the Tasks list, pull request panes and merging." />}
-              {section === 'Linear' && api && <><ConnectionSignIn api={api} provider="linear" name="Linear" remote={remote} onChange={(on) => { if (on) setLinearConnected(true); }} /><AdvancedArea label="Use an API key instead" open={remote || pasted.Linear}><LinearSettings api={api} onKeyChanged={setLinearConnected} /></AdvancedArea></>}
-              {section === 'GitLab' && api && <><ConnectionSignIn api={api} provider="gitlab" name="GitLab" remote={remote} /><AdvancedArea label="Use a token or self-hosted GitLab instead" open={remote || pasted.GitLab}><GitLabSettings api={api} /></AdvancedArea></>}
-              {section === 'Jira' && api && <><ConnectionSignIn api={api} provider="jira" name="Jira" remote={remote} /><AdvancedArea label="Use an API token instead" open={remote || pasted.Jira}><JiraSettings api={api} onOpenIssues={onOpenJira} /></AdvancedArea></>}
+              {section === 'Linear' && api && <><ConnectionSignIn api={api} provider="linear" name="Linear" remote={remote} onChange={(on) => { if (on) setLinearConnected(true); }} /><AgentToolsRow source={source} provider="linear" name="Linear" /><AdvancedArea label="Use an API key instead" open={remote || pasted.Linear}><LinearSettings api={api} onKeyChanged={setLinearConnected} /></AdvancedArea></>}
+              {section === 'GitLab' && api && <><ConnectionSignIn api={api} provider="gitlab" name="GitLab" remote={remote} /><AgentToolsRow source={source} provider="gitlab" name="GitLab" /><AdvancedArea label="Use a token or self-hosted GitLab instead" open={remote || pasted.GitLab}><GitLabSettings api={api} /></AdvancedArea></>}
+              {section === 'Jira' && api && <><ConnectionSignIn api={api} provider="jira" name="Jira" remote={remote} /><AgentToolsRow source={source} provider="jira" name="Jira" /><AdvancedArea label="Use an API token instead" open={remote || pasted.Jira}><JiraSettings api={api} onOpenIssues={onOpenJira} /></AdvancedArea></>}
               {section === 'Spotify' && api && <SpotifySettings api={api} />}
               {section === 'Advanced' && api && <Advanced api={api} />}
               {section === 'Diagnostics' && api && <Diagnostics api={api} />}

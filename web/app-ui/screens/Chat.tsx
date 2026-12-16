@@ -987,10 +987,11 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           ) : (
             <div key={a.id} className="inline-ask" role="group" aria-label="The agent is asking">
               <span className="grow">{a.summary}</span>
+              {a.detail && <pre className="ask-detail" tabIndex={0} aria-label="Exactly what will be sent">{a.detail}</pre>}
               <button type="button" className="btn primary" disabled={deciding.has(a.id)} onClick={() => decide(a.id, true, false)}>Allow</button>
               <button type="button" className="btn" disabled={deciding.has(a.id)} onClick={() => decide(a.id, false, false)}>Deny</button>
               {a.nativeSessionScope ? <button type="button" className="btn" onClick={() => setApproveScope(a)}>Allow this command for the session</button>
-                : !source.connection && <button type="button" className="btn" disabled={deciding.has(a.id)} onClick={() => decide(a.id, true, true)}>Always in this chat</button>}
+                : !source.connection && !a.detail && <button type="button" className="btn" disabled={deciding.has(a.id)} onClick={() => decide(a.id, true, true)}>Always in this chat</button>}
             </div>
           ))}
 

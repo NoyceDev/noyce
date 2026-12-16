@@ -570,6 +570,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .tool-line { display: flex; align-items: center; gap: var(--s2); color: var(--faint); font-size: 13.5px; }
 .inline-ask, .notice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px var(--s3); padding: var(--s3) 14px; border-radius: var(--r-md); border: 1px solid var(--hairline); background: var(--raised); }
 .inline-ask .grow, .notice .grow { flex: 1 1 260px; min-width: 0; }
+.inline-ask .ask-detail { flex: 1 1 100%; box-sizing: border-box; max-height: 240px; overflow: auto; margin: 0; padding: var(--s2) var(--s3); border: 1px solid var(--hairline); border-radius: var(--r-sm); background: var(--panel); color: var(--text); font: inherit; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-column :is(.inline-ask, .notice) { overflow-wrap: anywhere; }
 .notice { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
 .notice .set-desc { color: inherit; opacity: 0.9; }
@@ -4106,6 +4107,8 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 .order-controls .order-model { flex: 1 1 140px; max-width: none; min-width: 0; }
 @media (max-width: 900px) { .set-row .segmented-long { display: flex; flex-direction: column; width: 100%; border: 1px solid var(--line-strong); border-radius: 9px; } .set-row .segmented-long .segment-btn { width: 100%; text-align: left; } }
 @media (max-width: 480px) { .set-row .segmented { display: flex; flex-direction: column; width: 100%; border: 1px solid var(--line-strong); border-radius: 9px; } .set-row .segmented .segment-btn { width: 100%; text-align: left; } }
+/* Settings > each integration > Agent tools: a finger-sized choice on a phone. */
+@media (max-width: 760px), (pointer: coarse) { .agent-tools-row .segment-btn { min-height: 44px; } }
 
 /* Insights scroll wrappers and mobile safe-area responsiveness */
 .table-scroll,

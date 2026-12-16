@@ -222,6 +222,10 @@ export interface Approval {
   chatId: string;
   summary: string;
   nativeSessionScope?: string;
+  /** The whole request when one line cannot hold it: an agent's write to GitHub, Slack and the
+   * like names the service, the account, the target and the full text. Read it before allowing;
+   * no "always" answer covers it. */
+  detail?: string;
   /** A request someone sent a bot from Slack, Discord, GitHub or Linear (not an agent tool call). */
   bot?: boolean;
   /** Set when the agent asks questions instead of asking to run a tool. */
@@ -229,13 +233,14 @@ export interface Approval {
 }
 
 /** An approval as the daemon lists it, locally and over Remote. */
-export interface ApprovalWire { id: string; session_id: string; summary?: string; tool?: string; agent?: string; native_session_scope?: string; questions?: Question[] }
+export interface ApprovalWire { id: string; session_id: string; summary?: string; tool?: string; agent?: string; native_session_scope?: string; detail?: string; questions?: Question[] }
 
 export const approvalFromWire = (i: ApprovalWire): Approval => ({
   id: i.id,
   chatId: i.session_id,
   summary: i.questions?.length ? (i.questions.length === 1 ? 'The agent is asking a question' : `The agent is asking ${i.questions.length} questions`) : i.summary || i.tool || 'The agent wants to continue',
   nativeSessionScope: i.native_session_scope,
+  ...(i.detail ? { detail: i.detail } : {}),
   bot: i.agent === 'bot',
   ...(i.questions?.length ? { questions: i.questions } : {}),
 });
