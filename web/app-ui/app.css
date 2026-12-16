@@ -4373,3 +4373,7 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 .set-nav .nav-row .nav-status { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--faint); margin-right: 2px; }
 .set-nav .nav-row .nav-status[data-on] { background: var(--ok); box-shadow: none; }
 .bots-kind-name, .bots-source { display: inline-flex; align-items: center; gap: 6px; }
+/* The sticky Settings title sticks to the scroll edge itself, not below the page padding, so the
+   lines it scrolls over never show above it. */
+.set-head { top: -28px; }
+@media (max-width: 760px) { .set-head { top: calc(var(--s4) * -1); } }

@@ -170,7 +170,7 @@ export function ConnectionSignIn({ api, provider, name, onChange, remote = false
           )}
         </Row>
       )}
-      {unreachable && !connection && <p className="set-desc set-card-note" role="status">Noyce could not reach its sign-in service. Signing in may not work until your internet connection is back.</p>}
+      {unreachable && !connection && <p className="set-desc set-card-note">Noyce could not reach its sign-in service. Signing in may not work until your internet connection is back.</p>}
       {(notice || error) && (
         <div className="set-row">
           {error ? <p className="error small" role="alert">{error}</p> : <p className="small" role="status">{notice}</p>}
