@@ -1854,6 +1854,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_model_chosen_mid_turn_applies_from_the_next_turn() {
+        let (host_out, agent_in) = duplex(64 * 1024);
+        let (mut to_host, host_in) = duplex(64 * 1024);
+        let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
+        let (_cancel_tx, cancel_rx) = mpsc::unbounded_channel::<()>();
+        let (_steer_tx, steer_rx) = mpsc::unbounded_channel::<crate::Steer>();
+        let driver = tokio::spawn(drive(
+            context(Kind::Codex, Arc::new(|| None)),
+            term(),
+            BufReader::new(host_in),
+            host_out,
+            prompt_rx,
+            cancel_rx,
+            steer_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(crate::PlanMode::default()),
+        ));
+        let mut from_host = BufReader::new(agent_in).lines();
+        async fn read(lines: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>) -> Value {
+            serde_json::from_str(&lines.next_line().await.expect("io").expect("line"))
+                .expect("json")
+        }
+        let init = read(&mut from_host).await;
+        to_host
+            .write_all(
+                format!("{}\n", json!({"jsonrpc":"2.0","id":init["id"],"result":{}})).as_bytes(),
+            )
+            .await
+            .expect("w");
+        assert_eq!(read(&mut from_host).await["method"], "initialized");
+        let start = read(&mut from_host).await;
+        to_host
+            .write_all(
+                format!(
+                    "{}\n",
+                    json!({"jsonrpc":"2.0","id":start["id"],"result":{"thread":{"id":"t1"}}})
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("w");
+
+        prompt_tx.send("first".to_owned()).expect("prompt");
+        let first = read(&mut from_host).await;
+        assert_eq!(first["method"], "turn/start");
+        to_host.write_all(format!("{}\n", json!({"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"turn-1"}}})).as_bytes()).await.expect("w");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        // Chosen while the turn runs: nothing goes to the agent, and the running turn keeps its
+        // model (Codex's steer takes no model).
+        prompt_tx.send("/model gpt-next".to_owned()).expect("model");
+        prompt_tx.send("second".to_owned()).expect("prompt");
+        let early =
+            tokio::time::timeout(std::time::Duration::from_millis(150), read(&mut from_host)).await;
+        assert!(
+            early.is_err(),
+            "nothing is sent while the turn runs: {early:?}"
+        );
+
+        to_host.write_all(format!("{}\n", json!({"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"turn-1","status":"completed"}}})).as_bytes()).await.expect("w");
+        let next = tokio::time::timeout(std::time::Duration::from_secs(2), read(&mut from_host))
+            .await
+            .expect("the next turn starts");
+        driver.abort();
+        assert_eq!(next["method"], "turn/start");
+        assert_eq!(next["params"]["model"], "gpt-next");
+        assert_eq!(next["params"]["input"][0]["text"], "second");
+    }
+
+    #[tokio::test]
     async fn codex_steer_refusals_reach_the_caller_and_stop_names_the_turn() {
         let (host_out, agent_in) = duplex(64 * 1024);
         let (agent_out, host_in) = duplex(64 * 1024);
