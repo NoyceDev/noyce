@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.3.1 - 2026-12-16 (pre-release)
+
+### New
+
+- Tasks: GitHub issues, Linear and Jira in one page in the left pane, and in the phone's bottom bar in place of PRs & Linear. Filter to what is assigned to you, by Open, Closed or All, or by search, then start a chat or a worktree for an issue, or send it to a chat that is already working.
+- A first-time SSH guide walks through making a key, copying it to the machine and trusting it, linked from Settings > Machines.
+
+### Fixes
+
+- The unpinned sidebar opens on hover the same way the toggle opens it, pushing the workspace and the browser view over in one smooth motion. The icons no longer move between the rail and the open sidebar.
+- Linear search and Show cover every issue, not only the page in view, and Next no longer repeats the first page.
+- Switching task source no longer leaves the previous source's issues on screen. A project that is not a GitHub repository gets a plain explanation.
+- Linear, Jira and Bitbucket sign-in explain how the workspace or site is chosen.
+- Overview sections no longer overflow a narrow pane.
+
 ## 2.3.0 - 2026-12-16 (pre-release)
 
 A new look, agents on your own machines over SSH, and chats that start from a repository.
