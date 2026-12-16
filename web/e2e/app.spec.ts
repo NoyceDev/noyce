@@ -3211,7 +3211,12 @@ test('a sent message leaves the box at once, and comes back if the send fails', 
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   const message = page.getByRole('textbox', { name: 'Message' });
   const send = page.getByRole('button', { name: 'Send', exact: true });
-  await message.fill('Sent right away');
+  // Type once the chat has settled: a late reload of the chat under load can reset the box.
+  await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
+  await expect(async () => {
+    await message.fill('Sent right away');
+    await expect(send).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
   await send.click();
   await expect(message).toHaveValue('', { timeout: 1_000 });
   await expect(page.getByRole('region', { name: 'Conversation' })).toContainText('Sent right away');

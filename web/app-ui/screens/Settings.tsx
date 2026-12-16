@@ -190,15 +190,30 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
       try { return connected(await api.get<T>(path)) ? 'Connected' : 'Not connected'; } catch { return undefined; }
     };
     // Read again when the page changes, so a connection made on one page shows once you move on.
-    void Promise.all([
+    // The saved settings answer at once; the sign-in service can be slow, so its answer comes on top.
+    const keep = (read: Partial<Record<Section, string | undefined>>) => {
+      for (const changed of touched.current) delete read[changed];
+      return read;
+    };
+    const local = Promise.all([
       read<{ configured?: boolean }>('settings/gitlab', (v) => Boolean(v?.configured)),
       read<{ configured?: boolean }>('settings/bitbucket', (v) => Boolean(v?.configured)),
       read<JiraConfigPublic>('jira/config', (v) => Boolean(v?.site_url && v?.has_token)),
       read<{ has_secret?: boolean }>('settings/slack', (v) => Boolean(v?.has_secret)),
       read<{ connected?: boolean }>('spotify/config', (v) => Boolean(v?.connected)),
       read<LinearSetup>('bots/setup', (v) => Boolean(v.linear?.key_saved || v.linear?.env_key)),
-      api.get<{ items: { provider: string; connection: { status: string } | null; sign_in_available: boolean | null }[] }>('connections').catch(() => null),
-    ]).then(([gitlab, bitbucket, jira, slack, spotify, linear, connections]) => {
+    ]);
+    const signIns = api.get<{ items: { provider: string; connection: { status: string } | null; sign_in_available: boolean | null }[] }>('connections').catch(() => null);
+    void local.then(([gitlab, bitbucket, jira, slack, spotify, linear]) => {
+      if (!live) return;
+      setStatus((prev) => {
+        // Sign-in can still make a section Connected, so this first answer only fills blanks or upgrades.
+        const first = keep({ GitLab: gitlab, Bitbucket: bitbucket, Jira: jira, Linear: linear });
+        for (const [key, value] of Object.entries(first) as [Section, string | undefined][]) if (prev[key] && value !== 'Connected') delete first[key];
+        return { ...prev, ...first, ...keep({ Slack: slack, Spotify: spotify }) };
+      });
+    });
+    void Promise.all([local, signIns]).then(([[gitlab, bitbucket, jira, , , linear], connections]) => {
       if (!live) return;
       // The token form opens on its own when a token is saved, or when signing in cannot be used
       // right now (the desktop or the sign-in service did not answer, or it is not set up).
@@ -207,9 +222,7 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
       const signedIn = (provider: string) => connections?.items.some((i) => i.provider === provider && i.connection?.status === 'ok') ?? false;
       const either = (pastedState: string | undefined, provider: string) => (signedIn(provider) ? 'Connected' : pastedState);
       setPasted(pastedNow);
-      const read: Partial<Record<Section, string | undefined>> = { GitLab: either(gitlab, 'gitlab'), Bitbucket: either(bitbucket, 'bitbucket'), Jira: either(jira, 'jira'), Slack: slack, Spotify: spotify, Linear: either(linear, 'linear') };
-      for (const changed of touched.current) delete read[changed];
-      setStatus((prev) => ({ ...prev, GitHub: signedIn('github') ? 'Connected' : prev.GitHub, ...read }));
+      setStatus((prev) => ({ ...prev, GitHub: signedIn('github') ? 'Connected' : prev.GitHub, ...keep({ GitLab: either(gitlab, 'gitlab'), Bitbucket: either(bitbucket, 'bitbucket'), Jira: either(jira, 'jira'), Linear: either(linear, 'linear') }) }));
     });
     return () => { live = false; };
   }, [api, section]);

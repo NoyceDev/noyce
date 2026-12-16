@@ -23,12 +23,17 @@ function binaryPath(): string {
   return path.join(target, 'debug', process.platform === 'win32' ? 'noyce.exe' : 'noyce');
 }
 
+// Ports fetch refuses to connect to ("bad port"); the OS can hand one out as a free port.
+const FETCH_BLOCKED = new Set([4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
+
 async function freePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-  const { port } = probe.address() as { port: number };
-  await new Promise((resolve) => probe.close(resolve));
-  return port;
+  for (;;) {
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const { port } = probe.address() as { port: number };
+    await new Promise((resolve) => probe.close(resolve));
+    if (port >= 1024 && !FETCH_BLOCKED.has(port)) return port;
+  }
 }
 
 /** Copies anonymized agent logs from `fixtures/` into the temp agent homes the daemon scans. */
