@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.3.2 - 2026-12-16
+
+The stable release of everything since 2.2.3: the Petrol & Copper look, agents on your own machines over SSH, chats that start from a repository, and one Tasks page for GitHub, Linear and Jira.
+
+### New
+
+- Start from a repository on an SSH machine: Noyce clones it into `~/noyce/repos` there (or updates the copy already there) and starts the chat in it. Your GitHub, GitLab or Bitbucket sign-in is used for that clone only and is never saved on the machine.
+- Tasks has a Runs on choice, so a task's chat can start on an SSH machine with the agents found there.
+- GitHub: after you sign in, Settings asks you to pick the repositories Noyce may use and notices when you are done. When the Noyce app is not installed but the GitHub CLI is signed in, Noyce uses that sign-in for the repository list and clones.
+- The model menu shows Claude versions ("Opus 5.5") as your chats ran them, and a chat on a full model ID shows a readable name.
+- Terminals copy and paste: Ctrl+C copies a selection and otherwise interrupts, Ctrl+Shift+C copies, Ctrl+V and Shift+Insert paste, and right-click copies or pastes.
+
+### Fixes
+
+- The start screen names the folder choice for where the chat runs, and no longer shows a limits note for SSH machines.
+- The hover sidebar closes after you pick a chat or a page.
+- The floating tablet Overview starts closed and closes when you click in the chat.
+- The GitHub repository list shows a setup step with a button instead of a red error when the Noyce app is not installed yet.
+- Docs, README, Privacy and Terms cover the sign-in service, the Noyce GitHub App, agent tools and SSH machines.
+
 ## 2.3.1 - 2026-12-16 (pre-release)
 
 ### New

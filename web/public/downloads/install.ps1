@@ -1,11 +1,11 @@
 # Noyce Windows updater: use the same native installer as the download page.
 $ErrorActionPreference = "Stop"
-$Version = "2.3.1"
+$Version = "2.3.2"
 $BaseUrl = "https://noyce.dev/downloads"
 if (-not [Environment]::Is64BitOperatingSystem) {
     throw "Noyce requires 64-bit Windows. The existing installation was not changed."
 }
-$Asset = "Noyce-v2.3.1-windows-x64.zip"
+$Asset = "Noyce-v2.3.2-windows-x64.zip"
 $Stage = Join-Path ([IO.Path]::GetTempPath()) ("noyce-update-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $Stage | Out-Null
 try {
