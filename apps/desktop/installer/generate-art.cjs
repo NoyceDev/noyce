@@ -7,15 +7,16 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 
 const palette = {
-  mark: '#ff4d00',
-  canvasDark: '#0d1015',
-  raisedDark: '#181d26',
-  borderDark: '#252b36',
-  heatDark: ['#181d26', '#233063', '#3149a6', '#5670dc', '#8ea2ff'],
-  canvasLight: '#f5f5f0',
-  raisedLight: '#ecece5',
-  borderLight: '#dadad0',
-  heatLight: ['#e6e6de', '#c9d0f5', '#93a2ea', '#5a6fd6', '#2d43c0'],
+  mark: '#DD9064',
+  markOnLight: '#103C46',
+  canvasDark: '#040D11',
+  raisedDark: '#0B1C22',
+  borderDark: '#15282E',
+  heatDark: ['#0B1C22', '#103C46', '#2E6B73', '#B85A2A', '#DD9064'],
+  canvasLight: '#F5EEE5',
+  raisedLight: '#FBF8F3',
+  borderLight: '#E2D9CD',
+  heatLight: ['#ECE4D8', '#BCD1C1', '#5E8F96', '#B85A2A', '#8A3F17'],
   white: '#ffffff',
 };
 const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
@@ -113,7 +114,7 @@ function wizardImage() {
 
 // Windows wizard header icon (inner pages), 55x55 at 100%.
 function wizardSmallImage() {
-  return { width: 55, height: 55, background: palette.white, shapes: mark(3, 3, 49, palette.mark) };
+  return { width: 55, height: 55, background: palette.white, shapes: mark(3, 3, 49, palette.markOnLight) };
 }
 
 // macOS disk image window, 540x380 points: the app icon goes at (140, 190), Applications at (400, 190).
@@ -124,7 +125,7 @@ function dmgBackground() {
     // Arrow from the app to Applications, in the ink colour.
     rect(222, 186, 82, 8, palette.heatLight[4]),
     { poly: [[300, 174], [322, 190], [300, 206]], color: palette.heatLight[4] },
-    ...mark(24, 340, 22, palette.mark),
+    ...mark(24, 340, 22, palette.markOnLight),
   ];
   palette.heatLight.forEach((color, i) => shapes.push(rect(436 + i * 16, 345, 12, 12, color)));
   return { width: 540, height: 380, background: palette.canvasLight, shapes };

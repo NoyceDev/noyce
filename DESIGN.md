@@ -2,39 +2,46 @@
 name: noyce
 description: Calm, conversation-first workspace for AI coding agents; datasheet precision for numbers.
 colors:
-  primary-dark: "#ff4d00"
-  primary-text-dark: "#ff6a2b"
-  on-primary-dark: "#050505"
-  primary-light: "#b83800"
+  primary-dark: "#8fb7be"
+  primary-text-dark: "#8fb7be"
+  on-primary-dark: "#07171d"
+  primary-light: "#103c46"
   on-primary-light: "#ffffff"
-  attention-dark: "#bdaee0"
-  attention-light: "#5e4a99"
-  canvas-dark: "#050505"
-  surface-dark: "#0e0b0d"
-  surface-raised-dark: "#17121a"
-  overlay-dark: "#1c1620"
-  border-dark: "#241c26"
-  border-strong-dark: "#3a2e3d"
-  text-dark: "#fff1e0"
-  text-secondary-dark: "#e6d6c4"
-  text-muted-dark: "#b8a797"
-  canvas-light: "#fff1e0"
-  surface-light: "#fffaf3"
-  surface-raised-light: "#f6e4cd"
-  border-light: "#ecd7bd"
-  border-strong-light: "#d9b994"
-  text-light: "#730000"
-  text-secondary-light: "#7d3326"
-  text-muted-light: "#8a4f40"
-  ok-dark: "#5fd39e"
-  warn-dark: "#f5c35a"
-  danger-dark: "#ff6b8a"
-  ok-light: "#0b6b42"
+  attention-dark: "#e39a6e"
+  attention-light: "#a4511f"
+  canvas-dark: "#040d11"
+  surface-dark: "#07171d"
+  surface-raised-dark: "#0b1c22"
+  overlay-dark: "#0f2127"
+  border-dark: "#15282e"
+  border-strong-dark: "#26393f"
+  text-dark: "#f5eee5"
+  text-secondary-dark: "#ddd6cc"
+  text-muted-dark: "#aba49b"
+  canvas-light: "#f5eee5"
+  surface-light: "#fbf8f3"
+  surface-raised-light: "#fffcf8"
+  border-light: "#e2d9cd"
+  border-strong-light: "#b9ae9f"
+  text-light: "#07171d"
+  text-secondary-light: "#1d3138"
+  text-muted-light: "#4a5c61"
+  ok-dark: "#bcd1c1"
+  warn-dark: "#e3b65e"
+  danger-dark: "#ff7a8f"
+  ok-light: "#2f6b4a"
   warn-light: "#8a5300"
   danger-light: "#b0123a"
-  brand-orange: "#ff4d00"
-  heat-dark: ["#17121a", "#3d0a0a", "#730000", "#b32a00", "#ff4d00"]
-  heat-light: ["#f6e4cd", "#ffd2b8", "#ff9a66", "#ff6a26", "#ff4d00"]
+  brand-petrol: "#103c46"
+  brand-copper: "#dd9064"
+  copper-fill: "#b85a2a"
+  on-copper-fill: "#ffffff"
+  copper-ink-dark: "#e08a57"
+  sage: "#bcd1c1"
+  cream: "#f5eee5"
+  petrol-black: "#07171d"
+  heat-dark: ["#0b1c22", "#103c46", "#2e6b73", "#b85a2a", "#dd9064"]
+  heat-light: ["#ece4d8", "#bcd1c1", "#5e8f96", "#b85a2a", "#8a3f17"]
 typography:
   family: "Inter (self-hosted), -apple-system, Segoe UI, sans-serif"
   display-family: "Geist (self-hosted), Inter, sans-serif"
@@ -78,15 +85,15 @@ controls:
 
 ## Overview
 
-**Creative North Star: "Datasheet, conversation first."** Redesign of 2026-11-25, with the Lahore Heat palette applied afterwards. Owner brief: replace the visual world, cover the whole app including marketing. Owner pin: simple and functional like the Claude app on a phone. The world comes from a component datasheet, where every number is a specification with its condition stated. It lends type, palette, density and one signature move; navigation and controls stay platform-standard.
+**Creative North Star: "Datasheet, conversation first."** Redesign of 2026-11-25, with the Petrol & Copper palette applied afterwards. Owner brief: replace the visual world, cover the whole app including marketing. Owner pin: simple and functional like the Claude app on a phone. The world comes from a component datasheet, where every number is a specification with its condition stated. It lends type, palette, density and one signature move; navigation and controls stay platform-standard.
 
-Noyce keeps its lowercase wordmark and solid triangle-and-square mark. Interface chrome is calm: black (dark) and cream (light) grounds, hairline rules, one orange action colour, a lavender for what needs the user, and Inter throughout (Geist for display type). The activity heat ramp runs from maroon into the orange.
+Noyce keeps its lowercase wordmark and solid triangle-and-square mark. Interface chrome is calm: petrol-black (dark) and cream (light) grounds, hairline rules, one petrol-blue action colour, copper for the brand mark and for what needs the user, and Inter throughout (Geist for display type). The activity heat ramp runs from petrol into copper.
 
 **Signature: the spec row.** Metrics read as an 11px uppercase column head, a tabular value, a smaller unit and a stated trust condition (Exact, Est, API, Unknown). Used for Insights totals, status bar limits, the conversation header and the site's illustrative tour.
 
 **Key Characteristics:**
 
-- One action colour (orange; deeper on cream for text contrast) for primary actions, focus, selection, links and switches; state colours only where they carry meaning.
+- One action colour (pale petrol on dark, deep petrol on cream) for primary actions, focus, selection, links and switches; state colours only where they carry meaning.
 - Inter for the interface and site voice, Geist for display type; monospace only for code, commands and terminals.
 - Flat at rest with one shadow for floating layers; hairlines organise content.
 - Shape tells function: chevrons disclose, carets open menus and pickers, three dots open overflow, arrows navigate.
@@ -97,9 +104,9 @@ Noyce keeps its lowercase wordmark and solid triangle-and-square mark. Interface
 
 ### Primary
 
-- **Primary** (`primary-dark` / `primary-light`) is the single action colour. Text on it uses `on-primary`. **Attention** (lavender in dark, violet in light) marks what needs the user.
-- **Activity heat ramp** runs from the raised neutral through maroon to full orange in five steps, so activity reads as the product colour. Its legend labels the scale; colour never stands alone.
-- **Brand orange** (`brand-orange`) is the mark and call-to-action colour on both themes.
+- **Primary** (`primary-dark` / `primary-light`) is the single action colour. Text on it uses `on-primary`. **Attention** (light copper in dark, burnt copper in light) marks what needs the user.
+- **Activity heat ramp** runs from the raised neutral through petrol and teal to copper in five steps, so activity reads as the product colour. Its legend labels the scale; colour never stands alone.
+- **Brand copper** (`brand-copper`) is the mark colour on dark and transparent grounds; the mark turns petrol (`brand-petrol`) where it sits on a light ground. App icon tiles are petrol-black (`petrol-black`) with the copper mark. Filled copper surfaces with white text use the deeper `copper-fill`; copper text and dots on dark use `copper-ink-dark`. Sage (`sage`) is the calm success tone.
 
 ### Secondary
 

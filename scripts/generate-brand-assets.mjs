@@ -8,6 +8,9 @@ const require = createRequire(process.env.SHARP_FROM
   ? pathToFileURL(`${process.env.SHARP_FROM}/package.json`)
   : new URL('../web/package.json', import.meta.url));
 const sharp = require('sharp');
+// Petrol & Copper: copper mark on petrol-black tiles; splash screens use the app canvas.
+const TILE = '#07171D';
+const CANVAS = '#040D11';
 const root = new URL('../', import.meta.url);
 const source = await readFile(new URL('web/public/noyce-mark.svg', root));
 const directory = new URL('web/public/icons/', root);
@@ -26,9 +29,9 @@ for (const size of [192, 512]) {
     .resize(markSize, markSize)
     .extend({
       top: inset, left: inset, bottom: size - markSize - inset, right: size - markSize - inset,
-      background: '#050505'
+      background: TILE
     })
-    .flatten({ background: '#050505' })
+    .flatten({ background: TILE })
     .png()
     .toBuffer();
   await writeFile(new URL(`noyce-maskable-${size}.png`, directory), maskable);
@@ -43,8 +46,8 @@ for (const size of iconSizes) {
   const inset = Math.floor((size - markSize) / 2);
   const windowsImage = await sharp(images.get(size)).resize(markSize, markSize).extend({
     top: inset, left: inset, bottom: size - markSize - inset, right: size - markSize - inset,
-    background: '#050505'
-  }).flatten({ background: '#050505' }).png().toBuffer();
+    background: TILE
+  }).flatten({ background: TILE }).png().toBuffer();
   if (size === 256) { frames.set(size, await sharp(windowsImage).png().toBuffer()); continue; }
   const pixels = await sharp(windowsImage).ensureAlpha().raw().toBuffer();
   const maskStride = Math.ceil(size / 32) * 4;
@@ -82,14 +85,14 @@ const badgeDirectory = new URL('scripts/tray-badges/', root);
 await mkdir(badgeDirectory, { recursive: true });
 for (let count = 1; count <= 10; count++) {
   const label = count === 10 ? '9+' : String(count);
-  const badge = Buffer.from(`<svg width="32" height="32" xmlns="http://www.w3.org/2000/svg"><rect x="13" y="13" width="18" height="18" fill="#ff4d00" stroke="#050505" stroke-width="2"/><text x="22" y="26" text-anchor="middle" font-family="Arial" font-size="${count === 10 ? 10 : 14}" font-weight="bold" fill="#050505">${label}</text></svg>`);
-  const icon = await sharp(images.get(32)).flatten({ background: '#050505' }).composite([{ input: badge }]).png().toBuffer();
+  const badge = Buffer.from(`<svg width="32" height="32" xmlns="http://www.w3.org/2000/svg"><rect x="13" y="13" width="18" height="18" fill="#B85A2A" stroke="${TILE}" stroke-width="2"/><text x="22" y="26" text-anchor="middle" font-family="Arial" font-size="${count === 10 ? 10 : 14}" font-weight="bold" fill="#FFFFFF">${label}</text></svg>`);
+  const icon = await sharp(images.get(32)).flatten({ background: TILE }).composite([{ input: badge }]).png().toBuffer();
   await writeFile(new URL(`noyce-tray-${count === 10 ? '9plus' : count}.png`, badgeDirectory), icon);
 }
 for (const path of ['scripts/noyce.ico', 'web/app/favicon.ico', 'web/public/downloads/noyce.ico']) {
   await writeFile(new URL(path, root), ico);
 }
-await writeFile(new URL('web/app/apple-icon.png', root), await sharp(source).resize(180, 180).flatten({ background: '#050505' }).png().toBuffer());
+await writeFile(new URL('web/app/apple-icon.png', root), await sharp(source).resize(180, 180).flatten({ background: TILE }).png().toBuffer());
 // Modern macOS icon family: 512 and 1024 px PNG representations.
 const chunks = [ [512, 'ic09'], [1024, 'ic10'] ].map(([size, type]) => {
   const chunk = Buffer.alloc(8);
@@ -103,8 +106,8 @@ icns.writeUInt32BE(8 + chunks.reduce((sum, chunk) => sum + chunk.length, 0), 4);
 await writeFile(new URL('noyce.icns', directory), Buffer.concat([icns, ...chunks]));
 
 // Android: launcher icons, adaptive-icon foregrounds and splash screens, each at the size the
-// existing file has. Background is the same black as the app.
-const BLACK = '#050505';
+// existing file has. Icons sit on the petrol-black tile; splash screens on the app canvas.
+const BLACK = TILE;
 const res = new URL('mobile/android/app/src/main/res/', root);
 const markAt = (size) => sharp(source).resize(size, size).png().toBuffer();
 async function launcher(size, round) {
@@ -132,7 +135,7 @@ for (const folder of (await readdir(res)).filter(name => name === 'drawable' || 
   let meta;
   try { meta = await sharp(await readFile(file)).metadata(); } catch { continue; }
   const mark = Math.round(Math.min(meta.width, meta.height) * 0.22);
-  await writeFile(file, await sharp({ create: { width: meta.width, height: meta.height, channels: 4, background: BLACK } })
+  await writeFile(file, await sharp({ create: { width: meta.width, height: meta.height, channels: 4, background: CANVAS } })
     .composite([{ input: await markAt(mark), gravity: 'centre' }]).png().toBuffer());
 }
 console.log('Generated Windows, macOS, Linux, Android, favicon and Apple assets from noyce-mark.svg');
