@@ -1,0 +1,5 @@
+{
+  "_comment": "Platforms whose packages for the current version are not built yet keep serving these versions. Set each to the current version (web/package.json) once its packages are on the GitHub release.",
+  "unix": "2.2.3",
+  "windowsArm64Cli": "2.2.3"
+}

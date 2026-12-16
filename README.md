@@ -37,8 +37,8 @@ Noyce, the open-source Agentic Development Environment, is a desktop app that ru
 | Platform | Get Noyce |
 | :--- | :--- |
 | **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (per-user install, no administrator prompt) |
-| **macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), from the [latest release](https://github.com/NoyceDev/noyce/releases/latest) |
-| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, from the [latest release](https://github.com/NoyceDev/noyce/releases/latest) |
+| **macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), from the [downloads page](https://noyce.dev/downloads) |
+| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, from the [downloads page](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 or later, allow installs from your browser when asked) |
 | **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, or the CLI archives and `SHA256SUMS` on the releases page |
 

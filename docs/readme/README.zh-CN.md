@@ -39,8 +39,8 @@ Noyce, the open-source Agentic Development Environment(开源的智能体开发�
 | 平台 | 获取 Noyce |
 | :--- | :--- |
 | **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (按用户安装,无需管理员权限) |
-| **macOS** | `Noyce-<version>-arm64.dmg` (Apple 芯片), `Noyce-<version>-x64.dmg` (Intel), 见 [最新发布版本](https://github.com/NoyceDev/noyce/releases/latest) |
-| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 见 [最新发布版本](https://github.com/NoyceDev/noyce/releases/latest) |
+| **macOS** | `Noyce-<version>-arm64.dmg` (Apple 芯片), `Noyce-<version>-x64.dmg` (Intel), 见 [最新发布版本](https://noyce.dev/downloads) |
+| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 见 [最新发布版本](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (需要 Android 8 或更高版本,浏览器提示时请允许安装) |
 | **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, 或发布页上的 CLI 压缩包和 `SHA256SUMS` |
 

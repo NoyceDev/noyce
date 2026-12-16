@@ -4,6 +4,8 @@
 
 The stable release of everything since 2.2.3: the Petrol & Copper look, agents on your own machines over SSH, chats that start from a repository, and one Tasks page for GitHub, Linear and Jira.
 
+Windows and Android are out first. The macOS, Linux and npm packages for 2.3.2 follow; until then the downloads page serves 2.2.3 for those platforms.
+
 ### New
 
 - Start from a repository on an SSH machine: Noyce clones it into `~/noyce/repos` there (or updates the copy already there) and starts the chat in it. Your GitHub, GitLab or Bitbucket sign-in is used for that clone only and is never saved on the machine.
