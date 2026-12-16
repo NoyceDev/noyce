@@ -2684,7 +2684,7 @@ test('provider profiles: select, add with error recovery, launch with profile_id
   });
 
   await openApp();
-  await page.getByRole('button', { name: 'Profile', exact: true }).click();
+  await page.getByRole('button', { name: 'Account', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Account profile' });
   await expect(dialog).toBeVisible();
 
@@ -2707,7 +2707,7 @@ test('provider profiles: select, add with error recovery, launch with profile_id
 
 
   await dialog.getByRole('button', { name: 'Done' }).click();
-  await expect(page.getByRole('button', { name: 'Profile: Personal' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Account: Personal' })).toBeVisible();
 
   // Launch carries profile_id
   await page.getByPlaceholder(/Ask/i).fill('Check profile launch');

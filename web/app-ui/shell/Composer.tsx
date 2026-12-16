@@ -1154,9 +1154,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             <button type="button" className="btn" disabled={effortSaving} onClick={() => { setMenu(null); effortTrigger.current?.focus(); }}>Done</button>
           </div>}
           {chips && !agent.startsWith('generic-cli:') && !target?.ssh && <button type="button" className="btn sm profile-btn" ref={profileTrigger}
-            aria-label={selectedProfile ? `Profile: ${selectedProfile.label}` : 'Profile'}
+            aria-label={selectedProfile ? `Account: ${selectedProfile.label}` : 'Account'}
             aria-haspopup="dialog" aria-expanded={menu === 'profile'} onClick={() => setMenu(menu === 'profile' ? null : 'profile')}>
-            <Icon name="user" size={16} /><span className="profile-label">{selectedProfile ? `Profile: ${selectedProfile.label}` : 'Profile'}</span>
+            <Icon name="user" size={16} /><span className="profile-label">{selectedProfile ? `Account: ${selectedProfile.label}` : 'Account'}</span>
           </button>}
           {menu === 'profile' && chips && <div role="dialog" aria-label="Account profile"
             className="menu effort-menu profile-pop" style={menuStyle}>
