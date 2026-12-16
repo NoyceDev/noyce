@@ -96,11 +96,22 @@ mod tests {
         ] {
             assert_eq!(display_name(alias), Some(name), "{alias}");
             assert_eq!(crate::effort::agent_name(alias), name, "{alias}");
-            assert_eq!(crate::notifications::agent_display_name(alias), name, "{alias}");
-            assert_eq!(crate::notifications::agent_display_name(&alias.to_uppercase()), name, "{alias}");
+            assert_eq!(
+                crate::notifications::agent_display_name(alias),
+                name,
+                "{alias}"
+            );
+            assert_eq!(
+                crate::notifications::agent_display_name(&alias.to_uppercase()),
+                name,
+                "{alias}"
+            );
         }
         assert_eq!(display_name("aider"), None);
-        assert_eq!(crate::notifications::agent_display_name("anthropic"), "Claude Code");
+        assert_eq!(
+            crate::notifications::agent_display_name("anthropic"),
+            "Claude Code"
+        );
         assert_eq!(crate::notifications::agent_display_name("openai"), "Codex");
     }
 

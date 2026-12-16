@@ -340,7 +340,9 @@ fn pane_request(action: &str, request: &Value) -> Result<Value, &'static str> {
             .filter(|path| !path.trim().is_empty() && !path.contains('\n'))
             .ok_or("Could not open the file because path is missing. Pass a file path inside this chat's folder.")?;
         if path.split(['/', '\\']).any(|part| part == "..") {
-            return Err("Could not open the file because the path leaves this chat's folder. Pass a path inside it.");
+            return Err(
+                "Could not open the file because the path leaves this chat's folder. Pass a path inside it.",
+            );
         }
         job["path"] = json!(path);
     }
@@ -695,14 +697,25 @@ mod tests {
             json!({"action": "pane_open", "pane": "git"})
         );
         assert_eq!(
-            agent_request(&json!({"action": "pane_open", "pane": "browser", "url": "http://localhost:3000"}))
-                .expect("browser"),
+            agent_request(
+                &json!({"action": "pane_open", "pane": "browser", "url": "http://localhost:3000"})
+            )
+            .expect("browser"),
             json!({"action": "pane_open", "pane": "browser", "url": "http://localhost:3000"})
         );
-        assert!(agent_request(&json!({"action": "pane_open", "pane": "browser", "url": "file:///etc"})).is_err());
+        assert!(
+            agent_request(&json!({"action": "pane_open", "pane": "browser", "url": "file:///etc"}))
+                .is_err()
+        );
         assert!(agent_request(&json!({"action": "pane_open", "pane": "files"})).is_err());
-        assert!(agent_request(&json!({"action": "pane_open", "pane": "files", "path": "../secret"})).is_err());
-        assert!(agent_request(&json!({"action": "pane_open", "pane": "files", "path": "src\\..\\x"})).is_err());
+        assert!(
+            agent_request(&json!({"action": "pane_open", "pane": "files", "path": "../secret"}))
+                .is_err()
+        );
+        assert!(
+            agent_request(&json!({"action": "pane_open", "pane": "files", "path": "src\\..\\x"}))
+                .is_err()
+        );
         assert_eq!(
             agent_request(&json!({"action": "pane_open", "pane": "files", "path": "src/main.rs"}))
                 .expect("files")["path"],
@@ -710,18 +723,30 @@ mod tests {
         );
         // Closing and resetting are never agent actions.
         for action in ["pane_close", "layout_reset"] {
-            assert!(agent_request(&json!({"action": action, "pane": "git"})).is_err(), "{action}");
+            assert!(
+                agent_request(&json!({"action": action, "pane": "git"})).is_err(),
+                "{action}"
+            );
         }
         assert!(agent_request(&json!({"action": "pane_open", "pane": "chat"})).is_err());
-        assert!(agent_request(&json!({"action": "pane_split", "pane": "diff", "ratio": 0.19})).is_err());
-        assert!(agent_request(&json!({"action": "pane_split", "pane": "diff", "ratio": 0.81})).is_err());
-        assert!(agent_request(&json!({"action": "pane_split", "pane": "diff", "ratio": "0.5"})).is_err());
+        assert!(
+            agent_request(&json!({"action": "pane_split", "pane": "diff", "ratio": 0.19})).is_err()
+        );
+        assert!(
+            agent_request(&json!({"action": "pane_split", "pane": "diff", "ratio": 0.81})).is_err()
+        );
+        assert!(
+            agent_request(&json!({"action": "pane_split", "pane": "diff", "ratio": "0.5"}))
+                .is_err()
+        );
         assert_eq!(
-            agent_request(&json!({"action": "pane_split", "pane": "diff", "ratio": 0.2})).expect("min")["ratio"],
+            agent_request(&json!({"action": "pane_split", "pane": "diff", "ratio": 0.2}))
+                .expect("min")["ratio"],
             0.2
         );
         assert_eq!(
-            agent_request(&json!({"action": "pane_split", "pane": "terminal", "ratio": 0.8})).expect("max")["ratio"],
+            agent_request(&json!({"action": "pane_split", "pane": "terminal", "ratio": 0.8}))
+                .expect("max")["ratio"],
             0.8
         );
     }
@@ -731,18 +756,25 @@ mod tests {
     #[tokio::test]
     async fn a_pane_action_without_a_desktop_window_fails_clearly() {
         let started = std::time::Instant::now();
-        let reply = handle(json!({"type":"browser_agent", "session_id":"pane-nobody", "action":"panes"})).await;
+        let reply =
+            handle(json!({"type":"browser_agent", "session_id":"pane-nobody", "action":"panes"}))
+                .await;
         assert_eq!(reply["type"], "error");
         assert_eq!(reply["message"], NO_DESKTOP);
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(JOBS.lock().await.get("pane-nobody").is_none(), "the job must not linger");
+        assert!(
+            JOBS.lock().await.get("pane-nobody").is_none(),
+            "the job must not linger"
+        );
     }
 
     /// A desktop window that polls gets the pane job and its observed layout goes back as is.
     #[tokio::test]
     async fn a_pane_action_reaches_the_open_window_and_returns_its_layout() {
-        let submit = tokio::spawn(handle(json!({"type":"browser_agent", "session_id":"pane-open",
-            "action":"pane_split", "pane":"diff", "ratio":0.4})));
+        let submit = tokio::spawn(handle(
+            json!({"type":"browser_agent", "session_id":"pane-open",
+            "action":"pane_split", "pane":"diff", "ratio":0.4}),
+        ));
         let mut job = Value::Null;
         for _ in 0..200 {
             let poll = handle(json!({"type":"browser_poll", "session_id":"pane-open"})).await;
@@ -757,7 +789,10 @@ mod tests {
         let layout = json!({"panes":[{"pane":"diff","title":"Diff","x":60,"y":0,"w":40,"h":100}]});
         handle(json!({"type":"browser_reply", "session_id":"pane-open", "id":job["id"], "result":layout})).await;
         let reply = submit.await.expect("submit");
-        assert_eq!(reply["result"], layout, "no page_content wrapping for pane results");
+        assert_eq!(
+            reply["result"], layout,
+            "no page_content wrapping for pane results"
+        );
     }
 
     #[test]

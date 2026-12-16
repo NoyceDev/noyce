@@ -2710,15 +2710,33 @@ mod tests {
         };
         assert_eq!(state("claude"), "ready");
         assert_eq!(state("codex"), "sign_in_required");
-        assert_eq!(state("agy"), "error", "a check that timed out is not a sign-in answer");
-        assert_eq!(state("opencode"), "not_checked", "no verified check: never ready by guess");
-        assert_eq!(state("gemini"), "not_installed", "a sign-in line alone is not an install");
+        assert_eq!(
+            state("agy"),
+            "error",
+            "a check that timed out is not a sign-in answer"
+        );
+        assert_eq!(
+            state("opencode"),
+            "not_checked",
+            "no verified check: never ready by guess"
+        );
+        assert_eq!(
+            state("gemini"),
+            "not_installed",
+            "a sign-in line alone is not an install"
+        );
         assert_eq!(rows.len(), AGENTS.len());
-        let codex = rows.iter().find(|row| row["cli"] == "codex").expect("codex");
+        let codex = rows
+            .iter()
+            .find(|row| row["cli"] == "codex")
+            .expect("codex");
         assert_eq!(codex["sign_in"], "codex login --device-auth");
         assert_eq!(codex["status_check"], "codex login status");
         // Older saved checks have no sign-in field and still load.
-        let old: TargetCheck = serde_json::from_str(r#"{"reachable":true,"checked_at":"x","agents":[{"id":"claude","path":"/c"}]}"#).expect("old check");
+        let old: TargetCheck = serde_json::from_str(
+            r#"{"reachable":true,"checked_at":"x","agents":[{"id":"claude","path":"/c"}]}"#,
+        )
+        .expect("old check");
         assert_eq!(old.agents[0].signed_in, None);
         assert_eq!(check_view(&old)["setup"][0]["state"], "not_checked");
     }
@@ -2730,7 +2748,10 @@ mod tests {
         let script = check_script();
         for cli in ["claude", "codex", "agy"] {
             let status = agent_setup(cli).status.expect("status");
-            let line = script.lines().find(|line| line.contains(status)).expect(status);
+            let line = script
+                .lines()
+                .find(|line| line.contains(status))
+                .expect(status);
             assert!(line.contains("</dev/null >/dev/null 2>&1"), "{line}");
             assert!(line.contains("$t "), "{line}");
         }

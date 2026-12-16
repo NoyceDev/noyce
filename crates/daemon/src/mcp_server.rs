@@ -359,7 +359,9 @@ async fn call_tool(
         "noyce_workspace" => {
             let action = args["action"].as_str().unwrap_or_default();
             if !crate::browser_commands::PANE_ACTIONS.contains(&action) {
-                return tool_err("Could not run the workspace action because it is unknown. Use panes, pane_open or pane_split.");
+                return tool_err(
+                    "Could not run the workspace action because it is unknown. Use panes, pane_open or pane_split.",
+                );
             }
             if args["pane"] == "browser"
                 && let Some(url) = args["url"].as_str()
