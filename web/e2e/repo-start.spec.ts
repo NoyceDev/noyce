@@ -1,0 +1,160 @@
+import path from 'node:path';
+import type { Page, Route } from '@playwright/test';
+import { test, expect } from './fixtures';
+
+// New chat from a hosted repository, with the repository commands answered here and everything
+// else by the real daemon.
+test.beforeEach(async ({ page }) => {
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
+  await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
+});
+
+const LABELS = ['Reach the machine', 'Check the agent', 'Check Git, disk space and sign-in', 'Clone or find the repository', 'Fetch the branch', "Create the chat's worktree", 'Start the agent'];
+const IDS = ['host', 'agent', 'checks', 'clone', 'fetch', 'worktree', 'launch'];
+
+function prep(phase: string, doneUpTo: number, extra: Record<string, unknown> = {}) {
+  return {
+    id: 'prep-1',
+    phase,
+    steps: IDS.map((id, i) => ({
+      id,
+      label: LABELS[i],
+      state: i < doneUpTo ? 'done' : i === doneUpTo ? (phase === 'running' ? 'running' : phase === 'failed' ? 'failed' : phase === 'canceled' ? 'canceled' : 'done') : phase === 'done' ? 'done' : 'pending',
+      detail: i < doneUpTo ? 'ok' : '',
+      output: i === doneUpTo && phase === 'running' ? 'Receiving objects:  45% (450/1000)' : '',
+    })),
+    error: null,
+    repo: { provider: 'github', display: 'acme/widgets', clone_url: 'https://github.com/acme/widgets.git' },
+    machine: 'This computer',
+    branch: 'develop',
+    clone_path: null,
+    worktree_path: null,
+    session_id: null,
+    attempts: 1,
+    ...extra,
+  };
+}
+
+const REPOS = [
+  { provider: 'github', full_name: 'acme/widgets', owner: 'acme', name: 'widgets', clone_url: 'https://github.com/acme/widgets.git', default_branch: 'main', private: true, updated_at: '2026-12-01T00:00:00Z' },
+  { provider: 'github', full_name: 'me/notes', owner: 'me', name: 'notes', clone_url: 'https://github.com/me/notes.git', default_branch: 'trunk', private: false, updated_at: '2026-11-01T00:00:00Z' },
+];
+
+/** Answers the repository commands; returns what was asked. */
+async function mockRepos(page: Page, statuses: unknown[]) {
+  const asked: Record<string, unknown>[] = [];
+  const prompts: unknown[] = [];
+  let status = 0;
+  let canceled = false;
+  await page.route('**/api/v1/command', async (route: Route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    const type = String(body.type || '');
+    if (!type.startsWith('repo_')) return route.fallback();
+    asked.push(body);
+    if (type === 'repo_sources') return route.fulfill({ json: { type, providers: [{ provider: 'github', name: 'GitHub', via: 'connection' }, { provider: 'gitlab', name: 'GitLab', via: 'pasted' }] } });
+    if (type === 'repo_list') {
+      const query = String(body.query || '').toLowerCase();
+      const items = body.provider === 'github' ? REPOS.filter((r) => r.full_name.includes(query)) : [];
+      return route.fulfill({ json: { type, provider: body.provider, items, page: 1, has_more: false, owners: ['acme', 'me'] } });
+    }
+    if (type === 'repo_branches') return route.fulfill({ json: { type, branches: ['main', 'develop'], default_branch: 'main' } });
+    if (type === 'repo_prepare') return route.fulfill({ json: { type: 'repo_prep', prep: prep('running', 0) } });
+    if (type === 'repo_prep_retry') return route.fulfill({ json: { type: 'repo_prep', prep: prep('running', 3, { attempts: 2 }) } });
+    if (type === 'repo_prep_cancel') canceled = true;
+    if (type === 'repo_prep_cancel') return route.fulfill({ json: { type: 'repo_prep', prep: prep('canceled', 3, { error: 'Cancelled. Nothing in your folders was changed; press Retry to start again.' }) } });
+    if (type === 'repo_prep_status') {
+      if (canceled) return route.fulfill({ json: { type: 'repo_prep', prep: prep('canceled', 3, { error: 'Cancelled. Nothing in your folders was changed; press Retry to start again.' }) } });
+      const next = statuses[Math.min(status, statuses.length - 1)];
+      status += 1;
+      return route.fulfill({ json: { type: 'repo_prep', prep: next } });
+    }
+    return route.fulfill({ json: { type: 'error', message: 'unexpected' } });
+  });
+  await page.route('**/api/v1/sessions/codex-1/prompt', (route) => {
+    prompts.push(route.request().postDataJSON());
+    return route.fulfill({ json: { type: 'prompt_ack', status: 'sent', session_id: 'codex-1' } });
+  });
+  return { asked, prompts };
+}
+
+test('a chat starts from a listed repository and branch, with step progress and Retry', async ({ page, openApp }) => {
+  const failed = prep('failed', 3, { error: 'GitHub did not let this sign-in read acme/widgets. Check the repository access on GitHub, or sign in again under Settings, Connections, then press Retry. Nothing on this computer was changed.' });
+  const { asked, prompts } = await mockRepos(page, [prep('running', 3), failed, prep('running', 5, { attempts: 2 }), prep('done', 7, { session_id: 'codex-1', attempts: 2 })]);
+  await openApp('#/');
+
+  await page.getByRole('radiogroup', { name: 'Start from' }).getByRole('radio', { name: 'Repository' }).click();
+  const where = page.getByRole('radiogroup', { name: 'Where the repository is' });
+  await expect(where.getByRole('radio', { name: 'GitHub' })).toBeChecked();
+  await expect(where.getByRole('radio', { name: 'GitLab' })).toBeVisible();
+  await expect(where.getByRole('radio', { name: 'Clone URL' })).toBeVisible();
+  await expect(where.getByRole('radio', { name: 'Bitbucket' })).toHaveCount(0);
+
+  const list = page.getByRole('listbox', { name: 'GitHub repositories' });
+  await expect(list.getByRole('option')).toHaveCount(2);
+  await page.getByRole('searchbox', { name: 'Search GitHub repositories' }).fill('widg');
+  await expect(list.getByRole('option')).toHaveCount(1);
+  await list.getByRole('option', { name: /acme\/widgets/ }).click();
+  await expect(list.getByRole('option', { name: /acme\/widgets/ })).toHaveAttribute('aria-selected', 'true');
+
+  const branch = page.getByRole('combobox', { name: 'Branch' });
+  await expect(branch).toContainText('Default branch (main)');
+  await branch.click();
+  await page.getByRole('option', { name: 'develop' }).click();
+  await expect(page.getByText('Edits that were not committed and pushed, on this computer or another, are not included.')).toBeVisible();
+
+  const box = page.locator('.composer textarea');
+  await box.fill('Fix the flaky test');
+  await box.press('Enter');
+
+  const progress = page.getByRole('region', { name: 'Preparing the repository' });
+  await expect(progress.getByText('Clone or find the repository')).toBeVisible();
+  await expect(progress.getByRole('alert')).toContainText('did not let this sign-in read acme/widgets');
+  const start = asked.find((a) => a.type === 'repo_prepare');
+  expect(start).toMatchObject({ provider: 'github', clone_url: 'https://github.com/acme/widgets.git', full_name: 'acme/widgets', branch: 'develop' });
+  expect(typeof start?.agent).toBe('string');
+  expect(prompts).toHaveLength(0);
+
+  await progress.getByRole('button', { name: 'Retry' }).click();
+  await expect.poll(() => prompts.length).toBe(1);
+  expect(prompts[0]).toMatchObject({ text: 'Fix the flaky test' });
+  expect(asked.filter((a) => a.type === 'repo_prepare')).toHaveLength(1);
+  expect(asked.some((a) => a.type === 'repo_prep_retry' && a.id === 'prep-1')).toBe(true);
+});
+
+test('on a phone, a clone URL is checked, prepared and can be cancelled with large targets', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { asked } = await mockRepos(page, [prep('running', 3)]);
+  await openApp('#/');
+
+  const repository = page.getByRole('radiogroup', { name: 'Start from' }).getByRole('radio', { name: 'Repository' });
+  await repository.click();
+  expect((await repository.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await page.getByRole('radiogroup', { name: 'Where the repository is' }).getByRole('radio', { name: 'Clone URL' }).click();
+
+  const url = page.getByRole('textbox', { name: 'Clone URL' });
+  await url.fill('https://me:secret@git.example.org/team/app.git');
+  await page.getByRole('button', { name: 'Use address' }).click();
+  await expect(page.getByRole('alert')).toContainText('Remove the password or token');
+  await url.fill('git@git.example.org:team/app.git');
+  const use = page.getByRole('button', { name: 'Use address' });
+  expect((await use.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await use.click();
+  await expect(page.getByRole('combobox', { name: 'Branch' })).toContainText('Default branch (main)');
+  expect(asked.find((a) => a.type === 'repo_branches')).toMatchObject({ clone_url: 'git@git.example.org:team/app.git' });
+
+  const box = page.locator('.composer textarea');
+  await box.fill('Look around');
+  await box.press('Enter');
+  const progress = page.getByRole('region', { name: 'Preparing the repository' });
+  await expect(progress.getByText('Receiving objects')).toBeVisible();
+  const cancel = progress.getByRole('button', { name: 'Cancel' });
+  expect((await cancel.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await cancel.click();
+  await expect(progress.getByRole('alert')).toContainText('Cancelled.');
+  await expect(progress.getByRole('button', { name: 'Retry' })).toBeVisible();
+  const start = asked.find((a) => a.type === 'repo_prepare');
+  expect(start).toMatchObject({ clone_url: 'git@git.example.org:team/app.git' });
+  expect(start?.provider).toBeUndefined();
+  const width = await page.evaluate(() => document.documentElement.scrollWidth);
+  expect(width).toBeLessThanOrEqual(390);
+});
