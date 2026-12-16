@@ -174,7 +174,21 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   /** Follows a preparation until it finishes, showing each step as it changes. */
   const follow = async (first: RepoPrep): Promise<RepoPrep> => {
     let current = first;
+    let asked = false;
     while (current.phase === 'running' && mounted.current) {
+      // The clone is ready and the launch waits: ask the project trust question, as for a folder.
+      if (current.waiting_trust && !asked) {
+        asked = true;
+        const go = await trustChosen(current.waiting_trust, current.repo.display.split('/').pop() || current.repo.display);
+        try {
+          const reply = await source.command({ type: go ? 'repo_prep_continue' : 'repo_prep_cancel', id: current.id }, 'repo_prep', 15000);
+          current = reply.prep as RepoPrep;
+          if (mounted.current) setPrep(current);
+        } catch {
+          asked = false;
+        }
+        continue;
+      }
       await new Promise((resolve) => window.setTimeout(resolve, 800));
       try {
         const reply = await source.command({ type: 'repo_prep_status', id: current.id }, 'repo_prep', 15000);
@@ -207,6 +221,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         ? await source.command({ type: 'repo_prep_retry', id: repoSend.current.prepId }, 'repo_prep', 30000)
         : await source.command({
           type: 'repo_prepare',
+          ask_trust: true,
           provider: repo.provider ?? undefined,
           clone_url: repo.cloneUrl,
           full_name: repo.fullName,

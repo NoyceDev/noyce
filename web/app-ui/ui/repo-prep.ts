@@ -34,6 +34,8 @@ export interface RepoPrep {
   clone_path: string | null;
   worktree_path: string | null;
   session_id: string | null;
+  /** The new project's folder while the launch waits for the trust question. */
+  waiting_trust?: string | null;
   attempts: number;
 }
 

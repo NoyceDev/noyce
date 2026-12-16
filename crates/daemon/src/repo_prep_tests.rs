@@ -74,6 +74,8 @@ struct FakeHost {
     hold_agent: AtomicBool,
     agent_calls: AtomicUsize,
     gate: tokio::sync::Notify,
+    /// The person has not chosen a trust level for any project yet.
+    no_trust: AtomicBool,
 }
 
 impl PrepHost for FakeHost {
@@ -116,6 +118,10 @@ impl PrepHost for FakeHost {
             self.launched.lock().expect("lock").push(record.clone());
             Ok(json!({"session_id": record.session_id}))
         })
+    }
+
+    fn trust_chosen(&self, _path: &Path) -> bool {
+        !self.no_trust.load(Ordering::SeqCst)
     }
 }
 
@@ -170,6 +176,60 @@ fn assert_no_token(path: &Path) {
             path.display()
         );
     }
+}
+
+async fn wait_for_question(env: &PrepEnv, id: &str) -> PrepRecord {
+    for _ in 0..1200 {
+        let record = status(env, id).expect("known");
+        if record.waiting_trust.is_some() || record.phase != Phase::Running {
+            return record;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    status(env, id).expect("known")
+}
+
+/// A repository chat asks the project trust question like a folder chat: the launch waits for
+/// the answer, then goes on; cancelling there starts nothing.
+#[tokio::test]
+async fn a_new_project_waits_for_the_trust_question_before_the_launch() {
+    let fx = Fixture::new();
+    let host = Arc::new(FakeHost::default());
+    host.no_trust.store(true, Ordering::SeqCst);
+    let env = env_in(fx.dir.path(), Arc::clone(&host));
+    let mut asking = spec(&fx.url, None);
+    asking.ask_trust = true;
+
+    let held = wait_for_question(&env, &start(&env, asking.clone()).id).await;
+    let folder = held.waiting_trust.clone().expect("asks before launch");
+    assert_eq!(Some(folder.as_str()), held.clone_path.as_deref());
+    assert_eq!(held.phase, Phase::Running);
+    assert!(
+        host.launched.lock().expect("lock").is_empty(),
+        "nothing starts before the answer"
+    );
+    proceed(&env, &held.id).expect("known");
+    let done = wait(&env, &held.id).await;
+    assert_eq!(done.phase, Phase::Done, "{:?}", done.error);
+    assert!(done.waiting_trust.is_none());
+    assert_eq!(host.launched.lock().expect("lock").len(), 1);
+
+    let again = wait_for_question(&env, &start(&env, asking).id).await;
+    assert!(again.waiting_trust.is_some());
+    cancel(&env, &again.id).expect("known");
+    let stopped = wait(&env, &again.id).await;
+    assert_eq!(stopped.phase, Phase::Canceled);
+    assert_eq!(
+        host.launched.lock().expect("lock").len(),
+        1,
+        "a cancelled question starts nothing"
+    );
+
+    // Once a level covers the project, or the console cannot ask, nothing waits.
+    host.no_trust.store(false, Ordering::SeqCst);
+    let mut chosen = spec(&fx.url, None);
+    chosen.ask_trust = true;
+    assert_eq!(wait(&env, &start(&env, chosen).id).await.phase, Phase::Done);
 }
 
 #[tokio::test]

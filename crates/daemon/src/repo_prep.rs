@@ -149,6 +149,10 @@ pub(crate) struct PrepSpec {
     /// Started from a paired phone: the chat is shared with Remote.
     #[serde(default)]
     pub(crate) remote_origin: bool,
+    /// The console can ask the project trust question: hold before the launch until it has,
+    /// when no trust level covers the clone yet.
+    #[serde(default)]
+    pub(crate) ask_trust: bool,
 }
 
 /// A preparation as stored and shown.
@@ -167,6 +171,9 @@ pub(crate) struct PrepRecord {
     pub(crate) branch: Option<String>,
     /// The launch reply once the agent started.
     pub(crate) launch: Option<Value>,
+    /// The clone folder whose trust the person is being asked about; the launch waits for it.
+    #[serde(default)]
+    pub(crate) waiting_trust: Option<String>,
     pub(crate) attempts: u32,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
@@ -211,6 +218,7 @@ impl PrepRecord {
             worktree_path: None,
             branch: None,
             launch: None,
+            waiting_trust: None,
             attempts: 1,
             created_at: now.clone(),
             updated_at: now,
@@ -240,6 +248,8 @@ impl PrepRecord {
             "worktree_path": self.worktree_path.as_deref().map(|p| noyce_platform::workspaces::display_path(Path::new(p))),
             "session_id": (self.phase == Phase::Done).then_some(&self.session_id),
             "launch": self.launch,
+            // The folder as project trust stores it, so the answer covers this clone.
+            "waiting_trust": self.waiting_trust,
             "attempts": self.attempts,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -269,6 +279,10 @@ pub(crate) trait PrepHost: Send + Sync {
         spec: &'a PrepSpec,
         record: &'a WorktreeRecord,
     ) -> BoxFuture<'a, Result<Value, String>>;
+    /// Whether the person already chose a trust level that covers `path`.
+    fn trust_chosen(&self, path: &Path) -> bool {
+        crate::project_trust::chosen(path)
+    }
 }
 
 /// Where a preparation keeps things, and who answers for the rest.
@@ -722,6 +736,8 @@ async fn git_run(
 struct Prep {
     record: std::sync::Mutex<PrepRecord>,
     cancel: watch::Sender<bool>,
+    /// Set once the person answered the trust question; the launch goes on.
+    proceed: watch::Sender<bool>,
     running: AtomicBool,
     cred: std::sync::Mutex<Option<GitCred>>,
     env: PrepEnv,
@@ -814,6 +830,7 @@ fn load(dir: &Path, id: &str) -> Option<PrepRecord> {
     let raw = std::fs::read(dir.join(format!("{id}.json"))).ok()?;
     let mut record: PrepRecord = serde_json::from_slice(&raw).ok()?;
     if record.phase == Phase::Running {
+        record.waiting_trust = None;
         record.phase = Phase::Failed;
         record.error = Some("Noyce stopped while this repository was being prepared. Press Retry to continue; finished work is reused.".to_owned());
         for step in &mut record.steps {
@@ -851,6 +868,7 @@ fn find(env: &PrepEnv, id: &str) -> Option<Arc<Prep>> {
     let prep = Arc::new(Prep {
         record: std::sync::Mutex::new(record),
         cancel,
+        proceed: watch::channel(false).0,
         running: AtomicBool::new(false),
         cred: std::sync::Mutex::new(None),
         env: env.clone(),
@@ -869,9 +887,11 @@ pub(crate) fn start(env: &PrepEnv, spec: PrepSpec) -> PrepRecord {
     let record = PrepRecord::new(id.clone(), spec);
     save(&env.state_dir, &record);
     let (cancel, _) = watch::channel(false);
+    let (proceed, _) = watch::channel(false);
     let prep = Arc::new(Prep {
         record: std::sync::Mutex::new(record.clone()),
         cancel,
+        proceed,
         running: AtomicBool::new(true),
         cred: std::sync::Mutex::new(None),
         env: env.clone(),
@@ -898,6 +918,13 @@ pub(crate) fn cancel(env: &PrepEnv, id: &str) -> Option<PrepRecord> {
     Some(prep.snapshot())
 }
 
+/// Goes on with a preparation that waits for the trust question, once the person answered it.
+pub(crate) fn proceed(env: &PrepEnv, id: &str) -> Option<PrepRecord> {
+    let prep = find(env, id)?;
+    prep.proceed.send_replace(true);
+    Some(prep.snapshot())
+}
+
 /// Runs a failed or cancelled preparation again. Finished work (the clone, the fetched branch)
 /// is found and reused; nothing is cloned twice.
 pub(crate) fn retry(env: &PrepEnv, id: &str) -> Option<PrepRecord> {
@@ -910,6 +937,7 @@ pub(crate) fn retry(env: &PrepEnv, id: &str) -> Option<PrepRecord> {
         return Some(prep.snapshot());
     }
     prep.cancel.send_replace(false);
+    prep.proceed.send_replace(false);
     prep.update(|r| {
         r.phase = Phase::Running;
         r.error = None;
@@ -963,6 +991,11 @@ async fn drive(prep: Arc<Prep>) {
             break;
         }
         prep.step(step, StepState::Running, Some(String::new()));
+        if step == StepId::Launch && wait_for_trust(&prep, &ctx, &mut cancel_rx).await {
+            canceled = true;
+            prep.step(step, StepState::Canceled, None);
+            break;
+        }
         let result = if step == StepId::Launch {
             run_step(&prep, step, &mut ctx).await
         } else {
@@ -1023,6 +1056,41 @@ async fn drive(prep: Arc<Prep>) {
         }
     });
     prep.running.store(false, Ordering::SeqCst);
+}
+
+/// Holds the launch until the person chose how much the agent may do in a new project, when the
+/// console asked for that and no trust level covers the folder yet. `true` when cancelled.
+async fn wait_for_trust(
+    prep: &Arc<Prep>,
+    ctx: &Ctx,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> bool {
+    let Some(clone) = ctx.clone.clone() else {
+        return false;
+    };
+    let probe = ctx
+        .worktree
+        .as_ref()
+        .map_or_else(|| clone.clone(), |tree| PathBuf::from(&tree.path));
+    if !prep.snapshot().spec.ask_trust
+        || prep.env.host.trust_chosen(&probe)
+        || prep.env.host.trust_chosen(&clone)
+    {
+        return false;
+    }
+    prep.update(|r| r.waiting_trust = Some(clone.to_string_lossy().into_owned()));
+    prep.step(
+        StepId::Launch,
+        StepState::Running,
+        Some("Waiting for you to choose what the agent may do in this project.".to_owned()),
+    );
+    let mut proceed_rx = prep.proceed.subscribe();
+    let canceled = tokio::select! {
+        _ = proceed_rx.wait_for(|go| *go) => false,
+        _ = cancel_rx.wait_for(|c| *c) => true,
+    };
+    prep.update(|r| r.waiting_trust = None);
+    canceled
 }
 
 async fn remove_partial(path: &Path) {
@@ -1622,6 +1690,7 @@ pub(crate) fn spec_from_request(
         agent_profile: text(request, "profile_id").map(str::to_owned),
         conn_profile: conn_profile.to_owned(),
         remote_origin,
+        ask_trust: request["ask_trust"] == true,
     })
 }
 
@@ -1682,6 +1751,7 @@ async fn branches(
             agent_profile: None,
             conn_profile: String::new(),
             remote_origin: false,
+            ask_trust: false,
         };
         return Err(git_failure(
             &spec,
@@ -1840,6 +1910,7 @@ async fn command_in(
         "repo_prep_status" => prep_reply(text(request, "id").and_then(|id| status(env, id))),
         "repo_prep_cancel" => prep_reply(text(request, "id").and_then(|id| cancel(env, id))),
         "repo_prep_retry" => prep_reply(text(request, "id").and_then(|id| retry(env, id))),
+        "repo_prep_continue" => prep_reply(text(request, "id").and_then(|id| proceed(env, id))),
         _ => error("Unknown repository command."),
     }
 }

@@ -60,6 +60,7 @@ async function mockRepos(page: Page, statuses: unknown[]) {
     if (type === 'repo_branches') return route.fulfill({ json: { type, branches: ['main', 'develop'], default_branch: 'main' } });
     if (type === 'repo_prepare') return route.fulfill({ json: { type: 'repo_prep', prep: prep('running', 0) } });
     if (type === 'repo_prep_retry') return route.fulfill({ json: { type: 'repo_prep', prep: prep('running', 3, { attempts: 2 }) } });
+    if (type === 'repo_prep_continue') return route.fulfill({ json: { type: 'repo_prep', prep: prep('running', 6) } });
     if (type === 'repo_prep_cancel') canceled = true;
     if (type === 'repo_prep_cancel') return route.fulfill({ json: { type: 'repo_prep', prep: prep('canceled', 3, { error: 'Cancelled. Nothing in your folders was changed; press Retry to start again.' }) } });
     if (type === 'repo_prep_status') {
@@ -157,4 +158,28 @@ test('on a phone, a clone URL is checked, prepared and can be cancelled with lar
   expect(start?.provider).toBeUndefined();
   const width = await page.evaluate(() => document.documentElement.scrollWidth);
   expect(width).toBeLessThanOrEqual(390);
+});
+
+test('a new project from a repository asks the trust question before the agent starts', async ({ page, openApp }) => {
+  const folder = 'D:\\noyce-e2e-missing\\repos\\github.com\\acme\\widgets';
+  const waiting = prep('running', 6, { waiting_trust: folder, clone_path: folder });
+  const { asked, prompts } = await mockRepos(page, [waiting, waiting, prep('done', 7, { session_id: 'codex-1' })]);
+  await openApp('#/');
+  await page.getByRole('radiogroup', { name: 'Start from' }).getByRole('radio', { name: 'Repository' }).click();
+  await page.getByRole('listbox', { name: 'GitHub repositories' }).getByRole('option', { name: /acme\/widgets/ }).click();
+  const box = page.locator('.composer textarea');
+  await box.fill('Fix the flaky test');
+  await box.press('Enter');
+
+  const dialog = page.getByRole('dialog', { name: /^How should agents work in / });
+  await expect(dialog).toBeVisible();
+  expect(asked.find((a) => a.type === 'repo_prepare')).toMatchObject({ ask_trust: true });
+  expect(asked.some((a) => a.type === 'repo_prep_continue')).toBe(false);
+  expect(prompts).toHaveLength(0);
+  await dialog.getByRole('radio', { name: /^Trust edits/ }).check();
+  await dialog.getByRole('button', { name: 'Start chat' }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => asked.some((a) => a.type === 'repo_prep_continue' && a.id === 'prep-1')).toBe(true);
+  await expect.poll(() => prompts.length).toBe(1);
+  expect(asked.filter((a) => a.type === 'repo_prep_continue')).toHaveLength(1);
 });

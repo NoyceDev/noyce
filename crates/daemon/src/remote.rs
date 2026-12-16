@@ -2403,7 +2403,7 @@ async fn dispatch_request(
         ) => crate::desktop_control::remote_command(&request).await,
         Some(
             "repo_sources" | "repo_list" | "repo_branches" | "repo_prepare" | "repo_prep_status"
-            | "repo_prep_cancel" | "repo_prep_retry",
+            | "repo_prep_cancel" | "repo_prep_retry" | "repo_prep_continue",
         ) => crate::repo_prep::command(db, &request, origin == CommandOrigin::Remote).await,
         Some("host_capabilities") => crate::byovm::host_capabilities(),
         Some(
@@ -2433,7 +2433,9 @@ async fn dispatch_request(
             | "ssh_detach"
             | "ssh_end"
             | "ssh_worktrees"
-            | "ssh_worktree_remove",
+            | "ssh_worktree_remove"
+            | "ssh_machine_terminal"
+            | "ssh_machine_terminal_close",
         ) => crate::ssh::remote_command(db, &request).await,
         Some(
             "cloud_env_list"
