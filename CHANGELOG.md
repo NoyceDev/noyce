@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.3.0 - 2026-12-16 (pre-release)
+
+A new look, agents on your own machines over SSH, and chats that start from a repository.
+
+### New
+
+- Petrol & Copper: a green-black dark theme and a warm paper light theme, with copper for calls to action. Badges and short status words became icons, with the words kept as tooltips and for screen readers. Integrations show their own marks.
+- Agents on SSH machines: add a machine in Settings > Machines, see which agents are installed and signed in, open a full terminal there, and install or sign in with Run in terminal. Remote chats are named for their machine, such as "Codex on build-box", and keep their own project.
+- Start from a repository: give a GitHub, GitLab or Bitbucket repository or a clone address, and Noyce clones it, makes the chat's worktree and asks the project trust question before the agent starts.
+- The phone can use terminals it opened, and typed input echoes sooner.
+- Integration tools: agents use typed GitHub, GitLab, Bitbucket, Linear and Jira tools that ask before each write unless you allow it under Agent tools.
+- Agents can open, split and resize workspace panes. Each chat's Overview shows which MCP servers its agent got and why any were left out.
+
+### Fixes
+
+- Stop ends the background terminals Codex started, in terminal and protocol chats. Woken protocol chats stay in protocol mode.
+- A chat on an SSH machine no longer moves to an unknown project.
+- The floating tablet Overview closes when another pane opens and stays on screen at 768 px.
+- The composer's account button is named apart from the profile switcher.
+
 ## 2.2.3 - 2026-12-14
 
 ### New
