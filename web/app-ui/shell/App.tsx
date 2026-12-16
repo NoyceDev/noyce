@@ -38,7 +38,6 @@ import { ProjectTrustHost } from '../ui/ProjectTrust';
 import { conflictIndex, entriesOf, type ConflictEntry } from '../ui/conflicts';
 import { ActivityPane } from './ActivityPane';
 import { activityBadge, activityButtonLabel } from '../ui/activity-feed';
-import { JiraPicker } from './JiraPicker';
 import { ChatActions } from '../ui/ChatActions';
 import { hostSwitchRows } from '../data/host-selection';
 import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
@@ -52,7 +51,7 @@ import { LinkMenu } from '../ui/LinkMenu';
 import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
 import { ProfileSwitcher } from '../ui/ProfileSwitcher';
 import { activateUnifiedProfile, listUnifiedProfiles, type UnifiedProfile } from '../data/profiles';
-import { MobilePrsLinear } from '../screens/MobilePrsLinear';
+import { Tasks } from '../screens/Tasks';
 import { MobileHosts } from '../screens/MobileHosts';
 import { Switch } from '../screens/Settings';
 import type { RemoteToggleState } from '../data/source';
@@ -173,7 +172,7 @@ function DesktopRemotePill({
   );
 }
 
-type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'browser' | 'compare' | 'prs' | 'hosts'; chatId: string | null };
+type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'browser' | 'compare' | 'tasks' | 'hosts'; chatId: string | null };
 
 const legacy = () => legacyLink(window.location.hash);
 
@@ -182,7 +181,9 @@ function readRoute(): Route {
   const [view, id] = hash.split('/');
   if (view === 'chat' && id) return { view: 'chat', chatId: decodeURIComponent(id) };
   if (view === 'compare' && id) return { view: 'compare', chatId: decodeURIComponent(id) };
-  if (view === 'insights' || view === 'automations' || view === 'browser' || view === 'prs' || view === 'hosts') return { view, chatId: null };
+  if (view === 'insights' || view === 'automations' || view === 'browser' || view === 'tasks' || view === 'hosts') return { view, chatId: null };
+  // Old links: the phone's PRs & Linear tab is now Tasks.
+  if (view === 'prs') return { view: 'tasks', chatId: null };
   return { view: 'home', chatId: null };
 }
 
@@ -450,9 +451,12 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   }, []);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const sidebarShellRef = useRef<HTMLDivElement>(null);
-  // Unpinned on desktop, the rail opens over the workspace while the pointer rests on it or focus
-  // is inside it, and closes when both leave. Nothing reflows: pinning is what takes the space.
+  // Unpinned on desktop, the rail opens while the pointer rests on it or focus is inside it, and
+  // closes when both leave.
   const [sidebarPeek, setSidebarPeek] = useState(false);
+  // Hover opens the same sidebar the toggle opens (in the layout, same width animation), so a
+  // pane beside it, the browser view included, shifts over instead of being covered.
+  const setPeek = (open: boolean) => setSidebarPeek(open);
   const peekTimer = useRef<number | undefined>(undefined);
   const schedulePeek = (open: boolean, delay: number) => {
     window.clearTimeout(peekTimer.current);
@@ -460,7 +464,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
       const shell = sidebarShellRef.current;
       // A menu or field inside keeps it open until focus leaves too.
       if (!open && shell && (shell.matches(':hover') || shell.contains(document.activeElement))) return;
-      setSidebarPeek(open);
+      setPeek(open);
     }, delay);
   };
   useEffect(() => () => window.clearTimeout(peekTimer.current), []);
@@ -484,7 +488,8 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     });
   };
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [jiraPickerOpen, setJiraPickerOpen] = useState(false);
+  // Which source the Tasks page opens on when something asks for one (Settings > Jira).
+  const [tasksProvider, setTasksProvider] = useState<'github' | 'linear' | 'jira' | ''>('');
   const [settingsInitial, setSettingsInitial] = useState<SettingsSection | undefined>(undefined);
   const openSettings = useCallback((section?: SettingsSection) => {
     setSettingsInitial(section);
@@ -880,7 +885,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           onSearchMessages={source.searchMessages ? (q, f) => source.searchMessages!(q, f) : undefined}
           commands={[
             { id: 'nav-home', title: 'New chat', detail: 'Navigation', action: () => go('home') },
-            { id: 'nav-prs', title: 'PRs & Linear', detail: 'Navigation', action: () => go('prs') },
+            { id: 'nav-tasks', title: 'Tasks', detail: 'Navigation', action: () => go('tasks') },
             { id: 'nav-hosts', title: 'Hosts', detail: 'Navigation', action: () => go('hosts') },
             { id: 'nav-insights', title: 'Insights', detail: 'Navigation', action: () => go('insights') },
             { id: 'nav-automations', title: 'Automations', detail: 'Navigation', action: () => go('automations') },
@@ -992,15 +997,15 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
       <div className="body" data-sidebar-open={sidebarOpen}>
         <div id="app-sidebar-shell" ref={sidebarShellRef} className="sidebar-shell" data-collapsed={!sidebarOpen && !sidebarPeek} data-peek={!sidebarOpen && sidebarPeek ? 'true' : undefined}
           style={{ '--sidebar-width': sidebarWidth + 'px' } as CSSProperties}
-          onPointerEnter={() => { if (!sidebarOpen && canPeek()) schedulePeek(true, 400); }}
+          onPointerEnter={() => { if (!sidebarOpen && canPeek()) schedulePeek(true, 300); }}
           onPointerLeave={() => { if (!sidebarOpen) schedulePeek(false, 280); }}
           onFocus={() => { if (!sidebarOpen && !phone()) schedulePeek(true, 0); }}
           onBlur={(event) => { if (!sidebarOpen && !event.currentTarget.contains(event.relatedTarget as Node | null)) schedulePeek(false, 120); }}
-          onKeyDown={(event) => { if (event.key === 'Escape' && sidebarPeek && !sidebarOpen) { setSidebarPeek(false); sidebarToggleRef.current?.focus(); } }}>
+          onKeyDown={(event) => { if (event.key === 'Escape' && sidebarPeek && !sidebarOpen) { setPeek(false); sidebarToggleRef.current?.focus(); } }}>
           <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
             onNewChatIn={(p) => { setStartIn(p); go('home'); }}
             onArchive={(p, archived) => void projectBusy.run(`archive:${p.id}`, () => source.archiveProject(p.id, archived).then(() => announceChange(source, ['projects', 'chats'])).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(`Could not ${archived ? 'archive' : 'restore'} ${p.name}: ${reason(e, 'the computer did not answer')}. Nothing changed; try again.`)))}
-            onDeleteChats={(list, options) => void deleteChats(list, options)} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => openSettings()} onOpenJira={() => setJiraPickerOpen(true)} />
+            onDeleteChats={(list, options) => void deleteChats(list, options)} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => openSettings()} />
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={(w) => { if (shouldCollapseSidebar(w)) setSidebarOpen(false); else setSidebarWidth(w); }} side="left" label="Resize sidebar" />}
         {route.view === 'home' && (
@@ -1028,12 +1033,16 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           )}</main>
         )}
         {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
-        {route.view === 'prs' && (
-          <MobilePrsLinear
+        {route.view === 'tasks' && (
+          <Tasks
+            key={tasksProvider || 'saved'}
             source={source}
+            projects={projects}
             chats={chats}
-            onOpenChat={(id) => go('chat', id)}
-            onOpenSettings={(section) => { setSettingsInitial(section); setSettingsOpen(true); }}
+            initialProvider={tasksProvider || undefined}
+            onOpenChat={(id) => { refresh(); go('chat', id); }}
+            onOpenSettings={(section) => openSettings(section as Parameters<typeof openSettings>[0])}
+            onNotice={setToast}
           />
         )}
         {route.view === 'hosts' && (
@@ -1088,21 +1097,11 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
       {/* Inside a chat the phone gives the tabs' height to the conversation; Show sidebar brings them back. */}
       <nav className="tabs" aria-label="Main" data-in-chat={route.view === 'chat' && !sidebarOpen && !settingsOpen ? 'true' : undefined}>
         <button type="button" className="tab" aria-current={(route.view === 'home' || route.view === 'chat' || sidebarOpen) && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setPanelOpen(false); setActivityOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
-        <button type="button" className="tab" aria-current={route.view === 'prs' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('prs'); }}><Icon name="diff" size={21} />PRs &amp; Linear</button>
+        <button type="button" className="tab" aria-current={route.view === 'tasks' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('tasks'); }}><Icon name="issue" size={21} />Tasks</button>
         <button type="button" className="tab" aria-current={route.view === 'hosts' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
         <button type="button" className="tab" aria-current={settingsOpen || route.view === 'insights' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
-      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setJiraPickerOpen(true); }} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
-      {jiraPickerOpen && source.desktop && (
-        <JiraPicker
-          source={source}
-          projects={projects}
-          onClose={() => setJiraPickerOpen(false)}
-          onOpenSettings={() => openSettings('Jira')}
-          onNotice={setToast}
-          onStartedChat={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }}
-        />
-      )}
+      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setTasksProvider('jira'); go('tasks'); }} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
       <ProjectTrustHost source={source} chats={chats} />
       {setupBackend && setup.open && !settingsOpen && (
         <SetupWizard backend={setupBackend} source={source} state={setup.state ?? freshSetupState()} onChange={setup.update} saveError={setup.saveError}

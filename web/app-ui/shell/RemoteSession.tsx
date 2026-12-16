@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useState } from 'react';
 import type { Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { useBusy } from '../ui/busy';
+import { SectionHelp } from '../ui/SectionHelp';
 import { Icon } from '../ui/Icon';
 import { CopyButton } from '../ui/Copy';
 import { Confirm } from '../ui/Confirm';
@@ -467,6 +468,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
 
       <form className="ov-form ov-form-sep" aria-label="Add SSH machine" onSubmit={(e) => { e.preventDefault(); if (!missing) void add(); }}>
         <p className="ov-subhead">Add a machine</p>
+        <SectionHelp doc="remote-ssh" topic="setting up SSH">The machine needs your SSH key first. New to SSH? The guide walks through making a key and copying it there.</SectionHelp>
         <TargetFields uid={uid} draft={draft} onChange={setDraft} />
         <div className="ov-actions">
           <button type="submit" className="btn sm primary" disabled={Boolean(missing) || actions.busy('add')} aria-describedby={missing ? `${uid}-hint` : undefined}>{actions.busy('add') ? 'Adding...' : 'Add and test'}</button>

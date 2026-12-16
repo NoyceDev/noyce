@@ -77,7 +77,6 @@ import { SpotifyPane } from './SpotifyPane';
 import { OPEN_SPOTIFY_PANE } from '../ui/useSpotify';
 import { SessionToolbar } from '../shell/SessionToolbar';
 import { isRemoteChat, RemoteChatBar } from '../shell/RemoteSession';
-import { TasksSection } from '../shell/TasksSection';
 import { PrLoopSection } from '../ui/PrPanel';
 import { PrTab } from '../ui/PrTab';
 import { AgentGraphPane, AgentGraphRow } from '../ui/AgentGraphPane';
@@ -2454,7 +2453,6 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <SourcesSection source={source} chat={chat} messages={messages} onOpen={onPreview} onUpdatePreview={onUpdatePreview} />
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
       <McpSection source={source} chat={chat} />
-      <TasksSection source={source} chat={chat} onToast={onToast} />
       <PrLoopSection source={source} chat={chat} onOpenPr={onOpenPr} />
       {/* Workers need a project folder to branch from, so a chat without one has no Workers row. */}
       {!noFolder && <WorkersRow source={source} chat={chat} onOpen={onOpenWorkers} />}

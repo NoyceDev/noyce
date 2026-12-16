@@ -67,6 +67,13 @@ export function useConnection(api: DesktopApi | null, provider: ConnectionProvid
   return { item, loadError, reload };
 }
 
+// Where the provider, not Noyce, picks the workspace or site the sign-in is for.
+const WORKSPACE_HINT: Partial<Record<ConnectionProvider, string>> = {
+  linear: 'Linear connects the workspace your browser is signed in to. In more than one? Pick it with the workspace switcher at the top of that page before you approve, or sign out and in again later to change it.',
+  jira: 'Atlassian asks which site to use on its page; pick the one with your projects.',
+  bitbucket: 'Bitbucket connects your account, so every workspace you can see is available.',
+};
+
 export function ConnectionSignIn({ api, provider, name, onChange, remote = false }: { api: DesktopApi; provider: ConnectionProvider; name: string; onChange?: (connected: boolean) => void; remote?: boolean }) {
   const { item, loadError, reload } = useConnection(api, provider);
   const [busy, setBusy] = useState<'' | 'start' | 'waiting' | 'out'>('');
@@ -159,7 +166,7 @@ export function ConnectionSignIn({ api, provider, name, onChange, remote = false
           title={`Sign in with ${name}`}
           desc={unavailable
             ? `Signing in to ${name} is not available yet. Use a token below instead.`
-            : `Opens ${name} in your browser. Noyce gets access only to what ${name} shows you on its consent page, and you can sign out here at any time.`}
+            : `Opens ${name} in your browser. Noyce gets access only to what ${name} shows you on its consent page, and you can sign out here at any time.${WORKSPACE_HINT[provider] ? ` ${WORKSPACE_HINT[provider]}` : ''}`}
         >
           {busy === 'waiting' ? (
             <button type="button" className="btn outline sm" onClick={cancelWait}>Cancel</button>

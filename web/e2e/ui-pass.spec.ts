@@ -138,16 +138,18 @@ for (const width of WIDTHS) {
       { key: 'ENG-43', summary: 'Add a settings page', description: '', status: 'Done', project_key: 'ENG', url: 'https://acme.atlassian.net/browse/ENG-43' },
     ] } }));
     await openApp();
-    // On a phone the Jira entry sits in the chats list, behind Chats in the bottom bar.
-    if (width < 600) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
-    const open = page.getByRole('button', { name: 'Jira issues' });
+    // Tasks is in the left pane on a computer and in the bottom bar on a phone.
+    const open = width < 600
+      ? page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Tasks' })
+      : page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Tasks', exact: true });
     await expect(open).toBeVisible();
     await open.click();
-    const dialog = page.getByRole('dialog', { name: 'Jira issues' });
-    await expect(dialog.getByRole('complementary', { name: 'Issue preview' })).toBeVisible();
-    await expect(dialog.getByText('ENG-43')).toBeVisible();
+    await page.getByRole('tab', { name: 'Jira' }).click();
+    const tasks = page.locator('.tasks-page');
+    await expect(tasks.getByRole('complementary', { name: 'Task preview' })).toBeVisible();
+    await expect(tasks.getByText('ENG-43').first()).toBeVisible();
     expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
-    expect(await dialog.locator('.jira-issue-list').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await tasks.locator('.tasks-list').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
     await page.screenshot({ path: `test-results/ui-pass/jira-${width}.png` });
   });
 

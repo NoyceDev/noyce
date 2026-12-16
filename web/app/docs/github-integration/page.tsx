@@ -130,7 +130,7 @@ export default function Page() {
 
       <section>
         <h2>Work on GitHub issues</h2>
-        <p>In the chat Overview, open Tasks and choose GitHub. Noyce lists the repository&apos;s issues through gh, with filters for open and closed issues and a search box. Select an issue, then select Send context to give the chat the issue text, or Create worktree to start a separate branch for it. To start from Jira issues instead, see the <Link href="/docs/jira-integration">Jira integration</Link>.</p>
+        <p>Select Tasks in the left pane and choose GitHub, then the project in Repository. Noyce lists that repository&apos;s issues through gh, with Assigned to me, open and closed filters and a search box. Select an issue, then Start in worktree to start a chat on its own branch, or send it to a chat you already have. See <Link href="/docs/tasks">Tasks</Link>. To start from Jira issues instead, see the <Link href="/docs/jira-integration">Jira integration</Link>.</p>
       </section>
 
       <section>

@@ -19,7 +19,7 @@ const howto = buildHowToJsonLd(
     { name: "Open Jira settings in Noyce", text: "Open Settings, then Jira." },
     { name: "Enter your site, email and token", text: "Enter your site URL such as https://your-team.atlassian.net, your Atlassian account email and the API token." },
     { name: "Test and save", text: "Select Test connection, check that Noyce shows your Jira name, then select Save." },
-    { name: "Start work from an issue", text: "Open Jira issues in the sidebar, select an issue, choose a project folder and an agent, and select Start chat or Start in worktree." },
+    { name: "Start work from an issue", text: "Open Tasks in the left pane and choose Jira, select an issue, choose a project folder and an agent, and select Start chat or Start in worktree." },
   ],
 );
 
@@ -121,7 +121,7 @@ export default function Page() {
       <section>
         <h2>Start an agent chat from a Jira issue</h2>
         <ol>
-          <li>Select Jira issues in the sidebar, or Browse issues in Settings, Jira.</li>
+          <li>Select Tasks in the left pane and choose Jira, or Browse issues in Settings, Jira.</li>
           <li>By default the list shows unresolved issues assigned to you, newest first. Type a key or words from the summary to filter, or turn off Assigned to me.</li>
           <li>For a custom search, select JQL and enter a query. While a JQL query is set, the search box and Assigned to me are paused.</li>
           <li>Select an issue, then choose the Project folder and the Agent: Claude Code, Codex or Antigravity.</li>

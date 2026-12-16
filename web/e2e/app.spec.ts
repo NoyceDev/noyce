@@ -2001,10 +2001,11 @@ test('responsive 9x9 grid supports independent per-row ratios, state-preserving 
   await sidebarToggle.click();
   await expect(page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('#app-sidebar-shell')).toHaveCSS('width', '56px');
-  // Unpinned: pointing at the rail opens it over the workspace without taking layout space.
+  // Unpinned: pointing at the rail opens the same in-layout sidebar the toggle opens.
   await page.locator('#app-sidebar-shell').hover();
   await expect(page.locator('#app-sidebar-shell')).toHaveAttribute('data-peek', 'true');
-  await expect(page.locator('#app-sidebar-shell')).toHaveCSS('width', '56px');
+  await expect(page.locator('#app-sidebar-shell')).toHaveAttribute('data-collapsed', 'false');
+  await expect.poll(async () => (await page.locator('#app-sidebar-shell').boundingBox())?.width ?? 0).toBeGreaterThan(200);
   await page.mouse.move(900, 400);
   await expect(page.locator('#app-sidebar-shell')).not.toHaveAttribute('data-peek', 'true');
 
@@ -2716,7 +2717,7 @@ test('provider profiles: select, add with error recovery, launch with profile_id
   await expect.poll(() => savedLaunch?.profile_id).toBe('personal-claude');
 });
 
-test('tasks view: pagination, forged link stripping, worktree preview, and axe pass', async ({ page, openApp }) => {
+test('Tasks page: pagination, forged link stripping, worktree branch, and axe pass', async ({ page, openApp }) => {
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
     if (body.type === 'tasks' && body.provider === 'github') {
@@ -2738,25 +2739,26 @@ test('tasks view: pagination, forged link stripping, worktree preview, and axe p
   });
 
   await openApp();
-  await page.locator('.chat-row').first().click();
-  const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /Tasks/i }).click();
-  await expect(overview.getByText('Sanitized bug')).toBeVisible();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Tasks', exact: true }).click();
+  const tasks = page.locator('.tasks-page');
+  await page.getByRole('tab', { name: 'GitHub' }).click();
+  await expect(tasks.getByText('Sanitized bug').first()).toBeVisible();
 
-  await overview.getByRole('button', { name: 'Sanitized bug' }).click();
-  await expect(overview.getByText('task/github-11-sanitized-bug')).toBeVisible();
-  await expect(overview.getByRole('link', { name: 'Open' })).toHaveCount(0);
+  await tasks.getByRole('button', { name: /Sanitized bug/ }).click();
+  await expect(tasks.getByText('Start in worktree creates branch task/github-11-sanitized-bug.')).toBeVisible();
+  // The forged or missing link is never offered.
+  await expect(tasks.getByRole('link', { name: /Open in GitHub/ })).toHaveCount(0);
 
-  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  const axe = await new AxeBuilder({ page }).include('.tasks-page').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 
+  await tasks.getByRole('button', { name: 'Next' }).click();
+  await expect(tasks.locator('.tasks-row', { hasText: 'Page 2 item' })).toBeVisible();
+  await expect(tasks.getByText(/Showing the last list Noyce saw\. offline/)).toBeVisible();
 
-  await overview.getByRole('button', { name: 'Next' }).click();
-  await expect(overview.getByText('Page 2 item')).toBeVisible();
-  await expect(overview.getByText('Cached: offline')).toBeVisible();
-
-  await overview.getByRole('button', { name: 'Linear', exact: true }).click();
-  await expect(overview.getByText('Linear is not configured.')).toBeVisible();
+  await page.getByRole('tab', { name: 'Linear' }).click();
+  await expect(tasks.getByText('Linear is not configured.')).toBeVisible();
+  await expect(tasks.getByRole('button', { name: 'Open Linear settings' })).toBeVisible();
 });
 
 // Orchestration plans are part of the Workers pane now: see workers.spec.ts.

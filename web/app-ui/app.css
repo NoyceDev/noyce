@@ -256,25 +256,28 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .sidebar-shell { display: flex; flex: 0 0 auto; min-width: 0; }
 .sidebar-tree-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 @media (min-width: 761px) {
+  /* Open and closed share one layout: the sidebar keeps its full width underneath and the shell
+     reveals it as it grows, so the icons never move and the labels and chats slide into view.
+     Hover (unpinned) and the toggle run the same motion and both push the workspace over. */
   .sidebar-shell {
+    --rail-ease: cubic-bezier(0.32, 0.72, 0, 1);
     width: var(--sidebar-width, 300px);
     overflow: hidden;
-    transition: width 180ms cubic-bezier(0.2, 0, 0, 1);
+    transition: width 260ms var(--rail-ease);
   }
   .sidebar-shell[data-collapsed='true'] { width: 56px; }
-  .sidebar-shell[data-collapsed='true'] .sidebar { width: 56px !important; padding: 6px 8px 0; align-items: center; }
-  .sidebar-shell[data-collapsed='true'] .nav-row { width: 40px; height: 36px; padding: 0; justify-content: center; }
-  .sidebar-shell[data-collapsed='true'] .nav-row:last-of-type { margin-top: auto; }
-  .sidebar-shell[data-collapsed='true'] .nav-label,
-  .sidebar-shell[data-collapsed='true'] .sidebar-tree-wrap { display: none; }
   .sidebar-shell > .sidebar { height: 100%; padding-top: 6px; }
-  /* Unpinned rail opened by pointing or focus: it floats over the workspace at the pinned width
-     and keeps the rail's 56px in the layout, so the transcript never reflows. */
-  .sidebar-shell[data-peek='true'] { width: 56px; overflow: visible; position: relative; z-index: 40; }
-  .sidebar-shell[data-peek='true'] > .sidebar { position: absolute; inset: 0 auto 0 0; width: var(--sidebar-width, 300px) !important; background: var(--canvas); box-shadow: var(--shadow-float); border-radius: 0 var(--r-md) var(--r-md) 0; }
+  /* 12px sidebar padding + 7px = the icon centred in the 56px rail. */
+  .sidebar-shell .nav-row { padding-left: 7px; overflow: hidden; white-space: nowrap; transition: width 260ms var(--rail-ease), background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out); }
+  .sidebar-shell .nav-row > svg { flex: none; }
+  .sidebar-shell[data-collapsed='true'] .nav-row { width: 32px; padding-right: 0; }
+  .sidebar-shell .nav-label,
+  .sidebar-shell .sidebar-tree-wrap { transition: opacity 200ms 40ms ease-out, transform 260ms var(--rail-ease), visibility 0s; }
+  .sidebar-shell[data-collapsed='true'] .nav-label,
+  .sidebar-shell[data-collapsed='true'] .sidebar-tree-wrap { opacity: 0; transform: translateX(-8px); visibility: hidden; transition: opacity 110ms ease-in, transform 200ms ease-in, visibility 0s 200ms; }
 }
 @media (min-width: 761px) and (prefers-reduced-motion: reduce) {
-  .sidebar-shell { transition: none; }
+  .sidebar-shell, .sidebar-shell .nav-row, .sidebar-shell .nav-label, .sidebar-shell .sidebar-tree-wrap { transition: none; }
 }
 .panel { background: var(--panel); border: 1px solid var(--hairline); border-radius: 16px; box-shadow: var(--shadow-panel); min-width: 0; }
 
@@ -644,7 +647,12 @@ a.btn { text-decoration: none; cursor: pointer; }
 /* Overview section bodies: "How this works" help (ui/SectionHelp.tsx), labelled fields, action rows,
    the Devices tab list, and the Git pane's collapsible Branches header. One block so every expanded
    section shares the same spacing, field height and button look. */
-.ov-sec-body { display: grid; gap: var(--s3); padding: 6px 4px 12px; min-width: 0; }
+.ov-sec-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); padding: 6px 4px 12px; min-width: 0; }
+.ov-sec-body > * { min-width: 0; }
+/* Task rows sit flush with the fields above them, not at the file tree's indent. */
+.ov-file.task-row { padding-left: 10px; }
+.task-row .meta { flex: none; }
+.task-pager { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
 .sec-help { margin: 0; color: var(--muted); font-size: var(--t-small); line-height: 1.5; overflow-wrap: anywhere; }
 .sec-help-link { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; font-weight: 500; }
 .sec-help-link svg { flex: none; }
@@ -4377,20 +4385,41 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
    lines it scrolls over never show above it. */
 .set-head { top: -28px; }
 @media (max-width: 760px) { .set-head { top: calc(var(--s4) * -1); } }
-/* The unpinned rail opens by growing out of its own 56px edge, with the labels fading in a beat
-   later, instead of jumping to full width in one frame. Waits for the pointer to rest (App.tsx). */
-@keyframes sidebar-peek-grow {
-  from { clip-path: inset(0 calc(100% - 56px) 0 0); box-shadow: none; }
-  to { clip-path: inset(0 0 0 0); }
-}
-@keyframes sidebar-peek-fade { from { opacity: 0; } to { opacity: 1; } }
-@media (min-width: 761px) {
-  .sidebar-shell[data-peek='true'] > .sidebar { animation: sidebar-peek-grow 200ms cubic-bezier(0.2, 0, 0, 1); }
-  .sidebar-shell[data-peek='true'] .nav-label,
-  .sidebar-shell[data-peek='true'] .sidebar-tree-wrap { animation: sidebar-peek-fade 160ms 70ms ease-out both; }
-}
-@media (min-width: 761px) and (prefers-reduced-motion: reduce) {
-  .sidebar-shell[data-peek='true'] > .sidebar,
-  .sidebar-shell[data-peek='true'] .nav-label,
-  .sidebar-shell[data-peek='true'] .sidebar-tree-wrap { animation: none; }
+
+
+/* Tasks: GitHub, Linear and Jira issues in one page, list beside preview. */
+.tasks-page { max-width: 1180px; gap: var(--s4); min-height: 100%; }
+.tasks-sources { display: flex; gap: var(--s1); border-bottom: 1px solid var(--line); }
+.tasks-source { display: inline-flex; align-items: center; gap: var(--s2); height: 40px; padding: 0 var(--s3); border: 0; background: transparent; color: var(--muted); font: inherit; font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out); }
+.tasks-source:hover { color: var(--text); }
+.tasks-source[aria-selected='true'] { color: var(--text); border-bottom-color: var(--accent); }
+.tasks-source:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-sm); }
+.tasks-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.tasks-filters .input { min-width: 200px; flex: 1 1 220px; }
+.tasks-repo { min-width: 160px; max-width: 260px; }
+.tasks-mine { display: inline-flex; align-items: center; gap: 6px; }
+.tasks-mine[aria-pressed='true'] { background: var(--selected); color: var(--text); border-color: var(--line-strong); }
+.tasks-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: var(--s4); align-items: start; }
+.tasks-list { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tasks-row { display: grid; gap: 4px; width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid transparent; border-radius: var(--r-md); background: transparent; color: var(--text); text-align: left; font: inherit; }
+.tasks-row:hover { background: var(--hover); }
+.tasks-row[aria-pressed='true'] { background: var(--selected); border-color: var(--line); }
+.tasks-row-top { display: flex; align-items: center; gap: var(--s2); min-width: 0; font-size: var(--t-small); }
+.tasks-key { color: var(--muted); font-family: var(--font-mono, ui-monospace, monospace); flex: none; }
+.tasks-who { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tasks-title { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tasks-pager { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding-top: var(--s2); }
+.tasks-preview { position: sticky; top: 0; display: grid; gap: var(--s2); align-content: start; min-width: 0; padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r-lg, 14px); background: var(--raised); }
+.tasks-preview-title { margin: 0; font-size: var(--t-h2, 18px); font-weight: 600; overflow-wrap: anywhere; }
+.tasks-labels { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+.tasks-body { max-height: 320px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); font-size: var(--t-small); line-height: 1.55; }
+.tasks-open { display: inline-flex; align-items: center; gap: 4px; font-size: var(--t-small); }
+.tasks-actions { display: grid; gap: var(--s2); margin-top: var(--s2); padding-top: var(--s3); border-top: 1px solid var(--line); }
+.tasks-pickers { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.tasks-pickers > * { min-width: 0; flex: 1 1 140px; }
+.tasks-pickers > .btn { flex: none; }
+.tasks-error { display: grid; gap: var(--s2); justify-items: start; }
+@media (max-width: 900px) {
+  .tasks-split { grid-template-columns: minmax(0, 1fr); }
+  .tasks-preview { position: static; }
 }

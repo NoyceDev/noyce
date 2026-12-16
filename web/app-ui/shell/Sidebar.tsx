@@ -25,7 +25,7 @@ const STATES: [string, string][] = [['all', 'Any status'], ['running', 'Running'
 type Group = { project: string; chats: Chat[]; latest: number };
 
 
-export function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onOpenJira, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts }:  {
+export function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts }:  {
   /** True when the sidebar shows icons only; the nav rows then need a tooltip for their name. */
   collapsed?: boolean;
   /** Predicted merge conflicts by worktree session id. */
@@ -41,7 +41,6 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
   onNavigate: (view: string) => void;
   onOpenChat: (id: string) => void;
   onSettings: () => void;
-  onOpenJira?: () => void;
   projects: Project[];
   onNewChatIn: (p: Project) => void;
   onArchive: (p: Project, archived: boolean) => void;
@@ -126,9 +125,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
       <button type="button" className="nav-row" title={collapsed ? "Insights" : undefined} aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Browser" : undefined} aria-label="Browser" aria-current={view === 'browser' ? 'page' : undefined} onClick={() => onNavigate('browser')}><Icon name="globe" size={18} /><span className="nav-label">Browser</span></button>
-      {source.desktop && onOpenJira && (
-        <button type="button" className="nav-row" title={collapsed ? "Jira issues" : undefined} aria-label="Jira issues" onClick={onOpenJira}><BrandIcon brand="jira" size={17} /><span className="nav-label">Jira issues</span></button>
-      )}
+      <button type="button" className="nav-row" title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
 
       <div className="sidebar-tree-wrap">
       <div className="section-head">
