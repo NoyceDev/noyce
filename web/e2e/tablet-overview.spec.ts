@@ -14,6 +14,9 @@ for (const width of [768, 900, 1100]) {
     await openApp('#/');
     await page.locator('.chat-row').first().click();
     const overview = page.locator('.chat-workspace > .overview');
+    // It floats over the chat here, so a chat opens with it closed and the composer clear.
+    await expect(overview).toBeHidden();
+    await page.getByRole('button', { name: /^Show overview$/i }).click();
     await expect(overview).toBeVisible();
     // Panes animate into place (180 ms); measure once they settle.
     const overflow = async () => {
@@ -23,5 +26,9 @@ for (const width of [768, 900, 1100]) {
       return Math.max(workspace.x - box.x, box.x + box.width - (workspace.x + workspace.width));
     };
     await expect.poll(overflow, { timeout: 3000 }).toBeLessThanOrEqual(1);
+    // Touching the chat behind it closes it, like a drawer.
+    const workspace = await page.locator('.chat-workspace').boundingBox();
+    await page.mouse.click(workspace!.x + 40, workspace!.y + workspace!.height / 2);
+    await expect(overview).toBeHidden();
   });
 }

@@ -9,9 +9,14 @@ import {
   type RepoChoice, type RepoItem, type RepoPrep, type RepoProvider,
 } from '../ui/repo-prep';
 
+/** Where a person grants the Noyce GitHub app access to their repositories. */
+const GITHUB_APP_INSTALL = 'https://github.com/apps/noyce-app/installations/new';
+
 /** Repository, branch and a note on what cloning brings along. */
-export function RepoPicker({ source, distro, choice, onChoice, disabled = false }: {
+export function RepoPicker({ source, distro, machine = null, choice, onChoice, disabled = false }: {
   source: Source;
+  /** A machine over SSH the repository is cloned onto, by its name. */
+  machine?: string | null;
   /** The WSL distribution the chat runs in, so branches are listed with its Git credentials. */
   distro: string | null;
   choice: RepoChoice | null;
@@ -120,6 +125,7 @@ export function RepoPicker({ source, distro, choice, onChoice, disabled = false 
 
   const tabs: [string, string][] = [...(providers ?? []).map((p): [string, string] => [p.provider, p.name]), [CLONE_URL_TAB, 'Clone URL']];
   const providerName = providers?.find((p) => p.provider === tab)?.name ?? '';
+  const notInstalled = tab === 'github' && /not on your GitHub account/.test(listError);
   const defaultName = branches?.fallback ?? (choice ? items?.find((i) => i.clone_url === choice.cloneUrl)?.default_branch ?? null : null);
 
   return (
@@ -143,7 +149,16 @@ export function RepoPicker({ source, distro, choice, onChoice, disabled = false 
             )}
             <button type="button" className="btn outline" disabled={disabled || loading} onClick={() => setRefresh((n) => n + 1)}>Refresh</button>
           </div>
-          {listError && <p className="error" role="alert">{listError}</p>}
+          {listError && (notInstalled ? (
+            <div className="repo-setup" role="status">
+              <p className="small">Pick which repositories Noyce may use. GitHub opens in your browser; come back and press Refresh when you are done.</p>
+              <span className="row">
+                <a className="btn primary sm" href={GITHUB_APP_INSTALL} target="_blank" rel="noopener noreferrer">Choose repositories on GitHub</a>
+                <button type="button" className="btn sm" disabled={disabled || loading} onClick={() => setRefresh((n) => n + 1)}>Refresh</button>
+              </span>
+              <p className="faint small">Already signed in to the GitHub CLI? Noyce uses that sign-in too.</p>
+            </div>
+          ) : <p className="error" role="alert">{listError}</p>)}
           <div className="repo-list" role="listbox" aria-label={`${providerName} repositories`} aria-busy={loading}>
             {items === null && <p className="faint small">Loading repositories...</p>}
             {items !== null && items.length === 0 && !listError && <p className="faint small">{search ? `No repositories match "${search}".` : 'No repositories found for this sign-in.'}</p>}
@@ -159,7 +174,7 @@ export function RepoPicker({ source, distro, choice, onChoice, disabled = false 
             })}
             {hasMore && <button type="button" className="btn repo-more" disabled={disabled || loading} onClick={() => void load(page + 1, false)}>{loading ? 'Loading...' : 'Show more'}</button>}
           </div>
-          {tab === 'github' && <p className="faint small">Missing a repository? Give the Noyce app access to it in your GitHub settings, then press Refresh.</p>}
+          {tab === 'github' && !listError && items !== null && items.length > 0 && <p className="faint small">Missing a repository? <a href={GITHUB_APP_INSTALL} target="_blank" rel="noopener noreferrer">Give Noyce access to it on GitHub</a>, then press Refresh.</p>}
         </div>
       )}
 
@@ -182,7 +197,7 @@ export function RepoPicker({ source, distro, choice, onChoice, disabled = false 
               {(branches?.list ?? []).map((b) => <SelectOption key={b} value={b}>{b}</SelectOption>)}
             </Select>
           )}
-          <p className="faint small">Noyce clones it from {hostOf(choice.cloneUrl)}{distro ? ' into WSL' : ''} and gives the chat its own worktree. Edits that were not committed and pushed, on this computer or another, are not included. Setup scripts in the repository are not run.</p>
+          {machine ? <p className="faint small">Noyce clones it onto {machine} into ~/noyce/repos (or updates the copy already there) and starts the chat in it. Your sign-in is used for that clone only and is not saved on {machine}.</p> : <p className="faint small">Noyce clones it from {hostOf(choice.cloneUrl)}{distro ? ' into WSL' : ''} and gives the chat its own worktree. Edits that were not committed and pushed, on this computer or another, are not included. Setup scripts in the repository are not run.</p>}
         </div>
       )}
     </div>

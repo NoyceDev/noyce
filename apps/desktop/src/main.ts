@@ -326,7 +326,10 @@ async function start(): Promise<void> {
   daemonPort = Number(new URL(url).port || '80');
   const isolatedSession = session.fromPartition('persist:gnomcode-local');
   isolatedSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !isAllowedResource(details.url, daemonPort) }));
-  isolatedSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  // The console is Noyce's own local page: it may use the clipboard (terminal copy and right-click
+  // paste) and nothing else.
+  const consoleAllowed = (permission: string) => permission === 'clipboard-read' || permission === 'clipboard-sanitized-write';
+  isolatedSession.setPermissionRequestHandler((_contents, permission, callback) => callback(consoleAllowed(permission)));
   Menu.setApplicationMenu(null);
   const iconImage = nativeImage.createFromPath(appIconPath);
   window = new BrowserWindow({

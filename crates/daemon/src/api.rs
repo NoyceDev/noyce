@@ -384,6 +384,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/connections", get(crate::connections::list_handler))
         .route(
+            "/api/v1/connections/github/installations",
+            get(crate::connections::github_installations_handler),
+        )
+        .route(
             "/api/v1/connections/flow/{id}",
             get(crate::connections::flow_handler),
         )

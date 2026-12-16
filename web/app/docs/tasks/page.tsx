@@ -4,7 +4,7 @@ import { pageMetadata, buildHowToJsonLd } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/tasks",
   "Start Work from GitHub, Linear and Jira Issues | Noyce",
-  "Tasks lists your GitHub, Linear and Jira issues in one page. Filter to what is assigned to you, then start a chat or a worktree for an issue, or send it to a chat that is already working."
+  "Tasks lists GitHub, Linear and Jira issues in one page. Filter to your own, then start a chat or worktree for one, or send it to a chat."
 );
 
 const howto = buildHowToJsonLd("Start work from an issue", "Pick a GitHub, Linear or Jira issue in Noyce and hand it to an agent.", [
@@ -38,7 +38,7 @@ export default function Page() {
           <li>{"Linear reads every team in your workspace. Search matches titles and keys such as ENG-42."}</li>
           <li>{"Jira reads unresolved issues on your site. Search matches keys and summaries."}</li>
         </ul>
-        <p>{"Assigned to me is on when the page opens; turn it off to see everyone's issues. Show picks Open, Closed or All for GitHub and Linear. Twenty issues show per page, with Previous and Next. Noyce remembers the source you used last. When a source cannot be reached, the page shows the last list it saw and says so."}</p>
+        <p>{"Assigned to me is on when the page opens; turn it off to see everyone's issues. Show picks Open, Closed or All for GitHub and Linear. Twenty issues show per page, with Previous and Next. Refresh reads the list again. Noyce remembers the source you used last. When a source cannot be reached, the page shows the last list it saw and says so."}</p>
       </section>
       <section>
         <h2>{"What can I do with an issue?"}</h2>
@@ -48,6 +48,7 @@ export default function Page() {
           <li>{"Start chat does the same in the project folder itself, without a worktree."}</li>
           <li>{"Or send it to a chat posts the issue to a chat you already have, and opens that chat."}</li>
         </ul>
+        <p>{"When you have added SSH machines in Settings, Machines, Runs on picks where the new chat starts. Pick a machine and the chat starts in that machine's project folder, with the agents found there. See Agents on a remote machine over SSH."}</p>
         <p>{"A Jira issue is also linked to the chat, so the chat shows it as a badge and Jira can move it when the pull request opens or merges. Issue text comes from outside your computer: read it before you ask an agent to act on it."}</p>
       </section>
       <section>
@@ -69,7 +70,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/jira-integration">Jira integration</a> · <a href="/docs/github-integration">GitHub integration</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/workers">Workers</a></p>
+        <p><a href="/docs/jira-integration">Jira integration</a> · <a href="/docs/github-integration">GitHub integration</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/remote-ssh">Agents over SSH</a> · <a href="/docs/workers">Workers</a></p>
       </section>
     </DocPage>
   );

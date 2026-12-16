@@ -4317,6 +4317,9 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 .repo-picker, .repo-prep { display: grid; gap: var(--s2); margin-bottom: var(--s3); min-width: 0; text-align: start; }
 .repo-picker .small, .repo-prep .small { margin: 0; }
 .repo-picker .error, .repo-prep .error { margin: 0; }
+.repo-setup { display: grid; gap: var(--s2); padding: var(--s3); border: 1px solid var(--line); border-radius: 10px; }
+.repo-setup .row { display: flex; gap: var(--s2); flex-wrap: wrap; }
+.repo-setup p { margin: 0; }
 .repo-filter { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; min-width: 0; }
 .repo-filter .repo-search { flex: 1 1 220px; }
 .repo-list { display: grid; max-height: 240px; overflow-y: auto; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); }

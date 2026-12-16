@@ -426,6 +426,8 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   useRefreshOnReturn(refreshActivityCount);
   // On a phone the sidebar and overview are full-screen sheets, closed until asked for.
   const phone = () => typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
+  // Matches the tablet rule in app.css that floats the Overview over the chat.
+  const floatingOverview = () => typeof matchMedia === 'function' && matchMedia('(min-width: 761px) and (max-width: 1100px)').matches;
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     if (phone()) return false;
     try { return localStorage.getItem('noyce-app-sidebar-open') !== 'closed'; } catch { return true; }
@@ -469,6 +471,15 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   };
   useEffect(() => () => window.clearTimeout(peekTimer.current), []);
   useEffect(() => { if (sidebarOpen) setSidebarPeek(false); }, [sidebarOpen]);
+  // Picking a chat or a page from the hover sidebar puts it away, even with the pointer still on it;
+  // it opens again when the pointer comes back.
+  const routeKey = `${route.view}|${route.chatId ?? ''}`;
+  useEffect(() => {
+    window.clearTimeout(peekTimer.current);
+    setSidebarPeek(false);
+    const shell = sidebarShellRef.current;
+    if (shell && document.activeElement instanceof HTMLElement && shell.contains(document.activeElement)) document.activeElement.blur();
+  }, [routeKey]);
   const canPeek = () => !phone() && window.matchMedia?.('(hover: hover) and (pointer: fine)').matches;
   const toggleSidebar = () => {
     if (phone() && Boolean(current) && route.view === 'chat' && panelOpen && !sidebarOpen) {
@@ -619,9 +630,21 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     }
   }, [route.view, route.chatId]);
   const [panelOpen, setPanelOpen] = useState(() => {
-    if (phone()) return false;
+    // On a tablet the Overview floats over the chat, so it starts closed like a drawer.
+    if (phone() || floatingOverview()) return false;
     try { return localStorage.getItem('noyce-app-panel') !== 'closed'; } catch { return true; }
   });
+  // The floating tablet Overview closes when the chat behind it is touched, like a drawer.
+  useEffect(() => {
+    if (!panelOpen) return;
+    const onDown = (event: PointerEvent) => {
+      if (!floatingOverview()) return;
+      const target = event.target as Element | null;
+      if (target?.closest('.chat-workspace') && !target.closest('.overview')) setPanelOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    return () => document.removeEventListener('pointerdown', onDown, true);
+  }, [panelOpen]);
   const setPhonePanel = (next: boolean | ((prev: boolean) => boolean)) => {
     setPanelOpen((prev) => {
       const resolved = typeof next === 'function' ? next(prev) : next;

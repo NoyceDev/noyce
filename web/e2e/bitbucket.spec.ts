@@ -2,6 +2,12 @@ import path from 'node:path';
 import { test, expect } from './fixtures';
 import { checkApproveFlow } from './approve-flow';
 
+/** The token form sits under a closed "instead" area once sign-in is offered: open it. */
+async function openTokenForm(page: import('@playwright/test').Page) {
+  const closed = page.locator('details.set-advanced:not([open]) > summary');
+  for (const summary of await closed.all()) await summary.click();
+}
+
 test.beforeEach(async ({ page }) => {
   await page.route('**/app/app.js', (route) =>
     route.fulfill({
@@ -69,6 +75,7 @@ test('Bitbucket settings saves workspace/username/token, tests connection, and s
   await page.getByRole('button', { name: 'Bitbucket', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: 'Bitbucket', exact: true })).toBeVisible();
+  await openTokenForm(page);
   await page.getByLabel('Bitbucket workspace').fill('acme');
   await page.getByLabel('Bitbucket Atlassian account email').fill('alice');
   const tokenInput = page.getByLabel('Bitbucket API token');

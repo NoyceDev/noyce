@@ -7,6 +7,7 @@ import { Select, SelectOption } from '../ui/Select';
 import { SkRows } from '../ui/Skeleton';
 import { onRovingKey } from '../ui/roving';
 import { explainServiceError } from '../ui/service-error';
+import { loadMachines, type Machine } from '../data/machines';
 import { branchNameForIssue, buildJiraSearchParams, initialPromptForIssue, jiraStatusTone, jiraUpdated, type JiraIssue, type JiraSessionLink } from '../ui/jira';
 
 /**
@@ -101,6 +102,19 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
   const [stale, setStale] = useState('');
   const [selected, setSelected] = useState<Item | null>(null);
   const [agent, setAgent] = useState(AGENTS[0][0]);
+  // Where the chat runs: '' is this computer (or WSL, by the project folder), else an SSH machine.
+  const [machines, setMachines] = useState<Machine[]>([]);
+  const [runOn, setRunOn] = useState('');
+  useEffect(() => {
+    let live = true;
+    loadMachines(source).then(({ machines: all }) => { if (live) setMachines(all.filter((m) => m.kind === 'ssh')); }).catch(() => {});
+    return () => { live = false; };
+  }, [source]);
+  const machine = machines.find((m) => m.id === runOn) ?? null;
+  const agentChoices = machine ? AGENTS.filter(([id]) => machine.agents.includes(id)) : AGENTS;
+  useEffect(() => {
+    if (machine && !machine.agents.includes(agent) && agentChoices[0]) { setAgent(agentChoices[0][0]); setModel(''); }
+  }, [machine, agent, agentChoices]);
   const [models, setModels] = useState<Model[]>([]);
   const [model, setModel] = useState('');
   const [target, setTarget] = useState('');
@@ -192,7 +206,28 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
     await api.put(`sessions/${encodeURIComponent(chatId)}/jira`, link);
   };
 
+  const startOnMachine = async (item: Item, worktree: boolean, on: Machine) => {
+    setBusy(worktree ? 'worktree' : 'chat'); setActionError(''); setRetry(null);
+    const { prompt } = await prepare(item);
+    let chatId = '';
+    try {
+      const r = await source.command({ type: 'ssh_launch', target_id: on.id, agent, model: pickedModel || undefined, prompt, worktree, persistent: true }, 'ssh_launched', 120000);
+      if (typeof r.session_id !== 'string') throw new Error('Noyce did not return the new chat');
+      chatId = r.session_id;
+    } catch (e) {
+      const why = explainServiceError(e, on.name, 'the chat did not start.').text;
+      setActionError(`Could not start a chat for ${item.key} on ${on.name}: ${why}${/[.!?]$/.test(why) ? '' : '.'}`);
+      setRetry(() => () => void startOnMachine(item, worktree, on));
+      setBusy('');
+      return;
+    }
+    try { await linkJira(chatId, item); } catch { onNotice(`The chat started, but ${item.key} could not be linked to it.`); }
+    setBusy('');
+    onOpenChat(chatId);
+  };
+
   const start = async (item: Item, worktree: boolean) => {
+    if (machine) { await startOnMachine(item, worktree, machine); return; }
     if (!folder) { setActionError('Choose a project folder first, so the chat has somewhere to work.'); return; }
     setBusy(worktree ? 'worktree' : 'chat'); setActionError(''); setRetry(null);
     const { branch, prompt } = await prepare(item);
@@ -333,23 +368,29 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
                 <div className="tasks-actions">
                   <p className="ov-subhead">Start a chat for it</p>
                   <div className="tasks-pickers">
-                    {provider !== 'github' && (
+                    {machines.length > 0 && (
+                      <Select aria-label="Runs on" value={runOn} onValueChange={setRunOn}>
+                        <SelectOption value="">This computer</SelectOption>
+                        {machines.map((m) => <SelectOption key={m.id} value={m.id} disabled={Boolean(m.blocked)}>{m.name}</SelectOption>)}
+                      </Select>
+                    )}
+                    {provider !== 'github' && !machine && (
                       <Select aria-label="Project folder" value={folder} disabled={live.length === 0} onValueChange={setFolder}>
                         {live.length === 0 ? <SelectOption value="">No projects yet</SelectOption> : live.map((p) => <SelectOption key={p.id} value={p.folder}>{p.name}</SelectOption>)}
                       </Select>
                     )}
                     <Select aria-label="Agent" value={agent} onValueChange={(v) => { setAgent(v); setModel(''); }}>
-                      {AGENTS.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}
+                      {agentChoices.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}
                     </Select>
                     <Select aria-label="Model" value={pickedModel} onValueChange={setModel}>
                       <SelectOption value="">Default model</SelectOption>
                       {agentModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
                     </Select>
                   </div>
-                  {branch && <p className="faint small">Start in worktree creates branch {branch}.</p>}
+                  {machine ? <p className="faint small">Starts in {machine.folder || 'the project folder'} on {machine.name}.</p> : branch && <p className="faint small">Start in worktree creates branch {branch}.</p>}
                   <div className="row-actions">
-                    <button type="button" className="btn primary" disabled={busy !== '' || !folder} onClick={() => void start(selected, true)}>{busy === 'worktree' ? 'Starting...' : 'Start in worktree'}</button>
-                    <button type="button" className="btn outline" disabled={busy !== '' || !folder} onClick={() => void start(selected, false)}>{busy === 'chat' ? 'Starting...' : 'Start chat'}</button>
+                    <button type="button" className="btn primary" disabled={busy !== '' || (!folder && !machine)} onClick={() => void start(selected, true)}>{busy === 'worktree' ? 'Starting...' : 'Start in worktree'}</button>
+                    <button type="button" className="btn outline" disabled={busy !== '' || (!folder && !machine)} onClick={() => void start(selected, false)}>{busy === 'chat' ? 'Starting...' : 'Start chat'}</button>
                   </div>
                   {openChats.length > 0 && (
                     <>

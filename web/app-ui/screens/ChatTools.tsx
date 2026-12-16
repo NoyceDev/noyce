@@ -146,7 +146,8 @@ export function PlanModeToggle({ source, chat, on, onChanged, onError }: { sourc
 
 /* ---------- Agent terminal ---------- */
 
-type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string, callback?: () => void) => void; scrollToBottom: () => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean } };
+type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string, callback?: () => void) => void; scrollToBottom: () => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean };
+  attachCustomKeyEventHandler: (fn: (e: KeyboardEvent) => boolean) => void; getSelection: () => string; hasSelection: () => boolean; clearSelection: () => void; paste: (text: string) => void };
 
 /** Keys a phone keyboard lacks, with what each sends (arrows depend on the terminal's cursor mode). */
 const TERM_KEYS: { key: string; label: string; name: string }[] = [
@@ -215,6 +216,8 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
     let term: XTerm | null = null;
     let fit: TerminalFit | null = null;
     let transport: ReturnType<typeof startTerminalTransport> | null = null;
+    let onContextMenu: ((e: MouseEvent) => void) | null = null;
+    const hostEl = host.current;
     // The agent draws for one size. The viewer that opened the terminal, typed in it last or whose own
     // pane changed size sets it; the others take that size. Sending the size on every poll made two
     // viewers (a laptop and a phone) resize the agent back and forth, which garbled both screens.
@@ -281,6 +284,40 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
       if (pane) paneObserver.observe(pane, { attributes: true, attributeFilter: ['style'] });
       observer.observe(host.current, { box: 'border-box' });
       term.onData((text) => { followLatest(); pending += text; claim = true; flush(); });
+      // Copy and paste the way Windows Terminal does: Ctrl+C copies a selection and interrupts
+      // otherwise, Ctrl+V, Ctrl+Shift+V and Shift+Insert paste, and right-click copies a selection
+      // or pastes. Cmd does the same on a Mac.
+      const copySelection = () => {
+        const text = term?.getSelection() ?? '';
+        if (!text) return false;
+        void navigator.clipboard?.writeText(text).catch(() => setError('Noyce could not copy to the clipboard. Select the text again and press Ctrl+Shift+C.'));
+        term?.clearSelection();
+        return true;
+      };
+      const pasteClipboard = () => {
+        const read = navigator.clipboard?.readText?.();
+        if (!read) { setError('This browser does not let Noyce read the clipboard. Press Ctrl+V to paste.'); return; }
+        read.then((text) => { if (text) term?.paste(text); }).catch(() => setError('Noyce could not read the clipboard. Press Ctrl+V to paste.'));
+      };
+      term.attachCustomKeyEventHandler((e) => {
+        if (e.type !== 'keydown') return true;
+        const key = e.key.toLowerCase();
+        const mod = e.ctrlKey || e.metaKey;
+        if (mod && key === 'c') {
+          if (copySelection()) { e.preventDefault(); return false; }
+          // Plain Ctrl+C with nothing selected is the interrupt; Ctrl+Shift+C and Cmd+C only copy.
+          return !e.shiftKey && !e.metaKey;
+        }
+        if ((mod && key === 'v') || (e.shiftKey && key === 'insert')) {
+          // The browser's own paste lands in xterm and keeps bracketed paste. A Mac window without
+          // an Edit menu has no Cmd+V paste, so read the clipboard there.
+          if (e.metaKey) { e.preventDefault(); pasteClipboard(); }
+          return false;
+        }
+        return true;
+      });
+      onContextMenu = (e: MouseEvent) => { e.preventDefault(); if (!copySelection()) pasteClipboard(); };
+      host.current.addEventListener('contextmenu', onContextMenu);
       transport = startTerminalTransport({
         source,
         sessionId: id,
@@ -305,7 +342,7 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
         transport?.reattach();
       };
     }).catch((e: Error) => setError(e.message));
-    return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; retryInput.current = () => undefined; transport?.stop(); observer.disconnect(); paneObserver.disconnect(); term?.dispose(); };
+    return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; retryInput.current = () => undefined; transport?.stop(); observer.disconnect(); paneObserver.disconnect(); if (onContextMenu) hostEl?.removeEventListener('contextmenu', onContextMenu); term?.dispose(); };
   }, [source, terminalId, pushReady]);
 
   return (

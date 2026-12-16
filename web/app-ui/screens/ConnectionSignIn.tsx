@@ -74,6 +74,42 @@ const WORKSPACE_HINT: Partial<Record<ConnectionProvider, string>> = {
   bitbucket: 'Bitbucket connects your account, so every workspace you can see is available.',
 };
 
+/** How many accounts the Noyce GitHub app is installed on, asked again while the person picks
+ * repositories in the browser. null until known, or when GitHub could not be asked. */
+function useGithubInstalls(api: DesktopApi, enabled: boolean) {
+  const [count, setCount] = useState<number | null>(null);
+  const [url, setUrl] = useState('https://github.com/apps/noyce-app/installations/new');
+  const watching = useRef(0);
+  const check = useCallback(async () => {
+    try {
+      const reply = await api.get<{ installations: number | null; install_url: string }>('connections/github/installations');
+      setCount(reply.installations);
+      if (reply.install_url) setUrl(reply.install_url);
+      return reply.installations;
+    } catch {
+      return null;
+    }
+  }, [api]);
+  useEffect(() => {
+    if (!enabled) { setCount(null); return; }
+    void check();
+    return () => { watching.current += 1; };
+  }, [enabled, check]);
+  // After the install page opens, look again every few seconds for ten minutes.
+  const watch = useCallback(() => {
+    const ticket = ++watching.current;
+    const started = Date.now();
+    const tick = async () => {
+      if (ticket !== watching.current || Date.now() - started > GIVE_UP_MS) return;
+      const n = await check();
+      if (n !== null && n > 0) return;
+      window.setTimeout(() => void tick(), 3000);
+    };
+    window.setTimeout(() => void tick(), 3000);
+  }, [check]);
+  return { count, url, watch };
+}
+
 export function ConnectionSignIn({ api, provider, name, onChange, remote = false }: { api: DesktopApi; provider: ConnectionProvider; name: string; onChange?: (connected: boolean) => void; remote?: boolean }) {
   const { item, loadError, reload } = useConnection(api, provider);
   const [busy, setBusy] = useState<'' | 'start' | 'waiting' | 'out'>('');
@@ -140,6 +176,9 @@ export function ConnectionSignIn({ api, provider, name, onChange, remote = false
     }
   };
 
+  const githubSignedIn = provider === 'github' && connection?.status === 'ok' && !remote;
+  const installs = useGithubInstalls(api, githubSignedIn);
+
   const unavailable = item?.sign_in_available === false;
   const unreachable = item?.sign_in_available === null;
   const expired = connection && connection.status !== 'ok';
@@ -176,6 +215,16 @@ export function ConnectionSignIn({ api, provider, name, onChange, remote = false
             </button>
           )}
         </Row>
+      )}
+      {githubSignedIn && installs.count === 0 && (
+        <Row title="Pick your repositories" desc="One more step: choose which repositories Noyce may use. GitHub opens in your browser, and this page notices when you are done.">
+          <div className="row-actions">
+            <button type="button" className="btn sm" onClick={() => { void openInBrowser(installs.url); installs.watch(); }}><BrandIcon brand="github" size={15} />Choose repositories</button>
+          </div>
+        </Row>
+      )}
+      {githubSignedIn && installs.count !== null && installs.count > 0 && (
+        <p className="set-desc set-card-note">Noyce can use the repositories you chose on GitHub. <a href={installs.url} target="_blank" rel="noopener noreferrer">Change which ones</a>.</p>
       )}
       {unreachable && !connection && <p className="set-desc set-card-note">Noyce could not reach its sign-in service. Signing in may not work until your internet connection is back.</p>}
       {(notice || error) && (

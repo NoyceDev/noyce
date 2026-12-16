@@ -97,7 +97,8 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const compareName = AGENT_NAMES[compareWith] ?? compareWith;
   const [worktree, setWorktree] = useState(false);
   // Where the new chat's files come from: a folder here, or a hosted repository Noyce prepares.
-  const [startFrom, setStartFrom] = useState<'folder' | 'repo'>('folder');
+  const [startChoice, setStartFrom] = useState<'folder' | 'repo'>('folder');
+  const startFrom = startChoice;
   const [repo, setRepo] = useState<RepoChoice | null>(null);
   const [prep, setPrep] = useState<RepoPrep | null>(null);
   // The message waiting for a preparation, so Retry finishes the same start.
@@ -119,7 +120,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
    * are copied to the host first. With Compare on, a second agent starts on the same host, each
    * in its own worktree there.
    */
-  const startRemote = async (text: string, persistent: boolean, files: File[]) => {
+  const startRemote = async (text: string, persistent: boolean, files: File[], folder?: string) => {
     const ssh = target.ssh;
     if (!ssh) return false;
     setBusy(true);
@@ -128,7 +129,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       const attachments = files.length > 0 ? await attachmentPayload(files) : undefined;
       const compare = Boolean(compareWith && compareWith !== agent && onCompare);
       const launch = async (id: string, m: string | undefined, isolate: boolean) => {
-        const r = await source.command({ type: 'ssh_launch', target_id: ssh.id, agent: id, model: m, prompt: text, worktree: isolate, persistent, attachments }, 'ssh_launched', 120000);
+        const r = await source.command({ type: 'ssh_launch', target_id: ssh.id, agent: id, model: m, prompt: text, worktree: isolate, persistent, attachments, folder }, 'ssh_launched', 120000);
         if (typeof r.session_id !== 'string') throw new Error('Noyce did not return the new chat');
         return r.session_id;
       };
@@ -204,13 +205,27 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   /** Prepares the chosen repository on the chosen machine, then sends the message to the new chat. */
   const startRepo = async (text: string, options: SendOptions): Promise<boolean> => {
     const { files, effort, profileId } = options;
-    if (target.ssh) {
-      setError(`Starting from a repository works on this computer and in WSL. To use ${target.label}, switch to Folder on this computer to start in its folder.`);
+    if (!repo) {
+      setError('Choose a repository first, or switch to Folder to start in a folder.');
       return false;
     }
-    if (!repo) {
-      setError('Choose a repository first, or switch to Folder on this computer.');
-      return false;
+    if (target.ssh) {
+      // Clone (or update) it on that machine, then start the chat in its folder there.
+      const ssh = target.ssh;
+      setBusy(true);
+      setError('');
+      let folderThere: string;
+      try {
+        const r = await source.command({ type: 'ssh_clone', target_id: ssh.id, clone_url: repo.cloneUrl, provider: repo.provider ?? undefined, branch: repo.branch ?? undefined }, 'ssh_cloned', 16 * 60 * 1000);
+        if (typeof r.folder !== 'string' || !r.folder) throw new Error(`${target.label} did not say where it cloned the repository`);
+        folderThere = r.folder;
+      } catch (e) {
+        setError(`${reason(e, `Cloning on ${target.label} did not finish`)}.`);
+        setBusy(false);
+        return false;
+      }
+      setBusy(false);
+      return startRemote(text, true, files, folderThere);
     }
     setBusy(true);
     setError('');
@@ -360,7 +375,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       <div className="composer-wrap">
         <div className="start-from">
           <Segmented value={startFrom} label="Start from" disabled={busy}
-            options={[['folder', 'Folder on this computer'], ['repo', 'Repository']]}
+            options={[['folder', target.ssh ? `Folder on ${target.label}` : target.distro ? 'Folder in WSL' : 'Folder on this computer'], ['repo', 'Repository']]}
             onChange={(next) => { setStartFrom(next); setError(''); launched.current = null; }} />
         </div>
         {startFrom === 'repo' && (prep
@@ -368,7 +383,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
             onCancel={() => { void source.command({ type: 'repo_prep_cancel', id: prep.id }, 'repo_prep', 15000).then((r) => setPrep(r.prep as RepoPrep)).catch((e) => setError(reason(e, 'Cancel did not reach your desktop'))); }}
             onRetry={() => { const pending = repoSend.current; if (pending) void startRepo(pending.text, pending.options); }}
             onClose={() => { setPrep(null); repoSend.current = null; }} />
-          : <RepoPicker source={source} distro={target.distro} choice={repo} onChoice={setRepo} disabled={busy} />)}
+          : <RepoPicker source={source} distro={target.distro} machine={target.ssh ? target.label : null} choice={repo} onChoice={setRepo} disabled={busy} />)}
         {startFrom === 'folder' && <div className="row-actions" style={{ justifyContent: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
           {onCompare && (
             <label className="compare-pick faint small">

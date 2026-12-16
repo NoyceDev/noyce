@@ -526,8 +526,15 @@ mod tests {
             (task["state"].as_str(), task["trust"].as_str()),
             (Some("running"), Some("estimated"))
         );
-        // Once the agent and its job are gone, nothing says the job still runs.
-        agent.kill().unwrap();
+        // Once the agent and its job are gone, nothing says the job still runs. On Windows, killing
+        // cmd leaves its ping running, so end the whole tree there, as Stop does.
+        if cfg!(windows) {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &root.to_string()])
+                .status();
+        } else {
+            agent.kill().unwrap();
+        }
         agent.wait().unwrap();
         let reply = inspect(vec![input()], false);
         assert_eq!(reply["chats"][0]["tasks"][0]["state"], "unknown");

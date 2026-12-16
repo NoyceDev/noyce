@@ -183,3 +183,46 @@ test('a new project from a repository asks the trust question before the agent s
   await expect.poll(() => prompts.length).toBe(1);
   expect(asked.filter((a) => a.type === 'repo_prep_continue')).toHaveLength(1);
 });
+
+test('GitHub without the Noyce app offers to choose repositories instead of an error', async ({ page, openApp }) => {
+  let installed = false;
+  await page.route('**/api/v1/command', async (route: Route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    const type = String(body.type || '');
+    if (type === 'repo_sources') return route.fulfill({ json: { type, providers: [{ provider: 'github', name: 'GitHub', via: 'connection' }] } });
+    if (type === 'repo_list') {
+      if (!installed) return route.fulfill({ json: { type: 'error', message: 'The Noyce app is not on your GitHub account yet. Install it and choose which repositories Noyce may use, or sign in to the GitHub CLI with `gh auth login`.' } });
+      return route.fulfill({ json: { type, provider: 'github', items: REPOS, page: 1, has_more: false, owners: ['acme', 'me'] } });
+    }
+    return route.fallback();
+  });
+  await openApp('#/');
+  await page.getByRole('radiogroup', { name: 'Start from' }).getByRole('radio', { name: 'Repository' }).click();
+  const setup = page.locator('.repo-setup');
+  await expect(setup.getByRole('link', { name: 'Choose repositories on GitHub' })).toHaveAttribute('href', /github\.com\/apps\/noyce-app\/installations\/new/);
+  await expect(page.locator('.repo-picker [role="alert"]')).toHaveCount(0);
+  await expect(page.getByText('Missing a repository?')).toHaveCount(0);
+  installed = true;
+  await setup.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.getByRole('listbox', { name: 'GitHub repositories' }).getByRole('option')).toHaveCount(2);
+  await expect(setup).toHaveCount(0);
+});
+
+test('after GitHub sign-in, Settings asks to pick repositories and notices the install', async ({ page, openApp }) => {
+  let installs = 0;
+  await page.route('**/api/v1/connections', (route) => route.fulfill({ json: { profile_id: 'default', items: [
+    { provider: 'github', name: 'GitHub', sign_in_available: true, connection: { provider: 'github', method: 'oauth', account: { id: '1', login: 'octo' }, connected_at: '2026-12-16T00:00:00Z', status: 'ok' } },
+  ] } }));
+  await page.route('**/api/v1/connections/github/installations', (route) => route.fulfill({ json: { installations: installs, install_url: 'https://github.com/apps/noyce-app/installations/new' } }));
+  await openApp('#settings');
+  const settings = page.getByRole('dialog');
+  await settings.getByRole('button', { name: 'GitHub', exact: true }).click();
+  const pick = settings.getByRole('button', { name: 'Choose repositories' });
+  await expect(pick).toBeVisible();
+  const popup = page.waitForEvent('popup');
+  await pick.click();
+  await (await popup).close();
+  installs = 1;
+  await expect(settings.getByText('Noyce can use the repositories you chose on GitHub.')).toBeVisible({ timeout: 10000 });
+  await expect(pick).toHaveCount(0);
+});

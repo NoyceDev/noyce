@@ -703,6 +703,35 @@ test.describe('on a touch phone', () => {
   });
 });
 
+test('the terminal pastes with Ctrl+V and right-click, and Ctrl+C with nothing selected interrupts', async ({ page, context, openApp }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await managedTerminalFixture(page);
+  const sent: string[] = [];
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'terminal_screen') return route.fulfill({ json: { type: 'terminal_screen', session_id: body.session_id, terminal_data: [], cursor: 1, reset: false } });
+    if (body.type === 'terminal_input') { sent.push(body.text); return route.fulfill({ json: { type: 'terminal_input_ack', session_id: body.session_id, request_id: body.request_id } }); }
+    return route.continue();
+  });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  const open = await overview.waitFor({ state: 'visible', timeout: 3_000 }).then(() => true, () => false);
+  if (!open) await page.getByRole('button', { name: /^Show overview$/i }).click();
+  await overview.getByRole('button', { name: 'Agent terminal' }).click();
+  const term = page.locator('.term-host').first();
+  await expect(term.locator('.xterm')).toBeVisible();
+  await term.click();
+  await page.evaluate(() => navigator.clipboard.writeText('gh auth login'));
+  await page.keyboard.press('Control+V');
+  await expect.poll(() => sent.join('')).toContain('gh auth login');
+  await page.keyboard.press('Control+C');
+  await expect.poll(() => sent.join('')).toContain('\x03');
+  await page.evaluate(() => navigator.clipboard.writeText('whoami'));
+  await term.click({ button: 'right' });
+  await expect.poll(() => sent.join('')).toContain('whoami');
+});
+
 test('typing / offers quick actions and attachments show as chips', async ({ page, openApp }) => {
   await openApp();
   const box = page.getByRole('textbox', { name: 'Message' });
@@ -2008,6 +2037,12 @@ test('responsive 9x9 grid supports independent per-row ratios, state-preserving 
   await expect.poll(async () => (await page.locator('#app-sidebar-shell').boundingBox())?.width ?? 0).toBeGreaterThan(200);
   await page.mouse.move(900, 400);
   await expect(page.locator('#app-sidebar-shell')).not.toHaveAttribute('data-peek', 'true');
+  // Picking something from the hover sidebar puts it away, with the pointer still on it.
+  await page.locator('#app-sidebar-shell').hover();
+  await expect(page.locator('#app-sidebar-shell')).toHaveAttribute('data-peek', 'true');
+  await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Tasks', exact: true }).click();
+  await expect(page.locator('#app-sidebar-shell')).not.toHaveAttribute('data-peek', 'true');
+  await page.mouse.move(900, 400);
 
   await page.reload();
   await expect(page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');

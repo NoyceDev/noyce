@@ -136,13 +136,14 @@ pub(crate) async fn resolve_source(
                 .await
                 .map_err(conn_error)?
             {
-                Some(bearer) => Ok(ListSource {
+                Some(bearer) => Ok(github_reachable(ListSource {
                     provider,
                     api_base: endpoints.github_api.clone(),
                     git_host: "github.com".to_owned(),
                     auth: ApiAuth::Bearer(bearer.token),
                     via: "connection",
-                }),
+                })
+                .await),
                 None if noyce_platform::executables::executable_available("gh") => Ok(ListSource {
                     provider,
                     api_base: endpoints.github_api.clone(),
@@ -209,6 +210,72 @@ pub(crate) async fn resolve_source(
             provider.name()
         )),
     }
+}
+
+/// A Noyce GitHub sign-in whose app is installed on no account reaches no repositories, while
+/// the `gh` sign-in on this computer does: use that one then, for the list and for cloning.
+async fn github_reachable(source: ListSource) -> ListSource {
+    if !matches!(source.auth, ApiAuth::Bearer(_))
+        || !noyce_platform::executables::executable_available("gh")
+    {
+        return source;
+    }
+    let base = source.api_base.trim_end_matches('/');
+    let Ok((body, _)) = get_json(&source, &format!("{base}/user/installations?per_page=1")).await
+    else {
+        return source;
+    };
+    let installed = body
+        .get("installations")
+        .and_then(Value::as_array)
+        .is_some_and(|list| !list.is_empty());
+    if installed {
+        return source;
+    }
+    let home = noyce_platform::user_home_dir();
+    let signed_in = crate::worktree_session::run("gh", &home, &["auth", "status"])
+        .await
+        .is_ok_and(|out| out.ok);
+    if !signed_in {
+        return source;
+    }
+    ListSource {
+        auth: ApiAuth::Gh,
+        via: "gh",
+        ..source
+    }
+}
+
+/// Where a person grants the Noyce GitHub app access to their repositories.
+pub(crate) const GITHUB_APP_INSTALL_URL: &str =
+    "https://github.com/apps/noyce-app/installations/new";
+
+/// Whether the Noyce GitHub app is installed on any account the GitHub sign-in can see:
+/// `Some(n)` installations, or `None` when there is no sign-in or GitHub could not be asked.
+pub(crate) async fn github_installations(
+    db: &Arc<Mutex<noyce_store::Database>>,
+    profile: &str,
+    endpoints: &Endpoints,
+) -> Option<usize> {
+    let bearer = connections::access_token_with(db, profile, Provider::Github, endpoints)
+        .await
+        .ok()??;
+    let source = ListSource {
+        provider: Provider::Github,
+        api_base: endpoints.github_api.clone(),
+        git_host: "github.com".to_owned(),
+        auth: ApiAuth::Bearer(bearer.token),
+        via: "connection",
+    };
+    let base = source.api_base.trim_end_matches('/');
+    let (body, _) = get_json(&source, &format!("{base}/user/installations?per_page=100"))
+        .await
+        .ok()?;
+    Some(
+        body.get("installations")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len),
+    )
 }
 
 fn pasted_gitlab(cfg: &crate::forge::GitLabConfig) -> ListSource {
@@ -493,7 +560,7 @@ async fn github_all(source: &ListSource) -> Result<Vec<RepoItem>, String> {
                 })
                 .unwrap_or_default();
             if ids.is_empty() {
-                return Err("The Noyce app is not installed on any GitHub account yet. Install it on your account or organization, choose which repositories it may use, then press Refresh.".to_owned());
+                return Err("The Noyce app is not on your GitHub account yet. Install it and choose which repositories Noyce may use, or sign in to the GitHub CLI with `gh auth login`.".to_owned());
             }
             for id in ids {
                 for page in 1..=10 {

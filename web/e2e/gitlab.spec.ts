@@ -2,6 +2,12 @@ import path from 'node:path';
 import { test, expect } from './fixtures';
 import { checkApproveFlow } from './approve-flow';
 
+/** The token form sits under a closed "instead" area once sign-in is offered: open it. */
+async function openTokenForm(page: import('@playwright/test').Page) {
+  const closed = page.locator('details.set-advanced:not([open]) > summary');
+  for (const summary of await closed.all()) await summary.click();
+}
+
 test.beforeEach(async ({ page }) => {
   await page.route('**/app/app.js', (route) =>
     route.fulfill({
@@ -65,6 +71,7 @@ test('GitLab settings saves host/token, tests connection, and shows plain-Englis
   await page.getByRole('button', { name: 'GitLab', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: 'GitLab', exact: true })).toBeVisible();
+  await openTokenForm(page);
   await page.getByLabel('GitLab host').fill('https://git.example.com');
   const tokenInput = page.getByLabel('GitLab personal access token');
   await expect(tokenInput).toHaveAttribute('type', 'password');

@@ -7,7 +7,7 @@ import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { limitsForOrigin, noLimitsText, originName, originOfDistro } from '../data/limits-origin';
 import type { Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
-import { leftTone, when, reason, shortModelName } from '../ui/format';
+import { leftTone, when, reason, shortModelName, claudeAliasLabel, claudeAliasOf, claudeModelName, rememberClaudeModel } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { commandFor, commandsRecovery, filterSlash, planCommand, planShell, shellCommand, shellModeSupported, shellQuery, slashOptions, slashQuery, type AgentCommand, type CommandHost, type QuickAction } from './slash-menu';
@@ -280,15 +280,21 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const currentLeftPct = currentWindow?.leftPct ?? null;
   const limitTone = leftTone(currentLeftPct);
   const limitLow = currentLeftPct != null && currentLeftPct < 30;
-  const currentLeft = current ? leftText(current, model) : agentCard ? noLimitsText(agentCard.name, runWhere) : null;
+  // A machine over SSH reports no limits: say nothing in the chip rather than the same note every time.
+  const currentLeft = current ? leftText(current, model) : agentCard && !target?.ssh ? noLimitsText(agentCard.name, runWhere) : null;
   // One agent row per provider; extra accounts show only in the limits popover.
   const agentCards = (limits || []).filter((p, i, all) => all.findIndex((q) => q.provider === p.provider) === i);
   // Agent presets from plugins that are on (Settings > Plugins); each starts its approved command.
   const pluginAgents = usePluginContributions(source).agents;
   // A chat records the full ID (`claude-opus-5-5`); the catalog may list it under an alias (`opus`).
-  const currentModel = models.find((m) => m.agent === agent && (m.id === model || (model != null && m.aliases?.includes(model)))) || null;
+  // Claude's CLI may list the alias without a version: match the family (`claude-opus-5` -> `opus`).
+  useEffect(() => { if (agent === 'claude-code') rememberClaudeModel(model); }, [agent, model]);
+  const currentModel = models.find((m) => m.agent === agent && (m.id === model || (model != null && m.aliases?.includes(model))))
+    || (agent === 'claude-code' && claudeAliasOf(model) ? models.find((m) => m.agent === agent && m.id === claudeAliasOf(model) && !/\d/.test(m.name.replace(/\(1M context\)/i, ''))) : null)
+    || null;
+  const modelLabel = (m: Model) => (m.agent === 'claude-code' ? claudeAliasLabel(m.id, m.name) : m.name);
   const agentDisplayName = agentCard?.name || pluginAgents.find((a) => a.agent === agent)?.label || genericClis.find((g) => (g.id === 'opencode' ? 'opencode' : `generic-cli:${g.binary}`) === agent)?.label || 'Choose an agent';
-  const modelDisplayName = currentModel?.name || model || '';
+  const modelDisplayName = (currentModel ? modelLabel(currentModel) : '') || claudeModelName(model) || model || '';
   const connectionRevision = useConnectionRevision(source.connection);
   // A profile added or removed anywhere shows in the picker at once.
   const [profilesHeard, setProfilesHeard] = useState(0);
@@ -765,7 +771,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               const picked = m === currentModel;
               return (
               <button key={`${p.provider}:${m.id}`} type="button" role="menuitemradio" aria-checked={picked} className="menu-item model-item" data-active={picked} onClick={() => { onAgent(p.provider, m.id); setMenu(null); }}>
-                <span className="grow ellipsis">{m.name}</span>
+                <span className="grow ellipsis">{modelLabel(m)}</span>
                 <span style={{ width: 16, color: 'var(--accent)' }}>{picked && <Icon name="check" />}</span>
               </button>
               );

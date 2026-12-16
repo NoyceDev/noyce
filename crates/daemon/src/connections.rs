@@ -1159,6 +1159,27 @@ pub(crate) async fn list_handler(
     Ok(Json(json!({"profile_id": profile, "items": items})))
 }
 
+/// `GET /api/v1/connections/github/installations`: `{installations, install_url}`, where
+/// `installations` is null when there is no GitHub sign-in or GitHub could not be asked.
+pub(crate) async fn github_installations_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<Json<Value>, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let profile = state
+        .db
+        .lock()
+        .await
+        .active_profile_id()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let count =
+        crate::repo_list::github_installations(&state.db, &profile, &Endpoints::live()).await;
+    Ok(Json(json!({
+        "installations": count,
+        "install_url": crate::repo_list::GITHUB_APP_INSTALL_URL,
+    })))
+}
+
 /// `POST /api/v1/connections/{provider}/start`: returns `{flow_id, url}`; the console opens the
 /// page in the browser and polls the flow.
 pub(crate) async fn start_handler(

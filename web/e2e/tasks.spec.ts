@@ -57,3 +57,33 @@ test('Tasks fits a phone without side scrolling', async ({ page, openApp }) => {
   const list = await page.locator('.tasks-list').evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(list).toBeLessThanOrEqual(0);
 });
+
+test('a task can start on an SSH machine, with that machine\'s agents', async ({ page, openApp }) => {
+  const launched: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/v1\/command/, async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown> | null;
+    if (body?.type === 'tasks') return route.fulfill({ json: { type: 'tasks', provider: body.provider, tasks: [task('linear', 7)], has_more: false } });
+    if (body?.type === 'task_preview') return route.fulfill({ json: { type: 'task_preview', provider: body.provider, key: body.key, branch: 'eng-7-fix', context: 'ENG-7 context' } });
+    if (body?.type === 'ssh_targets') return route.fulfill({ json: {
+      type: 'ssh_targets', tunnels: [], sessions: [],
+      targets: [{ id: 'vm1', name: 'My VM', host: 'vm.example', user: 'ubuntu', cwd: '~' }],
+      checks: { vm1: { reachable: true, checked_at: new Date().toISOString(), agents: [{ id: 'codex', path: '/usr/bin/codex' }], git: true, folder: '/home/ubuntu', folder_exists: true, git_repo: false, tmux: '/usr/bin/tmux' } },
+    } });
+    if (body?.type === 'ssh_launch') { launched.push(body); return route.fulfill({ json: { type: 'error', code: 'test', message: 'stopped here by the test' } }); }
+    return route.continue();
+  });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Tasks', exact: true }).click();
+  await page.getByRole('tab', { name: 'Linear' }).click();
+  await expect(page.locator('.tasks-row')).toHaveCount(1);
+  await page.getByRole('combobox', { name: 'Runs on' }).click();
+  await page.getByRole('option', { name: 'My VM' }).click();
+  await expect(page.getByRole('combobox', { name: 'Project folder' })).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: 'Agent' })).toContainText('Codex');
+  await expect(page.getByText('Starts in /home/ubuntu on My VM.')).toBeVisible();
+  await page.getByRole('button', { name: 'Start chat' }).click();
+  await expect.poll(() => launched.length).toBe(1);
+  expect(launched[0]).toMatchObject({ target_id: 'vm1', agent: 'codex', worktree: false });
+  expect(String(launched[0].prompt)).toContain('ENG-7');
+  await expect(page.getByRole('alert')).toContainText('on My VM');
+});

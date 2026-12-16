@@ -186,6 +186,7 @@ pub(crate) fn handles(kind: &str) -> bool {
             | "ssh_worktree_remove"
             | "ssh_machine_terminal"
             | "ssh_machine_terminal_close"
+            | "ssh_clone"
     )
 }
 
@@ -1244,6 +1245,7 @@ pub(crate) async fn remote_command(db: &Db, request: &Value) -> Value {
             json!({"type": "ssh_check", "target_id": target.id, "check": check_view(&check)})
         }
         "ssh_launch" => launch(db, request).await,
+        "ssh_clone" => clone_repo(db, request).await,
         "ssh_machine_terminal" | "ssh_machine_terminal_close" => {
             let Some(target) = target_from(db, request).await else {
                 return no_target();
@@ -1423,10 +1425,167 @@ fn refuse(code: &str, message: impl Into<String>) -> Value {
     json!({"type": "error", "code": code, "message": message.into()})
 }
 
-pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
+/// Clones (or updates) a repository into `~/noyce/repos/<host>/<owner>/<name>` on a machine
+/// over SSH, with the GitHub, GitLab or Bitbucket sign-in on this computer handed to git for that
+/// one command only: it goes over stdin, never into argv, the remote URL or a file there.
+async fn clone_repo(db: &Db, request: &Value) -> Value {
     let Some(target) = target_from(db, request).await else {
         return no_target();
     };
+    let host = label(&target);
+    let Some(url) = request.get("clone_url").and_then(Value::as_str) else {
+        return refuse("bad_url", "Choose a repository first.");
+    };
+    let url = url.trim();
+    let segments = match crate::repo_prep::parse_clone_url(url, false) {
+        Ok(segments) => segments,
+        Err(message) => return refuse("bad_url", message),
+    };
+    let branch = request
+        .get("branch")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
+    if branch.is_some_and(|b| {
+        b.starts_with('-')
+            || b.len() > 200
+            || b.chars().any(|c| c.is_control() || c.is_whitespace())
+    }) {
+        return refuse("bad_branch", "That branch name is not valid.");
+    }
+    let cred = match request
+        .get("provider")
+        .and_then(Value::as_str)
+        .and_then(crate::connections::Provider::parse)
+    {
+        Some(provider) => {
+            let profile = match db.lock().await.active_profile_id() {
+                Ok(profile) => profile,
+                Err(_) => return refuse("profile", "Noyce could not read the active profile."),
+            };
+            match crate::repo_list::resolve_source(
+                db,
+                &profile,
+                provider,
+                &crate::connections::Endpoints::live(),
+            )
+            .await
+            {
+                Ok(source) if crate::repo_list::url_matches_host(url, &source.git_host) => {
+                    crate::repo_list::git_credential(&source).await
+                }
+                Ok(_) | Err(_) => None,
+            }
+        }
+        None => None,
+    };
+    // Only https clones take a token; ssh addresses use the machine's own keys.
+    let cred = cred.filter(|c| {
+        url.to_ascii_lowercase()
+            .strip_prefix("https://")
+            .is_some_and(|rest| {
+                rest.split('/')
+                    .next()
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case(&c.host)
+            })
+    });
+    let dest = format!("~/noyce/repos/{}", segments.join("/"));
+    let (user, stdin) = match &cred {
+        Some(c) => (
+            c.username.clone(),
+            Some(format!("{}\n", c.token).into_bytes()),
+        ),
+        None => (String::new(), None),
+    };
+    let ran = run_raw(
+        &target,
+        &clone_script(),
+        &[&dest, url, branch.unwrap_or(""), &user],
+        stdin,
+        Duration::from_secs(15 * 60),
+    )
+    .await;
+    match ran {
+        Ok(ran) if ran.code == 0 => {
+            let folder = String::from_utf8_lossy(&ran.stdout).trim().to_owned();
+            json!({"type": "ssh_cloned", "target_id": target.id, "folder": folder})
+        }
+        Ok(ran) => {
+            let tail: String = ran
+                .stderr
+                .trim()
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .chars()
+                .take(300)
+                .collect();
+            let message = match ran.code {
+                90 => format!(
+                    "Git is not installed on {host}. Install it there (for example `sudo apt install git`), then try again."
+                ),
+                91 => format!(
+                    "{host} could not clone the repository: {tail}. Check that this sign-in can read it, or that {host} can reach the Git host."
+                ),
+                92 => format!("{host} could not update its copy of the repository: {tail}."),
+                93 => {
+                    format!("The branch was not found on {host}'s copy of the repository: {tail}.")
+                }
+                _ => format!("Cloning on {host} stopped: {tail}."),
+            };
+            refuse("clone_failed", message)
+        }
+        Err(RunError::Missing) => refuse("ssh_missing", SSH_MISSING),
+        Err(RunError::Connection(code, message)) => refuse(code, message),
+        Err(RunError::Remote(_, stderr)) => refuse("clone_failed", stderr),
+    }
+}
+
+/// `$1` destination, `$2` clone URL, `$3` branch or empty, `$4` git username or empty; the token,
+/// when there is one, is the first line of stdin. Prints the folder.
+fn clone_script() -> String {
+    format!(
+        r#"{RESOLVE_DIR}
+command -v git >/dev/null 2>&1 || exit 90
+NOYCE_GIT_USER=$4; NOYCE_GIT_TOKEN=
+[ -n "$4" ] && IFS= read -r NOYCE_GIT_TOKEN
+export NOYCE_GIT_USER NOYCE_GIT_TOKEN GIT_TERMINAL_PROMPT=0
+g() {{
+  if [ -n "$NOYCE_GIT_TOKEN" ]; then
+    git -c credential.helper= -c 'credential.helper=!f() {{ echo "username=$NOYCE_GIT_USER"; echo "password=$NOYCE_GIT_TOKEN"; }}; f' "$@"
+  else git "$@"; fi
+}}
+if [ -d "$d/.git" ]; then
+  g -C "$d" fetch -q origin 1>&2 || exit 92
+else
+  mkdir -p "$(dirname "$d")" || exit 91
+  g clone -q "$2" "$d" 1>&2 || exit 91
+fi
+if [ -n "$3" ]; then
+  git -C "$d" checkout -q "$3" 1>&2 2>/dev/null || git -C "$d" checkout -q -b "$3" "origin/$3" 1>&2 || exit 93
+fi
+printf '%s
+' "$d""#
+    )
+}
+
+pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
+    let Some(mut target) = target_from(db, request).await else {
+        return no_target();
+    };
+    // A chat can start in another folder on the machine (a repository Noyce cloned there).
+    if let Some(folder) = request
+        .get("folder")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+    {
+        if folder.len() > 1024 || folder.starts_with('-') || folder.chars().any(char::is_control) {
+            return refuse("bad_folder", "That folder name is not valid.");
+        }
+        folder.clone_into(&mut target.cwd);
+    }
     let host = label(&target);
     let wanted = request
         .get("agent")
