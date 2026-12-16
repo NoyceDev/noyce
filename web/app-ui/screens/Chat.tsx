@@ -1666,7 +1666,10 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   function activatePane(pane: WorkspacePane) {
     if (pane.startsWith('browser:')) recentBrowsers.current = [pane.slice(8), ...recentBrowsers.current.filter((id) => id !== pane.slice(8))];
     splitPanes.select(pane);
-    if (matchMedia('(max-width: 760px)').matches && pane !== 'overview') onClosePanel?.();
+    // On a phone, and on a tablet where Overview floats over the panes, the pane just opened would
+    // sit under Overview: it steps aside, as a sheet does.
+    const floating = matchMedia('(max-width: 1100px)').matches && !['left', 'top', 'bottom'].includes(layout.edge) && !layout.maximized;
+    if (pane !== 'overview' && (matchMedia('(max-width: 760px)').matches || floating)) onClosePanel?.();
   }
   const revealBrowser = useRef(openBrowser);
   revealBrowser.current = openBrowser;
