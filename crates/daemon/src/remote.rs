@@ -1332,9 +1332,14 @@ pub(crate) async fn dispatch_with_origin(
     }
     let deleted = crate::changes::command_deleted(&request);
     let topics = crate::changes::request_topics(&kind, &request);
+    let opens_terminal = matches!(kind.as_str(), "workspace_terminal" | "ssh_machine_terminal");
+    let asked = opens_terminal.then(|| request.clone());
     let mut response = Box::pin(dispatch_request(db, request, origin)).await;
     if response.get("type").and_then(Value::as_str) != Some("error") {
         crate::changes::notify(topics, deleted);
+    }
+    if let Some(asked) = asked {
+        crate::remote_scope::remember_terminal(&asked, &response);
     }
     if origin == CommandOrigin::Remote && crate::remote_scope::needs_remote_filter(&kind) {
         response = crate::reads::read(db, move |guard| {

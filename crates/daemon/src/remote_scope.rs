@@ -9,6 +9,36 @@ const PREF_KEY: &str = "desktop_remote_settings_v1";
 
 static SCREEN_LOCKED: AtomicBool = AtomicBool::new(false);
 
+/// Terminals that are not chats, by id: a chat's workspace shell maps to that chat, and a
+/// machine's shell (Settings > Machines) to `None`. Filled when a command that passed the
+/// Remote check opens one, so a phone may then read and type in that terminal.
+static TERMINAL_OWNERS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Option<String>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Notes who owns the terminal a `workspace_terminal` or `ssh_machine_terminal` reply opened.
+pub(crate) fn remember_terminal(request: &Value, reply: &Value) {
+    let Some(terminal) = reply.get("terminal_id").and_then(Value::as_str) else {
+        return;
+    };
+    let owner = match reply.get("type").and_then(Value::as_str) {
+        Some("workspace_terminal") => match request.get("session_id").and_then(Value::as_str) {
+            Some(chat) if !chat.trim().is_empty() => Some(chat.trim().to_owned()),
+            _ => return,
+        },
+        Some("ssh_machine_terminal") => None,
+        _ => return,
+    };
+    if let Ok(mut owners) = TERMINAL_OWNERS.lock() {
+        owners.insert(terminal.to_owned(), owner);
+    }
+}
+
+/// The owner of a terminal that is not a chat: `Some(None)` for a machine's shell.
+fn terminal_owner(id: &str) -> Option<Option<String>> {
+    TERMINAL_OWNERS.lock().ok()?.get(id).cloned()
+}
+
 /// Persisted Desktop Remote access toggles.
 ///
 /// Interactive desktops default to `enabled: false` (manual tray/topbar toggle or lock-screen
@@ -142,6 +172,18 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
         .get("id")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty());
+    // A terminal that is not a chat answers to its owner: a workspace shell to its chat, a
+    // machine's shell to nobody (a paired client may manage machines anyway).
+    if matches!(
+        kind,
+        "terminal_screen" | "terminal_input" | "terminal_subscribe" | "terminal_unsubscribe"
+    ) && let Some(id) = request.get("session_id").and_then(Value::as_str)
+        && let Some(owner) = terminal_owner(id.trim())
+    {
+        return owner
+            .filter(|chat| !chat_visible_to_remote(db, chat))
+            .map(|_| refusal(kind, NOT_SHARED));
+    }
     match kind {
         "chat_image" => {
             if let Some(event) = request.get("event_id").and_then(Value::as_str)
@@ -249,6 +291,31 @@ pub(crate) fn apply_update(db: &Database, payload: &Value) -> Result<Value, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_may_use_the_terminals_it_opened_through_a_checked_command() {
+        let db = Database::open_in_memory().expect("db");
+        let input = |id: &str| json!({"type": "terminal_input", "session_id": id, "text": "ls\r"});
+        // Unknown terminals are treated as chats: not shared, so refused.
+        assert!(remote_refusal(&db, &input("machine-terminal-unit-1")).is_some());
+        remember_terminal(
+            &json!({"type": "ssh_machine_terminal", "target_id": "t1"}),
+            &json!({"type": "ssh_machine_terminal", "terminal_id": "machine-terminal-unit-1"}),
+        );
+        assert!(remote_refusal(&db, &input("machine-terminal-unit-1")).is_none());
+        // A workspace shell follows its chat, which is not shared here.
+        remember_terminal(
+            &json!({"type": "workspace_terminal", "session_id": "chat-unit-1"}),
+            &json!({"type": "workspace_terminal", "terminal_id": "workspace-terminal-unit-1"}),
+        );
+        assert!(remote_refusal(&db, &input("workspace-terminal-unit-1")).is_some());
+        // An error reply records nothing.
+        remember_terminal(
+            &json!({"type": "workspace_terminal", "session_id": "chat-unit-2"}),
+            &json!({"type": "error", "terminal_id": "workspace-terminal-unit-2"}),
+        );
+        assert!(terminal_owner("workspace-terminal-unit-2").is_none());
+    }
 
     #[test]
     fn settings_persist_and_lock_screen_temporarily_enables_remote() {
