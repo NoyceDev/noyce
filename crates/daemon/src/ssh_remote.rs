@@ -1265,7 +1265,7 @@ pub(crate) async fn remote_command(db: &Db, request: &Value) -> Value {
                         "resumable": remote_agent(&session.agent).is_some_and(|a| !a.resume.is_empty()),
                         "agent_name": remote_agent(&session.agent).map(|a| a.name),
                         "session": session,
-                        "host": target.as_ref().map(label),
+                        "host": target.as_ref().map(crate::ssh::machine_name),
                         "client_running": connected,
                     })
                 }
@@ -1566,7 +1566,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         }
     };
 
-    let title = format!("{} on {}", agent.name, target.host);
+    let title = format!("{} on {}", agent.name, crate::ssh::machine_name(&target));
     let started_at = chrono::DateTime::parse_from_rfc3339(&record.started_at)
         .map_or(stamp, |time| time.to_utc());
     let session = RemoteSession {
@@ -1715,9 +1715,12 @@ fn save_chat_rows(
         kind: ActivityKind::ToolStart,
         tool_name: None,
         summary_redacted: Some(if first {
-            format!("Remote agent started on {}", label(target))
+            format!(
+                "Remote agent started on {}",
+                crate::ssh::machine_name(target)
+            )
         } else {
-            format!("Reconnected to {}", label(target))
+            format!("Reconnected to {}", crate::ssh::machine_name(target))
         }),
         duration_ms: None,
     };
@@ -2867,6 +2870,60 @@ mod tests {
             ..target()
         };
         assert_eq!(workspace_label(&plain, "srv"), "ssh://devbox/srv");
+    }
+
+    #[test]
+    fn a_remote_chat_belongs_to_a_project_named_for_its_folder() {
+        for (user, folder, name) in [
+            (Some("dev"), "/home/dev", "dev"),
+            (None, "/home/ubuntu", "ubuntu"),
+        ] {
+            let mut db = Database::open_in_memory().expect("db");
+            let machine = SshTarget {
+                host: "noyce-oci".into(),
+                user: user.map(str::to_owned),
+                port: None,
+                name: Some("oci-vm".into()),
+                ..target()
+            };
+            let workspace = workspace_label(&machine, folder);
+            save_chat_rows(
+                &mut db,
+                &machine,
+                "ssh-1",
+                "Codex on oci-vm",
+                &workspace,
+                folder,
+                1,
+                chrono::Utc::now(),
+                true,
+            )
+            .expect("saved");
+            // The ingest sweep that recomputes projects must leave a folder-less SSH project be.
+            noyce_ingest::reproject_all(&mut db).expect("reprojected");
+            let rows = db.list_active_sessions(10).expect("sessions");
+            let row = rows.iter().find(|s| s.id == "ssh-1").expect("listed");
+            let projects = db.list_projects().expect("projects");
+            let project = projects
+                .iter()
+                .find(|p| p.id == row.project_id)
+                .expect("project");
+            assert_eq!(project.name, name);
+        }
+        assert_eq!(
+            crate::ssh::machine_name(&SshTarget {
+                name: Some("oci-vm".into()),
+                ..target()
+            }),
+            "oci-vm"
+        );
+        assert_eq!(
+            crate::ssh::machine_name(&SshTarget {
+                name: Some("  ".into()),
+                ..target()
+            }),
+            "devbox"
+        );
     }
 
     #[test]

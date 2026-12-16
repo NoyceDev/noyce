@@ -469,6 +469,11 @@ pub fn reproject_all(db: &mut Database) -> Result<usize, Error> {
         tracing::warn!("Claude chat folders could not be repaired: {error}");
     }
     for project in db.list_projects()? {
+        // A project with no local folder (a chat on an SSH machine, keyed by host and folder)
+        // cannot be derived again here: an alias such as `devbox` would turn it into "unknown".
+        if project.repo_root.is_empty() && !project.is_unassigned() {
+            continue;
+        }
         // A remote-keyed project keeps its key (the stored key is already normalized).
         let remote = project
             .has_remote_key()

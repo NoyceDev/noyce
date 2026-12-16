@@ -149,6 +149,16 @@ pub(crate) fn destination(target: &SshTarget) -> String {
     }
 }
 
+/// The machine's own name, as Settings > Machines shows it: the name given, else the host.
+pub(crate) fn machine_name(target: &SshTarget) -> String {
+    target
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| target.host.clone(), str::to_owned)
+}
+
 /// How a target is named in the UI: `user@host`, plus `:port` when it is not the default.
 pub(crate) fn label(target: &SshTarget) -> String {
     match target.port.filter(|port| *port != 22) {
