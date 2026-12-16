@@ -110,7 +110,7 @@ Añade una máquina a la que llegas por SSH y Noyce comprueba qué agentes está
 
 <h3>Empezar desde un repositorio</h3>
 
-Elige un repositorio de GitHub, GitLab o Bitbucket, o pega una dirección para clonar. Noyce lo clona, crea el worktree del chat y te pregunta cuánto confiar en el proyecto antes de que arranque el agente.
+Elige un repositorio de GitHub, GitLab o Bitbucket, o pega una dirección para clonar. Noyce lo clona, crea el worktree del chat y te pregunta cuánto confiar en el proyecto antes de que arranque el agente. También funciona en una máquina SSH: el clon se hace en esa máquina, y tu inicio de sesión de aquí se usa solo para ese clon y nunca se guarda allí.
 
 <a href="https://noyce.dev/docs">Más información</a>
 
@@ -371,6 +371,7 @@ En el primer uso, Noyce comprueba cada CLI de agente y muestra el comando que ar
 
 ### También incluye
 
+- **Tareas.** Issues de GitHub, Linear y Jira en una sola página. Filtra lo que tienes asignado y luego inicia un chat o un worktree para un issue, en este equipo o en una máquina SSH, o envíalo a un chat que ya esté trabajando.
 - **Worktrees.** Cada agente puede ejecutarse en su propio worktree, con su rama visible en la cabecera del chat.
 - **Comparar.** Envía una petición a dos agentes, cada uno en su propio worktree, y quédate con la respuesta que prefieras.
 - **Chat lateral.** Selecciona texto de una respuesta y haz una pregunta en un chat lateral sin molestar al principal.
@@ -378,8 +379,11 @@ En el primer uso, Noyce comprueba cada CLI de agente y muestra el comando que ar
 - **Panel de navegador y Annotate.** En la app de escritorio, fija notas en una página y envíalas al agente con una captura y el código del elemento.
 - **Hosts remotos.** Registra un host sin interfaz con `noyce host`, o añade máquinas SSH en Settings > Machines.
 - **La CLI `noyce`.** Automatiza worktrees, sesiones, workers, programaciones y el navegador.
-- **Herramientas de integración.** Inicia sesión en GitHub, GitLab, Bitbucket, Jira y Linear. Los agentes usan herramientas tipadas para ellos, y cada escritura te pide permiso antes, salvo que la permitas en Agent tools.
-- **Los agentes ordenan paneles.** Los agentes pueden ver, abrir y cambiar de tamaño los paneles del espacio de trabajo de su propio chat.
+- **Herramientas de integración.** Inicia sesión en GitHub, GitLab, Bitbucket, Jira y Linear. Los agentes usan herramientas tipadas para ellos, y cada escritura te pide permiso antes, salvo que la permitas en Agent tools. En Linear, los agentes pueden listar, leer y comentar issues.
+- **Los agentes ordenan paneles.** Los agentes pueden ver, abrir, dividir y cambiar de tamaño los paneles del espacio de trabajo de su propio chat.
+- **Copiar y pegar en la terminal.** Ctrl+C copia la selección y, si no hay, interrumpe; Ctrl+V o Shift+Insert pegan, y el clic derecho copia o pega.
+- **Versiones de los modelos de Claude.** El menú de modelos nombra los modelos de Claude por la versión con la que se ejecutaron tus chats, como Opus 5.5.
+- **Petrol & Copper.** Un tema oscuro verde casi negro y un tema claro cálido con acentos cobre. Las insignias muestran un icono, con las palabras en un tooltip.
 
 </details>
 

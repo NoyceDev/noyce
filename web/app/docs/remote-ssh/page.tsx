@@ -42,7 +42,13 @@ export default function Page() {
           <li>{"Open Settings and choose Machines, or select Manage machine in a chat's Overview."}</li>
           <li>{"Under Add a machine, fill in Host (a name from your SSH config works), User and Port if your config does not set them, and the Project folder on that machine. Select Add and test."}</li>
           <li>{"The card shows the status in words (Online, Offline or Not tested) with the time of the last test, and the Agents, tmux and Folder it found. Press Test again any time to look again. Edit changes the address or folder, or gives the machine a name; Remove forgets it without deleting anything on it."}</li>
+          <li>{"Under Agents the card lists each agent on that machine as Ready, Sign-in required, Installed, sign-in not checked, or Not installed. An agent that needs installing or signing in shows the command to run there."}</li>
         </ol>
+      </section>
+      <section id="terminal">
+        <h2>{"Open a terminal, install and sign in"}</h2>
+        <p>{"Terminal on the machine's card opens a full shell on that machine, starting in its project folder. Hide terminal keeps it running so you can come back to it; End shell closes it."}</p>
+        <p>{"Next to an install or sign-in command, Run in terminal opens that terminal and types the command for you. Finish any browser step or prompt the agent shows, then press Test. Agent sign-ins are kept per machine: sign in once on each machine, because Noyce never copies the sign-ins from this computer."}</p>
       </section>
       <section>
         <h2>{"Start an agent there"}</h2>
@@ -51,7 +57,14 @@ export default function Page() {
           <li>{"Pick the agent. Agents the Test did not find on that machine are marked Not found on it; other agent CLIs it found are listed under Also found on, followed by the machine name."}</li>
           <li>{"Turn on Isolate in worktree to give the agent its own git worktree on that machine, then send your first message."}</li>
         </ol>
-        <p>{"Noyce opens ssh -t to the machine, changes to the project folder and starts the agent in a tmux session named noyce-ssh- followed by the chat id. The chat shows the agent terminal and a bar that says where it runs and whether it is connected."}</p>
+        <p>{"Noyce opens ssh -t to the machine, changes to the project folder and starts the agent in a tmux session named noyce-ssh- followed by the chat id. The chat shows the agent terminal and a bar that says where it runs and whether it is connected. Its name says where it runs, such as Codex on build-box."}</p>
+        <p>{"The first time Codex opens a folder on a machine it asks its own question about trusting that folder. Answer it in the chat's terminal."}</p>
+        <p>{"On the Tasks page, Runs on works the same way: pick the machine to start a chat for an issue there, with that machine's agents."}</p>
+      </section>
+      <section id="repository">
+        <h2>{"Start from a repository on the machine"}</h2>
+        <p>{"With a machine picked under Runs on, choose Repository instead of the folder, then pick a GitHub, GitLab or Bitbucket repository or paste a clone address. Noyce clones it on the machine into ~/noyce/repos/ followed by the host, owner and name, or updates the copy already there, and starts the chat in it."}</p>
+        <p>{"Your GitHub, GitLab or Bitbucket sign-in on this computer is used for that clone only and is never saved on the machine. Pushing from the machine later uses the machine's own git sign-in, so set that up there if you want to push."}</p>
       </section>
       <section>
         <h2>{"Which agents work?"}</h2>
@@ -98,11 +111,11 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Limits in this version"}</h2>
-        <p>{"Archive and Recover worktree, Open in IDE, diagnostics and the browser preview work with folders on this computer, so they are hidden for a remote chat. Usage limits shown in Noyce are for agents on this computer. For Claude Code and Codex your first message is passed as a command argument, so other users on that machine could see it in the process list while the agent runs."}</p>
+        <p>{"Archive and Recover worktree, Open in IDE, diagnostics and the browser preview work with folders on this computer, so they are hidden for a remote chat. Usage limits shown in Noyce are for agents on this computer. Automations run on this computer or in WSL only, not on SSH machines yet. For Claude Code and Codex your first message is passed as a command argument, so other users on that machine could see it in the process list while the agent runs."}</p>
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/devices-and-targets">Devices and targets</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/terminals">Terminals</a> · <a href="/docs/supported-agents">Supported agents</a></p>
+        <p><a href="/docs/devices-and-targets">Devices and targets</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/terminals">Terminals</a> · <a href="/docs/tasks">Tasks</a> · <a href="/docs/supported-agents">Supported agents</a></p>
       </section>
     </DocPage>
   );

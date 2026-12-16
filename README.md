@@ -108,7 +108,7 @@ Add a machine you reach over SSH and Noyce checks which agents are installed and
 
 <h3>Start from a repository</h3>
 
-Pick a repository from GitHub, GitLab or Bitbucket, or paste a clone address. Noyce clones it, makes the chat's worktree and asks how far to trust the project before the agent starts.
+Pick a repository from GitHub, GitLab or Bitbucket, or paste a clone address. Noyce clones it, makes the chat's worktree and asks how far to trust the project before the agent starts. It works on an SSH machine too: the clone goes to that machine, and your sign-in here is used for that clone only, never saved there.
 
 <a href="https://noyce.dev/docs">Learn more</a>
 
@@ -369,6 +369,7 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 
 ### Also included
 
+- **Tasks.** GitHub issues, Linear and Jira on one page. Filter to what is assigned to you, then start a chat or a worktree for an issue, on this computer or an SSH machine, or send it to a chat already working.
 - **Worktrees.** Every agent can run in its own worktree, with its branch shown in the chat header.
 - **Compare.** Send one request to two agents, each in its own worktree, and keep the answer you prefer.
 - **Side chat.** Select text in a reply and ask a question in a side chat without disturbing the main one.
@@ -382,8 +383,11 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Long-chat handoff.** Choose a free Noyce summary or an AI summary when a long chat moves to another agent, and edit it before it is sent.
 - **Agents in the Browser pane.** Agents can click, type and scroll in their own chat's Browser pane while you watch, with a Stop button. They can fill a password field, but Noyce shows only its length and never returns the value, and they cannot type into card, bank or one-time-code fields.
 - **Running.** See the background tasks, processes and ports each chat's agent left running. Stop also ends the background terminals Codex started.
-- **Integration tools.** Sign in to GitHub, GitLab, Bitbucket, Jira and Linear. Agents use typed tools for them, and each write asks you first unless you allow it under Agent tools.
-- **Agents arrange panes.** Agents can see, open and resize the workspace panes in their own chat.
+- **Integration tools.** Sign in to GitHub, GitLab, Bitbucket, Jira and Linear. Agents use typed tools for them, and each write asks you first unless you allow it under Agent tools. On Linear, agents can list, read and comment on issues.
+- **Agents arrange panes.** Agents can see, open, split and resize the workspace panes in their own chat.
+- **Terminal copy and paste.** Ctrl+C copies a selection and otherwise interrupts, Ctrl+V or Shift+Insert pastes, and right-click copies or pastes.
+- **Claude model versions.** The model menu names Claude models by the version your chats ran, such as Opus 5.5.
+- **Petrol & Copper.** A green-black dark theme and a warm light theme with copper accents. Badges show an icon, with the words in a tooltip.
 - **Agent habits.** Ask every agent to check its limits before long work and attach proof before a pull request, globally or per project.
 - **Exact limits for every provider.** One switch each for Claude, Codex and Antigravity under Settings > Agents > Exact limits.
 - **Shell picker.** Open a workspace terminal in PowerShell, Command Prompt, Git Bash, a WSL distro or any shell in `/etc/shells`.

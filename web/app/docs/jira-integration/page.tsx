@@ -81,7 +81,7 @@ export default function Page() {
     <DocPage
       path={path}
       title={title}
-      answer="Connect Jira Cloud to Noyce with your site URL, your Atlassian account email and an API token. Then you can pick a Jira issue and start a Claude Code, Codex or Antigravity chat with the issue text as the first prompt, link issues to existing chats, and let Noyce comment on and move the issue when you open a pull request or merge the work."
+      answer="Connect Jira Cloud to Noyce with Sign in with Jira, or with your site URL, your Atlassian account email and an API token. Then you can pick a Jira issue and start a Claude Code, Codex or Antigravity chat with the issue text as the first prompt, link issues to existing chats, and let Noyce comment on and move the issue when you open a pull request or merge the work."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
 
@@ -92,6 +92,12 @@ export default function Page() {
           <li>An Atlassian account that can browse the projects you work in. To use automatic comments and transitions, it also needs permission to comment on and transition issues.</li>
           <li>The Noyce desktop app. Jira settings and the issue picker run on the desktop.</li>
         </ul>
+      </section>
+
+      <section id="sign-in">
+        <h2>Sign in with Jira</h2>
+        <p>In Settings, Jira, select Sign in with Jira. Atlassian opens in your browser and asks which site to use on its own page; pick the one with your projects. No API token is needed. The steps below are for connecting with an API token instead.</p>
+        <p>Agents in Noyce chats can also use a typed Jira tool through this sign-in: search and read issues, comment, and move an issue with a transition. Each write asks you first, unless you change Agent tools on the same Settings page. See <Link href="/docs/mcp-tools">Noyce tools for agents</Link>.</p>
       </section>
 
       <section>

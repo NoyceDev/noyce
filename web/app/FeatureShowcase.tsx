@@ -7,9 +7,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 type Item = { id: string; tab: string; title: string; body: string; fit?: "contain" };
 
 export const showcaseItems: Item[] = [
-  { id: "workspace", tab: "Workspace", title: "A grid for everything you are running.", body: "Chats, terminals, files and the editor tile into a grid up to nine by nine. Quick Open jumps to any file, layouts save, and agents can open and resize panes too." },
-  { id: "repository", tab: "From a repository", title: "Start from any repository.", body: "Pick a repository on GitHub, GitLab or Bitbucket, or paste a clone address. Noyce clones it, makes the chat's worktree and asks how far to trust the project before the agent starts." },
-  { id: "machines", tab: "SSH machines", title: "Run agents on your other machines.", body: "Add a machine you reach over SSH and see which agents are installed and signed in there. Open a full terminal on it, run a sign-in command with one button, and start chats there from the message box." },
+  { id: "workspace", tab: "Workspace", title: "A grid for everything you are running.", body: "Chats, terminals, files and the editor tile into a grid up to nine by nine. Quick Open jumps to any file, layouts save, and agents can open, split and resize panes too." },
+  { id: "repository", tab: "From a repository", title: "Start from any repository.", body: "Pick a repository on GitHub, GitLab or Bitbucket, or paste a clone address. Noyce clones it, makes the chat's worktree and asks how far to trust the project. It can clone onto an SSH machine too." },
+  { id: "machines", tab: "SSH machines", title: "Run agents on your other machines.", body: "Add a machine you reach over SSH and see which agents are installed and signed in there. Open a full terminal on it, run a sign-in command with one button, and start chats or clone repositories there." },
   { id: "review", tab: "Review", title: "Comment on a line, and the agent fixes it.", body: "Read every change as an inline or side-by-side diff. Line comments go back to the agent as its next instruction." },
   { id: "git", tab: "Git pane", title: "Stage, commit and push without leaving.", body: "See what changed in each worktree, write the commit message or have it written, and push from the Git pane." },
   { id: "pr", tab: "Pull requests", title: "From branch to merged pull request.", body: "Open the pull request, read its checks and review comments, and send the fixes back to the agent, on GitHub, GitLab and Bitbucket." },

@@ -27,8 +27,20 @@ export default function Page() {
           <li>{"noyce_proof_add: attaches proof to a session. session_id and kind (screenshot, test, log or trace) are required, with file_path or inline text, and optional title and note. Stored under the Noyce data folder, never in the repository, up to 10 MiB."}</li>
           <li>{"noyce_proof_list: proof items and review counts for a session_id."}</li>
           <li>{"noyce_browser: uses the browser pane of the agent's own chat in the desktop app, never your own browser. It can open a url, list tabs, read a tab's text, list its buttons, links and fields (snapshot), take a screenshot of the view, the whole page or one element, read recent page errors, and click, type, press keys, scroll, choose options and wait for something to appear. Everything the page wrote is returned marked as data, not instructions. A screenshot returns a local file path."}</li>
+          <li>{"noyce_workspace: sees and arranges the panes of the agent's own chat in the desktop app. It reports what is open and where, opens or brings forward the browser, the agent terminal, a diff, a file, Overview or Git, and sets how much of its split a pane takes."}</li>
           <li>{"noyce_propose_handoff: proposes moving a session to target_agent and target_model, with an optional reason of up to 300 characters and an idempotency_key of up to 64. The proposal shows with your other approvals. It never switches by itself: if you allow it, Noyce switches the chat once the agent finishes its turn."}</li>
         </ul>
+      </section>
+      <section id="integration-tools">
+        <h2>{"Tools for GitHub, GitLab, Bitbucket, Linear and Jira"}</h2>
+        <p>{"When you sign in to one of these services in Settings, agents also get a typed tool for it: noyce_github, noyce_gitlab, noyce_bitbucket, noyce_linear and noyce_jira. They use the sign-in of the chat's profile and never see the token."}</p>
+        <ul>
+          <li>{"GitHub: list and read issues and pull requests, comment, and create an issue."}</li>
+          <li>{"GitLab and Bitbucket: list and read merge or pull requests, and comment."}</li>
+          <li>{"Linear: list your issues, read one, and comment. Agents cannot change an issue's state or create issues."}</li>
+          <li>{"Jira: search and read issues, comment, and move an issue with a transition such as Done."}</li>
+        </ul>
+        <p>{"Every write asks you first. The approval shows the service, the account that will write, the target and the exact text, on the desktop or your phone. Agent tools in each service's Settings page changes this: Ask first (the default), Allow to write without asking, or Off so agents can read but not write."}</p>
       </section>
       <section>
         <h2>{"What can agents never do through it?"}</h2>
@@ -53,7 +65,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/proof">Proof</a> · <a href="/docs/browser-pane">Browser pane</a> · <a href="/docs/cli-reference">CLI reference</a> · <a href="/docs/remote-and-extensibility">Remote, MCP, plugins and bots</a></p>
+        <p><a href="/docs/proof">Proof</a> · <a href="/docs/github-integration">GitHub integration</a> · <a href="/docs/browser-pane">Browser pane</a> · <a href="/docs/cli-reference">CLI reference</a> · <a href="/docs/remote-and-extensibility">Remote, MCP, plugins and bots</a></p>
       </section>
     </DocPage>
   );

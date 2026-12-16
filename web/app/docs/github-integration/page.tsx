@@ -87,7 +87,18 @@ export default function Page() {
           <li>Git credentials that can push to that remote. Noyce pushes with your normal Git setup.</li>
           <li>The <a href="https://cli.github.com/">GitHub CLI</a> (gh), installed where the project lives and signed in. For a project inside WSL, that means gh inside the WSL distribution.</li>
         </ul>
-        <p>There is no GitHub section in Settings. Noyce runs gh in the project folder whenever it needs GitHub, so it always uses your current gh sign-in.</p>
+        <p>Noyce runs gh in the project folder for pull requests, checks and reviews, so it always uses your current gh sign-in.</p>
+      </section>
+
+      <section id="sign-in">
+        <h2>Sign in with GitHub to pick repositories</h2>
+        <p>To start a chat from a GitHub repository, and for the GitHub tools agents use, sign in under Settings, GitHub.</p>
+        <ol>
+          <li>Select Sign in with GitHub. GitHub opens in your browser; approve there and come back.</li>
+          <li>Settings then shows Pick your repositories. Select Choose repositories to open GitHub&apos;s install page for the Noyce app, and choose the repositories Noyce may use. The page notices when you are done.</li>
+          <li>To change the list later, use Change which ones under the same section.</li>
+        </ol>
+        <p>If the app is not installed yet, the Repository picker on the new chat screen shows Choose repositories on GitHub. If the GitHub CLI is signed in on this computer, Noyce uses that sign-in when the app is not installed, so you can skip the app.</p>
       </section>
 
       <section>

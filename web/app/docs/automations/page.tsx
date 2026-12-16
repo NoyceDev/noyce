@@ -25,7 +25,7 @@ export default function Page() {
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
       <section>
         <h2>{"Where is it?"}</h2>
-        <p>{"Select Automations in the sidebar. It has three tabs: Scheduled tasks, Bots and Runs. The Runs tab shows a count when a run needs you. Automations works in the desktop app and the local console, and needs Noyce running on your computer."}</p>
+        <p>{"Select Automations in the sidebar. It has three tabs: Scheduled tasks, Bots and Runs. The Runs tab shows a count when a run needs you. Automations works in the desktop app and the local console, and needs Noyce running on your computer. Runs start on this computer or in WSL; they cannot run on an SSH machine yet."}</p>
       </section>
       <section>
         <h2>{"Scheduled tasks"}</h2>

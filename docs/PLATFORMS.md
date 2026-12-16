@@ -49,7 +49,7 @@ New chat can start from a GitHub, GitLab or Bitbucket repository (listed with th
 
 - Windows, macOS and Linux: clones on this computer.
 - WSL: clones into the distro's `~/noyce/repos` with the distro's Git; the token crosses through `WSLENV`. The distro must be running.
-- SSH machines: not supported yet. The SSH launch starts in the machine's configured folder and has no way to hand a token to the remote Git without putting it on that machine; start a chat there from its folder instead.
+- SSH machines: clones into `~/noyce/repos/<host>/<owner>/<repo>` on the machine with the machine's Git, or fetches the copy already there, and starts the chat in it. The token from this computer goes to that one clone or fetch over the SSH connection's stdin, read by a one-command credential helper; it is never in an argument, the remote URL or a file on the machine. Pushing from the machine later uses the machine's own Git credentials.
 
 ## Workspace terminal shells
 
