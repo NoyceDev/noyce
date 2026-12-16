@@ -11,6 +11,7 @@ import { Confirm } from '../ui/Confirm';
 import { SkRows } from '../ui/Skeleton';
 import { Select, SelectOption } from '../ui/Select';
 import { ago, reason } from '../ui/format';
+import { XTermView } from '../screens/ChatTools';
 
 import { loadMachines, machineName, machineStatus, REMOTE_AGENTS, STATUS_TEXT, targetLabel, type RemoteState, type AgentSetupRow, type AgentSetupState, type SshCheck, type SshTarget, type SshTunnel } from '../data/machines';
 
@@ -154,8 +155,7 @@ export function MachineState({ status, checkedAt }: { status: 'online' | 'offlin
   return (
     <span className="machine-state" data-state={status}>
       <Icon name={status === 'online' ? 'check' : status === 'offline' ? 'wifi-off' : 'info'} size={13} />
-      {STATUS_TEXT[status]}
-      {when && <span className="faint">{when === 'now' ? ', checked just now' : `, checked ${when} ago`}</span>}
+      <span>{STATUS_TEXT[status]}{when && <span className="faint">{when === 'now' ? ', checked just now' : `, checked ${when} ago`}</span>}</span>
     </span>
   );
 }
@@ -176,17 +176,21 @@ const SETUP_TEXT: Record<AgentSetupState, string> = {
  * Each agent on a machine: Ready only when the agent's own status check said so there. Install and
  * sign-in run on that machine, in a terminal there; Noyce never copies this computer's sign-ins.
  */
-function MachineAgents({ machine, rows }: { machine: string; rows: AgentSetupRow[] }) {
+function MachineAgents({ machine, rows, onRun }: { machine: string; rows: AgentSetupRow[]; onRun?: (command: string) => void }) {
   const [showAll, setShowAll] = useState(false);
   const installed = rows.filter((row) => row.state !== 'not_installed');
-  const missing = rows.filter((row) => row.state === 'not_installed');
+  // With nothing installed yet, the main agents are offered first and the rest stay folded.
+  const main = ['claude', 'codex', 'agy', 'opencode'];
+  const shown = installed.length ? installed : rows.filter((row) => main.includes(row.cli));
+  const missing = rows.filter((row) => row.state === 'not_installed' && !shown.includes(row));
   const command = (text: string, what: string) => /^[a-z]/.test(text) && !text.startsWith('Install ') && !text.startsWith('Set ') && !text.startsWith('Follow ')
-    ? <span className="setup-cmd-line"><code>{text}</code><CopyButton text={text.replace(/ {2}\(.*\)$/, '')} label={`Copy ${what}`} /></span>
+    ? <span className="setup-cmd-line"><code>{text}</code><CopyButton text={text.replace(/ {2}\(.*\)$/, '')} label={`Copy ${what}`} />
+      {onRun && <button type="button" className="btn sm outline" aria-label={`Run the ${what} in a terminal on ${machine}`} onClick={() => onRun(text.replace(/ {2}\(.*\)$/, ''))}>Run in terminal</button>}</span>
     : <span>{text}</span>;
   return (
     <div className="machine-agents" role="list" aria-label={`Agents on ${machine}`}>
       {installed.length === 0 && <p className="dev-note">No agents found there yet.</p>}
-      {[...installed, ...(showAll || installed.length === 0 ? missing : [])].map((row) => (
+      {[...shown, ...(showAll ? missing : [])].map((row) => (
         <div key={row.cli} role="listitem" className="machine-agent" data-state={row.state}>
           <span className="machine-agent-head"><strong>{row.name}</strong><span className={`status ${row.state === 'ready' ? 'ok' : row.state === 'not_installed' || row.state === 'not_checked' ? 'muted' : 'warn'}`}>{SETUP_TEXT[row.state]}</span></span>
           {row.state === 'not_installed' && <span className="setup-cmd"><span>In a terminal on {machine}:</span>{command(row.install, `${row.name} install command`)}</span>}
@@ -194,8 +198,8 @@ function MachineAgents({ machine, rows }: { machine: string; rows: AgentSetupRow
           {row.state === 'not_checked' && <span className="setup-cmd"><span>Noyce cannot check this agent's sign-in. If it asks, sign in on {machine}:</span>{command(row.sign_in, `${row.name} sign-in command`)}</span>}
         </div>
       ))}
-      {installed.length > 0 && missing.length > 0 && (
-        <button type="button" className="btn sm ghost" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>{showAll ? 'Hide agents that are not installed' : `Install another agent (${missing.length})`}</button>
+      {missing.length > 0 && (
+        <button type="button" className="btn sm ghost" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>{showAll ? 'Show fewer agents' : `${installed.length ? 'Install another agent' : 'Other agents'} (${missing.length})`}</button>
       )}
       <p className="faint small">Noyce does not copy this computer's sign-ins to other machines. After installing or signing in there, press Test.</p>
     </div>
@@ -216,6 +220,24 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
   const [agents, setAgents] = useState<RunningAgent[] | null>(null);
   const [worktrees, setWorktrees] = useState<Worktree[] | null>(null);
   const [listNote, setListNote] = useState('');
+  // A full shell on the machine; it lives in tmux there, so hiding it keeps it running.
+  const [term, setTerm] = useState<{ id: string; terminalId: string } | null>(null);
+  const [termNote, setTermNote] = useState<{ id: string; text: string } | null>(null);
+  const openTerminal = (id: string, line?: string) => {
+    if (term?.id === id && !line) { setTerm(null); return; }
+    const type = (terminalId: string) => line && source.command({ type: 'terminal_input', session_id: terminalId, text: `${line}\r` }, 'terminal_input_ack', 15000)
+      .catch((e: Error) => setTermNote({ id, text: `Could not type the command: ${reason(e, 'no answer')}. Copy it into the terminal instead.` }));
+    if (term?.id === id) { void type(term.terminalId); return; }
+    setTermNote({ id, text: 'Connecting...' });
+    source.command({ type: 'ssh_machine_terminal', target_id: id }, 'ssh_machine_terminal', 45000)
+      .then((r) => { const terminalId = String(r.terminal_id); setTermNote(null); setTerm({ id, terminalId }); void type(terminalId); })
+      .catch((e: Error) => setTermNote({ id, text: `Could not open a terminal there: ${reason(e, 'no answer')}. Press Test to check the connection, then try again.` }));
+  };
+  const closeTerminal = (id: string) => {
+    setTerm(null);
+    source.command({ type: 'ssh_machine_terminal_close', target_id: id }, 'ssh_machine_terminal_closed', 20000)
+      .catch((e: Error) => setTermNote({ id, text: `Could not end the shell there: ${reason(e, 'no answer')}.` }));
+  };
   const [confirm, setConfirm] = useState<null | { title: string; body: string; action: string; run: () => void }>(null);
   const [forwardTarget, setForwardTarget] = useState('');
   const [localPort, setLocalPort] = useState('18080');
@@ -389,7 +411,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
               <dl className="ssh-facts">
                 {c.reachable && <>
                   <dt>Agents</dt>
-                  <dd>{c.setup ? <MachineAgents machine={machineName(t)} rows={c.setup} /> : found.length ? found.join(', ') : 'None found. Install Claude Code or Codex there, then press Test.'}</dd>
+                  <dd>{c.setup ? <MachineAgents machine={machineName(t)} rows={c.setup} onRun={(line) => openTerminal(t.id, line)} /> : found.length ? found.join(', ') : 'None found. Install Claude Code or Codex there, then press Test.'}</dd>
                   <dt>tmux</dt>
                   <dd>{c.tmux ? 'Found: agents keep running after a disconnect' : 'Not found: agents stop when the connection closes'}</dd>
                   <dt>Folder</dt>
@@ -398,10 +420,20 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
               </dl>
             )}
             {c?.error && <p className="dev-note ssh-error" role="alert">{c.error}</p>}
-            {c?.reachable && (
-              <div className="ov-actions">
-                <button type="button" className="btn sm outline" aria-expanded={open?.id === t.id && open.kind === 'agents'} onClick={() => showList(t.id, 'agents')}>Running agents</button>
-                {c.git_repo && <button type="button" className="btn sm outline" aria-expanded={open?.id === t.id && open.kind === 'worktrees'} onClick={() => showList(t.id, 'worktrees')}>Worktrees</button>}
+            <div className="ov-actions">
+              <button type="button" className="btn sm outline" aria-expanded={term?.id === t.id} onClick={() => openTerminal(t.id)}><Icon name="terminal" size={14} /> Terminal</button>
+              {c?.reachable && <button type="button" className="btn sm outline" aria-expanded={open?.id === t.id && open.kind === 'agents'} onClick={() => showList(t.id, 'agents')}>Running agents</button>}
+              {c?.reachable && c.git_repo && <button type="button" className="btn sm outline" aria-expanded={open?.id === t.id && open.kind === 'worktrees'} onClick={() => showList(t.id, 'worktrees')}>Worktrees</button>}
+            </div>
+            {termNote?.id === t.id && <p className="dev-note" role="status">{termNote.text}</p>}
+            {term?.id === t.id && (
+              <div className="machine-terminal" aria-label={`Terminal on ${machineName(t)}`}>
+                <p className="dev-note">A full shell on {machineName(t)}, starting in <code>{t.cwd || '~'}</code>. Hiding it keeps it running, so you can come back to it. End shell closes it.</p>
+                <XTermView source={source} terminalId={term.terminalId} />
+                <div className="ov-actions">
+                  <button type="button" className="btn sm outline" onClick={() => setTerm(null)}>Hide terminal</button>
+                  <button type="button" className="btn sm outline" onClick={() => closeTerminal(t.id)}>End shell</button>
+                </div>
               </div>
             )}
             {open?.id === t.id && (

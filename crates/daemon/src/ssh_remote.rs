@@ -184,7 +184,58 @@ pub(crate) fn handles(kind: &str) -> bool {
             | "ssh_end"
             | "ssh_worktrees"
             | "ssh_worktree_remove"
+            | "ssh_machine_terminal"
+            | "ssh_machine_terminal_close"
     )
+}
+
+/// The one shell Settings > Machines opens on a target, for installing and signing in to agents
+/// there: `machine-terminal-<hash>`, its tmux session `noyce-term-m<hash>`.
+pub(crate) fn machine_terminal_id(target: &SshTarget) -> String {
+    use sha2::Digest as _;
+    let key = format!(
+        "machine:ssh://{}{}",
+        crate::ssh::destination(target),
+        target.cwd
+    );
+    let digest = sha2::Sha256::digest(key.as_bytes());
+    let hash: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("machine-terminal-{hash}")
+}
+
+fn machine_terminal_tmux(id: &str) -> String {
+    format!("noyce-term-m{}", id.trim_start_matches("machine-terminal-"))
+}
+
+async fn machine_terminal(target: &SshTarget, close: bool) -> Value {
+    let id = machine_terminal_id(target);
+    let running = noyce_pty::list_active_sessions()
+        .into_iter()
+        .any(|record| record.session_id == id);
+    if close {
+        if running && noyce_pty::stop_session(&id).await.is_err() {
+            return json!({"type": "error", "message": "The terminal could not be closed. Type exit in it, or close it again."});
+        }
+        let _ = run(
+            target,
+            KILL_SCRIPT,
+            &[&machine_terminal_tmux(&id)],
+            CHECK_TIMEOUT,
+        )
+        .await;
+        return json!({"type": "ssh_machine_terminal_closed", "target_id": target.id});
+    }
+    if !running {
+        let remote = remote_sh(
+            &crate::ssh_host::terminal_script(),
+            &[&target.cwd, &machine_terminal_tmux(&id)],
+        );
+        let workspace = workspace_label(target, &target.cwd);
+        if let Err(message) = start_client(&id, target, &workspace, remote).await {
+            return json!({"type": "error", "message": message});
+        }
+    }
+    json!({"type": "ssh_machine_terminal", "target_id": target.id, "terminal_id": id})
 }
 
 // ---------------------------------------------------------------------------------------
@@ -445,6 +496,16 @@ pub(crate) fn agent_setup(cli: &str) -> AgentSetup {
         "gemini" => AgentSetup {
             install: "npm install -g @google/gemini-cli",
             sign_in: "gemini  (then choose a sign-in method)",
+            status: None,
+        },
+        "goose" => AgentSetup {
+            install: "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | bash",
+            sign_in: "goose configure",
+            status: None,
+        },
+        "cline" => AgentSetup {
+            install: "npm install -g cline",
+            sign_in: "cline auth",
             status: None,
         },
         _ => AgentSetup {
@@ -1183,6 +1244,12 @@ pub(crate) async fn remote_command(db: &Db, request: &Value) -> Value {
             json!({"type": "ssh_check", "target_id": target.id, "check": check_view(&check)})
         }
         "ssh_launch" => launch(db, request).await,
+        "ssh_machine_terminal" | "ssh_machine_terminal_close" => {
+            let Some(target) = target_from(db, request).await else {
+                return no_target();
+            };
+            machine_terminal(&target, kind == "ssh_machine_terminal_close").await
+        }
         "ssh_session" => {
             let Some(id) = request.get("session_id").and_then(Value::as_str) else {
                 return json!({"type": "error", "message": "Choose a chat first."});
@@ -2800,6 +2867,23 @@ mod tests {
             ..target()
         };
         assert_eq!(workspace_label(&plain, "srv"), "ssh://devbox/srv");
+    }
+
+    #[test]
+    fn a_machine_has_one_terminal_kept_apart_from_chats_and_workspaces() {
+        let id = machine_terminal_id(&target());
+        assert_eq!(id, machine_terminal_id(&target()));
+        assert!(id.starts_with("machine-terminal-") && id.len() == "machine-terminal-".len() + 16);
+        let other = SshTarget {
+            cwd: "/srv".into(),
+            ..target()
+        };
+        assert_ne!(id, machine_terminal_id(&other));
+        let tmux = machine_terminal_tmux(&id);
+        assert!(tmux.starts_with("noyce-term-m"));
+        // Never listed as a chat's agent, and never the name of a workspace shell.
+        assert_eq!(session_of_tmux(&tmux), None);
+        assert_ne!(tmux, crate::ssh_host::terminal_tmux(&id));
     }
 
     #[test]

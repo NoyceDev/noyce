@@ -197,7 +197,7 @@ function loadXterm(): Promise<XTermGlobal> {
 
 /** A live terminal: the agent's own, or a plain shell in the chat's folder (`workspace`). */
 /** One live terminal, drawn with xterm and fed by `terminal_screen`. */
-function XTermView({ source, terminalId }: { source: Source; terminalId: string }) {
+export function XTermView({ source, terminalId }: { source: Source; terminalId: string }) {
   const host = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
   const [pushReady, setPushReady] = useState(() => canUseTerminalPush(source));
