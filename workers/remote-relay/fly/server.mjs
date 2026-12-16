@@ -72,7 +72,7 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, service: 'gnomcode-remote-relay', rooms: rooms.size }));
+    res.end(JSON.stringify({ ok: true, service: 'noyce-relay', rooms: rooms.size }));
     return;
   }
   res.writeHead(404);
