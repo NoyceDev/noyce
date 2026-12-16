@@ -12,6 +12,19 @@ pub fn canonical(agent: &str) -> &str {
     crate::canonical_profile_agent(agent).unwrap_or(agent)
 }
 
+/// The product name of a known agent under any of its aliases (`claude`, `claude-code`; `agy`,
+/// `antigravity`), so every message names it the same way. `None` for agents Noyce does not know.
+#[must_use]
+pub fn display_name(agent: &str) -> Option<&'static str> {
+    match crate::canonical_profile_agent(agent)? {
+        "claude-code" => Some("Claude Code"),
+        "codex" => Some("Codex"),
+        "antigravity" => Some("Antigravity"),
+        "opencode" => Some("OpenCode"),
+        _ => None,
+    }
+}
+
 /// What an agent supports from Noyce in a chat that runs it `protocol` (its app-server or ACP)
 /// or in its own terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -69,6 +82,28 @@ pub fn supports_compact(agent: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// N33: every message names an agent the same way under any alias. The notification and
+    /// worker tables used to print `agy` and `opencode` raw.
+    #[test]
+    fn every_alias_has_one_display_name() {
+        for (alias, name) in [
+            ("claude", "Claude Code"),
+            ("claude-code", "Claude Code"),
+            ("codex", "Codex"),
+            ("agy", "Antigravity"),
+            ("antigravity", "Antigravity"),
+            ("opencode", "OpenCode"),
+        ] {
+            assert_eq!(display_name(alias), Some(name), "{alias}");
+            assert_eq!(crate::effort::agent_name(alias), name, "{alias}");
+            assert_eq!(crate::notifications::agent_display_name(alias), name, "{alias}");
+            assert_eq!(crate::notifications::agent_display_name(&alias.to_uppercase()), name, "{alias}");
+        }
+        assert_eq!(display_name("aider"), None);
+        assert_eq!(crate::notifications::agent_display_name("anthropic"), "Claude Code");
+        assert_eq!(crate::notifications::agent_display_name("openai"), "Codex");
+    }
+
     use super::*;
 
     #[test]

@@ -20,12 +20,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 fn agent_name(agent: &str) -> &'static str {
-    match agent {
-        "claude" | "claude-code" => "Claude Code",
-        "codex" => "Codex",
-        "antigravity" | "agy" => "Antigravity",
-        _ => "The agent",
-    }
+    noyce_core::capabilities::display_name(agent).unwrap_or("The agent")
 }
 
 /// The live host that owns a conversation, if Noyce launched one for it.

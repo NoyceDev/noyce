@@ -49,11 +49,10 @@ pub fn resolve<'a>(
 /// Plain name of an agent for messages.
 #[must_use]
 pub fn agent_name(agent: &str) -> &str {
+    if let Some(name) = crate::capabilities::display_name(agent) {
+        return name;
+    }
     match agent {
-        "claude" | "claude-code" => "Claude Code",
-        "codex" => "Codex",
-        "antigravity" | "agy" => "Antigravity",
-        "opencode" => "OpenCode",
         "" => "This agent",
         other => other.strip_prefix("cli:").unwrap_or(other),
     }

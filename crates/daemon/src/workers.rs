@@ -241,13 +241,7 @@ pub(crate) fn provider_for(agent: &str) -> String {
 /// The agent's plain name for a message written before the database is read.
 fn agent_label_for_error(agent: &str) -> String {
     let (agent, _) = split_environment(agent);
-    match agent {
-        "claude" | "claude-code" => "Claude Code".to_owned(),
-        "codex" => "Codex".to_owned(),
-        "antigravity" => "Antigravity".to_owned(),
-        "opencode" => "OpenCode".to_owned(),
-        other => other.to_owned(),
-    }
+    noyce_core::capabilities::display_name(agent).map_or_else(|| agent.to_owned(), str::to_owned)
 }
 
 pub(crate) fn split_environment(agent: &str) -> (&str, &str) {
@@ -1898,13 +1892,7 @@ pub(crate) fn agent_label(db: &Database, agent: &str) -> String {
         let name = row["name"].as_str().unwrap_or(profile);
         return name.to_owned();
     }
-    match agent {
-        "claude" | "claude-code" => "Claude Code".to_owned(),
-        "codex" => "Codex".to_owned(),
-        "antigravity" => "Antigravity".to_owned(),
-        "opencode" => "OpenCode".to_owned(),
-        other => other.to_owned(),
-    }
+    noyce_core::capabilities::display_name(agent).map_or_else(|| agent.to_owned(), str::to_owned)
 }
 
 async fn detect_checks(worktree: &Path) -> Option<String> {
