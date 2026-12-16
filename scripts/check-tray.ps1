@@ -16,8 +16,9 @@ $notifyIcon=New-Object System.Windows.Forms.NotifyIcon
 $baseIcon=New-Object System.Drawing.Icon((Join-Path $PSScriptRoot '../scripts/noyce.ico'),32,32)
 $baseBitmap=$baseIcon.ToBitmap()
 $corner=$baseBitmap.GetPixel(0,0)
-if ($corner.R -ne 5 -or $corner.G -ne 5 -or $corner.B -ne 5 -or $corner.A -ne 255) { throw 'Windows icon must have an opaque brand-black canvas' }
-$markPixels=@(for ($y=0;$y -lt 32;$y++) { for ($x=0;$x -lt 32;$x++) { $pixel=$baseBitmap.GetPixel($x,$y); if ($pixel.R -gt 200 -and $pixel.G -lt 140 -and $pixel.B -lt 90) { [pscustomobject]@{X=$x;Y=$y} } } })
+# Petrol & Copper: an opaque #07171d canvas with the copper (#dd9064) mark.
+if ($corner.R -ne 7 -or $corner.G -ne 23 -or $corner.B -ne 29 -or $corner.A -ne 255) { throw 'Windows icon must have an opaque petrol (#07171d) canvas' }
+$markPixels=@(for ($y=0;$y -lt 32;$y++) { for ($x=0;$x -lt 32;$x++) { $pixel=$baseBitmap.GetPixel($x,$y); if ($pixel.R -gt 200 -and $pixel.G -lt 170 -and $pixel.B -lt 125) { [pscustomobject]@{X=$x;Y=$y} } } })
 $boundsX=$markPixels | Measure-Object X -Minimum -Maximum
 $boundsY=$markPixels | Measure-Object Y -Minimum -Maximum
 # 0.65 x 32 = 21 px mark, inset 5 px; allow one pixel of antialiasing at each edge.
@@ -27,7 +28,7 @@ $baseIcon.Dispose()
 $baseIcon=New-Object System.Drawing.Icon((Join-Path $PSScriptRoot '../scripts/noyce-tray.ico'),32,32)
 $trayBitmap=$baseIcon.ToBitmap()
 $trayPixel=$trayBitmap.GetPixel(6,6)
-if ($trayPixel.R -lt 200 -or $trayPixel.B -gt 90) { throw 'Tray mark must retain its full original scale' }
+if ($trayPixel.R -lt 200 -or $trayPixel.B -gt 125) { throw 'Tray mark must retain its full original scale' }
 $trayBitmap.Dispose()
 $badgeIcon=$null
 Update-TrayIconBadge 1
