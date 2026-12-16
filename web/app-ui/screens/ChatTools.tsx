@@ -256,7 +256,7 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
       failed = null;
       sending = true;
       source.command({ type: 'terminal_input', session_id: id, text: sendingChunk.text, request_id: sendingChunk.id }, 'terminal_input_ack')
-        .then(() => { setError(''); sending = false; flush(); })
+        .then(() => { setError(''); sending = false; transport?.nudge(); flush(); })
         .catch((e: Error) => {
           sending = false;
           failed = sendingChunk;
@@ -877,7 +877,10 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
   const [all, setAll] = useState(false);
   const [failed, setFailed] = useState('');
   const [retry, setRetry] = useState(0);
+  // A chat on another machine has no transcript here to link files from.
+  const remote = isRemoteChat(chat);
   useEffect(() => {
+    if (remote) return;
     let current = true;
     source.command({ type: 'artifacts', session_id: chat.id }, 'artifacts', 30000)
       .then((r) => {
@@ -892,7 +895,7 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
         setFailed(e.message || 'Noyce did not answer.');
       });
     return () => { current = false; };
-  }, [source, chat.id, chat.lastAt, retry]);
+  }, [source, chat.id, chat.lastAt, retry, remote]);
   // Only shown once a reply links a file (or the list could not be read): no row for nothing.
   if (!failed && !items?.length) return null;
   const visible = items || [];

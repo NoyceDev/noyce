@@ -96,6 +96,6 @@ test('a machine offers its terminal before any check', async ({ page, openApp })
   await openApp('#/');
   await page.getByRole('button', { name: /Settings/i }).first().click();
   await page.getByRole('button', { name: 'Machines', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Terminal' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Terminal', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Running agents' })).toHaveCount(0);
 });

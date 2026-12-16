@@ -68,6 +68,8 @@ import { quoteIntoBox, SideChatBanner, SideChatStatus, SideContextChip, useSideC
 import { McpSection } from '../shell/McpSection';
 import { DeviceSection } from '../shell/DeviceSection';
 import { MachineRow } from '../shell/MachineRow';
+import { useMachines } from '../data/use-machines';
+import { chatMachine } from '../data/machines';
 import { WorkerOfBanner } from '../shell/WorkersSection';
 import { WorkersPane, WorkersRow } from '../shell/WorkersPane';
 import { SpotifyPane } from './SpotifyPane';
@@ -926,7 +928,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           {more && messages !== null && !isOffline && <p className="older-note">Earlier messages load as you scroll up. <button type="button" className="btn sm" onClick={loadOlder}>Load earlier messages</button></p>}
           {more && messages !== null && isOffline && <p className="older-note" role="status">Older messages are not on this phone; connect to the desktop or view them there.</p>}
           {loadError && messages !== null && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={() => load()}>Retry</button></p>}
-          {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
+          {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">{isRemoteChat(chat) ? 'This agent runs in its terminal on another machine: its replies show in the agent terminal, and you can type there.' : 'No messages yet. Say what you want to build.'}</p>}
           {view.map((b, i) => b.kind === 'tools' ? (
             <div key={`t${i}`} data-event-id={focusEventId && b.steps.some((s) => s.id === focusEventId) ? focusEventId : undefined}>
               <ToolGroup source={source} chatId={chat.id} steps={b.steps} images={b.images} onOpen={openPreview} onImageLoaded={onImageLoaded} buildGallery={buildGallery} />
@@ -1771,6 +1773,9 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       .catch(() => setToast('Could not return the agent action because its request expired or the daemon is offline. Request it again in this chat.'));
   };
   const remoteChat = isRemoteChat(chat);
+  // The machine's own name (Settings > Machines), not its ssh host alias.
+  const { inventory: machineList } = useMachines(source, { enabled: remoteChat });
+  const machineName = remoteChat ? chatMachine(chat, machineList)?.name : undefined;
   // Review comments go to this chat, or to another Noyce chat in the project. A chat Noyce only
   // watches cannot take messages, so its review goes to one of the others or starts a new chat in
   // the same folder (through the usual launch, with any agent Noyce can start).
@@ -2054,7 +2059,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           gitPaneOpen={gitPaneOpen}
           onOpenGit={openGitPane}
           onOpenSettings={onOpenJiraSettings}
-          remoteHost={remoteChat ? (chat.workspace || '').replace(/^ssh:\/\//, '').split('/')[0] || 'a remote host' : undefined}
+          remoteHost={remoteChat ? machineName || (chat.workspace || '').replace(/^ssh:\/\//, '').split('/')[0] || 'a remote host' : undefined}
           previewPorts={<PreviewPorts key={chat.id} source={source} sessionId={chat.hostedId || chat.id} onOpenPane={openBrowser} />}
           onRefresh={() => setChangesTick((t) => t + 1)}
           onToast={setToast}

@@ -142,3 +142,29 @@ test('subscribe carries the screen cursor so output between the two is not lost,
   assert.equal(sent.at(-1).after, 42);
   transport.stop();
 });
+
+test('typing makes a polling terminal read the echo at once, then quickly for a moment', async () => {
+  let screens = 0;
+  const timers = [];
+  const source = {
+    command: async () => { screens += 1; return { type: 'terminal_screen', terminal_data: [], cursor: screens }; },
+  };
+  const transport = startTerminalTransport({
+    source,
+    sessionId: 's3',
+    getSizing: () => ({}),
+    onFrame: () => {},
+    onError: () => {},
+    isHidden: () => false,
+    schedulePoll: (fn, ms) => { timers.push(ms); return setTimeout(fn, ms * 1000); },
+    clearPoll: (id) => clearTimeout(id),
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(screens, 1);
+  assert.deepEqual(timers, [350]);
+  transport.nudge();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(screens, 2, 'a nudge reads the screen at once');
+  assert.equal(timers.at(-1), 40, 'then reads again soon while typing');
+  transport.stop();
+});
