@@ -61,14 +61,14 @@ const capabilities: { title: string; body: ReactNode }[] = [
   { title: "Ask without losing your place", body: "An activity feed of what needs you, a side chat that leaves the main conversation alone, and a toolbar on selected text to ask or quote." },
   { title: "A browser it can use", body: "A real Chromium pane with your sign-ins. Agents can click, type and scroll in their own chat's pane; you see every action and can stop it. They never get cookies. They can fill a password without the value ever being shown or returned, and Noyce will not let them type into card, bank or one-time-code fields." },
   { title: "Questions, plans and commands", body: "Answer an agent's question on a card, turn on plan mode where the agent has one, and use every one of its / commands from the chat." },
-  { title: "Tasks and integrations", body: "Start from GitHub, Linear and Jira issues. Slack alerts, an MCP server, and open-in for VS Code, Cursor, Zed and more." },
+  { title: "Tasks and integrations", body: "Start from GitHub, Linear and Jira issues. Sign in to GitHub, GitLab, Bitbucket, Jira and Linear, and agents use typed tools that ask before they write. Slack alerts, an MCP server, and open-in for VS Code, Cursor, Zed and more." },
   { title: "Scriptable", body: <>Everything has a command: <code>{CLI} worktree</code>, <code>session</code>, <code>worker</code>, <code>schedule</code> and <code>browser</code>. Full-text search across every chat, on your machine.</> },
 ];
 
 const privacy: { title: string; body: ReactNode }[] = [
   { title: "Runs on your machine", body: "The app listens on 127.0.0.1 only and checks every request." },
   { title: "No telemetry", body: <>No analytics, no tracking. <code>{CLI} doctor --network</code> lists every address it can contact.</> },
-  { title: "Your permissions", body: <>It never passes <code>--dangerously-skip-permissions</code> or <code>--yolo</code> to an agent.</> },
+  { title: "Your permissions", body: <>It passes <code>--dangerously-skip-permissions</code> or <code>--yolo</code> only for a project you set to Skip all permissions, never on its own.</> },
   { title: "No account to start", body: "Sign in only when you want your phone to reach your desk." },
 ];
 

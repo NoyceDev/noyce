@@ -8,7 +8,7 @@ test('workspace', async ({ page, daemon }) => {
   await click(page, page.getByRole('button', { name: 'Workspace terminal' }).first(), 1500);
   // A short prompt so no user or machine name shows in the terminal.
   await page.locator('.xterm').first().click();
-  await page.keyboard.type("export PS1='$ '; clear", { delay: 10 });
+  await page.keyboard.type(process.platform === 'win32' ? "function prompt { '$ ' }; Clear-Host" : "export PS1='$ '; clear", { delay: 10 });
   await page.keyboard.press('Enter');
   await hold(page, 500);
   await hideChrome(page);

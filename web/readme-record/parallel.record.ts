@@ -1,11 +1,11 @@
-import { click, hold, mark, openDemo, test } from './lib';
+import { click, hold, mark, openDemo, test, unpinSidebar } from './lib';
 
 // Hero: Claude Code, Codex and Antigravity chats side by side, then Claude Code hands off to Codex.
 test('parallel', async ({ page }) => {
   await openDemo(page);
   await page.getByText('Build the checkout flow').first().click();
   await hold(page, 900);
-  await page.getByRole('button', { name: 'Hide sidebar' }).click();
+  await unpinSidebar(page);
   await page.getByRole('button', { name: 'Hide overview' }).click();
   await hold(page, 800);
   mark();

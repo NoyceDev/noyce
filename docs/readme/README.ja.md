@@ -7,8 +7,8 @@
 <p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">ダウンロード</a></b> &middot; <a href="https://noyce.dev">ウェブサイト</a> &middot; <a href="https://noyce.dev/docs">ドキュメント</a> &middot; <a href="https://noyce.dev/changelog">変更履歴</a> &middot; <a href="https://discord.gg/PbGx9hz766">Discord</a></p>
 
 <p align="center">
-  <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=ff4d00" alt="Latest release"></a>
-  <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=ff4d00" alt="Downloads"></a>
+  <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=B85A2A" alt="Latest release"></a>
+  <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=B85A2A" alt="Downloads"></a>
   <a href="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml"><img src="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
   <a href="https://discord.gg/PbGx9hz766"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Join the Noyce Discord"></a>
@@ -21,16 +21,17 @@
 
 ## Noyce とは
 
-Noyce, the open-source Agentic Development Environment(オープンソースのエージェント開発環境)は、すでに使っている AI コーディングエージェントを動かすデスクトップアプリです。対応するのは Claude Code、Codex、Antigravity、OpenCode と、その他の CLI エージェントです。各エージェントには専用の Git worktree、ブランチ、ターミナルが割り当てられます。差分をレビューし、プルリクエストを作成し、続きはスマートフォンから進められます。自分のコンピューター上で動作し、開始にアカウントは不要で、テレメトリもありません。コーディングはエージェントとそのプロバイダーが行い、Noyce がベンダーのサインイン情報を保存したり置き換えたりすることはありません。
+Noyce, the open-source Agentic Development Environment(オープンソースのエージェント開発環境)は、すでに使っている AI コーディングエージェントを動かすデスクトップアプリです。対応するのは Claude Code、Codex、Antigravity、OpenCode と、その他の CLI エージェントです。各エージェントには専用の Git worktree、ブランチ、ターミナルが割り当てられます。差分をレビューし、プルリクエストを作成し、続きはスマートフォンから進められます。自分のコンピューター上で動作し、SSH で接続する自分の別のマシンでもエージェントを動かせます。開始にアカウントは不要で、テレメトリもありません。コーディングはエージェントとそのプロバイダーが行い、Noyce がベンダーのサインイン情報を保存したり置き換えたりすることはありません。
 
 **ステータス:** Noyce はまだ新しく、急速に変化しています。問題があれば [issue を作成](https://github.com/NoyceDev/noyce/issues/new/choose)するか、[Discord](https://discord.gg/PbGx9hz766) でお知らせください。
 
 ## Noyce を選ぶ理由
 
 - **エージェントごとに 1 つの worktree。** 同じチェックアウトを編集せずに、エージェントを並行して動かせます。
+- **自分のマシンで。** このコンピューター、WSL、SSH マシンでエージェントを動かせ、それぞれで完全なターミナルを使えます。
 - **レビューを 1 か所に。** 行コメント付きの差分、Git ペイン、プルリクエストのレビューがチャットの隣にあります。
 - **上限と引き継ぎ。** 各エージェントの使用量と上限を確認でき、上限に達したときは短い説明で別のエージェントがタスクを引き継げます。
-- **スマートフォンのリモート。** エンドツーエンド暗号化された接続で、スマートフォンやブラウザーからチャットを確認し、承認に答えられます。
+- **スマートフォンのリモート。** エンドツーエンド暗号化された接続で、スマートフォンやブラウザーからチャットを確認し、承認に答え、ターミナルを使えます。
 - **ローカルで動作、テレメトリなし。** サーバーは `127.0.0.1` にだけバインドし、`noyce doctor --network` で Noyce が行える接続をすべて確認できます。
 
 ## ダウンロード
@@ -64,7 +65,7 @@ Windows のインストーラーには Authenticode 署名がないため、Smar
 
 1. `claude`、`codex`、`agy`、`opencode` など、エージェント CLI を少なくとも 1 つ自分でインストールしてサインインします。
 2. デスクトップアプリから Noyce を起動するか、`noyce console` を実行してブラウザーで開きます。ローカルのデーモンは `127.0.0.1` にだけバインドします。
-3. プロジェクトのフォルダーとエージェントを選び、初回のプロンプトをワークスペースターミナルで済ませて、チャットを始めます。
+3. プロジェクトのフォルダーかリポジトリと、エージェントを選び、初回のプロンプトをワークスペースターミナルで済ませて、チャットを始めます。
 4. `noyce doctor` を実行して、検出された CLI、ログフォルダー、すべての外向き接続を確認します。
 
 ## 動作を見る
@@ -85,6 +86,38 @@ Claude Code が上限に近づいています。ボタンを 1 回押すと、�
 <td width="60%">
 
 <picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="上限の通知で Switch to Codex を押すと、チャットが Codex で続く" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>SSH マシン上のエージェント</h3>
+
+SSH で接続するマシンを追加すると、そこにどのエージェントがインストールされ、サインイン済みかを Noyce が確認します。そのマシンで完全なターミナルを開いたり、インストールやサインインのコマンドをボタン 1 つで実行したりできます。チャットには "Codex on build-box" のようにマシン名が付きます。
+
+<a href="https://noyce.dev/docs">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/machines.webp" type="image/webp"><img src="media/machines.poster.jpg" alt="設定の Machines: SSH マシンとそのエージェント、そこで開いたターミナル、Run in terminal が Codex のサインインコマンドを入力するところ" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>リポジトリから始める</h3>
+
+GitHub、GitLab、Bitbucket からリポジトリを選ぶか、クローン用のアドレスを貼り付けます。Noyce がクローンし、チャット用の worktree を作り、エージェントの起動前にプロジェクトをどこまで信頼するかを確認します。
+
+<a href="https://noyce.dev/docs">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/repository.webp" type="image/webp"><img src="media/repository.poster.jpg" alt="新しいチャット用に GitHub のリポジトリを選び、クローンの手順が進み、エージェントの起動前にプロジェクトの信頼についての質問が出るところ" width="100%"></picture>
 
 </td>
 </tr>
@@ -141,7 +174,7 @@ Noyce を離れずに、プルリクエストの状態、チェック、レビ�
 
 <h3>スマートフォンのリモート</h3>
 
-コンピューターがオンラインの間、エンドツーエンド暗号化されたリレー経由で、スマートフォンや任意のブラウザーから同じワークスペースを開けます。
+コンピューターがオンラインの間、エンドツーエンド暗号化されたリレー経由で、スマートフォンや任意のブラウザーから同じワークスペースを開けます。チャット、承認、ターミナルもそこで使えます。
 
 <a href="https://noyce.dev/docs">詳しく見る</a>
 
@@ -275,14 +308,14 @@ Slack、GitHub、Linear からのリクエストを受け付けるボットを�
 
 <h3>MCP サーバー</h3>
 
-MCP サーバーの一覧を 1 つだけ管理すれば、どのエージェントが動かすチャットにも Noyce が追加します。
+MCP サーバーの一覧を 1 つだけ管理すれば、どのエージェントが動かすチャットにも Noyce が追加します。各チャットには、そのエージェントが受け取ったサーバーと、追加されなかったサーバーとその理由が表示されます。
 
 <a href="https://noyce.dev/docs">詳しく見る</a>
 
 </td>
 <td width="60%">
 
-<picture><source srcset="media/mcp.webp" type="image/webp"><img src="media/mcp.poster.jpg" alt="設定の MCP サーバーのページ" width="100%"></picture>
+<picture><source srcset="media/mcp.webp" type="image/webp"><img src="media/mcp.poster.jpg" alt="チャットの概要に、エージェントが受け取った MCP サーバーと、理由付きで追加されなかったサーバーが表示されているところ" width="100%"></picture>
 
 </td>
 </tr>
@@ -291,7 +324,7 @@ MCP サーバーの一覧を 1 つだけ管理すれば、どのエージェン�
 
 <h3>プロジェクトの信頼</h3>
 
-プロジェクトごとに Ask、Trust edits、Trust fully を選びます。Trust fully は保存前に警告が表示されます。
+プロジェクトごとに Ask、Trust edits、Trust fully、Skip all permissions を選びます。後の 2 つは保存前に警告が表示されます。
 
 <a href="https://noyce.dev/docs">詳しく見る</a>
 
@@ -307,7 +340,7 @@ MCP サーバーの一覧を 1 つだけ管理すれば、どのエージェン�
 
 <h3>問題を報告</h3>
 
-ステータスバーからバグ報告やフィードバックを送れます。ログはチェックしたときだけ添付され、先にマスク済みのプレビューが表示されます。
+ステータスバーからバグ報告やフィードバックを送れます。ログはチェックしたときだけ添付され、マスク済みの内容を先にプレビューできます。
 
 <a href="https://noyce.dev/docs">詳しく見る</a>
 
@@ -343,8 +376,10 @@ MCP サーバーの一覧を 1 つだけ管理すれば、どのエージェン�
 - **サイドチャット。** 返信の文章を選択して、メインのチャットを邪魔せずにサイドチャットで質問できます。
 - **アクティビティフィード。** worktree をまたいでエージェントの動きを 1 つのフィードにまとめ、対応が必要なものを先頭に表示します。
 - **ブラウザーペインと Annotate。** デスクトップアプリで、ページにメモを付けてスクリーンショットと要素のコードと一緒にエージェントへ送れます。
-- **リモートホスト。** `noyce host` でヘッドレスホストを登録するか、SSH 経由でエージェントを動かします。
+- **リモートホスト。** `noyce host` でヘッドレスホストを登録するか、Settings > Machines で SSH マシンを追加します。
 - **`noyce` CLI。** worktree、セッション、ワーカー、スケジュール、ブラウザーをスクリプトで操作します。
+- **連携ツール。** GitHub、GitLab、Bitbucket、Jira、Linear にサインインできます。エージェントは型付きのツールでそれらを使い、書き込みは Agent tools で許可しない限り毎回先に確認されます。
+- **エージェントによるペイン配置。** エージェントは自分のチャットのワークスペースのペインを確認し、開き、サイズを変えられます。
 
 </details>
 
@@ -380,7 +415,7 @@ Noyce はインストール済みの公式 CLI を実行します。各エージ
 - **ループバックのみ。** ローカルサーバーは `127.0.0.1` にバインドし、bearer トークンと `Host`、`Origin` の確認を必要とします。
 - **テレメトリなし。** 分析も外部への自動送信もありません。`noyce doctor --network` で、更新確認、任意のベンダー上限の更新、任意の暗号化リレーなど、すべての外向きエンドポイントを確認できます。
 - **マスクされた履歴。** アクティビティの要約は保存前にマスクされます。マスクは露出を減らしますが、機密性の保証ではありません。エージェントが持つログは読み取り専用です。
-- **権限を勝手に上げない。** Noyce が `--dangerously-skip-permissions` や `--yolo` などのフラグを渡すことはありません。
+- **権限を勝手に上げない。** Noyce が `--dangerously-skip-permissions` や `--yolo` などのフラグを渡すのは、Skip all permissions に設定したプロジェクトだけです。自動再開やスケジュール実行では渡しません。
 - **信頼度ラベル。** すべてのトークン数、費用、上限に、正確、推定、不明のいずれかが示されます。
 - **暗号化されたリモート。** スマートフォンとブラウザーからのアクセスは、エンドツーエンド暗号化されたリレーを通ります。独立したセキュリティレビューはまだ受けていません。
 

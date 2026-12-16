@@ -7,8 +7,8 @@
 <p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">下载</a></b> &middot; <a href="https://noyce.dev">官网</a> &middot; <a href="https://noyce.dev/docs">文档</a> &middot; <a href="https://noyce.dev/changelog">更新日志</a> &middot; <a href="https://discord.gg/PbGx9hz766">Discord</a></p>
 
 <p align="center">
-  <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=ff4d00" alt="Latest release"></a>
-  <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=ff4d00" alt="Downloads"></a>
+  <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=B85A2A" alt="Latest release"></a>
+  <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=B85A2A" alt="Downloads"></a>
   <a href="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml"><img src="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
   <a href="https://discord.gg/PbGx9hz766"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Join the Noyce Discord"></a>
@@ -21,16 +21,17 @@
 
 ## Noyce 是什么
 
-Noyce, the open-source Agentic Development Environment(开源的智能体开发环境),是一款桌面应用,用来运行你已经在用的 AI 编码智能体:Claude Code、Codex、Antigravity、OpenCode 以及任何其他命令行智能体。每个智能体都有自己的 Git 工作树、分支和终端。你可以审查差异、创建拉取请求,还能在手机上继续操作。它运行在你自己的电脑上,无需账号即可开始,也没有遥测。编码由智能体及其服务商完成,Noyce 不会保存或替换你的服务商登录信息。
+Noyce, the open-source Agentic Development Environment(开源的智能体开发环境),是一款桌面应用,用来运行你已经在用的 AI 编码智能体:Claude Code、Codex、Antigravity、OpenCode 以及任何其他命令行智能体。每个智能体都有自己的 Git 工作树、分支和终端。你可以审查差异、创建拉取请求,还能在手机上继续操作。它运行在你自己的电脑上,智能体也可以通过 SSH 在你自己的其他机器上运行。无需账号即可开始,也没有遥测。编码由智能体及其服务商完成,Noyce 不会保存或替换你的服务商登录信息。
 
 **状态：** Noyce 还很新，变化很快。如果遇到问题，请[提交 issue](https://github.com/NoyceDev/noyce/issues/new/choose) 或在 [Discord](https://discord.gg/PbGx9hz766) 告诉我们。
 
 ## 为什么选择 Noyce
 
 - **每个智能体一个工作树。** 多个智能体并行工作,不会修改同一份检出。
+- **你的机器。** 在这台电脑、WSL 或 SSH 机器上运行智能体,每台机器都有完整的终端。
 - **集中审查。** 带行评论的差异、Git 面板和拉取请求审查都在对话旁边。
 - **额度与交接。** 查看每个智能体的用量和额度,某个智能体额度用完时,用一份简短的说明让另一个智能体接手任务。
-- **手机遥控。** 通过端到端加密连接,在手机或浏览器上查看对话并回应审批。
+- **手机遥控。** 通过端到端加密连接,在手机或浏览器上查看对话、回应审批并使用终端。
 - **本地运行,无遥测。** 服务只绑定 `127.0.0.1`,`noyce doctor --network` 会列出 Noyce 可能建立的每一个连接。
 
 ## 下载
@@ -64,7 +65,7 @@ Windows 安装程序没有 Authenticode 签名,SmartScreen 可能会提示警告
 
 1. 自行安装并登录至少一个智能体命令行,例如 `claude`、`codex`、`agy` 或 `opencode`。
 2. 从桌面应用启动 Noyce,或运行 `noyce console` 在浏览器中打开。本地守护进程只绑定 `127.0.0.1`。
-3. 选择项目文件夹和智能体,在工作区终端里完成首次运行的提示,然后开始对话。
+3. 选择项目文件夹或代码仓库以及智能体,在工作区终端里完成首次运行的提示,然后开始对话。
 4. 运行 `noyce doctor`,检查已发现的命令行、日志文件夹和所有对外连接。
 
 ## 实际效果
@@ -85,6 +86,38 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 <td width="60%">
 
 <picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="在额度提示上按下 Switch to Codex,对话随后由 Codex 继续" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>SSH 机器上的智能体</h3>
+
+添加一台你通过 SSH 访问的机器,Noyce 会检查那里安装了哪些智能体、是否已登录。你可以在那台机器上打开完整的终端,或一键在那里运行安装或登录命令。它的对话会以机器命名,例如 "Codex on build-box"。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/machines.webp" type="image/webp"><img src="media/machines.poster.jpg" alt="设置中的 Machines 页面:一台 SSH 机器及其智能体,在其上打开的终端,以及 Run in terminal 输入 Codex 登录命令" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>从代码仓库开始</h3>
+
+从 GitHub、GitLab 或 Bitbucket 选择一个仓库,或粘贴克隆地址。Noyce 会克隆它,创建对话的工作树,并在智能体启动前询问你对这个项目的信任程度。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/repository.webp" type="image/webp"><img src="media/repository.poster.jpg" alt="为新对话选择一个 GitHub 仓库,接着是克隆步骤,以及智能体启动前的项目信任问题" width="100%"></picture>
 
 </td>
 </tr>
@@ -141,7 +174,7 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 
 <h3>手机遥控</h3>
 
-你的电脑在线时,可以通过端到端加密中继,在手机或任何浏览器上打开同一个工作区。
+你的电脑在线时,可以通过端到端加密中继,在手机或任何浏览器上打开同一个工作区。对话、审批和终端在那里都能用。
 
 <a href="https://noyce.dev/docs">了解更多</a>
 
@@ -275,14 +308,14 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 
 <h3>MCP 服务器</h3>
 
-只维护一份 MCP 服务器列表,Noyce 会把它加到每个对话中,无论由哪个智能体运行。
+只维护一份 MCP 服务器列表,Noyce 会把它加到每个对话中,无论由哪个智能体运行。每个对话都会显示它的智能体拿到了哪些服务器,以及哪些没有加上、原因是什么。
 
 <a href="https://noyce.dev/docs">了解更多</a>
 
 </td>
 <td width="60%">
 
-<picture><source srcset="media/mcp.webp" type="image/webp"><img src="media/mcp.poster.jpg" alt="设置中的 MCP 服务器页面" width="100%"></picture>
+<picture><source srcset="media/mcp.webp" type="image/webp"><img src="media/mcp.poster.jpg" alt="对话的概览中列出其智能体拿到的 MCP 服务器,以及一个没有加上的服务器和原因" width="100%"></picture>
 
 </td>
 </tr>
@@ -291,7 +324,7 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 
 <h3>项目信任</h3>
 
-为每个项目选择 Ask、Trust edits 或 Trust fully。选择 Trust fully 时,保存前会先显示警告。
+为每个项目选择 Ask、Trust edits、Trust fully 或 Skip all permissions。后两项在保存前会先显示警告。
 
 <a href="https://noyce.dev/docs">了解更多</a>
 
@@ -307,7 +340,7 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 
 <h3>报告问题</h3>
 
-在状态栏里发送错误报告或反馈。只有勾选才会附上日志,并且会先显示脱敏后的预览。
+在状态栏里发送错误报告或反馈。只有勾选才会附上日志,并且可以先预览脱敏后的内容。
 
 <a href="https://noyce.dev/docs">了解更多</a>
 
@@ -343,8 +376,10 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 - **侧边对话。** 选中回复中的文字,在侧边对话里提问,不打扰主对话。
 - **活动流。** 汇总各工作树中智能体所做的事,需要你处理的条目排在最上面。
 - **浏览器面板与 Annotate。** 在桌面应用中,可在页面上标注笔记,并连同截图和元素代码一起发给智能体。
-- **远程主机。** 用 `noyce host` 注册无界面主机,或通过 SSH 运行智能体。
+- **远程主机。** 用 `noyce host` 注册无界面主机,或在 Settings > Machines 中添加 SSH 机器。
 - **`noyce` 命令行。** 用脚本控制工作树、会话、工作者、计划任务和浏览器。
+- **集成工具。** 登录 GitHub、GitLab、Bitbucket、Jira 和 Linear。智能体通过类型化工具使用它们,每次写入都会先询问你,除非你在 Agent tools 中允许。
+- **智能体安排面板。** 智能体可以查看、打开并调整自己对话中的工作区面板。
 
 </details>
 
@@ -380,7 +415,7 @@ Noyce 运行你已安装的官方命令行。每个智能体能做什么,取决�
 - **仅限回环地址。** 本地服务绑定 `127.0.0.1`,需要 bearer 令牌并检查 `Host` 与 `Origin`。
 - **没有遥测。** 没有分析,也不会主动回传。`noyce doctor --network` 会列出每个对外端点:更新检查、可选的服务商额度刷新和可选的加密中继。
 - **历史已脱敏。** 活动摘要在保存前会先脱敏。脱敏能降低暴露风险,但不是保密保证。智能体自己的日志只读。
-- **绝不提升权限。** Noyce 从不传递 `--dangerously-skip-permissions`、`--yolo` 或类似参数。
+- **不会自行提升权限。** 只有当你把项目设为 Skip all permissions 时,Noyce 才会传递 `--dangerously-skip-permissions`、`--yolo` 或类似参数,自动恢复和计划任务永远不会这样做。
 - **可信度标签。** 每个令牌数、费用和额度都会标明是精确值、估算值还是未知。
 - **加密远程。** 手机和浏览器访问经过端到端加密中继。它还没有经过独立的安全审查。
 
