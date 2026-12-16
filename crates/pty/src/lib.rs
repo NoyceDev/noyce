@@ -2883,6 +2883,47 @@ async fn host_steer_handler(
     }
 }
 
+/// Whether a Codex terminal shows a command running in one of its background terminals
+/// (`· 1 background terminal running`).
+fn codex_has_background_terminal(agent: &str, rows: &[String]) -> bool {
+    agent == "codex"
+        && rows.iter().any(|row| {
+            let row = row.to_lowercase();
+            row.contains("background terminal") && row.contains("running")
+        })
+}
+
+/// Waits for the interrupted Codex turn to end, then types `/stop`, which closes every
+/// background terminal of the session. Gives up after a few seconds if the turn never settles,
+/// so nothing is typed into a working agent.
+async fn stop_codex_background_terminals(headers: HeaderMap, state: Arc<HostState>) {
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let rows = state
+            .scrollback
+            .lock()
+            .ok()
+            .map(|output| output.screen_rows())
+            .unwrap_or_default();
+        if native_turn_state(&state.agent, false, &rows).busy == Some(true) {
+            continue;
+        }
+        let typed = host_input_handler(
+            headers.clone(),
+            State(Arc::clone(&state)),
+            axum::body::Bytes::from_static(b"/stop"),
+        )
+        .await;
+        if typed == StatusCode::OK {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let _ =
+                host_input_handler(headers, State(state), axum::body::Bytes::from_static(b"\r"))
+                    .await;
+        }
+        return;
+    }
+}
+
 async fn host_interrupt_handler(
     headers: HeaderMap,
     State(state): State<Arc<HostState>>,
@@ -2891,15 +2932,26 @@ async fn host_interrupt_handler(
         return status;
     }
     let Some(turn) = state.turn.as_ref() else {
-        if state.scrollback.lock().ok().is_some_and(|output| {
-            native_turn_state(&state.agent, false, &output.screen_rows()).busy == Some(true)
-        }) {
-            return host_input_handler(
-                headers,
-                State(state),
+        let rows = state
+            .scrollback
+            .lock()
+            .ok()
+            .map(|output| output.screen_rows())
+            .unwrap_or_default();
+        if native_turn_state(&state.agent, false, &rows).busy == Some(true) {
+            let status = host_input_handler(
+                headers.clone(),
+                State(Arc::clone(&state)),
                 axum::body::Bytes::from_static(b"\x1b"),
             )
             .await;
+            // Esc ends a Codex turn but leaves a command it moved to a background terminal
+            // running (checked live on codex 0.177). Stop means stop: close those too, with
+            // Codex's own `/stop`, once the turn has settled.
+            if status == StatusCode::OK && codex_has_background_terminal(&state.agent, &rows) {
+                tokio::spawn(stop_codex_background_terminals(headers, state));
+            }
+            return status;
         }
         return StatusCode::NOT_FOUND;
     };
@@ -3985,6 +4037,18 @@ mod tests {
             super::agy_terminal_mode(&["Thinking (esc to interrupt)".to_owned()]),
             None
         );
+    }
+
+    #[test]
+    fn stop_closes_codex_background_terminals_only_when_one_runs() {
+        let working = [
+            "\u{25e6} Working (11s \u{2022} esc to interrupt) \u{b7} 1 background terminal running"
+                .to_owned(),
+        ];
+        assert!(super::codex_has_background_terminal("codex", &working));
+        assert!(!super::codex_has_background_terminal("claude", &working));
+        let plain = ["\u{25e6} Working (3s \u{2022} esc to interrupt)".to_owned()];
+        assert!(!super::codex_has_background_terminal("codex", &plain));
     }
 
     #[test]

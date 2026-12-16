@@ -210,6 +210,15 @@ fn wsl_protocol_command(
     Ok(Some(command))
 }
 
+/// A saved conversation id the agent named itself: letters, digits, `-` and `_` only.
+fn valid_native_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+}
+
 /// Returns an error if validation, process creation or host startup fails.
 pub async fn run_protocol_host(
     session_id: &str,
@@ -217,6 +226,7 @@ pub async fn run_protocol_host(
     repo: &Path,
     model: Option<&str>,
     effort: Option<&str>,
+    resume: Option<&str>,
     daemon: DaemonEndpoint,
 ) -> Result<(), Error> {
     if !valid_session_id(session_id) {
@@ -224,6 +234,11 @@ pub async fn run_protocol_host(
     }
     if let Some(effort) = effort {
         crate::validate_effort(agent, effort)?;
+    }
+    if let Some(id) = resume
+        && !valid_native_id(id)
+    {
+        return Err(Error::SessionNotFound(id.to_owned()));
     }
     let kind = kind_for(agent)?;
     let launch = launch_command(agent, repo, model)?;
@@ -374,6 +389,7 @@ pub async fn run_protocol_host(
             std::env::var(crate::PROJECT_TRUST_ENV).ok().as_deref(),
             Some("skip_all" | "yolo")
         ) && std::env::var(crate::UNATTENDED_ENV).is_err(),
+        resume: resume.map(ToOwned::to_owned),
     };
     let driver_term = term.clone();
     let driver_busy = Arc::clone(&busy_flag);
@@ -437,6 +453,8 @@ struct Context {
     tools_note: Option<String>,
     /// Explicit user-confirmed `SkipAll` (`--yolo`) project trust: never enabled by unattended runs.
     skip_all_permissions: bool,
+    /// The agent's own id of a saved conversation to continue instead of starting a new one.
+    resume: Option<String>,
 }
 
 struct Wire<W> {
@@ -538,13 +556,15 @@ fn saved_sign_in_method(init: &Value) -> Option<String> {
         .map(|id| (*id).to_owned())
 }
 
-/// Opens an ACP session: `initialize`, then `session/new`. When the agent asks for sign-in it
-/// is authenticated with the person's saved sign-in and `session/new` is retried once; an agent
-/// that would need an interactive sign-in ends the launch with [`AGY_NOT_SIGNED_IN`].
+/// Opens an ACP session: `initialize`, then `session/new`, or `session/resume` for a saved
+/// conversation (agy 1.5 offers it). When the agent asks for sign-in it is authenticated with
+/// the person's saved sign-in and the open is retried once; an agent that would need an
+/// interactive sign-in ends the launch with [`AGY_NOT_SIGNED_IN`].
 async fn open_acp_session<R, W>(
     wire: &mut Wire<W>,
     lines: &mut tokio::io::Lines<R>,
     cwd: &str,
+    resume: Option<&str>,
 ) -> Result<Value, Error>
 where
     R: AsyncBufRead + Unpin,
@@ -552,8 +572,15 @@ where
 {
     acp_approvals::send_initialize(&mut wire.out, 1).await?;
     let init = response_to(lines, 1).await?;
-    let params = json!({"cwd": cwd, "mcpServers": crate::mcp_servers::acp_servers()});
-    let id = wire.request("session/new", params.clone()).await?;
+    let mut params = json!({"cwd": cwd, "mcpServers": crate::mcp_servers::acp_servers()});
+    let open = match resume {
+        Some(session) => {
+            params["sessionId"] = json!(session);
+            "session/resume"
+        }
+        None => "session/new",
+    };
+    let id = wire.request(open, params.clone()).await?;
     match reply_to(lines, id).await? {
         Ok(session) => return Ok(session),
         Err(error) if !needs_sign_in(&error) => return Err(rejected(error)),
@@ -570,7 +597,7 @@ where
     ) {
         return Err(not_signed_in());
     }
-    let id = wire.request("session/new", params).await?;
+    let id = wire.request(open, params).await?;
     match reply_to(lines, id).await? {
         Ok(session) => Ok(session),
         Err(error) if needs_sign_in(&error) => Err(not_signed_in()),
@@ -632,9 +659,18 @@ where
         Kind::Codex => {
             codex_app_server::send_initialize(&mut wire.out, 1).await?;
             response_to(&mut lines, 1).await?;
-            let params =
+            let mut params =
                 codex_thread_start_params(&ctx.cwd, model.as_deref(), ctx.skip_all_permissions);
-            let id = wire.request("thread/start", params).await?;
+            // A woken chat continues its own thread, still in protocol mode.
+            let method = match &ctx.resume {
+                Some(thread) => {
+                    params["threadId"] = json!(thread);
+                    params["excludeTurns"] = json!(true);
+                    "thread/resume"
+                }
+                None => "thread/start",
+            };
+            let id = wire.request(method, params).await?;
             let result = response_to(&mut lines, id).await?;
             thread_model = result
                 .get("model")
@@ -648,13 +684,16 @@ where
                 .map(str::to_owned)
         }
         Kind::Acp => {
-            let result = open_acp_session(&mut wire, &mut lines, &ctx.cwd).await?;
+            let result =
+                open_acp_session(&mut wire, &mut lines, &ctx.cwd, ctx.resume.as_deref()).await?;
             acp_modes = acp_plan_modes(&result);
             plan.supported.store(acp_modes.is_some(), Ordering::Relaxed);
+            // `session/resume` answers without the id: it is the one asked for.
             let session = result
                 .get("sessionId")
                 .and_then(Value::as_str)
-                .map(str::to_owned);
+                .map(str::to_owned)
+                .or_else(|| ctx.resume.clone());
             if let (Some(session), Some(model)) = (&session, &model) {
                 let id = wire
                     .request(
@@ -752,6 +791,10 @@ where
                     Kind::Codex => match &active_turn {
                         Some(turn_id) => {
                             wire.request("turn/interrupt", json!({"threadId": remote_id, "turnId": turn_id})).await?;
+                            // Ending the turn leaves commands Codex moved to background
+                            // terminals running; Stop closes them too (experimental API,
+                            // checked live on 0.177.3).
+                            wire.request("thread/backgroundTerminals/clean", json!({"threadId": remote_id})).await?;
                         }
                         None => term.emit("[ERROR] no running turn to stop\r\n"),
                     },
@@ -1201,6 +1244,13 @@ mod tests {
     /// Runs [`open_acp_session`] against a fake ACP agent whose answer to each request comes
     /// from `answer(method, session_new_count)`; returns the outcome and the requests seen.
     async fn open_against(answer: fn(&str, u32) -> Value) -> (Result<Value, Error>, Vec<String>) {
+        open_against_resuming(answer, None).await
+    }
+
+    async fn open_against_resuming(
+        answer: fn(&str, u32) -> Value,
+        resume: Option<&'static str>,
+    ) -> (Result<Value, Error>, Vec<String>) {
         let (host_out, agent_in) = duplex(64 * 1024);
         let (mut agent_out, host_in) = duplex(64 * 1024);
         let agent = tokio::spawn(async move {
@@ -1234,7 +1284,7 @@ mod tests {
             next_id: 1,
         };
         let mut lines = BufReader::new(host_in).lines();
-        let result = open_acp_session(&mut wire, &mut lines, "C:/work").await;
+        let result = open_acp_session(&mut wire, &mut lines, "C:/work", resume).await;
         drop(wire);
         drop(lines);
         (result, agent.await.expect("agent"))
@@ -1261,6 +1311,24 @@ mod tests {
         .await;
         assert_eq!(result.expect("session")["sessionId"], "s1");
         assert_eq!(seen, ["initialize", "session/new"]);
+    }
+
+    #[tokio::test]
+    async fn a_woken_acp_chat_resumes_its_own_session() {
+        let (result, seen) = open_against_resuming(
+            |method, _| match method {
+                "initialize" => agy_init(),
+                "session/resume" => json!({"result": {"modes": null}}),
+                _ => json!({"error": {"code": -32601, "message": "unexpected"}}),
+            },
+            Some("saved-1"),
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(seen, ["initialize", "session/resume"]);
+        assert!(
+            !valid_native_id("../x") && !valid_native_id("") && valid_native_id("d4813aa6-1_x")
+        );
     }
 
     #[tokio::test]
@@ -1414,6 +1482,7 @@ mod tests {
             daemon,
             tools_note: None,
             skip_all_permissions: false,
+            resume: None,
         }
     }
 
@@ -1871,6 +1940,10 @@ mod tests {
         assert_eq!(interrupt["method"], "turn/interrupt");
         assert!(interrupt.get("id").is_some_and(|id| !id.is_null()));
         assert_eq!(interrupt["params"]["turnId"], "turn-1");
+        // Stop also closes the turn's background terminals.
+        let clean = read(&mut from_host).await;
+        assert_eq!(clean["method"], "thread/backgroundTerminals/clean");
+        assert!(clean["params"]["threadId"].is_string());
         to_host.write_all(format!("{}\n{}\n", json!({"jsonrpc":"2.0","id":interrupt["id"],"result":{}}),
             json!({"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"turn-1","status":"interrupted"}}})).as_bytes()).await.expect("w");
         let next = tokio::time::timeout(std::time::Duration::from_secs(2), read(&mut from_host))
