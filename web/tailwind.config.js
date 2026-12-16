@@ -10,7 +10,7 @@ module.exports = {
         card: 'var(--sp-surface)',
         border: 'var(--sp-border)',
         accent: 'var(--sp-primary)',
-        green: '#16835d',
+        green: '#bcd1c1',
         yellow: '#d29922',
         red: 'var(--sp-primary)',
         muted: 'var(--sp-text-3)',

@@ -15,7 +15,7 @@
   .pm-hero-shot .pm-window { animation: pm-tilt linear both; animation-timeline: view(); animation-range: entry 0% cover 45%; }
   @keyframes pm-tilt { from { transform: perspective(1800px) rotateX(12deg) scale(.95); } to { transform: none; } }
 }
-.pm-glow { position: absolute; z-index: 0; left: 50%; top: 6%; width: min(1000px, 100%); aspect-ratio: 16 / 9; translate: -50% 0; background: radial-gradient(closest-side, rgb(255 77 0 / .26), rgb(115 0 0 / .14) 55%, transparent 80%); filter: blur(48px); pointer-events: none; }
+.pm-glow { position: absolute; z-index: 0; left: 50%; top: 6%; width: min(1000px, 100%); aspect-ratio: 16 / 9; translate: -50% 0; background: radial-gradient(closest-side, rgb(184 90 42 / .2), rgb(16 60 70 / .55) 50%, transparent 80%); filter: blur(48px); pointer-events: none; }
 @keyframes pm-rise { from { opacity: 0; transform: translateY(12px); } }
 
 /* ---------- agents ---------- */
@@ -23,8 +23,8 @@
 .pm-agents-head > * { max-width: 640px; }
 .pm-agents h2 { font: 500 clamp(24px, 2.2vw, 30px)/1.25 var(--pm-display); letter-spacing: -.03em; color: var(--pm-text); }
 .pm-agents-head p { margin-top: 12px; color: var(--pm-text-2); font-size: 16.5px; line-height: 1.6; text-wrap: pretty; }
-.pm-agents-head p a { color: var(--pm-text); text-decoration: underline; text-decoration-color: rgb(255 122 61 / .55); text-underline-offset: 3px; transition: text-decoration-color .2s var(--pm-ease); }
-.pm-agents-head p a:hover { text-decoration-color: var(--pm-orange-text); }
+.pm-agents-head p a { color: var(--pm-text); text-decoration: underline; text-decoration-color: rgb(143 183 190 / .55); text-underline-offset: 3px; transition: text-decoration-color .2s var(--pm-ease), color .2s var(--pm-ease); }
+.pm-agents-head p a:hover { color: var(--pm-accent); text-decoration-color: var(--pm-accent); }
 .pm-marquee { margin-top: 48px; display: grid; gap: 28px; -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent); mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent); }
 .pm-marquee-row { display: flex; width: max-content; animation: pm-scroll 60s linear infinite; }
 .pm-marquee-row.r2 { animation-duration: 75s; animation-direction: reverse; }
@@ -42,7 +42,7 @@
 .pm-feature-copy > p { margin-top: 20px; font-size: 17px; line-height: 1.65; color: var(--pm-text-2); text-wrap: pretty; }
 .pm-feature-copy ul { margin-top: 28px; display: grid; gap: 10px; }
 .pm-feature-copy li { font-size: 15px; line-height: 1.5; color: var(--pm-text-3); }
-.pm-phone { justify-self: center; width: min(320px, 80%); border-radius: 40px; padding: 8px; background: #141114; box-shadow: 0 0 0 1px var(--pm-line-2), 0 40px 80px -40px rgb(0 0 0 / .8); }
+.pm-phone { justify-self: center; width: min(320px, 80%); border-radius: 40px; padding: 8px; background: var(--pm-surface-2); box-shadow: 0 0 0 1px var(--pm-line-2), 0 40px 80px -40px rgb(0 0 0 / .8); }
 .pm-phone img { display: block; width: 100%; height: auto; border-radius: 32px; }
 
 /* ---------- section heads on the homepage read left, like the feature copy ---------- */
@@ -87,9 +87,9 @@
 .pm-show-tabs { display: grid; }
 .pm-show-tabs button { position: relative; display: block; width: 100%; text-align: left; padding: 14px 4px 15px; background: none; border: 0; color: var(--pm-text-3); font: 500 15px/1.3 var(--pm-display); letter-spacing: -.01em; cursor: pointer; transition: color .2s var(--pm-ease); }
 .pm-show-tabs button:hover, .pm-show-tabs button.is-active { color: var(--pm-text); }
-.pm-show-tabs button:focus-visible { outline: 2px solid var(--pm-orange-text); outline-offset: 2px; border-radius: 4px; }
+.pm-show-tabs button:focus-visible { outline: 2px solid var(--pm-accent); outline-offset: 2px; border-radius: 4px; }
 .pm-show-bar { position: absolute; inset: auto 0 0 0; height: 2px; background: var(--pm-line-2); }
-.pm-show-bar i { display: block; height: 100%; background: var(--pm-orange); transition: width .1s linear; }
+.pm-show-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--pm-copper-fill), var(--pm-copper)); transition: width .1s linear; }
 .pm-show-tabs button:not(.is-active) .pm-show-bar i { transition: none; }
 .pm-show-media { aspect-ratio: 16 / 10; }
 .pm-show-frame { position: absolute; inset: 0; opacity: 0; transition: opacity .6s var(--pm-ease); }
@@ -97,14 +97,14 @@
 .pm-show-frame img, .pm-show-frame video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top left; }
 /* The phone clip is portrait: show all of it, centered, rather than crop it. */
 .pm-show-frame.is-contain img, .pm-show-frame.is-contain video { object-fit: contain; object-position: center; }
-.pm-show-blank { position: absolute; inset: 0; display: grid; place-items: center; background: var(--pm-surface, #0e0b0d); }
+.pm-show-blank { position: absolute; inset: 0; display: grid; place-items: center; background: var(--pm-surface); }
 .pm-show-blank span { font: 500 clamp(22px, 3vw, 36px)/1.1 var(--pm-display); letter-spacing: -.03em; color: var(--pm-text-3); }
 .pm-show-caption { margin-top: 24px; display: flex; gap: 24px; justify-content: space-between; align-items: flex-start; min-height: 112px; }
 .pm-show-caption h3 { font: 500 clamp(22px, 2.2vw, 28px)/1.15 var(--pm-display); letter-spacing: -.03em; color: var(--pm-text); }
 .pm-show-caption p { margin-top: 10px; max-width: 620px; font-size: 16px; line-height: 1.6; color: var(--pm-text-2); text-wrap: pretty; }
 .pm-show-play { flex: none; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--pm-line-2); background: none; color: var(--pm-text); font: 500 14px/1 var(--pm-display); cursor: pointer; }
-.pm-show-play:hover { border-color: var(--pm-orange-text); }
-.pm-show-play:focus-visible { outline: 2px solid var(--pm-orange-text); outline-offset: 2px; }
+.pm-show-play:hover { border-color: var(--pm-accent); }
+.pm-show-play:focus-visible { outline: 2px solid var(--pm-accent); outline-offset: 2px; }
 
 @property --tab-fade-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --tab-fade-end { syntax: "<length>"; inherits: false; initial-value: 0px; }
@@ -120,7 +120,7 @@
 
 @media (max-width: 960px) {
   .pm-show { grid-template-columns: minmax(0, 1fr); }
-  /* A scrollbar here is drawn over the orange progress underline on phones, so it is hidden on every
+  /* A scrollbar here is drawn over the copper progress underline on phones, so it is hidden on every
      pointer; touch, wheel and arrow keys still scroll, and an edge fade shows there is more. */
   .pm-show-tabs { display: flex; overflow-x: auto; overflow-y: hidden; gap: 20px; scrollbar-width: none; overscroll-behavior-x: contain; --tab-fade: 32px; scroll-padding-inline: var(--tab-fade); }
   .pm-show-tabs::-webkit-scrollbar { display: none; width: 0; height: 0; }
