@@ -161,6 +161,11 @@ export default function Page() {
       </section>
 
       <section>
+        <h2>Let agents post to Discord</h2>
+        <p>With your bot connected, agents in your chats get a <code>noyce_discord</code> tool that posts a message to a channel by its channel ID, as your bot. Each post asks you first, on the desktop or your phone, showing the channel and the exact text. Agent tools in Settings, Discord changes that: Ask first, Allow, or Off. See <Link href="/docs/mcp-tools#integration-tools">Noyce tools for agents</Link>.</p>
+      </section>
+
+      <section>
         <h2>Fix common Discord errors</h2>
         {problems.map((p) => (
           <div key={p.title}>
