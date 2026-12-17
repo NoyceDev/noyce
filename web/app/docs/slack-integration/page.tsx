@@ -176,6 +176,11 @@ export default function Page() {
       </section>
 
       <section>
+        <h2>Let agents post to Slack</h2>
+        <p>With a bot token connected, agents in your chats get a <code>noyce_slack</code> tool that posts a message to a channel by ID or name. Each post asks you first, on the desktop or your phone, showing the channel and the exact text. Agent tools in Settings, Slack changes that: Ask first, Allow, or Off. A Slack connected with an incoming webhook cannot be used by agents. See <Link href="/docs/mcp-tools#integration-tools">Noyce tools for agents</Link>.</p>
+      </section>
+
+      <section>
         <h2>Disconnect Slack</h2>
         <p>Select Disconnect, then Yes, disconnect. Noyce removes the token or webhook URL from the keychain and clears the Slack settings. Notifications stop at once. To remove the app from your workspace too, uninstall it in your Slack app settings.</p>
       </section>

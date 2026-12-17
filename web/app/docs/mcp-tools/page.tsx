@@ -4,7 +4,7 @@ import { pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/mcp-tools",
   "Noyce Tools for Agents: the noyce MCP Server | Noyce",
-  "The MCP tools Noyce gives Claude Code, Codex and Antigravity: session status, quota, proof, browser actions and handoff proposals, and their limits."
+  "The MCP tools Noyce gives Claude Code, Codex and Antigravity: session status, quota, proof, browser and device actions, handoffs, and their limits."
 );
 
 export default function Page() {
@@ -12,7 +12,7 @@ export default function Page() {
     <DocPage
       path="/docs/mcp-tools"
       title="Noyce Tools for Agents (MCP Server)"
-      answer="Noyce gives agents a small set of tools through a local MCP server, noyce mcp-server. With them an agent can read session state and limits, attach proof, drive the browser pane and propose a handoff. The tools cannot approve anything, read chat text, start agents or change files. Agents started from Noyce get them automatically."
+      answer="Noyce gives agents a small set of tools through a local MCP server, noyce mcp-server. With them an agent can read session state and limits, attach proof, drive the browser pane or a connected phone, and propose a handoff. The tools cannot approve anything, read chat text, start agents or change files. Agents started from Noyce get them automatically."
     >
       <section>
         <h2>{"How do agents get the tools?"}</h2>
@@ -28,19 +28,22 @@ export default function Page() {
           <li>{"noyce_proof_list: proof items and review counts for a session_id."}</li>
           <li>{"noyce_browser: uses the browser pane of the agent's own chat in the desktop app, never your own browser. It can open a url, list tabs, read a tab's text, list its buttons, links and fields (snapshot), take a screenshot of the view, the whole page or one element, read recent page errors, and click, type, press keys, scroll, choose options and wait for something to appear. Everything the page wrote is returned marked as data, not instructions. A screenshot returns a local file path."}</li>
           <li>{"noyce_workspace: sees and arranges the panes of the agent's own chat in the desktop app. It reports what is open and where, opens or brings forward the browser, the agent terminal, a diff, a file, Overview or Git, and sets how much of its split a pane takes."}</li>
+          <li>{"noyce_device: sees and drives the Android phone, emulator or iOS Simulator picked in the chat's Device pane. It can list devices, read the on-screen layout (ui_tree), take a screenshot, tap an element or a point, long-press, swipe, type text, press keys such as back and home, wait for the screen to settle or for an element, install, launch, stop or clear the chat's app, and read logs and crashes. install, launch, stop and clear_data only touch the app picked for that chat, and an install file must be inside the chat's project folder. Typed text is never echoed back. Settings > Let agents control devices turns it off."}</li>
           <li>{"noyce_propose_handoff: proposes moving a session to target_agent and target_model, with an optional reason of up to 300 characters and an idempotency_key of up to 64. The proposal shows with your other approvals. It never switches by itself: if you allow it, Noyce switches the chat once the agent finishes its turn."}</li>
         </ul>
       </section>
       <section id="integration-tools">
-        <h2>{"Tools for GitHub, GitLab, Bitbucket, Linear and Jira"}</h2>
-        <p>{"When you sign in to one of these services in Settings, agents also get a typed tool for it: noyce_github, noyce_gitlab, noyce_bitbucket, noyce_linear and noyce_jira. They use the sign-in of the chat's profile and never see the token."}</p>
+        <h2>{"Tools for GitHub, GitLab, Bitbucket, Linear, Jira, Slack and Discord"}</h2>
+        <p>{"When you sign in to one of these services in Settings, agents also get a typed tool for it: noyce_github, noyce_gitlab, noyce_bitbucket, noyce_linear, noyce_jira, noyce_slack and noyce_discord. They use the sign-in of the chat's profile and never see the token."}</p>
         <ul>
           <li>{"GitHub: list and read issues and pull requests, comment, and create an issue."}</li>
           <li>{"GitLab and Bitbucket: list and read merge or pull requests, and comment."}</li>
           <li>{"Linear: list your issues, read one, and comment. Agents cannot change an issue's state or create issues."}</li>
           <li>{"Jira: search and read issues, comment, and move an issue with a transition such as Done."}</li>
+          <li>{"Slack: post a message to a channel, by ID (C0123456789) or name (#builds). It needs a bot token (xoxb-...); a Slack connected with an incoming webhook cannot be used by agents. The bot must be in the channel."}</li>
+          <li>{"Discord: post a message to a channel by its channel ID, as your Noyce bot. In Discord, turn on Developer Mode, right-click the channel and choose Copy Channel ID."}</li>
         </ul>
-        <p>{"Every write asks you first. The approval shows the service, the account that will write, the target and the exact text, on the desktop or your phone. Agent tools in each service's Settings page changes this: Ask first (the default), Allow to write without asking, or Off so agents can read but not write."}</p>
+        <p>{"Every write asks you first. The approval shows the service, the account that will write, the target and the exact text, on the desktop or your phone. Agent tools in each service's Settings page changes this: Ask first (the default), Allow to write without asking, or Off so agents can read but not write. Slack and Discord tools only post, so Off removes them."}</p>
       </section>
       <section>
         <h2>{"What can agents never do through it?"}</h2>

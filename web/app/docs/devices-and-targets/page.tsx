@@ -27,6 +27,10 @@ export default function Page() {
         <p>{"Needs a Mac with Xcode. Pick the Simulator, type your App bundle ID (for example com.example.myapp), then select Launch app or Show recent logs. With no simulators, create one in Xcode and press Refresh."}</p>
       </section>
       <section>
+        <h2>{"Can the agent use the phone itself?"}</h2>
+        <p>{"Yes. The agent in a chat can drive the device picked in that chat's Device pane with the noyce_device tool: read the screen layout, take screenshots, tap, swipe, type, and install, launch or stop the chat's app. You see every action in the pane. Turn it off in Settings with Let agents control devices. The full list is in Noyce tools for agents."}</p>
+      </section>
+      <section>
         <h2>{"Can the agent see or use other app windows?"}</h2>
         <p>{"Not in this version. Noyce cannot capture another app's window or send it clicks and keys, so Devices has no Desktop tab. To show the agent a window, take a screenshot and attach it in the message box."}</p>
       </section>
