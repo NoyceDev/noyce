@@ -423,6 +423,22 @@ if (!dryRun) {
     log('verify', 'README download links resolve');
   }
 
+  // --- Step 7b: Scoop bucket and Homebrew tap ---
+  // Both point at this release's assets by URL and SHA-256, so they follow the upload.
+  const managers = mkdtempSync(path.join(os.tmpdir(), 'noyce-package-managers-'));
+  const scoopDir = path.join(managers, 'scoop-noyce');
+  const brewDir = path.join(managers, 'homebrew-noyce');
+  run('gh', ['repo', 'clone', 'NoyceDev/scoop-noyce', scoopDir, '--', '--depth', '1']);
+  run('gh', ['repo', 'clone', 'NoyceDev/homebrew-noyce', brewDir, '--', '--depth', '1']);
+  run('node', ['scripts/release/package-managers.mjs', path.join(downloads, `SHA256SUMS-v${version}.txt`), scoopDir, brewDir]);
+  for (const dir of [scoopDir, brewDir]) {
+    if (!run('git', ['status', '--porcelain'], { cwd: dir }).trim()) { log('release', `${path.basename(dir)} already at v${version}`); continue; }
+    run('git', ['commit', '-am', `Noyce ${version}`, '-s'], { cwd: dir, mutates: true });
+    run('git', ['push', 'origin', 'HEAD'], { cwd: dir, mutates: true });
+    log('release', `${path.basename(dir)} updated to v${version}`);
+  }
+  rmSync(managers, { recursive: true, force: true });
+
   // --- Step 8: npm publish ---
   if (!skipPublish) {
     const npmDir = path.join(root, 'npm');
