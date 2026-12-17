@@ -38,7 +38,7 @@ Noyce, the open-source Agentic Development Environment (entorno de desarrollo co
 
 | Plataforma | Obtener Noyce |
 | :--- | :--- |
-| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (instalación por usuario, sin pedir permisos de administrador) |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (ARM64) (instalación por usuario, sin pedir permisos de administrador) |
 | **macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), desde la [última versión](https://noyce.dev/downloads) |
 | **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, desde la [última versión](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 o posterior; permite las instalaciones desde tu navegador cuando te lo pida) |
@@ -57,7 +57,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Los instaladores de Windows no tienen firma Authenticode, así que SmartScreen puede mostrar un aviso. Las apps de macOS no están notarizadas, así que Gatekeeper puede pedirte confirmación. Windows x64 es la única plataforma cuya app de escritorio instala las actualizaciones por sí sola. En Windows, Noyce lee las distribuciones WSL en ejecución y lanza los agentes dentro de ellas. Tus datos permanecen en `~/.noyce` al actualizar o reinstalar.
+Los instaladores de Windows no tienen firma Authenticode, así que SmartScreen puede mostrar un aviso. Las apps de macOS no están notarizadas, así que Gatekeeper puede pedirte confirmación. Windows x64 es la única plataforma cuya app de escritorio instala las actualizaciones por sí sola. En Windows, Noyce lee las distribuciones WSL en ejecución y lanza los agentes dentro de ellas. Tus datos permanecen en `~/.noyce` al actualizar o reinstalar. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 

@@ -38,7 +38,7 @@ Noyce, the open-source Agentic Development Environment(오픈 소스 에이전�
 
 | 플랫폼 | Noyce 받기 |
 | :--- | :--- |
-| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (사용자 단위 설치, 관리자 권한 불필요) |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (ARM64) (사용자 단위 설치, 관리자 권한 불필요) |
 | **macOS** | `Noyce-<version>-arm64.dmg` (Apple 실리콘), `Noyce-<version>-x64.dmg` (Intel), 받는 곳: [최신 릴리스](https://noyce.dev/downloads) |
 | **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 받는 곳: [최신 릴리스](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 이상, 브라우저가 물어보면 설치를 허용하세요) |
@@ -57,7 +57,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows 설치 프로그램에는 Authenticode 서명이 없어서 SmartScreen이 경고할 수 있습니다. macOS 앱은 공증되지 않아 Gatekeeper가 확인을 요청할 수 있습니다. 데스크톱 앱이 스스로 업데이트를 설치하는 플랫폼은 Windows x64뿐입니다. Windows에서는 실행 중인 WSL 배포판을 읽어 그 안에서 에이전트를 실행합니다. 업데이트하거나 다시 설치해도 데이터는 `~/.noyce`에 그대로 남습니다.
+Windows 설치 프로그램에는 Authenticode 서명이 없어서 SmartScreen이 경고할 수 있습니다. macOS 앱은 공증되지 않아 Gatekeeper가 확인을 요청할 수 있습니다. 데스크톱 앱이 스스로 업데이트를 설치하는 플랫폼은 Windows x64뿐입니다. Windows에서는 실행 중인 WSL 배포판을 읽어 그 안에서 에이전트를 실행합니다. 업데이트하거나 다시 설치해도 데이터는 `~/.noyce`에 그대로 남습니다. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 

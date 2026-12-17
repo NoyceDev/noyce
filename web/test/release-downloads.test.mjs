@@ -15,7 +15,7 @@ const unix = platformVersions.unix || version;
 const armCli = platformVersions.windowsArm64Cli || version;
 test('current desktop and CLI release downloads resolve to exact versioned assets', async () => {
   const expected = [
-    ...['Noyce-Setup.exe', `Noyce-v${version}-windows-x64.zip`, `noyce-android-${version}.apk`, `SHA256SUMS-v${version}.txt`].map((name) => [name, version]),
+    ...['Noyce-Setup.exe', 'Noyce-Setup-arm64.exe', `Noyce-win32-arm64-${version}.zip`, `Noyce-v${version}-windows-x64.zip`, `noyce-android-${version}.apk`, `SHA256SUMS-v${version}.txt`].map((name) => [name, version]),
     [`Noyce-v${armCli}-windows-arm64-cli.zip`, armCli],
     ...[`Noyce-${unix}-arm64.dmg`, `Noyce-${unix}-x64.dmg`, `Noyce-darwin-arm64-${unix}.zip`, `Noyce-darwin-x64-${unix}.zip`, `Noyce-linux-x64-${unix}.zip`, `noyce-desktop_${unix}_amd64.deb`, `noyce-v${unix}-linux-aarch64.tar.gz`, `noyce-v${unix}-linux-x86_64-musl.tar.gz`, `SHA256SUMS-v${unix}.txt`].map((name) => [name, unix]),
   ];

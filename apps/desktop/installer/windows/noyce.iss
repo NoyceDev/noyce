@@ -2,7 +2,8 @@
 ; folder `electron-forge package` produces; do not compile by hand without the defines below.
 ;
 ;   AppVersion  product version, from apps/desktop/package.json
-;   SourceDir   the packaged app (out\Noyce-win32-x64)
+;   SourceDir   the packaged app (out\Noyce-win32-x64 or out\Noyce-win32-arm64)
+;   Arch        x64 (default) or arm64; arm64 writes Noyce-Setup-arm64.exe and installs on Windows on ARM only
 ;   RepoRoot    repository root (LICENSE, scripts\noyce.ico)
 ;   OutputDir   where Noyce-Setup.exe is written
 ;
@@ -22,6 +23,9 @@
 #endif
 #ifndef OutputDir
   #define OutputDir "."
+#endif
+#ifndef Arch
+  #define Arch "x64"
 #endif
 
 [Setup]
@@ -50,11 +54,17 @@ UsePreviousAppDir=yes
 UsePreviousTasks=yes
 AllowNoIcons=no
 LicenseFile={#RepoRoot}\LICENSE
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+OutputBaseFilename=Noyce-Setup-arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+OutputBaseFilename=Noyce-Setup
+#endif
 MinVersion=10.0
 OutputDir={#OutputDir}
-OutputBaseFilename=Noyce-Setup
 SetupIconFile={#RepoRoot}\scripts\noyce.ico
 UninstallDisplayIcon={app}\noyce-desktop.exe
 UninstallDisplayName=Noyce

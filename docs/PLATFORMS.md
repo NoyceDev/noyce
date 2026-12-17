@@ -11,14 +11,14 @@ Agent habits use the shared Noyce MCP server on all three operating systems. Cla
 | Platform | CLI and daemon | Desktop package | Signing |
 | :--- | :--- | :--- | :--- |
 | Windows x64 | Verified (clippy, tests, console e2e) | Verified: Inno Setup wizard `Noyce-Setup.exe` plus zip; CI installs, reinstalls and uninstalls it | Not Authenticode-signed |
-| Windows arm64 | Verified: release build, PE machine type and import checks | None | Not signed |
+| Windows arm64 | Verified: release build, PE machine type and import checks | Verified: Inno Setup wizard `Noyce-Setup-arm64.exe` plus zip, built natively on `windows-11-arm`; CI checks every binary is ARM64 and installs, reinstalls and uninstalls it | Not Authenticode-signed |
 | macOS arm64 | Verified: CI archive and packaged smoke | Verified: `.dmg` and `.zip` built in CI | Not signed or notarized |
 | macOS x64 | Verified: CI archive and packaged smoke | Verified: `.dmg` and `.zip` built in CI | Not signed or notarized |
 | Linux x64 (`ubuntu-22.04`) | Verified: CI archive and packaged smoke | Verified: `.deb` and `.zip` built in CI; the Forge config also defines an `.rpm` | None |
 | Linux arm64 | Verified: native archive on an arm64 runner | None | None |
 | Linux x64 musl | Verified: static binary, packaged smoke | None | None |
 
-Windows x64 is the only platform whose desktop app installs updates itself. The update manifest carries a Windows installer only; macOS, Linux and npm installs are told a new version exists and how to get it.
+Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. The update manifest carries the two Windows installers only; macOS, Linux and npm installs are told a new version exists and how to get it.
 
 ## Windows (x64)
 

@@ -14,14 +14,17 @@ type DownloadAction = { label: string; href: string; detail: string };
 
 const platforms = [
   {
-    id: "windows", name: "Windows", detail: "Windows · x64",
+    id: "windows", name: "Windows", detail: "Windows · x64 & ARM64",
     body: "Launch Claude Code, Codex and Antigravity, continue conversations, review diffs and pull requests, and keep a separate workspace terminal close at hand.",
     actions: [
       {label: "Download Windows installer", href: "/downloads/Noyce-Setup.exe", detail: "Windows x64 setup wizard, no administrator needed"},
+      {label: "Download for Windows on ARM", href: "/downloads/Noyce-Setup-arm64.exe", detail: "ARM64 setup wizard for Snapdragon and other ARM PCs"},
+      {label: "Download Windows on ARM ZIP", href: `/downloads/Noyce-win32-arm64-${version}.zip`, detail: "Portable ARM64 desktop app"},
       {label: "Download ZIP", href: `/downloads/Noyce-v${version}-windows-x64.zip`, detail: "CLI and installer archive"},
       {label: "Download Windows ARM64 CLI", href: `/downloads/Noyce-v${armCli}-windows-arm64-cli.zip`, detail: "CLI only; no desktop installer"},
     ] as DownloadAction[], command: null,
-    note: "Unsigned Windows installer. Review the release notes and SHA-256 checksums before installing.",
+    note: "Unsigned Windows installer: if SmartScreen says \"Windows protected your PC\", click More info, then Run anyway. Review the release notes and SHA-256 checksums before installing.",
+    help: true,
   },
   {
     id: "macos", name: "macOS", detail: "macOS · Apple Silicon & Intel",
@@ -35,7 +38,8 @@ const platforms = [
       {label: "Download macOS CLI (Intel)", href: `/downloads/noyce-v${unix}-darwin-x86_64.tar.gz`, detail: "macOS x86_64 archive"},
     ] as DownloadAction[],
     command: "curl -fsSL https://noyce.dev/downloads/install.sh | bash",
-    note: trailing("macOS") + "Unsigned, unnotarized macOS packages verified in CI. Review the release notes and SHA-256 checksums before installing.",
+    note: trailing("macOS") + "Unsigned, unnotarized macOS packages verified in CI. If macOS says Noyce is damaged or cannot be verified, allow it in System Settings > Privacy & Security, or run xattr -dr com.apple.quarantine /Applications/Noyce.app. Review the release notes and SHA-256 checksums before installing.",
+    help: true,
   },
   {
     id: "linux", name: "Linux", detail: "Linux · x86_64 & arm64",
@@ -132,7 +136,7 @@ export function PlatformDownloads() {
             ))}
           </div>
         ) : <p className="pm-dl-none">Choose your installation path in the <a href="/docs/getting-started">getting started guide</a>.</p>}
-        <p className="pm-picker-note">{active.note} <a href={`/downloads/SHA256SUMS-v${active.id === "macos" || active.id === "linux" ? unix : version}.txt`}>SHA-256 checksums</a></p>
+        <p className="pm-picker-note">{active.note} <a href={`/downloads/SHA256SUMS-v${active.id === "macos" || active.id === "linux" ? unix : version}.txt`}>SHA-256 checksums</a>{"help" in active && active.help ? <> · <a href="/docs/install-unsigned">Open Noyce the first time</a></> : null}</p>
       </article>
     </section>
   );

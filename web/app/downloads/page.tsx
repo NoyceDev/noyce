@@ -25,7 +25,7 @@ export default function DownloadsPage() {
       <section className="sp-download-help" aria-label="Release verification">
         <div>
           <h2>Verify the release</h2>
-          <p>Check the versioned SHA-256 manifest and release notes before installing. Windows installers are unsigned and macOS apps are unnotarized. Windows automatic updates install only installers whose Ed25519 signature matches the key built into Noyce.</p>
+          <p>Check the versioned SHA-256 manifest and release notes before installing. Windows installers are unsigned and macOS apps are unnotarized, so the first launch shows a warning: <Link href="/docs/install-unsigned">here is how to open Noyce the first time</Link>. Windows automatic updates install only installers whose Ed25519 signature matches the key built into Noyce.</p>
         </div>
         <Link href="/docs/getting-started">Read installation guide <span aria-hidden="true">→</span></Link>
       </section>

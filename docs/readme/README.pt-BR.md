@@ -38,7 +38,7 @@ Noyce, the open-source Agentic Development Environment (ambiente de desenvolvime
 
 | Plataforma | Obter o Noyce |
 | :--- | :--- |
-| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (instalação por usuário, sem pedir permissão de administrador) |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (ARM64) (instalação por usuário, sem pedir permissão de administrador) |
 | **macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), na [versão mais recente](https://noyce.dev/downloads) |
 | **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, na [versão mais recente](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 ou superior; permita instalações pelo navegador quando solicitado) |
@@ -57,7 +57,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Os instaladores do Windows não têm assinatura Authenticode, então o SmartScreen pode exibir um aviso. Os apps do macOS não são notarizados, então o Gatekeeper pode pedir confirmação. O Windows x64 é a única plataforma cujo app de desktop instala as atualizações sozinho. No Windows, o Noyce lê as distribuições WSL em execução e inicia os agentes dentro delas. Seus dados continuam em `~/.noyce` ao atualizar ou reinstalar.
+Os instaladores do Windows não têm assinatura Authenticode, então o SmartScreen pode exibir um aviso. Os apps do macOS não são notarizados, então o Gatekeeper pode pedir confirmação. O Windows x64 é a única plataforma cujo app de desktop instala as atualizações sozinho. No Windows, o Noyce lê as distribuições WSL em execução e inicia os agentes dentro delas. Seus dados continuam em `~/.noyce` ao atualizar ou reinstalar. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 

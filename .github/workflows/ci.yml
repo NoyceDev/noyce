@@ -363,6 +363,10 @@ jobs:
           - os: windows-latest
             arch: x64
             targets: "inno,@electron-forge/maker-zip"
+          # Windows on ARM: built natively, so the daemon and the app are both arm64.
+          - os: windows-11-arm
+            arch: arm64
+            targets: "inno,@electron-forge/maker-zip"
     runs-on: ${{ matrix.os }}
     env:
       NOYCE_UPDATE_PUBLIC_KEY: ${{ vars.GNOMCODE_UPDATE_PUBLIC_KEY }}
@@ -373,7 +377,9 @@ jobs:
         run: '[[ "$NOYCE_UPDATE_PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # No prebuilt cargo-about for Windows on ARM: the staging step installs it from source there.
       - uses: taiki-e/install-action@cargo-about
+        if: matrix.os != 'windows-11-arm'
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
@@ -444,11 +450,25 @@ jobs:
             npx electron-forge make --arch ${{ matrix.arch }} --targets ${{ matrix.targets }}
           }
           find out/make -maxdepth 4 -type f
+      - name: Check the Windows on ARM app is arm64 throughout
+        if: matrix.os == 'windows-11-arm'
+        shell: pwsh
+        run: |
+          # PE machine type 0xAA64 is ARM64; 0x8664 would be x64 running under emulation.
+          $app = 'apps/desktop/out/Noyce-win32-arm64'
+          foreach ($file in @("$app/noyce-desktop.exe", "$app/resources/bin/noyce.exe", "$app/resources/bin/noyce-hook.exe")) {
+            $bytes = [IO.File]::ReadAllBytes($file)
+            $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+            $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
+            if ($machine -ne 0xAA64) { throw ("{0} is machine 0x{1:X4}, not ARM64" -f $file, $machine) }
+            "ARM64: $file"
+          }
+          & "$app/resources/bin/noyce.exe" --version
       - name: Install, reinstall and uninstall the Windows setup
         if: runner.os == 'Windows'
         shell: pwsh
         # A clean runner, so the test uses the real per-user Start menu, Run key and PATH.
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File apps/desktop/installer/windows/test-installer.ps1 -Installer apps/desktop/out/make/inno/x64/Noyce-Setup.exe
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File apps/desktop/installer/windows/test-installer.ps1 -Installer apps/desktop/out/make/inno/${{ matrix.arch }}/${{ matrix.arch == 'arm64' && 'Noyce-Setup-arm64.exe' || 'Noyce-Setup.exe' }}
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.os }}-${{ matrix.arch }}

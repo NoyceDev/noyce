@@ -209,7 +209,13 @@ let packageRunId = dryRun ? null : null;
 if (!dryRun && givenPackageRun) {
   packageRunId = givenPackageRun;
   log('build', `reusing ci.yml run ${packageRunId} and npm-release-build.yml run ${givenNpmRun}`);
-  execFileSync('gh', ['run', 'watch', String(packageRunId), '--exit-status'], { cwd: root, stdio: 'inherit' });
+  // A reused run may carry unrelated jobs (device e2e, console e2e); only the packaging jobs gate the release.
+  execFileSync('gh', ['run', 'watch', String(packageRunId)], { cwd: root, stdio: 'inherit' });
+  const packaging = runJson('gh', ['run', 'view', String(packageRunId), '--json', 'jobs']).jobs
+    .filter((job) => /^(desktop package|native archive|packaged smoke|desktop smoke)/.test(job.name));
+  const failed = packaging.filter((job) => job.conclusion !== 'success');
+  if (!packaging.length || failed.length) throw new Error(`Packaging jobs did not all pass: ${failed.map((job) => `${job.name} (${job.conclusion})`).join(', ') || 'none found'}`);
+  log('build', `${packaging.length} packaging jobs passed`);
   execFileSync('gh', ['run', 'watch', String(givenNpmRun), '--exit-status'], { cwd: root, stdio: 'inherit' });
 } else if (!dryRun) {
   const before = latestRunId('ci.yml');
@@ -317,6 +323,12 @@ if (!dryRun) {
       ['dmg/arm64', `Noyce-${version}-arm64.dmg`],
       ['zip/darwin/arm64', `Noyce-darwin-arm64-${version}.zip`],
     ],
+    // Windows on ARM: built natively in CI. Its installer is in latest.json as win32-arm64, so the
+    // manifest must be signed with it before this runs (docs/release-signing.md).
+    'desktop-windows-11-arm-arm64': [
+      ['inno/arm64', 'Noyce-Setup-arm64.exe'],
+      ['zip/win32/arm64', `Noyce-win32-arm64-${version}.zip`],
+    ],
   };
   for (const [artifactName, entries] of Object.entries(desktopArtifactDirs)) {
     for (const [subpath, fileName] of entries) {
@@ -362,7 +374,8 @@ if (!dryRun) {
   log('verify', 'all release gates passed');
 
   // --- Step 5: checksums PR ---
-  const branch = `chore/v${version}-checksums`;
+  // A release finished in stages (Windows first) already used the plain branch name.
+  const branch = `chore/v${version}-checksums-${Date.now().toString(36)}`;
   run('git', ['checkout', '-b', branch]);
   run('git', ['add', 'web/public/downloads/SHA256SUMS', `web/public/downloads/SHA256SUMS-v${version}.txt`]);
   run('git', ['commit', '-s', '-m', `chore(release): v${version} checksums\n\nRecord SHA-256 checksums for all release assets.`], { mutates: true });
@@ -388,13 +401,27 @@ if (!dryRun) {
     : ['-n', `/## ${version}/,/## /p`], { cwd: root, encoding: 'utf8' }).trim();
   const notesPath = path.join(stage, 'notes.md');
   writeFileSync(notesPath, changelogSection || `Noyce v${version}`);
-  run('gh', ['release', 'create', `v${version}`, '--title', `Noyce v${version}`, '--notes-file', notesPath,
-    '--target', tagCommit, ...readdirSync(final).map((name) => path.join(final, name))], { mutates: true });
-  log('release', `GitHub release v${version} created with ${readdirSync(final).length} assets`);
+  let releaseExists = true;
+  try { run('gh', ['release', 'view', `v${version}`, '--json', 'tagName']); } catch { releaseExists = false; }
+  if (releaseExists) {
+    // Windows shipped first: add the other platforms to the same release, replacing files that changed (checksums, manifest).
+    run('gh', ['release', 'upload', `v${version}`, '--clobber', ...readdirSync(final).map((name) => path.join(final, name))], { mutates: true });
+    run('gh', ['release', 'edit', `v${version}`, '--notes-file', notesPath], { mutates: true });
+    log('release', `GitHub release v${version} updated with ${readdirSync(final).length} assets`);
+  } else {
+    run('gh', ['release', 'create', `v${version}`, '--title', `Noyce v${version}`, '--notes-file', notesPath,
+      '--target', tagCommit, ...readdirSync(final).map((name) => path.join(final, name))], { mutates: true });
+    log('release', `GitHub release v${version} created with ${readdirSync(final).length} assets`);
+  }
 
   // --- Step 7: website ---
   run('npx', ['vercel@latest', 'deploy', '--prod', '--yes'], { cwd: root, mutates: true });
   log('release', 'website deployed to production');
+  // Every README download link must resolve now that the assets and the site are live.
+  if (!dryRun) {
+    run('node', ['scripts/check-download-links.mjs']);
+    log('verify', 'README download links resolve');
+  }
 
   // --- Step 8: npm publish ---
   if (!skipPublish) {
