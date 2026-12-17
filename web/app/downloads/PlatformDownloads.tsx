@@ -23,7 +23,7 @@ const platforms = [
       {label: "Download ZIP", href: `/downloads/Noyce-v${version}-windows-x64.zip`, detail: "CLI and installer archive"},
       {label: "Download Windows ARM64 CLI", href: `/downloads/Noyce-v${armCli}-windows-arm64-cli.zip`, detail: "CLI only; no desktop installer"},
     ] as DownloadAction[], command: null,
-    note: "Unsigned Windows installer: if SmartScreen says \"Windows protected your PC\", click More info, then Run anyway. Review the release notes and SHA-256 checksums before installing.",
+    note: "With Scoop: scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce, then scoop install noyce. Unsigned Windows installer: if SmartScreen says \"Windows protected your PC\", click More info, then Run anyway. Review the release notes and SHA-256 checksums before installing.",
     help: true,
   },
   {
@@ -38,7 +38,7 @@ const platforms = [
       {label: "Download macOS CLI (Intel)", href: `/downloads/noyce-v${unix}-darwin-x86_64.tar.gz`, detail: "macOS x86_64 archive"},
     ] as DownloadAction[],
     command: "curl -fsSL https://noyce.dev/downloads/install.sh | bash",
-    note: trailing("macOS") + "Unsigned, unnotarized macOS packages verified in CI. If macOS says Noyce is damaged or cannot be verified, allow it in System Settings > Privacy & Security, or run xattr -dr com.apple.quarantine /Applications/Noyce.app. Review the release notes and SHA-256 checksums before installing.",
+    note: trailing("macOS") + "CLI with Homebrew: brew install noycedev/noyce/noyce. Unsigned, unnotarized macOS packages verified in CI. If macOS says Noyce is damaged or cannot be verified, allow it in System Settings > Privacy & Security, or run xattr -dr com.apple.quarantine /Applications/Noyce.app. Review the release notes and SHA-256 checksums before installing.",
     help: true,
   },
   {
@@ -52,7 +52,7 @@ const platforms = [
       {label: "Download Linux CLI (x86_64 musl)", href: `/downloads/noyce-v${unix}-linux-x86_64-musl.tar.gz`, detail: "Alpine and other musl distributions"},
     ] as DownloadAction[],
     command: "curl -fsSL https://noyce.dev/downloads/install.sh | bash",
-    note: trailing("Linux") + "Linux desktop and CLI packages verified in CI. ARM64 and musl are CLI-only distributions.",
+    note: trailing("Linux") + "CLI with Homebrew: brew install noycedev/noyce/noyce. Linux desktop and CLI packages verified in CI. ARM64 and musl are CLI-only distributions.",
   },
   {
     id: "android", name: "Android", detail: "Android 8 and later",

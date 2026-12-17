@@ -38,6 +38,8 @@ Noyce, the open-source Agentic Development Environment, is a desktop app that ru
 | :--- | :--- |
 | **macOS, Linux** (no prompts) | `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, then `noyce console` opens Noyce in your browser |
 | **Any platform** (no prompts) | `npm install -g @noycedev/cli`, then `noyce console` |
+| **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`, then `noyce console` |
+| **Scoop** (Windows desktop app) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`, then `scoop install noyce` |
 | **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM); per-user install, no administrator prompt |
 | **macOS desktop app** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), from the [downloads page](https://noyce.dev/downloads) |
 | **Linux desktop app** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, from the [downloads page](https://noyce.dev/downloads) |
@@ -425,8 +427,7 @@ Approvals depend on what the provider exposes. Observing an agent does not prove
 | Platform | Distribution | Verified in |
 | :--- | :--- | :--- |
 | **Windows x64** | Installer, zip, npm | CI, including install, reinstall and uninstall |
-| **Windows ARM64** | Installer, zip, npm | CI on a Windows on ARM runner, including install, reinstall and uninstall |
-| **Windows arm64** | CLI zip, npm | CI build and import checks |
+| **Windows ARM64** | Installer, zip, CLI zip, npm, Scoop | CI on a Windows on ARM runner, including install, reinstall and uninstall |
 | **macOS** (Apple silicon, Intel) | dmg, zip, CLI, npm | CI build and packaged smoke test |
 | **Linux x64** | deb, zip, CLI, npm | CI build and packaged smoke test |
 | **Linux arm64** | CLI, npm | CI native build |

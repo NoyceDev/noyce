@@ -14,6 +14,9 @@ export default function Page() { return <DocPage path="/docs/getting-started" ti
 <h3>Windows (PowerShell)</h3><CopyCommand command={"irm https://noyce.dev/downloads/install.ps1 | iex"} />
 <h3>macOS and Linux</h3><CopyCommand command={"curl -fsSL https://noyce.dev/downloads/install.sh | bash"} />
 <h3>Any platform with Node.js</h3><CopyCommand command={"npm install -g @noycedev/cli"} />
+<h3>Homebrew (macOS and Linux)</h3><CopyCommand command={"brew install noycedev/noyce/noyce"} />
+<h3>Scoop (Windows desktop app)</h3><CopyCommand command={"scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce; scoop install noyce"} />
+<p>{"Scoop runs the same setup silently; Noyce then updates itself. Homebrew installs the CLI; update it with brew upgrade noyce."}</p>
 <p>{"Then run noyce --version to confirm the install and noyce console to open the app."}</p></section>
 <section><h2>{"How do I install the desktop app?"}</h2>
 <p>{"On Windows, run Noyce-Setup.exe from the downloads page, or Noyce-Setup-arm64.exe on a Windows on ARM PC. The installers are not signed yet, so Windows or macOS warns the first time; the Open Noyce the first time guide (/docs/install-unsigned) shows how to allow it. Setup shows the license, asks where to install (by default %LOCALAPPDATA%\\Programs\\Noyce, which needs no administrator permission), and offers a desktop shortcut, Start Noyce when I sign in, and the noyce command in PATH. If an earlier copy of Noyce is installed, Setup closes it and replaces it; your chats, settings and projects stay. Uninstall Noyce from Settings > Apps > Installed apps."}</p>
