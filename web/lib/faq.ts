@@ -19,6 +19,10 @@ export const faqGroups = [
         "answer": "Windows (x64 installer and ZIP, plus an ARM64 CLI), macOS (Apple Silicon and Intel, as a .dmg or ZIP) and Linux (x86_64, arm64 and x86_64 musl archives, plus a .deb and desktop ZIP for x64), and Android 8 or later for the phone app. The CLI also installs on Windows, macOS and Linux with npm install -g @noycedev/cli. On Windows, Noyce also discovers sessions inside WSL distros and can launch agents there."
       },
       {
+        "question": "macOS says Noyce is damaged, or Windows says it protected my PC. What do I do?",
+        "answer": "Noyce's installers are not signed by Apple or Microsoft yet, so the first launch warns. Check the download against the published SHA-256 checksum, then allow it once: on macOS, click Open Anyway in System Settings > Privacy & Security, or run xattr -dr com.apple.quarantine /Applications/Noyce.app; on Windows, click More info, then Run anyway. The Open Noyce the first time guide has every step."
+      },
+      {
         "question": "How do I update Noyce?",
         "answer": "On Windows, Noyce checks for updates unless you turn checks off, and installs only an installer whose Ed25519 signature matches the key built into your copy. You can also run the latest installer or the PowerShell install command again. On macOS and Linux, run the install script again or download the new archive. With npm, run npm install -g @noycedev/cli@latest. Your sessions and settings are kept."
       },

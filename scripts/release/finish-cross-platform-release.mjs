@@ -209,7 +209,13 @@ let packageRunId = dryRun ? null : null;
 if (!dryRun && givenPackageRun) {
   packageRunId = givenPackageRun;
   log('build', `reusing ci.yml run ${packageRunId} and npm-release-build.yml run ${givenNpmRun}`);
-  execFileSync('gh', ['run', 'watch', String(packageRunId), '--exit-status'], { cwd: root, stdio: 'inherit' });
+  // A reused run may carry unrelated jobs (device e2e, console e2e); only the packaging jobs gate the release.
+  execFileSync('gh', ['run', 'watch', String(packageRunId)], { cwd: root, stdio: 'inherit' });
+  const packaging = runJson('gh', ['run', 'view', String(packageRunId), '--json', 'jobs']).jobs
+    .filter((job) => /^(desktop package|native archive|packaged smoke|desktop smoke)/.test(job.name));
+  const failed = packaging.filter((job) => job.conclusion !== 'success');
+  if (!packaging.length || failed.length) throw new Error(`Packaging jobs did not all pass: ${failed.map((job) => `${job.name} (${job.conclusion})`).join(', ') || 'none found'}`);
+  log('build', `${packaging.length} packaging jobs passed`);
   execFileSync('gh', ['run', 'watch', String(givenNpmRun), '--exit-status'], { cwd: root, stdio: 'inherit' });
 } else if (!dryRun) {
   const before = latestRunId('ci.yml');

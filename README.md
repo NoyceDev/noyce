@@ -36,13 +36,17 @@ Noyce, the open-source Agentic Development Environment, is a desktop app that ru
 
 | Platform | Get Noyce |
 | :--- | :--- |
+| **macOS, Linux** (no prompts) | `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, then `noyce console` opens Noyce in your browser |
+| **Any platform** (no prompts) | `npm install -g @noycedev/cli`, then `noyce console` |
 | **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM); per-user install, no administrator prompt |
-| **macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), from the [downloads page](https://noyce.dev/downloads) |
-| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, from the [downloads page](https://noyce.dev/downloads) |
+| **macOS desktop app** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), from the [downloads page](https://noyce.dev/downloads) |
+| **Linux desktop app** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, from the [downloads page](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 or later, allow installs from your browser when asked) |
-| **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, or the CLI archives and `SHA256SUMS` on the releases page |
+| **CLI archives** | The CLI archives and `SHA256SUMS` on the releases page |
 
 Every file is listed with its SHA-256 checksum on [noyce.dev/downloads](https://noyce.dev/downloads).
+
+The desktop installers are not yet signed with Apple or Microsoft certificates. Every release is built in public CI from tagged source with published checksums, and the install script and npm never show a warning. The first time you open a downloaded installer, macOS or Windows asks you to confirm once; [Open Noyce the first time](https://noyce.dev/docs/install-unsigned) shows how, and how to check the file first.
 
 <details>
 <summary>Silent install, checksums and WSL</summary>
@@ -55,7 +59,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows installers are not Authenticode-signed, so SmartScreen may warn. macOS apps are not notarized, so Gatekeeper may ask you to confirm. Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. On Windows, Noyce reads running WSL distros and launches agents inside them. Your data stays in `~/.noyce` when you update or reinstall.
+Windows installers are not Authenticode-signed, so SmartScreen may warn (More info, then Run anyway). macOS apps are not notarized, so macOS may say Noyce is damaged or cannot be verified: allow it in System Settings > Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/Noyce.app`. [Open Noyce the first time](https://noyce.dev/docs/install-unsigned) has every step. Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. On Windows, Noyce reads running WSL distros and launches agents inside them. Your data stays in `~/.noyce` when you update or reinstall.
 
 </details>
 

@@ -57,7 +57,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Os instaladores do Windows não têm assinatura Authenticode, então o SmartScreen pode exibir um aviso. Os apps do macOS não são notarizados, então o Gatekeeper pode pedir confirmação. O Windows x64 é a única plataforma cujo app de desktop instala as atualizações sozinho. No Windows, o Noyce lê as distribuições WSL em execução e inicia os agentes dentro delas. Seus dados continuam em `~/.noyce` ao atualizar ou reinstalar.
+Os instaladores do Windows não têm assinatura Authenticode, então o SmartScreen pode exibir um aviso. Os apps do macOS não são notarizados, então o Gatekeeper pode pedir confirmação. O Windows x64 é a única plataforma cujo app de desktop instala as atualizações sozinho. No Windows, o Noyce lê as distribuições WSL em execução e inicia os agentes dentro delas. Seus dados continuam em `~/.noyce` ao atualizar ou reinstalar. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 

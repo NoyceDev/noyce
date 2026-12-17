@@ -57,7 +57,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows のインストーラーには Authenticode 署名がないため、SmartScreen が警告を出すことがあります。macOS アプリは公証されていないため、Gatekeeper が確認を求めることがあります。デスクトップアプリが自分で更新をインストールするのは Windows x64 だけです。Windows では、実行中の WSL ディストリビューションを読み取り、その中でエージェントを起動します。更新や再インストールをしてもデータは `~/.noyce` に残ります。
+Windows のインストーラーには Authenticode 署名がないため、SmartScreen が警告を出すことがあります。macOS アプリは公証されていないため、Gatekeeper が確認を求めることがあります。デスクトップアプリが自分で更新をインストールするのは Windows x64 だけです。Windows では、実行中の WSL ディストリビューションを読み取り、その中でエージェントを起動します。更新や再インストールをしてもデータは `~/.noyce` に残ります。 [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 
