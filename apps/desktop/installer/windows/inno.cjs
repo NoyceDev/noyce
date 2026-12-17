@@ -1,4 +1,4 @@
-// Builds Noyce-Setup.exe from a packaged Windows app with Inno Setup 6 (installer/windows/noyce.iss).
+// Builds Noyce-Setup.exe (x64) or Noyce-Setup-arm64.exe (Windows on ARM) from a packaged Windows app with Inno Setup 6 (installer/windows/noyce.iss).
 // Used by the Electron Forge maker in forge.config.cjs, so `npm run make` on Windows produces it.
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -22,11 +22,13 @@ function findCompiler(env = process.env, exists = fs.existsSync) {
 }
 
 /** The ISCC command line for a packaged app folder. */
-function compilerArguments({ sourceDir, outputDir, version }) {
+function compilerArguments({ sourceDir, outputDir, version, arch = 'x64' }) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Version ${version} is not in x.y.z form, which the Windows installer needs.`);
+  if (!['x64', 'arm64'].includes(arch)) throw new Error(`The Windows installer is built for x64 or arm64, not ${arch}.`);
   return [
     '/Q',
     `/DAppVersion=${version}`,
+    `/DArch=${arch}`,
     `/DSourceDir=${sourceDir}`,
     `/DRepoRoot=${repoRoot}`,
     `/DOutputDir=${outputDir}`,
@@ -34,16 +36,21 @@ function compilerArguments({ sourceDir, outputDir, version }) {
   ];
 }
 
-function buildInstaller({ sourceDir, outputDir, version, compiler = findCompiler() }) {
+/** The setup file name for an architecture. */
+function installerName(arch = 'x64') {
+  return arch === 'arm64' ? 'Noyce-Setup-arm64.exe' : 'Noyce-Setup.exe';
+}
+
+function buildInstaller({ sourceDir, outputDir, version, arch = 'x64', compiler = findCompiler() }) {
   if (!fs.existsSync(path.join(sourceDir, 'noyce-desktop.exe'))) {
     throw new Error(`${sourceDir} does not contain noyce-desktop.exe. Run electron-forge package for win32 first.`);
   }
   fs.mkdirSync(outputDir, { recursive: true });
-  const output = path.join(outputDir, 'Noyce-Setup.exe');
+  const output = path.join(outputDir, installerName(arch));
   fs.rmSync(output, { force: true });
-  execFileSync(compiler, compilerArguments({ sourceDir, outputDir, version }), { stdio: 'inherit' });
-  if (!fs.existsSync(output)) throw new Error('Inno Setup finished without writing Noyce-Setup.exe.');
+  execFileSync(compiler, compilerArguments({ sourceDir, outputDir, version, arch }), { stdio: 'inherit' });
+  if (!fs.existsSync(output)) throw new Error(`Inno Setup finished without writing ${installerName(arch)}.`);
   return output;
 }
 
-module.exports = { buildInstaller, compilerArguments, findCompiler };
+module.exports = { buildInstaller, compilerArguments, findCompiler, installerName };

@@ -14,10 +14,12 @@ type DownloadAction = { label: string; href: string; detail: string };
 
 const platforms = [
   {
-    id: "windows", name: "Windows", detail: "Windows · x64",
+    id: "windows", name: "Windows", detail: "Windows · x64 & ARM64",
     body: "Launch Claude Code, Codex and Antigravity, continue conversations, review diffs and pull requests, and keep a separate workspace terminal close at hand.",
     actions: [
       {label: "Download Windows installer", href: "/downloads/Noyce-Setup.exe", detail: "Windows x64 setup wizard, no administrator needed"},
+      {label: "Download for Windows on ARM", href: "/downloads/Noyce-Setup-arm64.exe", detail: "ARM64 setup wizard for Snapdragon and other ARM PCs"},
+      {label: "Download Windows on ARM ZIP", href: `/downloads/Noyce-win32-arm64-${version}.zip`, detail: "Portable ARM64 desktop app"},
       {label: "Download ZIP", href: `/downloads/Noyce-v${version}-windows-x64.zip`, detail: "CLI and installer archive"},
       {label: "Download Windows ARM64 CLI", href: `/downloads/Noyce-v${armCli}-windows-arm64-cli.zip`, detail: "CLI only; no desktop installer"},
     ] as DownloadAction[], command: null,

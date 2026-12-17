@@ -5,14 +5,15 @@ const { MakerBase } = require('@electron-forge/maker-base');
 const { buildInstaller } = require('./installer/windows/inno.cjs');
 const { version } = require('./package.json');
 
-// Windows setup wizard (Inno Setup 6): out/make/inno/x64/Noyce-Setup.exe. See installer/windows/noyce.iss.
+// Windows setup wizard (Inno Setup 6): out/make/inno/x64/Noyce-Setup.exe, or out/make/inno/arm64/Noyce-Setup-arm64.exe
+// for Windows on ARM. See installer/windows/noyce.iss.
 class MakerInno extends MakerBase {
   name = 'inno';
   defaultPlatforms = ['win32'];
   isSupportedOnCurrentPlatform() { return process.platform === 'win32'; }
   async make({ dir, makeDir, packageJSON, targetArch }) {
-    if (targetArch !== 'x64') throw new Error(`The Windows installer is built for x64 only, not ${targetArch}.`);
-    return [buildInstaller({ sourceDir: dir, outputDir: path.join(makeDir, 'inno', targetArch), version: packageJSON.version })];
+    if (targetArch !== 'x64' && targetArch !== 'arm64') throw new Error(`The Windows installer is built for x64 or arm64, not ${targetArch}.`);
+    return [buildInstaller({ sourceDir: dir, outputDir: path.join(makeDir, 'inno', targetArch), version: packageJSON.version, arch: targetArch })];
   }
 }
 

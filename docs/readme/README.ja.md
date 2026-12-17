@@ -38,7 +38,7 @@ Noyce, the open-source Agentic Development Environment(オープンソースの�
 
 | プラットフォーム | Noyce を入手 |
 | :--- | :--- |
-| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (ユーザー単位のインストール、管理者権限は不要) |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (ARM64) (ユーザー単位のインストール、管理者権限は不要) |
 | **macOS** | `Noyce-<version>-arm64.dmg` (Apple シリコン), `Noyce-<version>-x64.dmg` (Intel), 入手先: [最新リリース](https://noyce.dev/downloads) |
 | **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 入手先: [最新リリース](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 以降。ブラウザーで求められたらインストールを許可してください) |

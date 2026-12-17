@@ -7,7 +7,7 @@ const { version } = packageInfo;
 const unix = platformVersions.unix || version;
 const armCli = platformVersions.windowsArm64Cli || version;
 const assets = new Map<string, string>([
-  ...['Noyce-Setup.exe', 'noyce.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.html', `Noyce-v${version}-windows-x64.zip`,
+  ...['Noyce-Setup.exe', 'Noyce-Setup-arm64.exe', `Noyce-win32-arm64-${version}.zip`, 'noyce.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.html', `Noyce-v${version}-windows-x64.zip`,
     `noyce-android-${version}.apk`, `SHA256SUMS-v${version}.txt`, 'SHA256SUMS'].map((name) => [name, version] as const),
   [`Noyce-v${armCli}-windows-arm64-cli.zip`, armCli],
   ...[`Noyce-${unix}-arm64.dmg`, `Noyce-${unix}-x64.dmg`,

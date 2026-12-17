@@ -36,7 +36,7 @@ Noyce, the open-source Agentic Development Environment, is a desktop app that ru
 
 | Platform | Get Noyce |
 | :--- | :--- |
-| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (per-user install, no administrator prompt) |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM); per-user install, no administrator prompt |
 | **macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), from the [downloads page](https://noyce.dev/downloads) |
 | **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, from the [downloads page](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 or later, allow installs from your browser when asked) |
@@ -55,7 +55,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows installers are not Authenticode-signed, so SmartScreen may warn. macOS apps are not notarized, so Gatekeeper may ask you to confirm. Windows x64 is the only platform whose desktop app installs updates itself. On Windows, Noyce reads running WSL distros and launches agents inside them. Your data stays in `~/.noyce` when you update or reinstall.
+Windows installers are not Authenticode-signed, so SmartScreen may warn. macOS apps are not notarized, so Gatekeeper may ask you to confirm. Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. On Windows, Noyce reads running WSL distros and launches agents inside them. Your data stays in `~/.noyce` when you update or reinstall.
 
 </details>
 
@@ -421,6 +421,7 @@ Approvals depend on what the provider exposes. Observing an agent does not prove
 | Platform | Distribution | Verified in |
 | :--- | :--- | :--- |
 | **Windows x64** | Installer, zip, npm | CI, including install, reinstall and uninstall |
+| **Windows ARM64** | Installer, zip, npm | CI on a Windows on ARM runner, including install, reinstall and uninstall |
 | **Windows arm64** | CLI zip, npm | CI build and import checks |
 | **macOS** (Apple silicon, Intel) | dmg, zip, CLI, npm | CI build and packaged smoke test |
 | **Linux x64** | deb, zip, CLI, npm | CI build and packaged smoke test |

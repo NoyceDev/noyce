@@ -4,10 +4,9 @@
 
 The stable release of everything since 2.2.3: the Petrol & Copper look, agents on your own machines over SSH, chats that start from a repository, and one Tasks page for GitHub, Linear and Jira.
 
-Windows and Android are out first. The macOS, Linux and npm packages for 2.3.2 follow; until then the downloads page serves 2.2.3 for those platforms.
-
 ### New
 
+- Windows on ARM: a native ARM64 desktop app with its own setup, `Noyce-Setup-arm64.exe`, built and install-tested on a Windows on ARM machine in CI. It updates itself like the x64 app.
 - Start from a repository on an SSH machine: Noyce clones it into `~/noyce/repos` there (or updates the copy already there) and starts the chat in it. Your GitHub, GitLab or Bitbucket sign-in is used for that clone only and is never saved on the machine.
 - Tasks has a Runs on choice, so a task's chat can start on an SSH machine with the agents found there.
 - GitHub: after you sign in, Settings asks you to pick the repositories Noyce may use and notices when you are done. When the Noyce app is not installed but the GitHub CLI is signed in, Noyce uses that sign-in for the repository list and clones.
