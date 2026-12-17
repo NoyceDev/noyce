@@ -1,0 +1,28 @@
+name: README download links
+
+# Every download link in the README and its translations must resolve: a renamed or not-yet-uploaded
+# release asset fails here instead of reaching readers. Runs when the READMEs change on main, daily
+# (assets can be removed from a release), and on demand after publishing a release.
+on:
+  push:
+    branches: [main]
+    paths: ['README.md', 'docs/readme/**', 'scripts/check-download-links.mjs']
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  links:
+    name: download links resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: node --test scripts/check-download-links.test.mjs
+      - run: node scripts/check-download-links.mjs

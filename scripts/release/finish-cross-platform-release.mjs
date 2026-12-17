@@ -411,6 +411,11 @@ if (!dryRun) {
   // --- Step 7: website ---
   run('npx', ['vercel@latest', 'deploy', '--prod', '--yes'], { cwd: root, mutates: true });
   log('release', 'website deployed to production');
+  // Every README download link must resolve now that the assets and the site are live.
+  if (!dryRun) {
+    run('node', ['scripts/check-download-links.mjs']);
+    log('verify', 'README download links resolve');
+  }
 
   // --- Step 8: npm publish ---
   if (!skipPublish) {
