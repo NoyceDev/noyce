@@ -30,6 +30,8 @@ test('the Agent tools choice is saved per integration and survives a reload', as
   await github.getByRole('radio', { name: 'Off' }).click();
   await expect(github.getByRole('radio', { name: 'Off' })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByText('Agents can read GitHub but cannot write to it.')).toBeVisible();
+  // The choice shows at once; the radios come back once the daemon saved it. A reload before then drops the save.
+  await expect(github.getByRole('radio', { name: 'Off' })).toBeEnabled();
 
   await page.reload();
   await expect(page.locator('.app')).toBeVisible();

@@ -15,6 +15,7 @@ import type { Chat, Reply, Source } from '../data/source';
 import { commandReply } from '../data/source';
 import { canUseTerminalPush, startTerminalTransport } from '../data/terminal-push';
 import { Confirm } from '../ui/Confirm';
+import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
 import { GitConflicts } from '../ui/GitConflicts';
 import type { RepoState } from '../ui/git-actions';
@@ -26,6 +27,7 @@ import { saveToDevice } from '../ui/save';
 import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 import { unwrapWholePaste } from '../ui/side-chat';
 import { normalizeNativeQueue, sendAllQueued, sendNowLabel, sendNowReceipt, type NativeQueueItem } from '../ui/queue';
+import { conversationKey } from '../data/snapshot-chats';
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
 
@@ -80,7 +82,8 @@ export function useSetup(source: Source, chat: Chat): [Setup | null, () => void]
   const waiting = Boolean(setup?.blocker);
   // A different chat's reading says nothing about this one, and keeping it would judge the new
   // chat by the old chat's turn for a whole round-trip.
-  useEffect(() => { setSetup(null); }, [chat.id]);
+  const conversation = conversationKey(chat);
+  useEffect(() => { setSetup(null); }, [conversation]);
   useEffect(() => {
     load();
     const t = window.setInterval(load, waiting ? 2000 : chat.state === 'idle' ? 15000 : 4000);
@@ -749,12 +752,18 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
   const [error, setError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
+  // Another folder starts blank; reading the same folder again (Retry, the chat's id settling)
+  // keeps its list until the answer, and an answer for a folder left behind is dropped.
+  const conversation = conversationKey(chat);
+  useEffect(() => { setEntries(null); }, [path, conversation]);
   useEffect(() => {
     if (!open) return;
-    setEntries(null); setError('');
+    let live = true;
+    setError('');
     source.command({ type: 'repo_files', session_id: chat.id, path }, 'repo_files')
-      .then((r) => setEntries(((r.entries as Entry[]) || []).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))))
-      .catch((e: Error) => { setEntries([]); setError(e.message); });
+      .then((r) => { if (live) setEntries(((r.entries as Entry[]) || []).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))); })
+      .catch((e: Error) => { if (live) { setEntries((v) => v ?? []); setError(e.message); } });
+    return () => { live = false; };
   }, [open, path, source, chat.id, retryTick]);
   const read = (p: string) => source.command({ type: 'repo_file', session_id: chat.id, path: p }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: r.attachment !== true })).catch((e: Error) => setError(e.message));
   return (
@@ -1086,18 +1095,12 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
           </button>
         )}
       </div>
-      <LoadingState
-        loading={items === null}
-        error={loadFailed ? 'the desktop did not answer' : ''}
-        what="queued messages"
-        onRetry={load}
-        compact
-        skeleton={<SkRows n={2} icon={false} />}
-      />
+      {/* No skeleton: the row keeps its empty line (hidden while queued messages are on their way). */}
+      {loadFailed && <LoadError what="queued messages" reason="the desktop did not answer" onRetry={load} compact />}
       {held && waiting.length > 0 && (
         <p className="meta" role="status">Paused because you pressed Stop. Send a message or use {sendNow.label} to continue.</p>
       )}
-      {!loadFailed && items?.length === 0 && nativeItems.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
+      {!loadFailed && !items?.length && nativeItems.length === 0 && <p className="ov-empty" aria-busy={items === null} style={items === null && chat.queuedCount ? { visibility: 'hidden' } : undefined}>Messages you send while the agent works, or schedule for later, wait here.</p>}
       {items?.map((q) => {
         if (q.status === 'uncertain' || q.status === 'failed') {
           return (
@@ -1191,8 +1194,8 @@ export function ActionsSection({ source, chat, branch, onDone }: { source: Sourc
   // A merge into the project that stopped on conflicts stays open until it is continued or aborted.
   const [mergeConflict, setMergeConflict] = useState<RepoState | null>(null);
   useEffect(() => {
-    setWorktree(null);
-    if (!branch) return;
+    // A refresh keeps the last reading on screen until the new one arrives.
+    if (!branch) { setWorktree(null); return; }
     let live = true;
     source.command({ type: 'worktree_status', session_id: chat.id }, 'worktree_status', 10000)
       .then((r) => {
@@ -1399,14 +1402,25 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
       .catch((e: Error) => { if (current) setError(e.message); });
     return () => { current = false; };
   }, [path, source, retryTick]);
+  // Focus moves in and stays in; Escape or Cancel gives it back to where it was.
+  const dialog = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialog);
+  // The parent passes a new onClose each render; a ref keeps focus from jumping back on every one.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const before = document.activeElement as HTMLElement | null;
+    dialog.current?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) close.current(); };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      if (before && before.isConnected) before.focus({ preventScroll: true });
+    };
+  }, []);
   return (
     <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal browser" role="dialog" aria-modal="true" aria-labelledby="browser-title">
+      <div ref={dialog} className="modal browser" role="dialog" aria-modal="true" aria-labelledby="browser-title" tabIndex={-1}>
         <header className="diff-head"><h2 id="browser-title" className="grow">Choose a folder</h2><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button></header>
         <form className="browser-path" onSubmit={(e) => { e.preventDefault(); if (typed.trim()) setPath(typed.trim()); }}>
           <label htmlFor="browser-input" className="sr">Folder path</label>

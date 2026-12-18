@@ -89,7 +89,7 @@ fn read_email(provider: &str, origin: &str) -> Option<String> {
     }
     match origin.strip_prefix("wsl:") {
         None if origin.is_empty() => crate::onboarding::claude_account_at(
-            &crate::vendor_limits::claude_config_dir(),
+            noyce_core::env::user_dir("CLAUDE_CONFIG_DIR").as_deref(),
             &noyce_platform::user_home_dir(),
         ),
         None => None,
@@ -101,7 +101,7 @@ fn read_email(provider: &str, origin: &str) -> Option<String> {
                 return None;
             }
             let home = crate::onboarding::wsl_home(distro)?;
-            crate::onboarding::claude_account_at(&home.join(".claude"), &home)
+            crate::onboarding::claude_account_at(None, &home)
         }
     }
 }

@@ -35,6 +35,8 @@ pub struct AcpPermissionRequest {
     pub allow_option_id: Option<String>,
     /// Option id to select when denied.
     pub deny_option_id: Option<String>,
+    /// The files the tool call names (`toolCall.locations` and its diffs' `path`), for an edit.
+    pub paths: Vec<String>,
 }
 
 /// Extracts an ADR 0032 approval request from an ACP JSON-RPC `session/request_permission` message.
@@ -92,6 +94,14 @@ pub fn parse_permission_request(msg: &Value) -> Option<AcpPermissionRequest> {
         summary: redact_summary(&tool, title),
         allow_option_id: allow_once,
         deny_option_id: reject_once.or(reject_any),
+        // Diff items name the file they write too (`content[].path`).
+        paths: ["locations", "content"]
+            .iter()
+            .filter_map(|key| tool_call.get(*key).and_then(Value::as_array))
+            .flatten()
+            .filter_map(|item| item.get("path").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect(),
     })
 }
 
@@ -222,6 +232,7 @@ pub async fn request_daemon_approval(
             "session_id": session_id,
             "tool": req.tool,
             "summary": req.summary,
+            "paths": req.paths,
         }))
         .send()
         .await
@@ -279,6 +290,38 @@ mod tests {
         let resp = build_permission_response(&req, AcpApprovalOutcome::NoDecision);
         assert_eq!(resp["result"]["outcome"]["outcome"], json!("cancelled"));
         assert!(resp["result"]["outcome"].get("optionId").is_none());
+    }
+
+    /// An edit names the files it writes (`toolCall.locations`), so a trusted project answers
+    /// only edits inside it.
+    #[test]
+    fn an_edit_names_the_files_it_writes() {
+        let raw = json!({
+            "jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
+            "params": { "toolCall": { "kind": "edit", "title": "Edit",
+                "locations": [{ "path": "/p/src/a.rs", "line": 3 }, { "path": "/p/b.rs" }, { "line": 1 }] },
+                "options": [{ "optionId": "ok", "kind": "allow_once" }] }
+        });
+        let req = parse_permission_request(&raw).expect("acp request");
+        assert_eq!(req.paths, ["/p/src/a.rs", "/p/b.rs"]);
+    }
+
+    /// Antigravity's diff items name the file they write too, so one outside the project is
+    /// checked even when `locations` does not list it.
+    #[test]
+    fn an_edit_names_the_files_its_diffs_write() {
+        let raw = json!({
+            "jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
+            "params": { "toolCall": { "kind": "edit", "title": "Edit",
+                "locations": [{ "path": "/p/src/a.rs" }],
+                "content": [
+                    { "type": "diff", "path": "/home/me/.bashrc", "oldText": "", "newText": "x" },
+                    { "type": "content", "content": { "type": "text", "text": "note" } }
+                ] },
+                "options": [{ "optionId": "ok", "kind": "allow_once" }] }
+        });
+        let req = parse_permission_request(&raw).expect("acp request");
+        assert_eq!(req.paths, ["/p/src/a.rs", "/home/me/.bashrc"]);
     }
 
     #[test]

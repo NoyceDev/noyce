@@ -2,7 +2,7 @@
 // Android side of the harness (CI only; needs an emulator and the local stack from run.mjs --keep-up).
 //
 //   node scripts/remote-harness/android.mjs build     debug APK whose console is the local one
-//   node scripts/remote-harness/android.mjs measure   install, cold open, chat open, screenshots
+//   node scripts/remote-harness/android.mjs measure   install, cold open, chat open, relaunch, screenshots
 //
 // The emulator reaches the host's services through `adb reverse`, so the app sees 127.0.0.1 (a
 // secure context; WebCrypto is unavailable on http://10.0.2.2) and every service address matches
@@ -210,6 +210,30 @@ export async function openSeededChat(page, state, { sleepFn = sleep } = {}) {
   });
 }
 
+/** Console pages the WebView debug socket lists (every WebView of the app process, shown or not). */
+export async function pageTargets(base = 'http://127.0.0.1:9222') {
+  const targets = await (await fetch(`${base}/json`, { signal: AbortSignal.timeout(10_000) })).json();
+  return targets.filter((t) => t.type === 'page');
+}
+
+/**
+ * A relaunch must leave exactly one console page, a new one. A page the old activity left running
+ * holds the Remote link and pairs as a second phone, so the one on screen cannot connect.
+ */
+export async function expectOnePageAfter(relaunch, { list = pageTargets, sleepFn = sleep, timeoutMs = 30_000 } = {}) {
+  const before = new Set((await list()).map((t) => t.id));
+  relaunch();
+  const end = Date.now() + timeoutMs;
+  let pages = [];
+  for (;;) {
+    pages = await list().catch(() => pages);
+    if (pages.length === 1 && !before.has(pages[0].id)) return pages[0];
+    if (Date.now() > end) break;
+    await sleepFn(500);
+  }
+  throw new Error(`expected one new console page after the relaunch, found ${pages.length}: ${JSON.stringify(pages.map((t) => ({ id: t.id, old: before.has(t.id), description: t.description })))}`);
+}
+
 const current = { page: null };
 async function measure() {
   try {
@@ -249,15 +273,27 @@ async function measure() {
     await openSeededChat(page, state);
     timings.chatOpenMs = Date.now() - t1;
     shot('chat-open');
+
+    // Relaunch: the app does not handle a font size change itself, so Android recreates the activity.
+    try {
+      await expectOnePageAfter(() => adb('shell', 'settings', 'put', 'system', 'font_scale', '1.15'));
+      await page.waitForSelector(ready, { timeout: 120_000 });
+      shot('relaunched');
+    } finally {
+      adb('shell', 'settings', 'put', 'system', 'font_scale', '1.0');
+    }
     await browser.close();
     writeFileSync(path.join(outDir, 'android-timings.json'), `${JSON.stringify(timings, null, 2)}\n`);
     console.log(JSON.stringify(timings));
   } catch (err) {
     try { shot('failure'); } catch { /* emulator gone */ }
+    try { console.error('[android-harness] page targets:', JSON.stringify((await pageTargets()).map((t) => ({ id: t.id, url: t.url, description: t.description })))); } catch { /* no debug socket */ }
     try { console.error('[android-harness] page snapshot:', await current.page?.snapshot()); } catch (e) { console.error('[android-harness] snapshot failed:', e instanceof Error ? e.message : e); }
     try {
       const st = JSON.parse(readFileSync(path.join(outDir, 'state.json'), 'utf8'));
-      console.error('[android-harness] probe:', await current.page?.probe([`${st.supabaseUrl}/auth/v1/health`, `${st.relayUrl}/harness-probe-room-0000?role=phone`, st.relayUrl.replace('ws:', 'http:').replace('/relay', '/health')]));
+      // The relay is probed over WebSocket only: the console's CSP allows no plain HTTP to it, so a
+      // fetch of its /health always reads "Failed to fetch" from the page.
+      console.error('[android-harness] probe:', await current.page?.probe([`${st.supabaseUrl}/auth/v1/health`, `${st.relayUrl}/harness-probe-room-0000?role=phone`]));
     } catch (e) { console.error('[android-harness] probe failed:', e instanceof Error ? e.message : e); }
     dumpLogcat();
     throw err;

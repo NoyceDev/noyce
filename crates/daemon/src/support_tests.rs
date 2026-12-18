@@ -158,6 +158,52 @@ fn log_files_are_tailed_and_redacted() {
 }
 
 #[test]
+fn the_daemons_own_lines_come_first_and_chromium_noise_is_left_out() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut daemon = String::new();
+    for i in 0..3 {
+        daemon.push_str(&format!(
+            "[12345:6789:1217/024838.123:ERROR:cache_util_win.cc(20)] Unable to move the cache: Access is denied. (0x5)\n2026-12-17T21:48:3{i}Z  WARN noyce_daemon: daemon line {i}\n"
+        ));
+    }
+    std::fs::write(dir.path().join("daemon.log"), &daemon).expect("write");
+    // A newer, large file of another kind must not push the daemon's lines out.
+    std::fs::write(dir.path().join("discord.log"), "x\n".repeat(400 * 1024)).expect("write");
+    // The desktop app's own log sits in the same folder and is sent too.
+    std::fs::write(
+        dir.path().join("desktop.log"),
+        "2026-12-17T21:48:40Z renderer stopped responding; reloading\n",
+    )
+    .expect("write");
+    let (text, files) = collect_logs(dir.path(), None);
+    assert_eq!(files, 3);
+    let desktop_at = text
+        .find("===== desktop.log =====")
+        .expect("desktop section");
+    assert!(
+        desktop_at
+            < text
+                .find("===== discord.log =====")
+                .expect("discord section")
+    );
+    assert!(text.contains("renderer stopped responding"), "{text}");
+    let daemon_at = text.find("===== daemon.log =====").expect("daemon section");
+    assert!(
+        daemon_at
+            < text
+                .find("===== discord.log =====")
+                .expect("discord section")
+    );
+    for i in 0..3 {
+        assert!(text.contains(&format!("daemon line {i}")), "{text}");
+    }
+    assert!(!text.contains("Unable to move the cache"));
+    assert!(text.contains("[3 lines of Chromium cache messages were left out.]"));
+    assert!(text.contains("[Older lines were left out"));
+    assert!(text.len() <= MAX_ATTACHMENT_BYTES + 128);
+}
+
+#[test]
 fn keep_tail_cuts_on_a_line_and_says_so() {
     let text = "aaaa\nbbbb\ncccc\n";
     let out = keep_tail(text, 8);

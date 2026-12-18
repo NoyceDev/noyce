@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 
-const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('playwright');
+const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('@playwright/test');
 const pub = fileURLToPath(new URL('../web/public/', import.meta.url));
 const display = readFileSync(path.join(pub, 'fonts', 'geist-variable.woff2')).toString('base64');
 const body = readFileSync(path.join(pub, 'fonts', 'inter-variable.woff2')).toString('base64');

@@ -50,7 +50,16 @@ pub(super) async fn projects_handler(
     }
     let range = range.to_owned();
     let projects = crate::reads::read(&state.db, move |db| {
-        db.generate_project_report(&range, params.from.as_deref(), params.to.as_deref())
+        if params.ssh == Some(true) {
+            crate::ssh_remote::projects_with_machines(
+                db,
+                &range,
+                params.from.as_deref(),
+                params.to.as_deref(),
+            )
+        } else {
+            db.generate_project_report(&range, params.from.as_deref(), params.to.as_deref())
+        }
     })
     .await
     .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?

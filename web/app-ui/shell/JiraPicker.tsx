@@ -6,12 +6,13 @@ import { Select, SelectOption } from '../ui/Select';
 import { explainServiceError } from '../ui/service-error';
 import {
   branchNameForIssue,
-  buildJiraSearchParams,
   initialPromptForIssue,
   jiraErrorCode,
   jiraErrorNeedsSettings,
   jiraStatusTone,
   jiraUpdated,
+  jiraLink,
+  searchJiraIssues,
   type JiraIssue,
   type JiraSessionLink,
 } from '../ui/jira';
@@ -40,7 +41,6 @@ export function JiraPicker({
   /** Shown as a toast after the picker closes, for example when a session started but only partly set up. */
   onNotice?: (message: string) => void;
 }) {
-  const api = source.desktop;
   const dialog = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const [jql, setJql] = useState('');
@@ -77,20 +77,17 @@ export function JiraPicker({
   const pickedModel = agentModels.some((m) => m.id === model) ? model : '';
 
   const search = useCallback(async (opts?: { q?: string; jql?: string; mine?: boolean }) => {
-    if (!api) return;
     setLoading(true);
     setActionError(null);
     setError('');
     setErrorCode('');
     setErrorRetryable(false);
     try {
-      const qs = buildJiraSearchParams({
+      const list = await searchJiraIssues(source, {
         q: opts?.q ?? query,
         jql: opts?.jql ?? (showJql ? jql : ''),
         mine: opts?.mine ?? mineOnly,
       });
-      const res = await api.get<{ issues: JiraIssue[]; jql: string }>(`jira/issues?${qs}`);
-      const list = res.issues || [];
       setIssues(list);
       setSelected((prev) => (prev && list.some((i) => i.key === prev.key) ? prev : list[0] ?? null));
     } catch (e) {
@@ -103,18 +100,21 @@ export function JiraPicker({
     } finally {
       setLoading(false);
     }
-  }, [api, jql, mineOnly, query, showJql]);
+  }, [jql, mineOnly, query, showJql, source]);
 
   useEffect(() => {
     void search();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A ref, so a new onClose from the parent does not move focus back to the dialog.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     dialog.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { onClose(); return; }
+      if (e.key === 'Escape') { close.current(); return; }
       if (e.key !== 'Tab' || !dialog.current) return;
       const focusable = Array.from(dialog.current.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'));
       if (focusable.length === 0) return;
@@ -129,10 +129,9 @@ export function JiraPicker({
       window.removeEventListener('keydown', onKey);
       before?.focus();
     };
-  }, [onClose]);
+  }, []);
 
   const linkIssue = async (targetSessionId: string, issue: JiraIssue): Promise<JiraSessionLink> => {
-    if (!api) throw new Error('Desktop daemon is not connected.');
     const payload: JiraSessionLink = {
       key: issue.key,
       summary: issue.summary,
@@ -140,11 +139,7 @@ export function JiraPicker({
       url: issue.url,
       project_key: issue.project_key,
     };
-    const res = await api.put<{ issue: JiraSessionLink }>(
-      `sessions/${encodeURIComponent(targetSessionId)}/jira`,
-      payload,
-    );
-    return res.issue || payload;
+    return (await jiraLink(source, targetSessionId, payload)) || payload;
   };
 
   const handleLinkExisting = async (issue: JiraIssue) => {

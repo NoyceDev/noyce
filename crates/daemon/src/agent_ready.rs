@@ -92,10 +92,13 @@ pub(crate) async fn probe_unattended_with_env(
     let Some((program, args)) = status_args(provider) else {
         return Probe::Unknown;
     };
-    let command = check_command_with_env(program, args, repo, env_overrides);
-    tokio::task::spawn_blocking(move || run_check(command))
-        .await
-        .unwrap_or(Probe::Unknown)
+    // Building a WSL check may scan the distro (`wsl.exe`), so it is built off the async workers.
+    let (repo, env_overrides) = (repo.to_owned(), env_overrides.to_vec());
+    tokio::task::spawn_blocking(move || {
+        run_check(check_command_with_env(program, args, &repo, &env_overrides))
+    })
+    .await
+    .unwrap_or(Probe::Unknown)
 }
 
 /// Probes `provider`'s sign-in status in `repo` under the default environment without sending a
@@ -160,13 +163,18 @@ fn check_command_with_env(
     env_overrides: &[(String, String)],
 ) -> std::process::Command {
     let mut command = match noyce_pty::wsl::target(repo) {
-        Some((distro, _)) => {
+        Some((distro, cwd)) => {
+            // The distro's CLI by the path the shared scan found (`~/.local/bin`, nvm, ...).
+            let inner = noyce_pty::LaunchCommand {
+                executable: program.to_owned(),
+                arguments: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            };
             let mut command = std::process::Command::new("wsl.exe");
-            let line = std::iter::once(program)
-                .chain(args.iter().copied())
-                .collect::<Vec<_>>()
-                .join(" ");
-            command.args(["-d", &distro, "--exec", "sh", "-lc", &line]);
+            match noyce_pty::wsl::wrap_with_env(&distro, &cwd, &inner, &[]) {
+                Ok(wrapped) => command.args(wrapped.arguments),
+                // An unusable distro name: wsl.exe refuses it, so the check reads as unknown.
+                Err(_) => command.args(["-d", &distro, "--exec", program]).args(args),
+            };
             let mut wslenv_keys: Vec<String> = Vec::new();
             for (key, value) in env_overrides {
                 if PROFILE_CREDENTIAL_ENVS.contains(&key.as_str())

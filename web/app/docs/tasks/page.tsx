@@ -62,7 +62,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"On a phone"}</h2>
-        <p>{"Tasks is in the bottom bar. GitHub and Linear work through your computer the same way; Jira issues open from Noyce on your computer."}</p>
+        <p>{"Tasks is in the bottom bar and works the same through your computer, Jira included. A phone can name only folders Noyce already knows as projects."}</p>
       </section>
       <section>
         <h2>{"From the CLI"}</h2>

@@ -167,17 +167,20 @@ export function ActivityPane({
   }, [undo]);
 
   // Phone sheet behaves as a modal dialog: focus moves in, Escape closes, focus returns.
+  // onClose sits in a ref so a new one from the parent does not pull focus back to the sheet.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     if (!isPhone) return undefined;
     const opener = document.activeElement as HTMLElement | null;
     paneRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close.current(); };
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
       opener?.focus?.();
     };
-  }, [isPhone, onClose]);
+  }, [isPhone]);
 
   const handleOpen = (item: ActivityItem) => {
     // Bot rows have no chat yet: they open Automations, where requests and bots live.

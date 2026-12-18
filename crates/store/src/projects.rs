@@ -35,6 +35,10 @@ pub struct ProjectUsage {
     /// Hidden from project lists by the user; its usage still counts everywhere.
     #[serde(default)]
     pub archived: bool,
+    /// Where the project's folder lives, so a new chat there runs in the same place. `None` for a
+    /// row with no folder (shared scratch buckets).
+    #[serde(default)]
+    pub place: Option<noyce_core::place::Place>,
 }
 
 pub(crate) fn antigravity_workspace(root: &std::path::Path, conv_id: &str) -> Option<String> {
@@ -168,19 +172,8 @@ impl Database {
     /// # Errors
     /// Returns [`Error`] if querying or updating the local SQLite store fails.
     pub fn reconcile_antigravity_projects(&mut self) -> Result<usize, Error> {
-        let gemini_base = std::env::var("GEMINI_HOME")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map_or_else(
-                || {
-                    let home = std::env::var("USERPROFILE")
-                        .or_else(|_| std::env::var("HOME"))
-                        .map(std::path::PathBuf::from)
-                        .unwrap_or_else(|_| std::path::PathBuf::from("."));
-                    home.join(".gemini")
-                },
-                std::path::PathBuf::from,
-            );
+        let gemini_base = noyce_core::env::user_dir("GEMINI_HOME")
+            .unwrap_or_else(|| noyce_core::env::home_dir().join(".gemini"));
 
         let agy_db_path = gemini_base
             .join("antigravity")
@@ -314,13 +307,8 @@ impl Database {
     /// the IDE and CLI summary databases under `GEMINI_HOME` (default `~/.gemini`).
     #[must_use]
     pub fn find_antigravity_workspace(&self, conv_id: &str) -> Option<String> {
-        let home = std::env::var("USERPROFILE")
-            .or_else(|_| std::env::var("HOME"))
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| std::path::PathBuf::from("."));
-
-        let root = std::env::var_os("GEMINI_HOME")
-            .map_or_else(|| home.join(".gemini"), std::path::PathBuf::from);
+        let root = noyce_core::env::user_dir("GEMINI_HOME")
+            .unwrap_or_else(|| noyce_core::env::home_dir().join(".gemini"));
         antigravity_workspace(&root, conv_id)
     }
 
@@ -407,12 +395,15 @@ impl Database {
                     TrustLevel::Estimated
                 },
                 archived: false,
+                place: None,
             })
         })?;
         let mut rows = rows.collect::<Result<Vec<_>, _>>().map_err(Error::from)?;
         let archived = self.archived_projects()?;
         for row in &mut rows {
             row.archived = archived.contains(&row.id);
+            row.place = (!row.repo_root.trim().is_empty())
+                .then(|| noyce_core::place::Place::of_folder(&row.repo_root));
         }
         Ok(rows)
     }
@@ -523,6 +514,52 @@ mod tests {
                 .as_deref()
                 .is_some_and(|stamp| stamp.starts_with("2026-11-11T12:00:00"))
         );
+    }
+
+    #[test]
+    fn project_report_rows_carry_the_place_of_their_folder() {
+        use noyce_core::place::Place;
+        let db = crate::Database::open_in_memory().expect("db");
+        for (id, root) in [
+            ("win", r"C:\work\shop"),
+            ("wsl", r"\\wsl.localhost\Ubuntu-22.04\home\a\shop"),
+            ("wsl-dollar", r"\\wsl$\Debian\home\a\api"),
+            ("linux", "/home/a/site"),
+            ("scratch", ""),
+        ] {
+            db.conn
+                .execute(
+                    "INSERT INTO project(id,canonical_key,repo_root,name) VALUES (?1,?1,?2,?1)",
+                    rusqlite::params![id, root],
+                )
+                .expect("project");
+            db.conn
+                .execute(
+                    "INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at) VALUES (?1,'codex','cli',?1,'idle','2026-11-11T00:00:00Z','2026-11-11T00:00:00Z')",
+                    rusqlite::params![id],
+                )
+                .expect("session");
+            db.conn
+                .execute(
+                    "INSERT INTO usage_record VALUES (?1,?1,'2026-11-11T00:00:00Z','gpt',5,5,0,0,0,0,10,NULL,1.0,0.0,'exact','v')",
+                    rusqlite::params![id],
+                )
+                .expect("usage");
+        }
+        let rows = db
+            .generate_project_report("all", None, None)
+            .expect("project rollups");
+        let place = |id: &str| rows.iter().find(|r| r.id == id).expect(id).place.clone();
+        let wsl = |distro: &str| {
+            Some(Place::Wsl {
+                distro: distro.into(),
+            })
+        };
+        assert_eq!(place("win"), Some(Place::Local));
+        assert_eq!(place("wsl"), wsl("Ubuntu-22.04"));
+        assert_eq!(place("wsl-dollar"), wsl("Debian"));
+        assert_eq!(place("linux"), Some(Place::Local));
+        assert_eq!(place("scratch"), None);
     }
 
     #[test]

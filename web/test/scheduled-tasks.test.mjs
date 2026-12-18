@@ -85,6 +85,13 @@ test('Edit fills the same form from a saved task', () => {
   assert.deepEqual(req.interval_minutes, 360);
   assert.equal(req.model, 'gemini-4-hydrogen-high');
   assert.equal(toRequest(defaultForm(), 0).model, null);
+  // Where it runs: this computer unless the task names an SSH machine.
+  assert.equal(form.machine, '');
+  assert.equal(req.machine_id, null);
+  const onVm = formFromJob({ ...job, machine_id: 'vm1', repo: '/home/ubuntu/app' });
+  assert.equal(onVm.machine, 'vm1');
+  assert.equal(toRequest(onVm, 0).machine_id, 'vm1');
+  assert.equal(toRequest(onVm, 0).repo, '/home/ubuntu/app');
   const tasks = read('app-ui/screens/automations/ScheduledTasksTab.tsx');
   assert.match(tasks, /aria-label="Model"/);
 });
@@ -117,6 +124,8 @@ test('runs that need the owner come first and every state reads as plain words',
   assert.equal(runView(finished).label, 'Finished');
   assert.equal(runView(run({ status: 'awaiting_approval' })).label, 'Needs you');
   assert.equal(runView(run({ status: 'completed', needs_you: 'stale' })).label, 'Finished', 'an ended run never needs the owner');
+  // A run on an SSH machine shows the summary its agent wrote there (Noyce reads no transcript there).
+  assert.equal(runView(run({ status: 'completed', machine_id: 'vm', output: 'Fixed the flaky login test.' })).detail, 'Fixed the flaky login test.');
   assert.equal(startedBy(run({ event_key: 'missed:2026' })), 'Missed while Noyce was closed, run once on return');
   assert.equal(startedBy(run({ event_key: 'now:1' })), 'You chose Run now');
   assert.equal(lastRunByTask([finished, failed]).get('j').id, 'c');

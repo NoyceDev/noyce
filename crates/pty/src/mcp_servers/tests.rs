@@ -1084,15 +1084,18 @@ async fn handshake_stops_an_endless_output_line_before_the_time_limit() {
 
 #[tokio::test]
 async fn handshake_reports_a_missing_program_and_missing_values() {
+    // A full path in an empty folder: no PATH search, so a PATH entry the machine cannot read
+    // (a WSL `/mnt/c` mount that answers every lookup with an I/O error) cannot change it.
+    let dir = tempfile::tempdir().expect("dir");
+    let missing = dir.path().join("noyce-no-such-program-xyz");
     let server = McpServer {
         transport: Transport::Stdio {
-            command: "noyce-no-such-program-xyz".into(),
+            command: missing.to_string_lossy().into_owned(),
             args: vec![],
             env_keys: vec![],
         },
         ..stdio_server("m1", "x", &[])
     };
-    let dir = tempfile::tempdir().expect("dir");
     let outcome = handshake::test(
         &server,
         &ServerValues::default(),

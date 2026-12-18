@@ -2,6 +2,7 @@
 //!
 //! See `docs/SPEC.md` §3.6–§3.9 for the data model and invariants.
 
+pub mod agent_cli;
 pub mod agent_habits;
 pub mod approval;
 pub mod branding;
@@ -12,6 +13,7 @@ mod claude_folder;
 pub use claude_folder::{claude_folder_key, claude_start_folder};
 pub mod chat_title;
 pub mod containers;
+pub mod credential_sync;
 pub mod device;
 pub mod effort;
 pub mod env;
@@ -21,7 +23,9 @@ pub mod handoff;
 pub mod handoff_eval;
 pub mod hibernation;
 pub mod integration;
+pub mod model_display;
 pub mod notifications;
+pub mod place;
 pub mod presence;
 pub mod pricing;
 pub mod profiles;

@@ -5,8 +5,9 @@
 //! an installer automatically; Electron installs only on explicit user click or quit.
 //!
 //! Only a desktop install whose platform has an installer in the manifest downloads one. A copy
-//! installed from npm, or a desktop with no installer for its platform (macOS and Linux today),
-//! still compares versions and reports a newer one with how to get it, never "up to date".
+//! installed by a package manager (npm, Homebrew, AUR), a standalone CLI, or a desktop with no
+//! installer for its platform (macOS and Linux today) still compares versions and reports a
+//! newer one with how to get it, never "up to date".
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -14,11 +15,10 @@ use std::time::Duration;
 
 use chrono::Utc;
 use noyce_core::update::{
-    NPM_UPDATE_COMMAND, UPDATE_CHECK_INTERVAL_SECS, UpdateManifest, UpdateMethod,
-    UpdatePlatformAsset, UpdateStateKind, UpdateStatus, VersionSignatureStatus,
-    is_allowed_release_url, is_newer_version, platform_target, safe_asset_filename,
-    verify_ed25519_hex, verify_manifest_asset_signature, verify_manifest_version_signature,
-    verify_sha256_hex,
+    UPDATE_CHECK_INTERVAL_SECS, UpdateManifest, UpdateMethod, UpdatePlatformAsset, UpdateStateKind,
+    UpdateStatus, VersionSignatureStatus, is_allowed_release_url, is_newer_version,
+    platform_target, safe_asset_filename, verify_ed25519_hex, verify_manifest_asset_signature,
+    verify_manifest_version_signature, verify_sha256_hex,
 };
 use noyce_platform::noyce_home;
 use noyce_store::Database;
@@ -41,25 +41,52 @@ pub(crate) fn shared_state() -> &'static Arc<RwLock<UpdateStatus>> {
     })
 }
 
-/// How a copy whose executable is at `exe` on `os` updates. The npm launcher runs the binary
-/// from its platform package under `node_modules`; Windows desktop installs update in the app;
-/// every other copy is pointed at the downloads page.
+/// How a copy whose executable is at `exe` on `os` updates. Package managers come first: the
+/// npm launcher runs the binary from its platform package under `node_modules`, Homebrew keeps
+/// it in `<prefix>/Cellar/noyce/<version>/`, and the AUR package `noyce-bin` in
+/// `/usr/lib/noyce-bin/`. A Windows desktop install (setup, Scoop or winget all run the same
+/// setup) keeps it in `<app>\resources\bin` and updates in the app. Every other copy, the
+/// macOS and Linux desktop apps and a standalone CLI, is pointed at the downloads page.
+///
+/// `exe` should be the real path (symlinks resolved): Homebrew links `bin/noyce` and
+/// `opt/noyce` into the Cellar.
 pub(crate) fn update_method_for(os: &str, exe: Option<&Path>) -> UpdateMethod {
-    if exe.is_some_and(|path| {
-        path.components()
-            .any(|part| part.as_os_str() == "node_modules")
-    }) {
+    let parts: Vec<&std::ffi::OsStr> = exe
+        .map(|path| path.components().map(|part| part.as_os_str()).collect())
+        .unwrap_or_default();
+    if parts.iter().any(|part| *part == "node_modules") {
         return UpdateMethod::Npm;
     }
-    if os == "windows" {
+    if parts
+        .windows(2)
+        .any(|pair| pair[0] == "Cellar" && pair[1] == "noyce")
+    {
+        return UpdateMethod::Homebrew;
+    }
+    if os == "linux" && exe.is_some_and(|path| path.starts_with("/usr/lib/noyce-bin")) {
+        return UpdateMethod::Aur;
+    }
+    // `<app>\resources\bin\noyce.exe`: the folder the desktop setup installs and updates.
+    let desktop = parts.len() >= 3 && {
+        let dirs = &parts[parts.len() - 3..parts.len() - 1];
+        dirs[0].eq_ignore_ascii_case("resources") && dirs[1].eq_ignore_ascii_case("bin")
+    };
+    if os == "windows" && desktop {
         UpdateMethod::InApp
     } else {
         UpdateMethod::Download
     }
 }
 
+/// `update_method_for` on the real path of `exe`: macOS reports the `bin/noyce` link Homebrew
+/// made, not the Cellar file it points at.
+fn update_method_for_exe(os: &str, exe: Option<&Path>) -> UpdateMethod {
+    let real = exe.and_then(|path| std::fs::canonicalize(path).ok());
+    update_method_for(os, real.as_deref().or(exe))
+}
+
 fn current_method() -> UpdateMethod {
-    update_method_for(
+    update_method_for_exe(
         std::env::consts::OS,
         std::env::current_exe().ok().as_deref(),
     )
@@ -76,7 +103,7 @@ fn downloads_page() -> String {
 fn with_method(mut status: UpdateStatus, method: UpdateMethod) -> UpdateStatus {
     status.method = method;
     status.update_url = (method == UpdateMethod::Download).then(downloads_page);
-    status.update_command = (method == UpdateMethod::Npm).then(|| NPM_UPDATE_COMMAND.to_owned());
+    status.update_command = method.update_command().map(str::to_owned);
     status
 }
 
@@ -515,6 +542,7 @@ fn manifest_relay_applies(current_version: &str, manifest_version: &str) -> bool
 mod tests {
     use super::*;
     use axum::{Router, routing::get};
+    use noyce_core::update::{AUR_UPDATE_COMMAND, HOMEBREW_UPDATE_COMMAND, NPM_UPDATE_COMMAND};
     use serde_json::json;
     use sha2::{Digest, Sha256};
 
@@ -528,35 +556,148 @@ mod tests {
 
     #[test]
     fn install_method_comes_from_where_the_binary_lives() {
-        let npm = Path::new("/usr/lib/node_modules/@noycedev/cli-linux-x64/bin/noyce");
-        assert_eq!(update_method_for("linux", Some(npm)), UpdateMethod::Npm);
-        let npm_win = Path::new(
-            r"C:\Users\a\AppData\Roaming\npm\node_modules\@noycedev\cli-win32-x64\bin\noyce.exe",
+        let method = |os: &str, path: &str| update_method_for(os, Some(Path::new(path)));
+        assert_eq!(
+            method(
+                "linux",
+                "/usr/lib/node_modules/@noycedev/cli-linux-x64/bin/noyce"
+            ),
+            UpdateMethod::Npm
         );
-        // Path parsing follows the host OS; on Windows the npm path must still read as npm.
-        if cfg!(windows) {
-            assert_eq!(
-                update_method_for("windows", Some(npm_win)),
-                UpdateMethod::Npm
-            );
+        // Homebrew on Apple silicon, Intel macOS and Linux, and a custom prefix. The real
+        // path is what counts; the `bin/noyce` and `opt/noyce` links resolve into the Cellar.
+        for cellar in [
+            "/opt/homebrew/Cellar/noyce/2.3.2/libexec/noyce",
+            "/usr/local/Cellar/noyce/2.3.2/libexec/noyce",
+            "/home/linuxbrew/.linuxbrew/Cellar/noyce/2.3.2/libexec/noyce",
+            "/home/a/.linuxbrew/Cellar/noyce/2.3.2/libexec/noyce",
+        ] {
+            let os = if cellar.starts_with("/home") {
+                "linux"
+            } else {
+                "macos"
+            };
+            assert_eq!(method(os, cellar), UpdateMethod::Homebrew, "{cellar}");
         }
-        let desktop_win =
-            Path::new(r"C:\Users\a\AppData\Local\Programs\Noyce\resources\bin\noyce.exe");
+        // npm under Homebrew's node is still npm; a Cellar of another formula is not Homebrew.
         assert_eq!(
-            update_method_for("windows", Some(desktop_win)),
-            UpdateMethod::InApp
+            method(
+                "macos",
+                "/opt/homebrew/lib/node_modules/@noycedev/cli-darwin-arm64/bin/noyce"
+            ),
+            UpdateMethod::Npm
         );
-        let mac = Path::new("/Applications/Noyce.app/Contents/Resources/bin/noyce");
         assert_eq!(
-            update_method_for("macos", Some(mac)),
+            method("macos", "/opt/homebrew/Cellar/other/1.0/bin/noyce"),
             UpdateMethod::Download
         );
-        let deb = Path::new("/usr/lib/noyce/resources/bin/noyce");
+        // A link that was not resolved reads as what it is: a plain copy on PATH.
         assert_eq!(
-            update_method_for("linux", Some(deb)),
+            method("macos", "/opt/homebrew/bin/noyce"),
+            UpdateMethod::Download
+        );
+        assert_eq!(
+            method("linux", "/usr/lib/noyce-bin/noyce"),
+            UpdateMethod::Aur
+        );
+        // Only the folder the package installs to: a checkout named noyce-bin is a plain copy.
+        assert_eq!(
+            method("linux", "/home/a/src/noyce-bin/target/release/noyce"),
+            UpdateMethod::Download
+        );
+        assert_eq!(
+            method(
+                "macos",
+                "/Applications/Noyce.app/Contents/Resources/bin/noyce"
+            ),
+            UpdateMethod::Download
+        );
+        assert_eq!(
+            method("linux", "/usr/lib/noyce-desktop/resources/bin/noyce"),
+            UpdateMethod::Download
+        );
+        assert_eq!(
+            method("linux", "/home/a/.local/bin/noyce"),
             UpdateMethod::Download
         );
         assert_eq!(update_method_for("linux", None), UpdateMethod::Download);
+        assert_eq!(update_method_for("windows", None), UpdateMethod::Download);
+        // Path parsing follows the host OS, so Windows paths are checked on Windows.
+        if cfg!(windows) {
+            assert_eq!(
+                method(
+                    "windows",
+                    r"C:\Users\a\AppData\Roaming\npm\node_modules\@noycedev\cli-win32-x64\bin\noyce.exe"
+                ),
+                UpdateMethod::Npm
+            );
+            // Setup, Scoop and winget all install here and update in the app.
+            for desktop in [
+                r"C:\Users\a\AppData\Local\Programs\Noyce\resources\bin\noyce.exe",
+                r"\\?\C:\Users\a\AppData\Local\Programs\Noyce\resources\bin\noyce.exe",
+            ] {
+                assert_eq!(method("windows", desktop), UpdateMethod::InApp, "{desktop}");
+            }
+            // A standalone CLI has no app to run the installer, so it gets the downloads page.
+            assert_eq!(
+                method("windows", r"C:\Tools\noyce\noyce.exe"),
+                UpdateMethod::Download
+            );
+        } else {
+            assert_eq!(
+                method("windows", "/c/Noyce/resources/bin/noyce.exe"),
+                UpdateMethod::InApp
+            );
+            assert_eq!(
+                method("windows", "/c/Tools/noyce/noyce.exe"),
+                UpdateMethod::Download
+            );
+        }
+    }
+
+    #[test]
+    fn package_manager_installs_carry_their_update_command() {
+        let command = |method| with_method(UpdateStatus::initial("1.0.0", true), method);
+        for (method, expected) in [
+            (UpdateMethod::Npm, NPM_UPDATE_COMMAND),
+            (UpdateMethod::Homebrew, HOMEBREW_UPDATE_COMMAND),
+            (UpdateMethod::Aur, AUR_UPDATE_COMMAND),
+        ] {
+            let status = command(method);
+            assert_eq!(status.update_command.as_deref(), Some(expected));
+            assert!(status.update_url.is_none());
+        }
+        assert_eq!(HOMEBREW_UPDATE_COMMAND, "brew upgrade noyce");
+        let page = command(UpdateMethod::Download);
+        assert!(page.update_command.is_none());
+        assert!(page.update_url.is_some());
+        let app = command(UpdateMethod::InApp);
+        assert!(app.update_command.is_none() && app.update_url.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn current_method_reads_the_real_path_behind_a_homebrew_link() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cellar = dir
+            .path()
+            .join("Cellar")
+            .join("noyce")
+            .join("2.3.2")
+            .join("libexec");
+        std::fs::create_dir_all(&cellar).expect("cellar");
+        std::fs::write(cellar.join("noyce"), b"").expect("binary");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        std::os::unix::fs::symlink(cellar.join("noyce"), bin.join("noyce")).expect("link");
+        assert_eq!(
+            update_method_for_exe("macos", Some(&bin.join("noyce"))),
+            UpdateMethod::Homebrew
+        );
+        assert_eq!(
+            update_method_for_exe("macos", Some(&dir.path().join("missing"))),
+            UpdateMethod::Download
+        );
     }
 
     /// Serves `/latest.json` naming `version` with an installer for this machine's platform,

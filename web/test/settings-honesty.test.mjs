@@ -58,6 +58,10 @@ test('about never claims the latest version before a check, and names the right 
   const npm = describeUpdate({ ...base, state: 'available', available_version: '2.1.0', method: 'npm', update_command: NPM_UPDATE }, false);
   assert.match(npm.text, /Noyce 2\.1\.0 is available/);
   assert.deepEqual(npm.action, { kind: 'command', command: 'npm install -g @noycedev/cli@latest' });
+  const brew = describeUpdate({ ...base, state: 'available', available_version: '2.1.0', method: 'homebrew', update_command: 'brew upgrade noyce' }, false);
+  assert.deepEqual(brew.action, { kind: 'command', command: 'brew upgrade noyce' });
+  const aur = describeUpdate({ ...base, state: 'available', available_version: '2.1.0', method: 'aur', update_command: 'yay -S noyce-bin' }, false);
+  assert.deepEqual(aur.action, { kind: 'command', command: 'yay -S noyce-bin' });
 
   const mac = describeUpdate({ ...base, state: 'available', available_version: '2.1.0', method: 'download', update_url: 'https://noyce.dev/downloads' }, true);
   assert.match(mac.text, /Noyce 2\.1\.0 is available/);
@@ -67,6 +71,8 @@ test('about never claims the latest version before a check, and names the right 
   assert.deepEqual(win.action, { kind: 'restart' });
   assert.equal(describeUpdate({ ...base, state: 'downloading', available_version: '2.1.0' }, true).action.kind, 'check', 'no restart before the installer is verified');
   assert.match(autoUpdateCopy('npm').desc, /npm/);
+  assert.match(autoUpdateCopy('homebrew').desc, /Homebrew/);
+  assert.match(autoUpdateCopy('aur').desc, /AUR/);
   assert.match(autoUpdateCopy('in_app').desc, /downloads new versions/);
 });
 

@@ -1,21 +1,27 @@
 // Where first-run setup reads its live checks and keeps its progress. The desktop answers every
 // check; the demo answers with fixed sample results and says so, because it checks nothing.
 import type { Source } from './source';
-import { LEGACY_KEYS, parseState, projectPlaces, type OnboardingState, type PhoneStatus, type ProviderStatus, type TerminalAgent } from '../ui/setup-flow';
+import { LEGACY_KEYS, parseState, type OnboardingState, type PhoneStatus, type ProviderStatus, type TerminalAgent } from '../ui/setup-flow';
+import { isRemoteProject, placeOf, type Place } from './new-chat-place';
 
 export interface OnboardingBackend {
   /** True for the website demo: results are samples and nothing is checked or changed. */
   readonly demo: boolean;
   /** Live per-agent checks (`GET onboarding/status`), on this computer or inside a WSL distro. */
   status(distro?: string | null): Promise<ProviderStatus[]>;
-  /** Terminal agents Noyce knows how to find on this computer's PATH. */
-  terminalAgents(): Promise<TerminalAgent[]>;
+  /** Terminal agents Noyce knows how to find, on this computer or inside a running WSL distro. */
+  terminalAgents(distro?: string | null): Promise<TerminalAgent[]>;
   /** Where this desktop's projects live, most recent first: a WSL distro, or null for this computer. */
   projectPlaces(): Promise<(string | null)[]>;
+  /** The WSL distro a folder lives in, as the desktop names it; null for this computer or when it cannot say. */
+  distroOf(folder: string): Promise<string | null>;
   /** Calls `fn` when chats, projects or their messages change (history read late, say). */
   onProjectsMayChange(fn: () => void): () => void;
-  /** Saved progress, and whether Noyce itself was used here before (null when unknown). */
-  load(): Promise<{ state: OnboardingState | null; noyceUsed: boolean | null; legacy: boolean }>;
+  /**
+   * Saved progress, whether Noyce itself was used here before, and whether any agent can start a
+   * chat on this computer, in a WSL distro that holds a project or on an SSH machine (null when unknown).
+   */
+  load(): Promise<{ state: OnboardingState | null; noyceUsed: boolean | null; legacy: boolean; usable: boolean | null }>;
   save(state: OnboardingState): Promise<void>;
   phone(): Promise<PhoneStatus>;
   enablePhoneAccess(): Promise<PhoneStatus>;
@@ -27,6 +33,10 @@ export interface OnboardingBackend {
 }
 
 const LOCAL_KEY = 'noyce-onboarding-v3';
+
+function distroIn(place: Place): string | null {
+  return place.kind === 'wsl' ? place.distro : null;
+}
 
 function legacyFlag(): boolean {
   try { return LEGACY_KEYS.some((key) => localStorage.getItem(key) !== null); } catch { return false; }
@@ -58,8 +68,13 @@ export function desktopBackend(source: Source): OnboardingBackend | null {
       return Array.isArray(reply.providers) ? reply.providers : [];
     },
     async projectPlaces() {
+      // The daemon names each project's place (noyce_core::place); most recent first, each once.
       const projects = await source.projects();
-      return projectPlaces(projects.filter((p) => !p.archived).map((p) => p.folder));
+      return [...new Set(projects.filter((p) => !p.archived && !isRemoteProject(p)).map((p) => distroIn(placeOf(p))))];
+    },
+    async distroOf(folder) {
+      const reply = await source.command({ type: 'folder_place', folder }, 'folder_place').catch(() => null);
+      return reply?.place ? distroIn(reply.place as Place) : null;
     },
     onProjectsMayChange(fn) {
       // A fresh install reads the agents' history (WSL included) after it starts; new history
@@ -68,8 +83,8 @@ export function desktopBackend(source: Source): OnboardingBackend | null {
         if (change.topics.some((t) => t === '*' || t === 'messages' || t === 'projects' || t === 'chats')) fn();
       }) ?? (() => undefined);
     },
-    async terminalAgents() {
-      const reply = await source.command({ type: 'generic_clis' }, 'generic_clis', 8000);
+    async terminalAgents(distro) {
+      const reply = await source.command({ type: 'generic_clis', ...(distro ? { origin: `wsl:${distro}` } : {}) }, 'generic_clis', 8000);
       const raw = Array.isArray(reply.clis) ? reply.clis : Array.isArray(reply.specs) ? reply.specs : [];
       return (raw as { id?: string; name?: string; label?: string; binary?: string; installed?: boolean }[])
         .filter((c) => typeof c.binary === 'string' && c.binary)
@@ -78,12 +93,14 @@ export function desktopBackend(source: Source): OnboardingBackend | null {
     async load() {
       const legacy = legacyFlag();
       try {
-        const reply = await api.get<{ state?: unknown; noyce_used?: boolean; carried_over?: boolean }>('onboarding/state');
+        const reply = await api.get<{ state?: unknown; noyce_used?: boolean; carried_over?: boolean; agent_usable?: boolean | null }>('onboarding/state');
         const known = typeof reply.noyce_used === 'boolean';
-        return { state: parseState(reply.state) ?? localCopy(), noyceUsed: known ? Boolean(reply.noyce_used || reply.carried_over) : null, legacy };
+        const usable = typeof reply.agent_usable === 'boolean' ? reply.agent_usable : null;
+        // The desktop's saved state is the record; this browser's copy is only for when it does not answer.
+        return { state: parseState(reply.state), noyceUsed: known ? Boolean(reply.noyce_used || reply.carried_over) : null, legacy, usable };
       } catch {
         // An older desktop without saved setup: keep what this browser saved, and never force setup.
-        return { state: localCopy(), noyceUsed: null, legacy };
+        return { state: localCopy(), noyceUsed: null, legacy, usable: null };
       }
     },
     async save(state) {
@@ -136,11 +153,11 @@ export function demoBackend(source?: Source, options: { wsl?: boolean } = {}): O
             step('signed_in', 'Signed in', 'todo', 'No sign-in recorded', 'codex login'),
           ] },
           { provider: 'antigravity', name: 'Antigravity', distro: where, ready: false, steps: [
-            step('installed', 'Installed', 'todo', `Not installed in WSL: ${where}`, 'Download Antigravity from https://antigravity.google/download'),
+            step('installed', 'Installed', 'todo', `Not installed in WSL: ${where}`, 'curl -fsSL https://antigravity.google/cli/install.sh | bash'),
             step('signed_in', 'Signed in', 'todo', 'Antigravity has not run here yet', 'agy  (then finish sign-in in the browser)'),
           ] },
           { provider: 'opencode', name: 'OpenCode', distro: where, ready: false, steps: [
-            step('installed', 'Installed', 'todo', `Not installed in WSL: ${where}`, 'npm install -g opencode-ai'),
+            step('installed', 'Installed', 'todo', `Not installed in WSL: ${where}`, 'curl -fsSL https://opencode.ai/install | bash'),
             step('signed_in', 'Signed in', 'unknown', 'Noyce cannot check OpenCode sign-in. If OpenCode asks you to connect a provider, run this command.', 'opencode auth login'),
           ] },
         ];
@@ -156,7 +173,7 @@ export function demoBackend(source?: Source, options: { wsl?: boolean } = {}): O
           step('signed_in', 'Signed in', 'todo', 'No sign-in recorded', 'codex login'),
         ] },
         { provider: 'antigravity', name: 'Antigravity', ready: false, steps: [
-          step('installed', 'Installed', 'todo', 'Not found on PATH', 'Download Antigravity from https://antigravity.google/download'),
+          step('installed', 'Installed', 'todo', 'Not found on PATH', 'curl -fsSL https://antigravity.google/cli/install.sh | bash'),
           step('signed_in', 'Signed in', 'todo', 'Antigravity has not run here yet', 'agy  (then finish sign-in in the browser)'),
         ] },
         { provider: 'opencode', name: 'OpenCode', ready: false, version: '0.15.2', steps: [
@@ -171,11 +188,14 @@ export function demoBackend(source?: Source, options: { wsl?: boolean } = {}): O
     async projectPlaces() {
       return options.wsl ? [distro, null] : [null];
     },
+    async distroOf() {
+      return null;
+    },
     onProjectsMayChange() {
       return () => undefined;
     },
     async load() {
-      return { state, noyceUsed: false, legacy: false };
+      return { state, noyceUsed: false, legacy: false, usable: null };
     },
     async save(next) {
       state = next;

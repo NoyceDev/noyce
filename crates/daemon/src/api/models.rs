@@ -76,6 +76,9 @@ pub(super) struct ProfileFilterQuery {
     /// `wsl:<distro>` for the catalog of a WSL distro's CLIs; this computer otherwise.
     #[serde(default)]
     origin: Option<String>,
+    /// Look again instead of answering from the cache (after installing an agent).
+    #[serde(default)]
+    refresh: Option<bool>,
 }
 
 fn resolve_filter_profile(
@@ -103,6 +106,12 @@ fn agent_enabled_in_profile(profile: Option<&noyce_core::profiles::Profile>, age
         .is_none_or(|canon| profile.agent_config(canon).enabled)
 }
 
+/// The install command for an agent on this computer, from the shared table.
+fn install_here(provider: &str) -> Option<&'static str> {
+    noyce_core::agent_cli::find(provider)
+        .map(|cli| cli.install_command(noyce_platform::executables::current_os()))
+}
+
 pub(super) async fn installed_agents_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -120,7 +129,7 @@ pub(super) async fn installed_agents_handler(
             "name": "Claude Code",
             "installed": noyce_platform::executables::executable_available("claude"),
             "enabled": agent_enabled_in_profile(profile.as_ref(), "claude"),
-            "install_command": "npm install -g @anthropic-ai/claude-code",
+            "install_command": install_here("claude"),
             "login_command": "claude auth login"
         }),
         json!({
@@ -128,7 +137,7 @@ pub(super) async fn installed_agents_handler(
             "name": "OpenAI Codex",
             "installed": noyce_platform::executables::executable_available("codex"),
             "enabled": agent_enabled_in_profile(profile.as_ref(), "codex"),
-            "install_command": "npm install -g @openai/codex",
+            "install_command": install_here("codex"),
             "login_command": "codex login"
         }),
         json!({
@@ -136,8 +145,16 @@ pub(super) async fn installed_agents_handler(
             "name": "Google Antigravity",
             "installed": noyce_platform::executables::executable_available("antigravity"),
             "enabled": agent_enabled_in_profile(profile.as_ref(), "antigravity"),
-            "install_command": "Install Antigravity from antigravity.google",
+            "install_command": install_here("antigravity"),
             "login_command": "agy"
+        }),
+        json!({
+            "id": "opencode",
+            "name": "OpenCode",
+            "installed": noyce_platform::executables::executable_available("opencode"),
+            "enabled": agent_enabled_in_profile(profile.as_ref(), "opencode"),
+            "install_command": install_here("opencode"),
+            "login_command": "opencode auth login"
         }),
         json!({
             "id": "terminal",
@@ -330,11 +347,18 @@ pub(super) async fn model_catalog_handler(
         resolve_filter_profile(&guard, query.profile_id.as_deref())?
     };
     let include_disabled = query.include_disabled.unwrap_or(false);
+    if query.refresh == Some(true) {
+        crate::model_catalog::forget(query.origin.as_deref());
+    }
     let mut providers = crate::model_catalog::discover_for(query.origin.as_deref()).await;
+    // Asked before the profile filters the list: an agent turned off in a profile is still there.
+    let agent_found = crate::model_catalog::agent_found(query.origin.as_deref(), &providers).await;
     if !include_disabled {
         providers.retain(|p| agent_enabled_in_profile(profile.as_ref(), &p.agent));
     }
-    Ok(Json(json!({"providers": providers})))
+    Ok(Json(
+        json!({"providers": providers, "agent_found": agent_found}),
+    ))
 }
 
 /// Query for the routing policy: `current` asks which agent to suggest if it runs out.
