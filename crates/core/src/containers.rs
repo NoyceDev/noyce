@@ -298,7 +298,7 @@ fn parse_docker_ports(value: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-/// Docker's `2026-12-15 17:51:10 +0500 PKT`, RFC 3339, or the API's Unix seconds, as RFC 3339 UTC.
+/// Docker's `2026-12-13 12:00:00 +0200 EET`, RFC 3339, or the API's Unix seconds, as RFC 3339 UTC.
 fn docker_created_at(obj: &serde_json::Map<String, Value>) -> Option<String> {
     let at = if let Some(secs) = obj.get("Created").and_then(Value::as_i64) {
         chrono::DateTime::from_timestamp(secs, 0)
@@ -902,7 +902,7 @@ mod tests {
     #[test]
     fn parses_docker_ndjson_with_health_compose_ports_and_secret_redaction() {
         let raw = concat!(
-            r#"{"ID":"a1b2c3d4e5f600001111","Names":"/api-server","Image":"ghcr.io/acme/api:latest","State":"running","Status":"Up 2 hours (healthy)","Ports":"0.0.0.0:8080->8080/tcp, 9090/tcp","Labels":"com.docker.compose.project=noyce-stack,other=1","Command":"node server.js --token supersecret123 API_KEY=sk_live_abc123456","CreatedAt":"2026-12-13 10:00:00 +0000 UTC"}"#,
+            r#"{"ID":"a1b2c3d4e5f600001111","Names":"/api-server","Image":"ghcr.io/acme/api:latest","State":"running","Status":"Up 2 hours (healthy)","Ports":"0.0.0.0:8080->8080/tcp, 9090/tcp","Labels":"com.docker.compose.project=noyce-stack,other=1","Command":"node server.js --token supersecret123 API_KEY=sk_live_abc123456","CreatedAt":"2026-12-13 12:00:00 +0200 EET"}"#,
             "\n",
             "not valid json line\n",
             "\n",
