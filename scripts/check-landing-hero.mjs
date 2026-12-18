@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir, readFile } from 'node:fs/promises';
-const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('playwright');
+const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('@playwright/test');
 const browser = await chromium.launch({headless:true, executablePath:process.env.NOYCE_TEST_BROWSER});
 const base = process.argv[2] || 'http://127.0.0.1:43929';
 await mkdir('.tmp/marketing', {recursive:true});

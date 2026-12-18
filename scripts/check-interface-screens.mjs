@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-const {chromium}=createRequire(new URL('../web/package.json', import.meta.url))('playwright');
+const {chromium}=createRequire(new URL('../web/package.json', import.meta.url))('@playwright/test');
 const base=process.argv[2] || 'http://127.0.0.1:43904';
 // The account project the site was built with: web/.env.local when it sets one, otherwise the
 // public default in web/lib/supabase.ts.

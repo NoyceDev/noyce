@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {mkdir} from 'node:fs/promises';
-const {chromium}=createRequire(new URL('../web/package.json', import.meta.url))('playwright');
+const {chromium}=createRequire(new URL('../web/package.json', import.meta.url))('@playwright/test');
 const site=process.argv[2];
 if(!site)throw Error('Usage: node scripts/check-downloads-and-404.mjs <site>');
 const browser=await chromium.launch(process.env.NOYCE_TEST_BROWSER?{executablePath:process.env.NOYCE_TEST_BROWSER}:{});
