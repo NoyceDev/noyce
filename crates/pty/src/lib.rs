@@ -775,12 +775,21 @@ fn remove_session_files(path: &Path) {
     let _ = fs::remove_file(path.with_extension("attachments"));
     // The trust level the daemon noted the host started with.
     let _ = fs::remove_file(path.with_extension("trust"));
-    // The launch's Noyce tools config sits beside the sessions folder, in Noyce's data folder.
-    let sessions = path.parent().filter(|dir| dir.ends_with("sessions"));
-    if let (Some(home), Some(id)) = (
-        sessions.and_then(Path::parent),
+    if let (Some(sessions), Some(id)) = (
+        path.parent(),
         path.file_stem().and_then(|stem| stem.to_str()),
     ) {
+        remove_launch_config(sessions, id);
+    }
+}
+
+/// The launch's Noyce tools config, hook settings and MCP record, which sit beside the sessions
+/// folder, in Noyce's data folder.
+fn remove_launch_config(sessions: &Path, id: &str) {
+    if let Some(home) = Some(sessions)
+        .filter(|dir| dir.ends_with("sessions"))
+        .and_then(Path::parent)
+    {
         let _ = fs::remove_file(agent_tools::config_path(home, id));
         let _ = fs::remove_file(agent_tools::hook_settings_path(home, id));
         let _ = fs::remove_file(mcp_servers::record_path(home, id));
@@ -3586,6 +3595,7 @@ fn startup_error(log: &str) -> Option<String> {
 fn discard_failed_launch(sessions: &Path, session_id: &str) {
     let _ = fs::remove_file(sessions.join(format!("{session_id}.start.log")));
     let _ = fs::remove_file(sessions.join(format!("{session_id}.trust")));
+    remove_launch_config(sessions, session_id);
     let log = sessions.join(format!("{session_id}.pty.log"));
     if fs::metadata(&log).is_ok_and(|meta| meta.len() == 0) {
         let _ = fs::remove_file(log);
@@ -7047,6 +7057,29 @@ fn generic_clis_with(installed: impl Fn(&str) -> bool) -> Vec<GenericCliSpec> {
 #[cfg(test)]
 mod startup_tests {
     use super::*;
+
+    /// A launch that never started leaves none of its files behind: not the Noyce tools config,
+    /// hook settings or MCP record written beside the sessions folder for it.
+    #[test]
+    fn a_failed_launch_removes_its_tool_files() {
+        let home = tempfile::tempdir().expect("home");
+        let sessions = home.path().join("sessions");
+        let id = "startup-test-tool-files";
+        let files = [
+            agent_tools::config_path(home.path(), id),
+            agent_tools::hook_settings_path(home.path(), id),
+            mcp_servers::record_path(home.path(), id),
+            sessions.join(format!("{id}.trust")),
+        ];
+        for file in &files {
+            fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+            fs::write(file, "{}").expect("file");
+        }
+        discard_failed_launch(&sessions, id);
+        for file in &files {
+            assert!(!file.exists(), "{}", file.display());
+        }
+    }
 
     /// A session host that exits while starting reports the error it printed at once, not after
     /// the 10 second deadline, and leaves nothing behind. The stand-in host writes what the real
