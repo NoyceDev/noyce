@@ -64,8 +64,8 @@ try {
   if (packageRun) {
     git(['fetch', 'origin', 'main']);
     try { git(['merge-base', '--is-ancestor', commit, 'origin/main']); } catch { throw new Error(`HEAD (${commit}) is not on origin/main; only a commit on main can be released.`); }
-    assertRunBuilt(packageRun, commit);
-    assertRunBuilt(npmRun, commit);
+    assertRunBuilt(packageRun, commit, 'ci.yml');
+    assertRunBuilt(npmRun, commit, 'npm-release-build.yml');
     started = true;
   } else {
     const remote = git(['ls-remote', 'origin', 'refs/heads/main']).split('\t')[0];

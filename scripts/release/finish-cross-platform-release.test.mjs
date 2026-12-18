@@ -1,55 +1,31 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertSignedManifest } = await import('./finish-cross-platform-release.mjs');
 const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
 
-test('assertSignedManifest requires version_signature plus signature and asset_signature on every platform', () => {
-  const valid = {
-    version: '2.1.2',
-    version_signature: 'aa'.repeat(64),
-    platforms: {
-      'win32-x64': { url: 'https://noyce.dev/downloads/Noyce-Setup.exe', sha256: 'bb'.repeat(32), signature: 'cc'.repeat(64), asset_signature: 'dd'.repeat(64) },
-      'android-console': { url: 'https://noyce.dev/downloads/noyce-android-console-2.1.2.json', sha256: 'ee'.repeat(32), signature: 'ff'.repeat(64), asset_signature: '11'.repeat(64) },
-    },
-  };
-  assert.doesNotThrow(() => assertSignedManifest(valid, '2.1.2'));
-
-  assert.throws(() => assertSignedManifest({ ...valid, version: '2.1.1' }, '2.1.2'));
-  assert.throws(() => assertSignedManifest({ ...valid, version_signature: '' }, '2.1.2'));
-  assert.throws(() => assertSignedManifest({
-    ...valid,
-    platforms: {
-      ...valid.platforms,
-      'android-console': { ...valid.platforms['android-console'], asset_signature: '' },
-    },
-  }, '2.1.2'));
-  assert.throws(() => assertSignedManifest({
-    ...valid,
-    platforms: {
-      ...valid.platforms,
-      'win32-x64': { ...valid.platforms['win32-x64'], signature: '' },
-    },
-  }, '2.1.2'));
+test('assertSignedManifest requires this version and at least one platform', () => {
+  const manifest = { version: '2.1.2', platforms: { 'win32-x64': { sha256: 'bb'.repeat(32) } } };
+  assert.doesNotThrow(() => assertSignedManifest(manifest, '2.1.2'));
+  assert.throws(() => assertSignedManifest({ ...manifest, version: '2.1.1' }, '2.1.2'));
+  assert.throws(() => assertSignedManifest({ ...manifest, platforms: {} }, '2.1.2'));
 });
 
 test('assertManifestInstallers requires the signed installers to be the ones from the CI run', () => {
-  const manifest = {
-    platforms: {
-      'win32-x64': { sha256: 'aa'.repeat(32) },
-      'win32-arm64': { sha256: 'bb'.repeat(32) },
-      'android-console': { sha256: 'dd'.repeat(32) },
-    },
-  };
-  assert.doesNotThrow(() => assertManifestInstallers(manifest, { 'win32-x64': 'aa'.repeat(32), 'win32-arm64': 'bb'.repeat(32), 'android-console': 'dd'.repeat(32) }));
-  assert.throws(() => assertManifestInstallers(manifest, { 'android-console': 'ee'.repeat(32) }), /android-console entry is not the file this release ships/);
-  assert.throws(() => assertManifestInstallers(manifest, { 'win32-x64': 'cc'.repeat(32), 'win32-arm64': 'bb'.repeat(32) }), /win32-x64/);
-  assert.throws(() => assertManifestInstallers({ platforms: { 'win32-x64': manifest.platforms['win32-x64'] } }, { 'win32-arm64': 'bb'.repeat(32) }), /win32-arm64/);
+  const bytes = { 'win32-x64': Buffer.from('x64'), 'win32-arm64': Buffer.from('arm64'), 'android-console': Buffer.from('{}') };
+  const sha = (b) => createHash('sha256').update(b).digest('hex');
+  // sign-update-manifest.mjs accepts an uppercase sha256, so this check does too.
+  const manifest = { platforms: Object.fromEntries(Object.entries(bytes).map(([p, b]) => [p, { sha256: sha(b).toUpperCase() }])) };
+  assert.doesNotThrow(() => assertManifestInstallers(manifest, bytes));
+  assert.throws(() => assertManifestInstallers(manifest, { 'android-console': Buffer.from('other') }), /android-console entry is not the file this release ships/);
+  assert.throws(() => assertManifestInstallers(manifest, { ...bytes, 'win32-x64': Buffer.from('other') }), /win32-x64/);
+  assert.throws(() => assertManifestInstallers({ platforms: { 'win32-x64': manifest.platforms['win32-x64'] } }, bytes), /win32-arm64/);
 });
 
 test('assertNpmUnchanged refuses an npm/ that changed after the tag', () => {
@@ -131,4 +107,34 @@ test('assertManifestSignatures accepts only a manifest signed with the update pu
   const bumped = signed(release.privateKey);
   bumped.version = '2.3.4';
   assert.throws(() => assertManifestSignatures(bumped, release.hex), /version_signature, win32-x64, android-console/);
+});
+
+test('a manifest signed by sign-update-manifest.mjs passes every signature check, and a wrong signature fails', () => {
+  // The key exists only in memory for this test; it is never written to disk or committed.
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const hex = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toString('hex');
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-sign-'));
+  try {
+    const bytes = { 'win32-x64': Buffer.from('MZ installer'), 'android-console': Buffer.from('{"version":"2.3.3"}') };
+    const files = { 'win32-x64': 'Noyce-Setup.exe', 'android-console': 'noyce-android-console-2.3.3.json' };
+    const platforms = {};
+    for (const [platform, b] of Object.entries(bytes)) {
+      writeFileSync(path.join(dir, files[platform]), b);
+      platforms[platform] = { url: `https://noyce.dev/downloads/${files[platform]}`, sha256: createHash('sha256').update(b).digest('hex').toUpperCase() };
+    }
+    const manifestPath = path.join(dir, 'latest.json');
+    writeFileSync(manifestPath, JSON.stringify({ version: '2.3.3', platforms }));
+    const env = { ...process.env, NOYCE_UPDATE_PRIVATE_KEY: privateKey.export({ format: 'pem', type: 'pkcs8' }), NOYCE_UPDATE_PUBLIC_KEY: hex };
+    delete env.NOYCE_UPDATE_PRIVATE_KEY_FILE;
+    execFileSync(process.execPath, [fileURLToPath(new URL('./sign-update-manifest.mjs', import.meta.url)), manifestPath, dir], { env, stdio: 'pipe' });
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    assert.doesNotThrow(() => assertSignedManifest(manifest, '2.3.3'));
+    assert.doesNotThrow(() => assertManifestInstallers(manifest, bytes));
+    assert.doesNotThrow(() => assertManifestSignatures(manifest, hex, bytes));
+    // A signature over other bytes keeps asset_signature valid but must still fail.
+    manifest.platforms['win32-x64'].signature = sign(null, Buffer.from('other'), privateKey).toString('hex');
+    assert.throws(() => assertManifestSignatures(manifest, hex, bytes), /\(win32-x64 signature\)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

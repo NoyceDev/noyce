@@ -148,3 +148,12 @@ test('assertNotReleased stops prepare once the version has a GitHub release', ()
   assert.throws(() => assertNotReleased('2.3.2', 'yes'), /v2\.3\.2 is already released; prepare would replace its signed latest\.json/);
   assert.throws(() => assertNotReleased('2.3.2', 'unknown'), /Could not check whether v2\.3\.2 is already released/);
 });
+
+test('assertBuiltCommit refuses a run from the other workflow', () => {
+  const release = 'a'.repeat(40);
+  assert.doesNotThrow(() => assertBuiltCommit({ databaseId: 1, headSha: release, workflowName: 'CI' }, release, 'ci.yml'));
+  assert.doesNotThrow(() => assertBuiltCommit({ databaseId: 2, headSha: release, workflowName: 'Npm additional release targets' }, release, 'npm-release-build.yml'));
+  // The npm run's id passed as --package-run, and the other way round.
+  assert.throws(() => assertBuiltCommit({ databaseId: 2, headSha: release, workflowName: 'Npm additional release targets' }, release, 'ci.yml'), /Run 2 is a "Npm additional release targets" run, not ci\.yml \("CI"\)/);
+  assert.throws(() => assertBuiltCommit({ databaseId: 1, headSha: release, workflowName: 'CI' }, release, 'npm-release-build.yml'), /not npm-release-build\.yml/);
+});

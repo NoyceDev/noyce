@@ -49,7 +49,7 @@
 // steps skip what is already at this version.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createPublicKey, verify } from 'node:crypto';
+import { createHash, createPublicKey, verify } from 'node:crypto';
 import { mkdirSync, cpSync, readFileSync, writeFileSync, existsSync, readdirSync, chmodSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,9 +123,9 @@ function run(command, args, options = {}) {
 let version = '';
 
 // The signed manifest must name the exact installers and console bundle this release ships.
-export function assertManifestInstallers(manifest, sha256ByPlatform) {
-  for (const [platform, sha256] of Object.entries(sha256ByPlatform)) {
-    if (manifest?.platforms?.[platform]?.sha256 !== sha256) {
+export function assertManifestInstallers(manifest, bytesByPlatform) {
+  for (const [platform, bytes] of Object.entries(bytesByPlatform)) {
+    if (manifest?.platforms?.[platform]?.sha256?.trim().toLowerCase() !== createHash('sha256').update(bytes).digest('hex')) {
       throw new Error(`latest.json's ${platform} entry is not the file this release ships. Sign the manifest prepare-windows-release.mjs wrote for this run.`);
     }
   }
@@ -141,28 +141,27 @@ export function assertNpmUnchanged(tagCommit, cwd) {
 
 /**
  * Throws unless `version_signature` and every `asset_signature` in the manifest verify with the update
- * public key (64 hex). Each asset's sha256 is tied to its file by assertManifestInstallers.
+ * public key (64 hex), and each `signature` verifies over the raw bytes given for its platform, the
+ * bytes the desktop checks before it installs (crates/daemon/src/update.rs, verify_downloaded_bytes).
  */
-export function assertManifestSignatures(manifest, keyHex) {
+export function assertManifestSignatures(manifest, keyHex, bytesByPlatform = {}) {
   const publicKey = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(keyHex, 'hex').toString('base64url') }, format: 'jwk' });
-  const valid = (message, signature) => /^[0-9a-f]{128}$/i.test(signature ?? '') && verify(null, Buffer.from(message), publicKey, Buffer.from(signature, 'hex'));
+  const valid = (message, signature) => /^[0-9a-f]{128}$/i.test(signature?.trim() ?? '') && verify(null, Buffer.from(message), publicKey, Buffer.from(signature.trim(), 'hex'));
   const unsigned = [
     ...(valid(`noyce-update-version:${manifest?.version}`, manifest?.version_signature) ? [] : ['version_signature']),
     ...Object.entries(manifest?.platforms ?? {})
-      .filter(([platform, asset]) => !valid(`noyce-update-asset:v1\n${manifest.version}\n${platform}\n${asset?.sha256?.toLowerCase()}`, asset?.asset_signature))
+      .filter(([platform, asset]) => !valid(`noyce-update-asset:v1\n${manifest.version}\n${platform}\n${asset?.sha256?.trim().toLowerCase()}`, asset?.asset_signature))
       .map(([platform]) => platform),
+    ...Object.entries(bytesByPlatform)
+      .filter(([platform, bytes]) => !valid(bytes, manifest?.platforms?.[platform]?.signature))
+      .map(([platform]) => `${platform} signature`),
   ];
   if (unsigned.length) throw new Error(`latest.json does not verify with NOYCE_UPDATE_PUBLIC_KEY (${unsigned.join(', ')}); sign it again before releasing.`);
 }
 
+// The manifest is for this version and names at least one asset; assertManifestSignatures checks its signatures.
 export function assertSignedManifest(manifest, expectedVersion) {
-  const entries = manifest?.platforms ? Object.values(manifest.platforms) : [];
-  if (
-    manifest?.version !== expectedVersion ||
-    !manifest?.version_signature ||
-    !entries.length ||
-    entries.some((asset) => !asset?.signature || !asset?.asset_signature)
-  ) {
+  if (manifest?.version !== expectedVersion || !Object.keys(manifest?.platforms ?? {}).length) {
     throw new Error('web/public/downloads/latest.json is not a signed manifest for this version.');
   }
 }
@@ -222,8 +221,8 @@ assertNpmUnchanged(tagCommit, root);
 log('setup', 'preconditions OK: signed manifest present, main up to date, tag exists');
 
 // --- Step 1: wait for the two build runs; they must have built the tagged commit ---
-assertRunBuilt(packageRunId, tagCommit);
-assertRunBuilt(npmRunId, tagCommit);
+assertRunBuilt(packageRunId, tagCommit, 'ci.yml');
+assertRunBuilt(npmRunId, tagCommit, 'npm-release-build.yml');
 if (!dryRun) {
   log('build', `waiting on ci.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
   waitForReleaseRun(packageRunId);
@@ -252,8 +251,6 @@ try {
   // The Windows x64 files come from this run too (ci.yml lists them), and must be the installers the owner signed.
   const windowsX64 = path.join(artifacts, 'release-windows-x64');
   cpSync(windowsX64, downloads, { recursive: true });
-  const crypto = await import('node:crypto');
-  const sha256 = (file) => crypto.createHash('sha256').update(readFileSync(file)).digest('hex');
   const consoleBundle = path.join(downloads, `noyce-android-console-v${version}.json`);
   // Untracked until the checksums PR merges, so leaving a failed checksums branch for main deletes it;
   // rebuild it from the tag commit. The signed manifest's sha256 still has to match.
@@ -261,11 +258,13 @@ try {
     writeFileSync(consoleBundle, consoleBundleAt(tagCommit, version, root));
     log('assemble', `rebuilt ${path.basename(consoleBundle)} from ${tagCommit}`);
   }
-  assertManifestInstallers(manifest, {
-    'win32-x64': sha256(path.join(downloads, 'Noyce-Setup.exe')),
-    'win32-arm64': sha256(path.join(artifacts, 'desktop-windows-11-arm-arm64', 'inno', 'arm64', 'Noyce-Setup-arm64.exe')),
-    'android-console': sha256(consoleBundle),
-  });
+  const shipped = {
+    'win32-x64': readFileSync(path.join(downloads, 'Noyce-Setup.exe')),
+    'win32-arm64': readFileSync(path.join(artifacts, 'desktop-windows-11-arm-arm64', 'inno', 'arm64', 'Noyce-Setup-arm64.exe')),
+    'android-console': readFileSync(consoleBundle),
+  };
+  assertManifestInstallers(manifest, shipped);
+  assertManifestSignatures(manifest, key, shipped);
 
   const extracted = path.join(stage, 'extract');
   mkdirSync(extracted, { recursive: true });
@@ -447,10 +446,6 @@ try {
       return false;
     }
   };
-  // Never deploy a manifest that would break Windows updates: read it again and check its signatures.
-  const deployed = JSON.parse(readFileSync(path.join(downloads, 'latest.json'), 'utf8'));
-  assertSignedManifest(deployed, version);
-  assertManifestSignatures(deployed, key);
   if (await siteServes('latest.json') && await siteServes('SHA256SUMS')) {
     log('release', 'website already serves this release; skipping the deploy');
   } else {

@@ -104,9 +104,12 @@ export function releaseRunState({ status, jobs }) {
 }
 
 /** Throws unless the run built `commit`. */
-export function assertBuiltCommit(run, commit) {
+export function assertBuiltCommit(run, commit, workflow) {
   if (!/^[0-9a-f]{40}$/.test(commit ?? '')) throw new Error(`Expected a full commit id, got ${commit}.`);
   if (run?.headSha !== commit) throw new Error(`Run ${run?.databaseId} built ${run?.headSha}, not the release commit ${commit}.`);
+  // A run id from the other workflow would pass the commit check: compare the workflow's own `name:`.
+  const name = workflow && /^name:\s*(.+)$/m.exec(readFileSync(new URL(`../../.github/workflows/${workflow}`, import.meta.url), 'utf8'))?.[1].trim();
+  if (workflow && run?.workflowName !== name) throw new Error(`Run ${run?.databaseId} is a "${run?.workflowName}" run, not ${workflow} ("${name}").`);
 }
 
 /** The run id in `gh workflow run` output (`.../actions/runs/<id>`), or '' when gh printed none. */
@@ -159,10 +162,10 @@ export function waitForBranchCi(branch, headSha) {
   waitForRun(run.databaseId);
 }
 
-/** Throws unless the run built `commit`. */
-export function assertRunBuilt(runId, commit) {
-  const { headSha } = JSON.parse(gh(['run', 'view', String(runId), '--json', 'headSha']));
-  assertBuiltCommit({ databaseId: runId, headSha }, commit);
+/** Throws unless the run is a `workflow` run (ci.yml, npm-release-build.yml) that built `commit`. */
+export function assertRunBuilt(runId, commit, workflow) {
+  const { headSha, workflowName } = JSON.parse(gh(['run', 'view', String(runId), '--json', 'headSha,workflowName']));
+  assertBuiltCommit({ databaseId: runId, headSha, workflowName }, commit, workflow);
 }
 
 /**
