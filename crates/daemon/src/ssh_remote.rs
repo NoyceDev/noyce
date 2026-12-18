@@ -243,8 +243,10 @@ async fn machine_terminal(target: &SshTarget, close: bool) -> Value {
 // Pure helpers: quoting, scripts, naming and parsing.
 // ---------------------------------------------------------------------------------------
 
-/// Quotes one word for a POSIX shell. Plain words stay readable; anything else is wrapped in
-/// single quotes, with each `'` written as `'\''`.
+/// Quotes one word for a POSIX shell or fish, which read it the same. Plain words stay
+/// readable; anything else is wrapped in single quotes, with each `'` written as `'\''` and
+/// each `\` as `'\\'`: fish reads `\\` and `\'` inside single quotes as escapes, so neither
+/// is left there.
 pub(crate) fn sh_quote(value: &str) -> String {
     if !value.is_empty()
         && value
@@ -253,7 +255,17 @@ pub(crate) fn sh_quote(value: &str) -> String {
     {
         return value.to_owned();
     }
-    format!("'{}'", value.replace('\'', r"'\''"))
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('\'');
+    for c in value.chars() {
+        match c {
+            '\'' => quoted.push_str(r"'\''"),
+            '\\' => quoted.push_str(r"'\\'"),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// The remote command line: `sh -lc '<script>' sh '<arg>'...`.
@@ -726,20 +738,70 @@ pub(crate) fn parse_worktrees(stdout: &str) -> Vec<WorktreeEntry> {
 /// The agent's command line for the launch script. The host's PATH is kept as it is when it
 /// already has the agent's folder anywhere, so its own order (pyenv, nvm or asdf shims first)
 /// still wins; otherwise the folder goes first, so an npm CLI found in an nvm folder starts
-/// with the Node beside it rather than an older system one. tmux runs the line with the
-/// person's own shell (fish, tcsh, ...), so the sh part goes to `/bin/sh` as one quoted word.
+/// with the Node beside it rather than an older system one. tmux runs the line with its
+/// default-shell, which may be fish, so the PATH setup is a fixed `/bin/sh` script and the
+/// agent and its arguments follow as words quoted once.
 fn launch_line(path: &str, args: &[String]) -> String {
     let line = agent_command_line(path, args);
     match path.rsplit_once('/') {
         Some((dir, _)) if !dir.is_empty() => {
-            let dir = sh_quote(dir);
-            let line = format!(
-                r#"env PATH="$(case ":$PATH:" in (*:{dir}:*) printf %s "$PATH";; (*) printf %s {dir}"${{PATH:+:$PATH}}";; esac)" {line}"#
-            );
-            format!("/bin/sh -c {}", sh_quote(&line))
+            format!("/bin/sh -c {} {line}", sh_quote(AGENT_PATH_SCRIPT))
         }
         _ => line,
     }
+}
+
+/// `$0` the agent by its path, `$@` its arguments.
+const AGENT_PATH_SCRIPT: &str = r#"case ":$PATH:" in (*:"${0%/*}":*) ;; (*) PATH=${0%/*}${PATH:+:$PATH}; export PATH;; esac; exec "$0" "$@""#;
+
+const PROMPT_TOO_LONG: &str = "The first message is too long to start a remote agent with. Shorten it, then send the rest in the agent terminal.";
+
+/// Removes the files copied to the host for a chat that did not start.
+async fn remove_attachments(target: &SshTarget, id: &str, paths: &[String]) {
+    if !paths.is_empty() {
+        let script = r#"rm -rf "$HOME/.noyce/attachments/$1""#;
+        let _ = run(target, script, &[id], CHECK_TIMEOUT).await;
+    }
+}
+
+/// tmux sends a command to its server as one message of at most 16 KiB, which leaves 16,364
+/// bytes for the command's words with a NUL after each (measured with tmux 3.2a and 3.4).
+const TMUX_COMMAND_MAX: usize = 16_364;
+
+/// The ssh command goes JSON-escaped into the pty host's launch variable, and on Windows into a
+/// command line; both hold at most 32,767 characters. The rest is left for the ssh program, its
+/// options and a worktree folder in place of the project folder.
+const SSH_COMMAND_MAX: usize = 30_000;
+
+/// Whether a chat started by `line` in `folder` fits what tmux and Windows take.
+fn start_fits(folder: &str, tmux: Option<&str>, line: &str) -> bool {
+    let tmux_fits = tmux.is_none_or(|name| {
+        // The launch script's tmux words.
+        let words = [
+            "new-session",
+            "-A",
+            "-s",
+            name,
+            line,
+            ";",
+            "set-option",
+            "-t",
+            name,
+            "status",
+            "off",
+        ];
+        words.iter().map(|word| word.len() + 1).sum::<usize>() <= TMUX_COMMAND_MAX
+    });
+    let remote = remote_sh(&launch_script(), &[folder, tmux.unwrap_or(""), line]);
+    let escaped: usize = remote
+        .bytes()
+        .map(|b| match b {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+            0..=0x1f => 6,
+            _ => 1,
+        })
+        .sum();
+    tmux_fits && escaped <= SSH_COMMAND_MAX
 }
 
 /// The agent's command line on the host, as shell words.
@@ -1755,10 +1817,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         .map(str::trim)
         .filter(|p| !p.is_empty());
     if prompt.is_some_and(|p| p.len() > 16_000 || p.contains('\0')) {
-        return refuse(
-            "bad_prompt",
-            "The first message is too long to start a remote agent with. Shorten it, then send the rest in the agent terminal.",
-        );
+        return refuse("bad_prompt", PROMPT_TOO_LONG);
     }
 
     // Always look again right before starting: the agent, tmux and the folder must be there.
@@ -1817,18 +1876,6 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     };
     let prompt_text = crate::ssh_host::with_attachments(prompt, &paths);
     let prompt = prompt_text.as_deref();
-    let worktree = if isolate {
-        match create_worktree(&target, &folder, &id).await {
-            Ok(tree) => Some(tree),
-            Err(reply) => return reply,
-        }
-    } else {
-        None
-    };
-    let run_in = worktree
-        .as_ref()
-        .map_or_else(|| folder.clone(), |(_, cwd)| cwd.clone());
-    let worktree = worktree.map(|(tree, _)| tree);
     let tmux = persistent.then(|| tmux_name(&id));
     // The project's trust (Project trust) goes first, before the first message.
     let mut words = trust_words(agent.id, &workspace_label(&target, &folder), unattended);
@@ -1842,6 +1889,26 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     }
     words.extend(launch_words(agent, model, prompt));
     let line = launch_line(&agent_path, &words);
+    // Checked with the attached files listed, before a worktree is made.
+    if !start_fits(&folder, tmux.as_deref(), &line) {
+        remove_attachments(&target, &id, &paths).await;
+        return refuse("bad_prompt", PROMPT_TOO_LONG);
+    }
+    let worktree = if isolate {
+        match create_worktree(&target, &folder, &id).await {
+            Ok(tree) => Some(tree),
+            Err(reply) => {
+                remove_attachments(&target, &id, &paths).await;
+                return reply;
+            }
+        }
+    } else {
+        None
+    };
+    let run_in = worktree
+        .as_ref()
+        .map_or_else(|| folder.clone(), |(_, cwd)| cwd.clone());
+    let worktree = worktree.map(|(tree, _)| tree);
     let remote = remote_sh(
         &launch_script(),
         &[&run_in, tmux.as_deref().unwrap_or(""), &line],
@@ -1859,6 +1926,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
                 )
                 .await;
             }
+            remove_attachments(&target, &id, &paths).await;
             return refuse("launch_failed", message);
         }
     };
@@ -3029,6 +3097,7 @@ mod tests {
         assert_eq!(sh_quote("it's"), r"'it'\''s'");
         assert_eq!(sh_quote("$(rm -rf /)"), "'$(rm -rf /)'");
         assert_eq!(sh_quote("~/x"), "'~/x'");
+        assert_eq!(sh_quote(r"a\'b\"), r"'a'\\''\''b'\\''");
     }
 
     #[cfg(unix)]
@@ -3178,56 +3247,38 @@ mod tests {
         );
     }
 
-    /// tmux runs the agent line with the person's own shell (`$SHELL -c`, or tmux's
-    /// default-shell), which may be fish, tcsh or nushell: the line is plain words and '...'
-    /// strings that any of them runs, never sh syntax.
+    /// tmux takes about 16 KiB of command, so the agent line quotes each argument once: an
+    /// apostrophe in the first message costs four bytes (`'\''`), however the agent is found.
+    #[test]
+    fn the_agent_line_quotes_each_argument_once() {
+        let prompt = vec!["don't ".repeat(1000)];
+        let bare = launch_line("claude", &prompt).len();
+        let found = launch_line("/home/me/.local/bin/claude", &prompt).len();
+        assert!(bare < 10_000, "{bare}");
+        assert!(found < bare + 300, "{found} against {bare}");
+    }
+
+    /// tmux refuses a command over 16 KiB ("command too long") and Windows a command line over
+    /// 32,767 characters, so a first message that would not fit is refused before the chat
+    /// starts. The real tmux, when this machine has one, takes the longest line that fits.
     #[cfg(unix)]
     #[test]
-    fn the_agent_line_runs_under_a_shell_that_is_not_sh() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().expect("root");
-        let executable = |path: &Path, body: &str| {
-            std::fs::write(path, body).expect("write");
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
-        };
-        // Refuses anything outside '...' strings but plain words, as fish or nushell would.
-        let shell = root.path().join("plainsh");
-        executable(
-            &shell,
-            r#"#!/bin/sh
-S=$2 awk 'BEGIN { s = ENVIRON["S"]; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1)
-  if (q) { q = c != "\047"; continue }
-  if (c == "\047") q = 1; else if (c == "\\") i++; else if (c !~ /[A-Za-z0-9 \/._=:@,+%-]/) exit 1 }
-  exit q }' || { echo "refused: $2" >&2; exit 1; }
-exec /bin/sh -c "$2"
-"#,
-        );
-        let bin = root.path().join("opt bin");
-        std::fs::create_dir_all(&bin).expect("bin");
-        let out = root.path().join("out");
-        let agent = bin.join("agent");
-        executable(
-            &agent,
-            &format!("#!/bin/sh\necho \"started $*\" > '{}'\n", out.display()),
-        );
-        let line = launch_line(&agent.to_string_lossy(), &["it's".to_owned()]);
-        let ran = std::process::Command::new(&shell)
-            .args(["-c", &line])
-            .env("PATH", "/usr/bin:/bin")
-            .output()
-            .expect("shell");
+    fn a_start_too_long_for_tmux_or_windows_is_refused() {
+        let name = tmux_name("ssh-1765000000000000000");
+        let line =
+            |n: usize| launch_line("/bin/sh", &["-c".into(), "sleep 5".into(), "x".repeat(n)]);
+        let longest = (0..20_000usize)
+            .collect::<Vec<_>>()
+            .partition_point(|&n| start_fits("/srv/app", Some(&name), &line(n)))
+            - 1;
+        assert!(longest > 15_000, "{longest}");
+        assert!(start_fits("/srv/app", None, &line(20_000)));
+        let quotes = launch_line("/bin/sh", &["'".repeat(2_000)]);
         assert!(
-            ran.status.success(),
-            "{}",
-            String::from_utf8_lossy(&ran.stderr)
+            !start_fits("/srv/app", None, &quotes),
+            "over Windows' limit"
         );
-        assert_eq!(
-            std::fs::read_to_string(&out).expect("ran"),
-            "started it's\n"
-        );
-        std::fs::remove_file(&out).expect("reset");
 
-        // The same through a real tmux, when this machine has one (detached: no terminal here).
         if std::process::Command::new("tmux")
             .arg("-V")
             .output()
@@ -3235,37 +3286,163 @@ exec /bin/sh -c "$2"
         {
             return;
         }
-        let tmux = |command: &mut std::process::Command| {
-            command
+        let root = tempfile::tempdir().expect("root");
+        let tmux = |args: &[&str]| {
+            std::process::Command::new("tmux")
+                .args(args)
                 .env_remove("TMUX")
                 .env("TMUX_TMPDIR", root.path())
-                .env("HOME", root.path())
-                .env("SHELL", &shell)
+                .env("SHELL", "/bin/sh")
                 .output()
                 .expect("tmux")
         };
-        let script = launch_script().replace("new-session -A", "new-session -d");
-        let started = tmux(std::process::Command::new("sh").args([
-            "-c",
-            &remote_sh(
-                &script,
-                &[&root.path().to_string_lossy(), "noyce-test", &line],
-            ),
-        ]));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !out.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        tmux(std::process::Command::new("tmux").arg("kill-server"));
+        let start = |line: &str| {
+            let words = ["new-session", "-d", "-s", &name, line, ";"];
+            tmux(&[&words[..], &["set-option", "-t", &name, "status", "off"]].concat())
+        };
+        let fits = start(&line(longest));
+        tmux(&["kill-server"]);
+        let over = start(&line(longest + 1));
+        tmux(&["kill-server"]);
         assert!(
-            started.status.success(),
+            fits.status.success(),
             "{}",
-            String::from_utf8_lossy(&started.stderr)
+            String::from_utf8_lossy(&fits.stderr)
         );
-        assert_eq!(
-            std::fs::read_to_string(&out).expect("ran in tmux"),
-            "started it's\n"
+        // "command too long", or "failed to send command" right at the edge.
+        assert!(!over.status.success(), "{over:?}");
+    }
+
+    /// The login shell runs the remote command line, and tmux runs the agent line with its
+    /// default-shell; either may be fish, which reads `\\` and `\'` inside '...' as escapes.
+    /// Every argument reaches the agent byte for byte, in a folder with a space and an
+    /// apostrophe, under sh and fish (a stand-in that follows fish's quoting rules, plus the
+    /// real bash, zsh and fish when this machine has them), with tmux and without.
+    #[cfg(unix)]
+    #[test]
+    fn agent_arguments_arrive_exactly_under_fish_and_posix_shells() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("root");
+        let executable = |path: &Path, body: &str| {
+            std::fs::write(path, body).expect("write");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        };
+        // fish's rules: '...' ends at a `'` and reads `\\` and `\'` as escapes; outside it,
+        // only plain words, spaces and `\\` or `\'` are taken. The words go on to sh.
+        let fishlike = root.path().join("fishlike");
+        executable(
+            &fishlike,
+            r#"#!/bin/sh
+cmd=$(S=$2 awk 'function sq(x) { gsub(/\047/, "\047\"\047\"\047", x); return "\047" x "\047" }
+BEGIN { s = ENVIRON["S"]; n = length(s)
+  for (i = 1; i <= n; i++) { c = substr(s, i, 1); d = substr(s, i + 1, 1)
+    if (q) { if (c == "\\" && (d == "\\" || d == "\047")) { w = w d; i++ } else if (c == "\047") q = 0; else w = w c; continue }
+    if (c == " ") { if (on) out = out " " sq(w); w = ""; on = 0; continue }
+    on = 1
+    if (c == "\047") q = 1
+    else if (c == "\\" && (d == "\\" || d == "\047")) { w = w d; i++ }
+    else if (c ~ /[A-Za-z0-9\/._=:@,+%-]/) w = w c
+    else exit 1 }
+  if (q) exit 1
+  if (on) out = out " " sq(w)
+  print out }') || { echo "fish would refuse: $2" >&2; exit 1; }
+exec /bin/sh -c "$cmd"
+"#,
         );
+        let mut shells = vec![fishlike.to_string_lossy().into_owned()];
+        for name in ["bash", "zsh", "fish"] {
+            let found = std::process::Command::new("sh")
+                .args(["-c", &format!("command -v {name}")])
+                .output()
+                .expect("sh");
+            if found.status.success() {
+                shells.push(String::from_utf8_lossy(&found.stdout).trim().to_owned());
+            }
+        }
+        let folder = root.path().join("it's a folder");
+        let bin = root.path().join("opt's bin");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let out = root.path().join("out");
+        let agent = bin.join("agent");
+        executable(
+            &agent,
+            &format!(
+                "#!/bin/sh\n{{ pwd; printf '[%s]' \"$@\"; }} > '{}'\n",
+                out.display()
+            ),
+        );
+        let args: Vec<String> = [
+            "it's",
+            r"C:\Users\me",
+            r"\\d+ and \n",
+            r"\'",
+            "trailing\\",
+            "'",
+            "\\",
+            "two\nlines\n",
+            "$HOME `id` $(id) \"q\" ~ * #{session_name} ; |",
+            "naïve 日本語",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let expected = format!(
+            "{}\n{}",
+            folder.display(),
+            args.iter().map(|a| format!("[{a}]")).collect::<String>()
+        );
+        let line = launch_line(&agent.to_string_lossy(), &args);
+        let folder = folder.to_string_lossy();
+        // Empty when the agent did not run; the assertions name the shell.
+        let read = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !out.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let text = std::fs::read_to_string(&out).unwrap_or_default();
+            let _ = std::fs::remove_file(&out);
+            text
+        };
+        let has_tmux = std::process::Command::new("tmux")
+            .arg("-V")
+            .output()
+            .is_ok();
+        let script = launch_script().replace("new-session -A", "new-session -d");
+        for shell in &shells {
+            let run = |tmux: &str, script: &str| {
+                std::process::Command::new(shell)
+                    .args(["-c", &remote_sh(script, &[&folder, tmux, &line])])
+                    .env_remove("TMUX")
+                    .env("TMUX_TMPDIR", root.path())
+                    .env("HOME", root.path())
+                    .env("SHELL", shell)
+                    .env("PATH", "/usr/bin:/bin")
+                    .output()
+                    .expect("shell")
+            };
+            let ran = run("", &launch_script());
+            assert!(
+                ran.status.success(),
+                "{shell}: {}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            assert_eq!(read(), expected, "{shell}, no tmux");
+            if !has_tmux {
+                continue;
+            }
+            let ran = run("noyce-test", &script);
+            let text = read();
+            let _ = std::process::Command::new("tmux")
+                .arg("kill-server")
+                .env("TMUX_TMPDIR", root.path())
+                .output();
+            assert!(
+                ran.status.success(),
+                "{shell} in tmux: {}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            assert_eq!(text, expected, "{shell}, in tmux");
+        }
     }
 
     /// The machine check against a real host: `NOYCE_LIVE_SSH` (default `oracle-vm`) through
