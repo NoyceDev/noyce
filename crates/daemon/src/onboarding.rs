@@ -197,22 +197,27 @@ fn installed_step(inputs: &Inputs<'_>, os: &str) -> Step {
 
 /// Claude account email from `.claude.json` (a non-secret field), if recorded.
 fn claude_account(inputs: &Inputs<'_>) -> Option<String> {
-    claude_account_at(&inputs.claude_dir, &inputs.home)
+    // A distro's own `CLAUDE_CONFIG_DIR` is not this process's.
+    let config_dir = inputs
+        .distro
+        .is_none()
+        .then(|| noyce_core::env::user_dir("CLAUDE_CONFIG_DIR"))
+        .flatten();
+    claude_account_at(config_dir.as_deref(), &inputs.home)
 }
 
-/// Claude account email recorded under `claude_dir` or `home`, if any. Never reads a credential.
+/// Claude account email recorded in the `.claude.json` Claude Code uses: in `config_dir`
+/// (`CLAUDE_CONFIG_DIR`) when set, else in `home`. Never reads a credential.
 pub(crate) fn claude_account_at(
-    claude_dir: &std::path::Path,
+    config_dir: Option<&std::path::Path>,
     home: &std::path::Path,
 ) -> Option<String> {
-    let candidates = [claude_dir.join(".claude.json"), home.join(".claude.json")];
-    candidates.iter().find_map(|path| {
-        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        value
-            .pointer("/oauthAccount/emailAddress")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    })
+    let path = noyce_core::integration::claude_user_config_path(config_dir, home);
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    value
+        .pointer("/oauthAccount/emailAddress")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
 }
 
 fn signed_in_step(inputs: &Inputs<'_>, account: Option<&str>) -> Step {
@@ -811,6 +816,36 @@ mod tests {
         assert_eq!(state(&s, "integrated"), StepState::Todo);
         assert_eq!(state(&s, "limits"), StepState::Todo);
         assert_eq!(state(&s, "first_data"), StepState::Waiting);
+    }
+
+    /// Claude Code keeps `.claude.json` in `CLAUDE_CONFIG_DIR` when set, else in the home folder.
+    #[test]
+    fn claude_account_is_read_from_the_claude_json_claude_code_uses() {
+        let dir = tempfile::tempdir().unwrap();
+        let email = |path: PathBuf, email: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                path,
+                format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#),
+            )
+            .unwrap();
+        };
+        email(dir.path().join(".claude.json"), "home@example.com");
+        email(
+            dir.path().join(".claude").join(".claude.json"),
+            "stray@example.com",
+        );
+        let work = dir.path().join(".claude-work");
+        assert_eq!(
+            claude_account_at(None, dir.path()).as_deref(),
+            Some("home@example.com")
+        );
+        assert_eq!(claude_account_at(Some(&work), dir.path()), None);
+        email(work.join(".claude.json"), "work@example.com");
+        assert_eq!(
+            claude_account_at(Some(&work), dir.path()).as_deref(),
+            Some("work@example.com")
+        );
     }
 
     #[test]
