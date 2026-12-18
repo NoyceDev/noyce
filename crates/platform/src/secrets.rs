@@ -2,15 +2,13 @@
 //! macOS Keychain, Linux Secret Service). Secrets are never written in
 //! plaintext and never logged.
 
-#[cfg(not(target_os = "macos"))]
-use crate::noyce_home;
-use crate::{Error, write_private_file};
+use crate::{Error, noyce_home, write_private_file};
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// Keychain / Secret Service identity. Kept from the Gnomcode era on purpose: changing it
 /// would orphan secrets that existing installs already stored under this name.
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 const KEYSTORE_ID: &str = "gnomcode";
 
 /// Validates a secret key name to prevent path traversal or shell metacharacters.
@@ -40,7 +38,7 @@ fn secret_file_path(name: &str) -> PathBuf {
     secret_file_path_in(&noyce_home(), name)
 }
 
-#[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn file_secret_path_in(base: &Path, name: &str) -> PathBuf {
     base.join("secrets").join(format!("{name}.secret"))
 }
@@ -62,7 +60,7 @@ fn restrict_secret_dir_700(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-#[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn save_file_secret_at(path: &Path, value: &str) -> Result<(), Error> {
     if let Ok(meta) = std::fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
@@ -90,7 +88,7 @@ fn save_file_secret_at(path: &Path, value: &str) -> Result<(), Error> {
     write_private_file(path, value.as_bytes())
 }
 
-#[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn load_file_secret_at(path: &Path) -> Result<Option<String>, Error> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -121,7 +119,7 @@ fn load_file_secret_at(path: &Path) -> Result<Option<String>, Error> {
     Ok(Some(text))
 }
 
-#[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn delete_file_secret_at(path: &Path) -> Result<(), Error> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => {
@@ -161,7 +159,7 @@ pub fn secret_backend_label() -> &'static str {
     }
     #[cfg(target_os = "macos")]
     {
-        "macOS Keychain"
+        "macOS Keychain, with an owner-only 0600 file fallback"
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -282,49 +280,83 @@ fn delete_secret_at(path: &std::path::Path) -> Result<(), Error> {
     }
 }
 
-/// The `security -i` command line that stores `value`. The secret goes in as hex
-/// (`-X`) on stdin, never in argv where process lists show it, so quotes, spaces,
-/// backslashes or newlines in it cannot break out of the command. `security -i`
-/// reads at most 4095 bytes a line and runs the rest as a new command, so longer
-/// lines are refused.
-#[cfg(any(target_os = "macos", all(test, unix)))]
-fn keychain_add_line(name: &str, value: &str) -> Result<String, Error> {
+/// The `security -i` command line that stores `value`, or `None` when it is too long for one.
+/// The secret goes in as hex (`-X`) on stdin, never in argv where process lists show it, so
+/// quotes, spaces, backslashes or newlines in it cannot break out of the command. `security -i`
+/// reads at most 4095 bytes a line and runs the rest as a new command, so a longer secret
+/// (over about 2,000 bytes) is kept in the owner-only file store instead.
+#[cfg(any(target_os = "macos", test))]
+fn keychain_add_line(name: &str, value: &str) -> Option<String> {
     use std::fmt::Write as _;
     let mut line = format!("add-generic-password -U -s com.gnomcode.{name} -a {KEYSTORE_ID} -X \"");
     for byte in value.bytes() {
         let _ = write!(line, "{byte:02x}");
     }
     line.push_str("\"\n");
-    if line.len() > 4095 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "secret is too long").into());
-    }
-    Ok(line)
+    (line.len() <= 4095).then_some(line)
 }
 
+/// Whether a Keychain add of `value` holds, from what `security find-generic-password -w` read
+/// back: `true` as saved; `false` stored, but printed as hex (it does that for a secret with
+/// unprintable bytes), so loading it would not return it and the file store keeps it instead.
+/// Missing or different: the add failed, whatever `security -i` exited with.
+#[cfg(any(target_os = "macos", test))]
+fn keychain_read_back(value: &str, read: Option<&str>) -> Result<bool, Error> {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(value.len() * 2);
+    for byte in value.bytes() {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    match read {
+        Some(read) if read == value => Ok(true),
+        Some(read) if read.eq_ignore_ascii_case(&hex) => Ok(false),
+        _ => Err(io::Error::other("macOS Keychain save failed").into()),
+    }
+}
+
+/// Saves to the Keychain, or to the owner-only file store when the Keychain cannot hold it as
+/// it is (see [`keychain_add_line`] and [`keychain_read_back`]). Only one of them holds a name.
 #[cfg(target_os = "macos")]
 fn save_secret_os(name: &str, value: &str) -> Result<(), Error> {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
-    let line = keychain_add_line(name, value)?;
-    let mut child = Command::new("security")
-        .arg("-i")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let written = child
-        .stdin
-        .take()
-        .map(|mut stdin| stdin.write_all(line.as_bytes()));
-    let status = child.wait()?;
-    if !matches!(written, Some(Ok(()))) || !status.success() {
-        return Err(io::Error::other("macOS Keychain save failed").into());
+    let file = file_secret_path_in(&noyce_home(), name);
+    if let Some(line) = keychain_add_line(name, value) {
+        let mut child = Command::new("security")
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let written = child
+            .stdin
+            .take()
+            .map(|mut stdin| stdin.write_all(line.as_bytes()));
+        let status = child.wait()?;
+        if !matches!(written, Some(Ok(()))) || !status.success() {
+            return Err(io::Error::other("macOS Keychain save failed").into());
+        }
+        if keychain_read_back(value, keychain_load(name)?.as_deref())? {
+            // A file left from an earlier long secret would be read first.
+            return delete_file_secret_at(&file);
+        }
     }
+    save_file_secret_at(&file, value)?;
+    keychain_delete(name);
     Ok(())
 }
 
+/// The file store first: it holds the name only when the Keychain could not.
 #[cfg(target_os = "macos")]
 fn load_secret_os(name: &str) -> Result<Option<String>, Error> {
+    match load_file_secret_at(&file_secret_path_in(&noyce_home(), name))? {
+        Some(value) => Ok(Some(value)),
+        None => keychain_load(name),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn keychain_load(name: &str) -> Result<Option<String>, Error> {
     use std::process::Command;
     let service = format!("com.gnomcode.{name}");
     let output = Command::new("security")
@@ -346,7 +378,7 @@ fn load_secret_os(name: &str) -> Result<Option<String>, Error> {
 }
 
 #[cfg(target_os = "macos")]
-fn delete_secret_os(name: &str) -> Result<(), Error> {
+fn keychain_delete(name: &str) {
     use std::process::Command;
     let service = format!("com.gnomcode.{name}");
     let _ = Command::new("security")
@@ -355,7 +387,12 @@ fn delete_secret_os(name: &str) -> Result<(), Error> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
-    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn delete_secret_os(name: &str) -> Result<(), Error> {
+    keychain_delete(name);
+    delete_file_secret_at(&file_secret_path_in(&noyce_home(), name))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -433,7 +470,6 @@ mod tests {
         assert!(delete_secret("a;b").is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn keychain_secret_goes_in_as_hex_on_one_stdin_line() {
         let value = "a\" -w x\\\n'b c";
@@ -445,8 +481,23 @@ mod tests {
         );
         assert_eq!(line.matches('\n').count(), 1);
         assert!(!line.contains(value));
-        assert!(keychain_add_line("big", &"x".repeat(2000)).is_ok());
-        assert!(keychain_add_line("big", &"x".repeat(2100)).is_err());
+        // `security -i` reads at most 4095 bytes a line: a longer secret goes to the file store.
+        let fits = keychain_add_line("big", &"x".repeat(2000)).expect("fits");
+        assert!(fits.len() <= 4095);
+        assert_eq!(keychain_add_line("big", &"x".repeat(2100)), None);
+    }
+
+    #[test]
+    fn a_keychain_save_counts_only_when_the_item_reads_back() {
+        // Read back as saved: kept in the Keychain.
+        assert!(keychain_read_back("tok-1", Some("tok-1")).expect("same"));
+        // `security -w` prints a secret with unprintable bytes as hex: loading it would return
+        // the hex, so the file store keeps it instead.
+        assert!(!keychain_read_back("{\n}", Some("7b0a7d")).expect("hex"));
+        assert!(!keychain_read_back("{\n}", Some("7B0A7D")).expect("hex"));
+        // Missing or different: the add failed, even when `security -i` exited 0.
+        assert!(keychain_read_back("tok-1", None).is_err());
+        assert!(keychain_read_back("tok-1", Some("tok-0")).is_err());
     }
 
     #[cfg(target_os = "windows")]
