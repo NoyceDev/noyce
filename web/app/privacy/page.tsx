@@ -16,7 +16,7 @@ export default function Page() {
   return (
     <DocPage
       path="/privacy"
-      updated="2026-12-16"
+      updated="2026-12-18"
       title="Privacy"
       answer="Noyce runs on your computer and keeps your chats, code and history there. Nothing leaves it unless you sign in, use Remote from a phone or browser, turn on notifications, connect an integration or send a problem report. Each of those is described below, with what is sent and where."
     >
@@ -210,7 +210,7 @@ export default function Page() {
         <h2>Service providers</h2>
         <p>Data described above is processed by these providers on the developer&apos;s behalf:</p>
         <ul>
-          <li>Supabase: accounts, devices, desktop summaries and push addresses.</li>
+          <li>Supabase: accounts, devices, desktop summaries, usage backup, sign-in sync keys and encrypted sign-ins, and push addresses.</li>
           <li>Fly.io: the Remote relay.</li>
           <li>Vercel: the website, the sign-in service, the notification service and the report endpoint.</li>
           <li>Resend: email delivery of problem reports and their confirmation copies.</li>
@@ -227,7 +227,7 @@ export default function Page() {
           <li><strong>Problem reports:</strong> kept in the Noyce team&apos;s inbox for up to 12 months, then deleted. Ask for earlier deletion at <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>.</li>
           <li><strong>On your phone or browser:</strong> you can turn off offline chat saving or press &quot;Clear saved chats&quot; in Settings &gt; Security at any time. Signing out or removing the device also clears the encrypted local copy.</li>
           <li><strong>In your account:</strong> kept while the account exists. Signing out stops new updates and removes that device&apos;s push address, but does not delete what is already stored.</li>
-          <li><strong>Deleting your account:</strong> in the web app or the Android app, open Settings &gt; Account and choose Delete my account. Your account, devices, desktop summaries, usage backup and push addresses are deleted straight away. You can also email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from the address you signed up with, and it is done within 30 days.</li>
+          <li><strong>Deleting your account:</strong> in the web app or the Android app, open Settings &gt; Account and choose Delete my account. Your account, devices, desktop summaries, usage backup, sign-in sync keys and encrypted sign-ins, and push addresses are deleted straight away. You can also email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from the address you signed up with, and it is done within 30 days.</li>
         </ul>
       </section>
 
