@@ -1011,6 +1011,10 @@ fn approve(
 /// it first. `read_only`: asked from a phone or browser, which may only look (see `remote_scope`).
 pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value, read_only: bool) -> Value {
     let error = |message: &str| json!({"type": "error", "message": message});
+    // A second guard after `remote_scope`: a phone or browser only looks, before anything is read.
+    if read_only && request.get("action").is_some() {
+        return error(crate::remote_scope::SIGN_IN_SYNC_FROM_REMOTE);
+    }
     let owner = session_owner().unwrap_or_default();
     let files = Files::current();
     let _guard = LOCK.lock().await;

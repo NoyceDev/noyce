@@ -7364,6 +7364,18 @@ mod remote_sharing_tests {
         )
         .await;
         assert!(refused(&sync, SIGN_IN_SYNC_FROM_REMOTE), "{sync}");
+        // Sign-in sync refuses a change from a phone itself too, not only through the check
+        // above, and before it reads or writes anything.
+        for action in ["set", "approve", "forget", "machine"] {
+            let direct = crate::credential_sync::command(
+                &db,
+                &json!({"type":"credential_sync","action":action,"enabled":true}),
+                true,
+            )
+            .await;
+            assert_eq!(direct["type"], "error", "{action}: {direct}");
+            assert_eq!(direct["message"], SIGN_IN_SYNC_FROM_REMOTE, "{action}");
+        }
         assert_eq!(
             crate::remote_scope::load_settings(&*db.lock().await),
             before
