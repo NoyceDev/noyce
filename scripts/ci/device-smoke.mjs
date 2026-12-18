@@ -35,7 +35,7 @@ let mcp;
 const cleanup = () => {
   mcp?.kill();
   daemon.kill();
-  rmSync(home, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 };
 const fail = (msg) => {
   console.error(`FAIL: ${msg}`);
