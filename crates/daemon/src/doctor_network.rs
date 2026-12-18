@@ -376,6 +376,20 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             "Chats, workspaces, port forwards and repository clones, scheduled tasks you run there, the containers the Running page lists, and sign-in sync copies for the machines you turn it on for, through your own ssh command.",
             Use::OnRequest,
         ),
+        entry(
+            "Kubernetes cluster",
+            &["kubectl's current context (can be a remote cluster)"],
+            "Lists pods with kubectl in its current context every 10 seconds while the Running page is open (on this computer or a phone over Remote), and on each SSH machine chats ran on with that machine's kubectl. Read only.",
+            Use::OnRequest,
+        ),
+        entry(
+            "Container engines",
+            &[
+                "your Docker or Podman engine (DOCKER_HOST, a Docker context or a Podman connection)",
+            ],
+            "Lists running containers with docker, or Podman, every 10 seconds while the Running page is open, and stops one when you press Stop and confirm. An engine on another computer, set through DOCKER_HOST, a Docker context or a Podman connection, is contacted then.",
+            Use::OnRequest,
+        ),
     ]
 }
 
@@ -608,6 +622,34 @@ mod tests {
                 profile,
                 provider.secret_key(),
             );
+        }
+    }
+
+    /// The Running page's kubectl and container engine reads can reach a remote cluster or
+    /// engine, so they are listed with what is contacted and when.
+    #[test]
+    fn running_page_clusters_and_container_engines_are_listed() {
+        let list = destinations(&endpoints(), &Setup::default());
+        let row = |name: &str| {
+            list.iter()
+                .find(|d| d.name == name)
+                .expect("the row is listed")
+        };
+        let kubernetes = row("Kubernetes cluster");
+        assert_eq!(kubernetes.state, Use::OnRequest);
+        for words in [
+            "kubectl",
+            "current context",
+            "10 seconds",
+            "Running page",
+            "SSH",
+        ] {
+            assert!(kubernetes.purpose.contains(words), "{words}");
+        }
+        let engines = row("Container engines");
+        assert_eq!(engines.state, Use::OnRequest);
+        for words in ["DOCKER_HOST", "Podman", "Running page", "Stop"] {
+            assert!(engines.purpose.contains(words), "{words}");
         }
     }
 
