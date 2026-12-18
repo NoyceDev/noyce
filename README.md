@@ -392,8 +392,8 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Thinking effort and compact.** Pick Claude Code's thinking effort per chat, and compact a long context with one button.
 - **Long-chat handoff.** Choose a free Noyce summary or an AI summary when a long chat moves to another agent, and edit it before it is sent.
 - **Agents in the Browser pane.** Agents can click, type and scroll in their own chat's Browser pane while you watch, with a Stop button. They can fill a password field, but Noyce shows only its length and never returns the value, and they cannot type into card, bank or one-time-code fields.
-- **Running.** See the background tasks, processes and ports each chat's agent left running. Stop also ends the background terminals Codex started.
-- **Integration tools.** Sign in to GitHub, GitLab, Bitbucket, Jira and Linear. Agents use typed tools for them, and each write asks you first unless you allow it under Agent tools. On Linear, agents can list, read and comment on issues.
+- **Running.** See the background tasks, processes and ports each chat's agent left running, plus Docker containers and Kubernetes pods on this computer and your SSH machines. Stop also ends the background terminals Codex started.
+- **Integration tools.** Sign in to GitHub, GitLab, Bitbucket, Jira and Linear. Agents use typed tools for them, and each write asks you first unless you allow it under Agent tools. On Linear, agents can list, read, create and comment on issues and change their state.
 - **Agents arrange panes.** Agents can see, open, split and resize the workspace panes in their own chat.
 - **Terminal copy and paste.** Ctrl+C copies a selection and otherwise interrupts, Ctrl+V or Shift+Insert pastes, and right-click copies or pastes.
 - **Claude model versions.** The model menu names Claude models by the version your chats ran, such as Opus 5.5.
@@ -442,7 +442,7 @@ Approvals depend on what the provider exposes. Observing an agent does not prove
 - **Loopback only.** Local servers bind to `127.0.0.1` and need a bearer token plus `Host` and `Origin` checks.
 - **No telemetry.** No analytics and no phone-home. `noyce doctor --network` lists every outbound endpoint: the update check, optional vendor limit refreshes and the optional encrypted relay.
 - **Redacted history.** Activity summaries are redacted before they are saved. Redaction reduces exposure but is not a confidentiality guarantee. Agent-owned logs are read-only.
-- **No escalation on its own.** Noyce passes `--dangerously-skip-permissions`, `--yolo` or similar flags only for a project you set to Skip all permissions, never for auto-resume or scheduled runs.
+- **No escalation on its own.** Noyce passes `--dangerously-skip-permissions` (Claude Code, Antigravity) or `--dangerously-bypass-approvals-and-sandbox` (Codex) only for a project you set to Skip all permissions, never for scheduled tasks or bot runs.
 - **Trust labels.** Every token count, cost and limit says whether it is exact, estimated or unknown.
 - **Encrypted Remote.** Phone and browser access goes through an end-to-end encrypted relay. It has not had an independent security review.
 

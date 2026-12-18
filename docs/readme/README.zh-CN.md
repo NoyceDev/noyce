@@ -282,7 +282,7 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 
 <h3>机器人</h3>
 
-添加一个接收 Slack、GitHub 或 Linear 请求的机器人。你列出的人发起的请求会立即运行,否则每个请求都要等你批准。
+添加一个接收 Slack、Discord、GitHub 或 Linear 请求的机器人。你列出的人发起的请求会立即运行,否则每个请求都要等你批准。
 
 <a href="https://noyce.dev/docs">了解更多</a>
 
@@ -385,7 +385,8 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 - **浏览器面板与 Annotate。** 在桌面应用中,可在页面上标注笔记,并连同截图和元素代码一起发给智能体。
 - **远程主机。** 用 `noyce host` 注册无界面主机,或在 Settings > Machines 中添加 SSH 机器。
 - **`noyce` 命令行。** 用脚本控制工作树、会话、工作者、计划任务和浏览器。
-- **集成工具。** 登录 GitHub、GitLab、Bitbucket、Jira 和 Linear。智能体通过类型化工具使用它们,每次写入都会先询问你,除非你在 Agent tools 中允许。在 Linear 中,智能体可以列出、阅读和评论 issue。
+- **Running。** 查看每个对话的智能体留在后台运行的任务、进程和端口,以及本机和 SSH 机器上的 Docker 容器和 Kubernetes Pod。Stop 还会结束 Codex 启动的后台终端。
+- **集成工具。** 登录 GitHub、GitLab、Bitbucket、Jira 和 Linear。智能体通过类型化工具使用它们,每次写入都会先询问你,除非你在 Agent tools 中允许。在 Linear 中,智能体可以列出、阅读、创建和评论 issue,并更改其状态。
 - **智能体安排面板。** 智能体可以查看、打开、拆分并调整自己对话中的工作区面板。
 - **终端复制与粘贴。** Ctrl+C 复制所选内容,没有选中时则中断;Ctrl+V 或 Shift+Insert 粘贴,右键可复制或粘贴。
 - **Claude 模型版本。** 模型菜单按对话实际运行的版本显示 Claude 模型,例如 Opus 5.5。
@@ -425,7 +426,7 @@ Noyce 运行你已安装的官方命令行。每个智能体能做什么,取决�
 - **仅限回环地址。** 本地服务绑定 `127.0.0.1`,需要 bearer 令牌并检查 `Host` 与 `Origin`。
 - **没有遥测。** 没有分析,也不会主动回传。`noyce doctor --network` 会列出每个对外端点:更新检查、可选的服务商额度刷新和可选的加密中继。
 - **历史已脱敏。** 活动摘要在保存前会先脱敏。脱敏能降低暴露风险,但不是保密保证。智能体自己的日志只读。
-- **不会自行提升权限。** 只有当你把项目设为 Skip all permissions 时,Noyce 才会传递 `--dangerously-skip-permissions`、`--yolo` 或类似参数,自动恢复和计划任务永远不会这样做。
+- **不会自行提升权限。** 只有当你把项目设为 Skip all permissions 时,Noyce 才会传递 `--dangerously-skip-permissions`(Claude Code、Antigravity)或 `--dangerously-bypass-approvals-and-sandbox`(Codex),计划任务和机器人运行永远不会这样做。
 - **可信度标签。** 每个令牌数、费用和额度都会标明是精确值、估算值还是未知。
 - **加密远程。** 手机和浏览器访问经过端到端加密中继。它还没有经过独立的安全审查。
 

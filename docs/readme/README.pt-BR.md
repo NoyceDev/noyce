@@ -282,7 +282,7 @@ Execute um prompt em um horário ou quando algo acontece no GitHub, e revise o q
 
 <h3>Bots</h3>
 
-Adicione um bot que recebe pedidos do Slack, do GitHub ou do Linear. As pessoas que você listar rodam na hora; os demais pedidos esperam a sua aprovação.
+Adicione um bot que recebe pedidos do Slack, do Discord, do GitHub ou do Linear. As pessoas que você listar rodam na hora; os demais pedidos esperam a sua aprovação.
 
 <a href="https://noyce.dev/docs">Saiba mais</a>
 
@@ -385,7 +385,8 @@ No primeiro uso, o Noyce verifica cada CLI de agente e mostra o comando que reso
 - **Painel de navegador e Annotate.** No app de desktop, fixe notas em uma página e envie ao agente com uma captura de tela e o código do elemento.
 - **Hosts remotos.** Registre um host sem interface com `noyce host`, ou adicione máquinas SSH em Settings > Machines.
 - **A CLI `noyce`.** Automatize worktrees, sessões, workers, agendamentos e o navegador.
-- **Ferramentas de integração.** Faça login no GitHub, GitLab, Bitbucket, Jira e Linear. Os agentes usam ferramentas tipadas para eles, e cada escrita pede sua confirmação antes, a menos que você permita em Agent tools. No Linear, os agentes podem listar, ler e comentar issues.
+- **Running.** Veja as tarefas em segundo plano, os processos e as portas que o agente de cada chat deixou rodando, além dos contêineres Docker e dos pods Kubernetes neste computador e nas suas máquinas SSH. Stop também encerra os terminais em segundo plano que o Codex iniciou.
+- **Ferramentas de integração.** Faça login no GitHub, GitLab, Bitbucket, Jira e Linear. Os agentes usam ferramentas tipadas para eles, e cada escrita pede sua confirmação antes, a menos que você permita em Agent tools. No Linear, os agentes podem listar, ler, criar e comentar issues, e mudar o estado delas.
 - **Agentes organizam painéis.** Os agentes podem ver, abrir, dividir e redimensionar os painéis do espaço de trabalho do próprio chat.
 - **Copiar e colar no terminal.** Ctrl+C copia a seleção e, sem seleção, interrompe; Ctrl+V ou Shift+Insert colam, e o clique direito copia ou cola.
 - **Versões dos modelos Claude.** O menu de modelos mostra os modelos Claude pela versão com que seus chats rodaram, como Opus 5.5.
@@ -425,7 +426,7 @@ As aprovações dependem do que o provedor expõe. Observar um agente não prova
 - **Somente loopback.** Os servidores locais escutam em `127.0.0.1` e exigem um token bearer além de verificar `Host` e `Origin`.
 - **Sem telemetria.** Sem análises e sem envio automático. `noyce doctor --network` lista cada endpoint de saída: a verificação de atualizações, a atualização opcional dos limites do provedor e o relay criptografado opcional.
 - **Histórico com dados ocultados.** Os resumos de atividade têm dados sensíveis ocultados antes de serem salvos. Isso reduz a exposição, mas não garante confidencialidade. Os logs dos próprios agentes são somente leitura.
-- **Não eleva permissões por conta própria.** O Noyce só passa `--dangerously-skip-permissions`, `--yolo` ou opções parecidas para um projeto que você colocar em Skip all permissions, e nunca em retomadas automáticas ou execuções agendadas.
+- **Não eleva permissões por conta própria.** O Noyce só passa `--dangerously-skip-permissions` (Claude Code, Antigravity) ou `--dangerously-bypass-approvals-and-sandbox` (Codex) para um projeto que você colocar em Skip all permissions, e nunca em tarefas agendadas ou execuções de bots.
 - **Rótulos de confiança.** Cada contagem de tokens, custo e limite indica se é exato, estimado ou desconhecido.
 - **Remoto criptografado.** O acesso por celular e navegador passa por um relay criptografado de ponta a ponta. Ele ainda não passou por uma revisão de segurança independente.
 
