@@ -12,6 +12,7 @@ mod claude_folder;
 pub use claude_folder::{claude_folder_key, claude_start_folder};
 pub mod chat_title;
 pub mod containers;
+pub mod credential_sync;
 pub mod device;
 pub mod effort;
 pub mod env;
