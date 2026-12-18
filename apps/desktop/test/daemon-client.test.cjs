@@ -75,7 +75,7 @@ test('daemonRequest sends optional JSON POST body cleanly', async () => {
   }
 });
 
-test('a running daemon that answers slowly is waited for, not started again', async () => {
+test('daemonProcessAlive reads the PID and start time in daemon.json', async () => {
   const { daemonProcessAlive } = require('../dist/daemon-client.js');
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'noyce-daemon-alive-'));
   try {
@@ -90,6 +90,55 @@ test('a running daemon that answers slowly is waited for, not started again', as
     await write({ pid: 0, started_at: '2026-01-02T00:00:00Z' });
     assert.equal(await daemonProcessAlive(dir, () => true, bootedAt), false, 'invalid PID');
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('a stale daemon.json naming a live, unrelated PID does not stop the daemon from starting', async () => {
+  const { daemonProcessAlive, readDaemon, startDaemon } = require('../dist/daemon-client.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'noyce-daemon-stale-'));
+  const token = 'd'.repeat(64);
+  const server = http.createServer((request, response) => { response.writeHead(request.headers.authorization === `Bearer ${token}` ? 200 : 401); response.end(); });
+  try {
+    // Left by a daemon killed with taskkill /F; its PID now belongs to this test process.
+    await fs.writeFile(path.join(dir, 'daemon.json'), JSON.stringify({ pid: process.pid, port: 1, token: 'e'.repeat(64), started_at: new Date().toISOString() }));
+    assert.equal(await daemonProcessAlive(dir), true);
+    let spawns = 0;
+    const spawnDaemon = () => {
+      spawns++;
+      server.listen(0, '127.0.0.1', () => fs.writeFile(path.join(dir, 'daemon.json'), JSON.stringify({ pid: process.pid, port: server.address().port, token, started_at: new Date().toISOString() })));
+      return { exitedEarly: () => false };
+    };
+    const url = await startDaemon(spawnDaemon, () => readDaemon(dir), 5000, 20);
+    assert.equal(spawns, 1);
+    assert.match(url ?? '', new RegExp(`token=${token}$`));
+  } finally {
+    await new Promise(resolve => server.close(() => resolve()));
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a daemon copy that exits early is started once more, then the wait ends at the deadline', async () => {
+  const { startDaemon } = require('../dist/daemon-client.js');
+  let spawns = 0;
+  const url = await startDaemon(() => { spawns++; return { exitedEarly: () => true }; }, async () => null, 900, 20);
+  assert.equal(url, null);
+  assert.equal(spawns, 2);
+});
+
+test('only a started child that has not exited counts as running', async () => {
+  const { childRunning } = require('../dist/daemon-client.js');
+  const { spawn } = require('node:child_process');
+  assert.equal(childRunning(null), false);
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
+  assert.equal(childRunning(child), true);
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  child.stdin.end();
+  await exited;
+  // Exited on its own, so `killed` stays false: only the exit code shows its PID is free for reuse.
+  assert.equal(child.killed, false);
+  assert.equal(childRunning(child), false, 'exited child');
+  const failed = spawn(path.join(os.tmpdir(), 'noyce-no-such-binary'), [], { stdio: 'ignore' });
+  await new Promise(resolve => failed.once('error', resolve));
+  assert.equal(childRunning(failed), false, 'never started');
 });
 
 test('only bounded plain-text notice bodies are shown', () => {

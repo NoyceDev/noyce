@@ -35,9 +35,8 @@ export async function readDaemon(home: string): Promise<string | null> {
 }
 
 /**
- * Whether daemon.json names a daemon process that is still running (started after this boot, so a
- * reused PID from before a restart does not count). While it runs the app waits for it to answer
- * instead of starting a second one, which would only print "already active" and exit.
+ * Whether daemon.json names a process that is still running and started after this boot. Only for
+ * the log: the PID may have been reused since a daemon that was killed left the file behind.
  */
 export async function daemonProcessAlive(home: string, isAlive: (pid: number) => boolean = processAlive, bootedAt = Date.now() - uptime() * 1000): Promise<boolean> {
   try {
@@ -46,6 +45,36 @@ export async function daemonProcessAlive(home: string, isAlive: (pid: number) =>
   } catch {
     return false;
   }
+}
+
+/** A child that started and has not exited, so stopping it cannot hit a reused PID. */
+export function childRunning<T extends { pid?: number; exitCode: number | null; signalCode: NodeJS.Signals | null }>(child: T | null): child is T {
+  return !!child && child.pid !== undefined && child.exitCode === null && child.signalCode === null;
+}
+
+/**
+ * Starts the daemon and waits until `read` finds it answering, or the deadline passes. A running
+ * daemon keeps its lock, so a copy started next to it only prints "already active" and exits.
+ * Starting regardless means a stale daemon.json whose PID now belongs to another process cannot
+ * keep Noyce from opening.
+ */
+export async function startDaemon(spawnDaemon: () => { exitedEarly: () => boolean }, read: () => Promise<string | null>, deadlineMs = 40_000, intervalMs = 250): Promise<string | null> {
+  let spawned = spawnDaemon();
+  let retried = false;
+  for (const deadline = Date.now() + deadlineMs; Date.now() < deadline;) {
+    await new Promise(resolve => setTimeout(resolve, intervalMs));
+    const url = await read();
+    if (url) return url;
+    // Retry once if the first copy exited early during AV/login contention.
+    if (spawned.exitedEarly() && !retried) {
+      retried = true;
+      await new Promise(resolve => setTimeout(resolve, 500));
+      const raceUrl = await read();
+      if (raceUrl) return raceUrl;
+      spawned = spawnDaemon();
+    }
+  }
+  return null;
 }
 
 function processAlive(pid: number): boolean {
