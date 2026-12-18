@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
+import { readdirSync } from 'node:fs';
 const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('playwright');
 const base = process.argv[2] || 'http://127.0.0.1:43915';
-const guides = ['getting-started', 'model-switching', 'remote-access', 'supported-agents', 'quota-and-cost', 'model-pricing', 'automate-multiple-agents', 'prompt-from-phone', 'faq', 'quota-limits-explained', 'privacy', 'claude-code-vs-codex', 'switch-when-limit-reached', 'approve-from-phone', 'project-trust', 'search-ai-coding-history', 'compare-ai-coding-agents', 'android-app', 'github-integration', 'gitlab-integration', 'bitbucket-integration', 'jira-integration', 'slack-integration', 'account-profiles', 'workers', 'tasks', 'pull-requests', 'git-pane', 'worktrees', 'workspace-layout', 'editor-and-diff', 'terminals', 'browser-pane', 'devices-and-targets', 'remote-ssh', 'proof', 'composer', 'quick-actions', 'plugins', 'writing-plugins', 'automations', 'bots', 'insights', 'notifications', 'settings-reference', 'cli-reference', 'mcp-tools', 'mcp-servers', 'diagnostics', 'handoff-evals', 'export-chat', 'agent-graph', 'updates', 'install-unsigned'];
+// Every folder under web/app/docs is a public page, so a new page is checked without being listed here.
+const guides = readdirSync(new URL('../web/app/docs', import.meta.url), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name);
 const routes = ['/', '/downloads', '/docs', '/changelog', '/privacy', '/terms', ...guides.map(slug => `/docs/${slug}`)];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.NOYCE_TEST_BROWSER });
 const titles = new Set();
@@ -15,6 +17,8 @@ try {
     assert.equal(response.status(), 200, route);
     const title = await page.title();
     assert.ok(!titles.has(title), `duplicate title: ${title}`); titles.add(title);
+    assert.ok(title.length <= 60, `title over 60 characters: ${route}`);
+    assert.ok((title.match(/\bNoyce\b/g) || []).length <= 1, `brand repeated in title: ${route}`);
     const description = await page.locator('meta[name="description"]').getAttribute('content');
     assert.ok(description && description.length <= 150, `description: ${route}`);
     assert.ok(!descriptions.has(description), `duplicate description: ${route}`); descriptions.add(description);
