@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createServer } from 'node:http';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-const { assertChecksums, assertListedSha256, assertUnlistedUnchanged, assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, ensureConsoleBundle, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
+const { assertChecksums, assertListedSha256, assertUnlistedUnchanged, assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, ensureConsoleBundle, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, siteServes, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
 const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
 
 test('assertSignedManifest requires this version and at least one platform', () => {
@@ -218,6 +220,38 @@ test('assertUnlistedUnchanged checks the console bundle and the npm notices copy
   }
 });
 
+test('siteServes compares what the site serves with the local files, and waits for a deploy to go live', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-site-'));
+  const served = { 'latest.json': 'old', SHA256SUMS: 'sums' };
+  let requests = 0;
+  const server = createServer((request, response) => {
+    requests++;
+    const name = request.url.replace('/downloads/', '');
+    if (served[name] === undefined) { response.statusCode = 404; response.end(); return; }
+    response.end(served[name]);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  try {
+    writeFileSync(path.join(dir, 'latest.json'), 'new');
+    writeFileSync(path.join(dir, 'SHA256SUMS'), 'sums');
+    const names = ['latest.json', 'SHA256SUMS'];
+    assert.equal(await siteServes(baseUrl, dir, names), false);
+    // The deploy goes live during the wait.
+    requests = 0;
+    delay(30).then(() => { served['latest.json'] = 'new'; });
+    assert.equal(await siteServes(baseUrl, dir, names, 20, 20), true);
+    assert.ok(requests > 2);
+    delete served.SHA256SUMS;
+    assert.equal(await siteServes(baseUrl, dir, names, 3, 1), false);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // Nothing listening: not served, never a crash.
+  assert.equal(await siteServes(baseUrl, dir, ['latest.json']), false);
+});
+
 test('assertListedSha256 checks one npm tarball against its SHA256SUMS line', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'noyce-sums-'));
   try {
@@ -256,6 +290,8 @@ test('finish checks the files again after the last third-party code and before e
     const after = Math.max(...[...thirdParty, ...steps.map(([other]) => other)].flatMap(at).filter((other) => other < index));
     assert.ok(at(check).some((other) => other > after && other < index), `no ${check} between ${main.slice(after, after + 30)} and ${main.slice(index, index + 30)}`);
   }
+  // A deploy that leaves production serving something else stops the release.
+  assert.match(main, /run\('npx', \['vercel@.*\n(?: +\/\/.*\n)* +if \(!await siteServes\(baseUrl, downloads, served, \d+\)\) \{\n +throw /);
   const vercel = /vercel@(\S+?)'/.exec(main)?.[1];
   assert.match(vercel ?? '', /^\d+\.\d+\.\d+$/, 'vercel runs at an exact version');
   // The manual deploy in the cut-release skill uses the same one.

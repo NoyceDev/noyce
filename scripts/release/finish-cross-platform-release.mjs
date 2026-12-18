@@ -28,7 +28,8 @@
 //      waits for its CI, and merges it once green.
 //   6. Creates the GitHub release (tag vX.Y.Z, the matching CHANGELOG.md
 //      section as notes, all assets attached).
-//   7. Deploys the website to production (`vercel deploy --prod`).
+//   7. Deploys the website to production (`vercel deploy --prod`) and checks it then serves this
+//      release's latest.json and SHA256SUMS.
 //   8. Publishes every npm package (platform packages first, the `@noycedev/cli`
 //      launcher last) unless --no-publish is passed, then deprecates the
 //      pre-rename packages (`gnomcode`, `@gnomcode/cli-*`, hidden package names) with a pointer to it. npm's own web/2FA publish
@@ -55,6 +56,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { mkdirSync, cpSync, readFileSync, writeFileSync, existsSync, readdirSync, chmodSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { consoleBundleAt } from './android-console-bundle.mjs';
 import { ARTIFACTS, assertEmbedsKey, cmdArgs, downloadArgs, npmState, releaseState, tempDir, assertRunsBuilt, uncommittedChanges, updatePublicKey, waitForBranchCi, waitForRun } from './release-runs.mjs';
@@ -259,6 +261,26 @@ export function checksumsPr(version, cwd = root) {
     git(['pull', '--ff-only', 'origin', 'main']);
     deleteChecksumsBranches();
     log('release', 'checksums PR merged and its branch deleted');
+  }
+}
+
+/**
+ * Whether the site at `baseUrl` serves `dir`'s copy of every file in `names` under /downloads, asked up to `attempts`
+ * times, `waitMs` apart: production can take a moment to serve a new deployment.
+ */
+export async function siteServes(baseUrl, dir, names, attempts = 1, waitMs = 10_000) {
+  const serves = async (name) => {
+    try {
+      const response = await fetch(new URL(`/downloads/${name}`, baseUrl), { cache: 'no-store' });
+      return response.ok && Buffer.from(await response.arrayBuffer()).equals(readFileSync(path.join(dir, name)));
+    } catch {
+      return false;
+    }
+  };
+  for (let attempt = 1; ; attempt++) {
+    if ((await Promise.all(names.map(serves))).every(Boolean)) return true;
+    if (attempt >= attempts) return false;
+    await delay(waitMs);
   }
 }
 
@@ -627,21 +649,18 @@ try {
   // --- Step 7: website ---
   // A re-run skips the deploy when production already serves this release's signed manifest and checksums.
   const { baseUrl } = JSON.parse(readFileSync(path.join(root, 'web/branding.json'), 'utf8'));
-  const siteServes = async (name) => {
-    try {
-      const response = await fetch(new URL(`/downloads/${name}`, baseUrl), { cache: 'no-store' });
-      return response.ok && Buffer.from(await response.arrayBuffer()).equals(readFileSync(path.join(downloads, name)));
-    } catch {
-      return false;
-    }
-  };
-  if (await siteServes('latest.json') && await siteServes('SHA256SUMS')) {
+  const served = ['latest.json', 'SHA256SUMS'];
+  if (await siteServes(baseUrl, downloads, served)) {
     log('release', 'website already serves this release; skipping the deploy');
   } else {
     assertChecksums(downloads, checksumLines, version, { skip: [androidName] });
     assertUnlistedUnchanged(downloads, manifest, version, npmNotices);
     // An exact version, the one the cut-release skill's manual deploy uses: npx runs whatever a range resolves to on the day.
     run('npx', ['vercel@69.5.0', 'deploy', '--prod', '--yes'], { cwd: root });
+    // vercel can exit 0 without production serving this deploy (another linked project, a failed alias).
+    if (!await siteServes(baseUrl, downloads, served, 12)) {
+      throw new Error(`vercel deploy finished, but ${baseUrl} still does not serve this release's ${served.join(' and ')} after 2 minutes. Check the deployment, then run this again.`);
+    }
     log('release', 'website deployed to production');
   }
   // Every README download link must resolve now that the assets and the site are live.
