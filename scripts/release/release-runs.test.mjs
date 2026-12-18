@@ -240,19 +240,24 @@ test('uncommittedChanges skips only the files the release writes, so an edited i
   }
 });
 
+const workflows = new URL('../../.github/workflows/', import.meta.url);
+const readWorkflow = (name) => readFileSync(new URL(name, workflows), 'utf8');
+const jobsOf = (workflow) => workflow.split(/^ {2}(?=[\w-]+:$)/m);
+// True when `job` uploads `artifact` under a name pattern whose matrix values all come from one matrix entry.
+const jobUploads = (job, artifact) => {
+  const entries = [...job.matchAll(/^( +)- \w+: .+(?:\n\1 {2}\w+: .+)*/gm)].map(([entry]) => Object.fromEntries([...entry.matchAll(/(\w+): (.+)/g)].map(([, key, value]) => [key, value.trim()])));
+  return [...job.matchAll(/upload-artifact@[\s\S]*?\n\s+name: (.+)/g)].some(([, name]) => {
+    const keys = [...name.matchAll(/\$\{\{ matrix\.(\w+) \}\}/g)].map(([, key]) => key);
+    const match = new RegExp(`^${name.split(/\$\{\{ matrix\.\w+ \}\}/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('(.+)')}$`).exec(artifact);
+    return match && (!keys.length || entries.some((entry) => keys.every((key, i) => entry[key] === match[i + 1])));
+  });
+};
+const uploaded = (workflow, artifact) => jobsOf(workflow).some((job) => jobUploads(job, artifact));
+
 test('the workflows upload every artifact the release scripts download, and the scripts name no other', () => {
   const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
-  const ci = read('../../.github/workflows/ci.yml');
-  const npm = read('../../.github/workflows/npm-release-build.yml');
-  // True when a job uploads `artifact` under a name pattern whose matrix values all come from one matrix entry.
-  const uploaded = (workflow, artifact) => workflow.split(/^ {2}(?=[\w-]+:$)/m).some((job) => {
-    const entries = [...job.matchAll(/^( +)- \w+: .+(?:\n\1 {2}\w+: .+)*/gm)].map(([entry]) => Object.fromEntries([...entry.matchAll(/(\w+): (.+)/g)].map(([, key, value]) => [key, value.trim()])));
-    return [...job.matchAll(/upload-artifact@[\s\S]*?\n\s+name: (.+)/g)].some(([, name]) => {
-      const keys = [...name.matchAll(/\$\{\{ matrix\.(\w+) \}\}/g)].map(([, key]) => key);
-      const match = new RegExp(`^${name.split(/\$\{\{ matrix\.\w+ \}\}/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('(.+)')}$`).exec(artifact);
-      return match && (!keys.length || entries.some((entry) => keys.every((key, i) => entry[key] === match[i + 1])));
-    });
-  });
+  const ci = readWorkflow('ci.yml');
+  const npm = readWorkflow('npm-release-build.yml');
   for (const artifact of [...ARTIFACTS.windows, ...ARTIFACTS.ci]) assert.ok(uploaded(ci, artifact), `ci.yml does not upload ${artifact}`);
   for (const artifact of ARTIFACTS.npm) assert.ok(uploaded(npm, artifact), `npm-release-build.yml does not upload ${artifact}`);
   assert.ok(!uploaded(ci, 'native-riscv64-unknown-linux-gnu') && !uploaded(ci, 'desktop-ubuntu-22.04-ia32'));
@@ -265,6 +270,22 @@ test('the workflows upload every artifact the release scripts download, and the 
   for (const name of named('./prepare-windows-release.mjs')) assert.ok(ARTIFACTS.windows.includes(name), `prepare uses ${name}`);
   for (const name of named('./finish-cross-platform-release.mjs')) assert.ok([...ARTIFACTS.ci, ...ARTIFACTS.npm].includes(name), `finish uses ${name}`);
   assert.ok(named('./finish-cross-platform-release.mjs').length >= 13);
+});
+
+test('no job that uploads a release artifact restores or saves a cache', () => {
+  // A cache entry any branch could save unpacks over the toolchain, ~/.cargo or target/ before the build.
+  const caching = /Swatinem\/rust-cache|actions\/cache[@/]|gradle\/actions|^\s+cache(-dependency-path)?:/m;
+  const names = Object.values(ARTIFACTS).flat();
+  let checked = 0;
+  for (const file of readdirSync(workflows).filter((name) => name.endsWith('.yml'))) {
+    for (const job of jobsOf(readWorkflow(file)).filter((text) => names.some((name) => jobUploads(text, name)))) {
+      checked++;
+      assert.doesNotMatch(job, caching, `${file}: ${job.split('\n')[0]} uses a cache`);
+      // setup-node 5 and later cache npm by themselves when a package.json names npm as its package manager.
+      for (const [step] of job.matchAll(/setup-node@.*(?:\n {8,}.*)*/g)) assert.match(step, /package-manager-cache: false/, `${file}: ${job.split('\n')[0]} lets setup-node cache`);
+    }
+  }
+  assert.ok(checked >= 3);
 });
 
 test('every release script run directly loads its imports', () => {

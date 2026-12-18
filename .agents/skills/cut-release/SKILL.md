@@ -61,7 +61,7 @@ node .agents/skills/cut-release/scripts/bump-version.mjs major
 
 ## Windows release files (CI)
 
-`ci.yml` with `package=true` builds every installer. The `native archive` and `desktop package` jobs build without a build cache, so every release binary comes from a clean tree. Its Windows x64 job (`desktop package (windows-latest / x64)`) also makes the release's Windows files, in order:
+`ci.yml` with `package=true` builds every installer. The `native archive` and `desktop package` jobs, like every `npm-release-build.yml` job, restore and save no cache (Rust or npm), so every release file comes from a clean tree; `release-runs.test.mjs` fails if a job that uploads a release artifact uses one. Its Windows x64 job (`desktop package (windows-latest / x64)`) also makes the release's Windows files, in order:
 
 1. Runs the checksum, packaging and tray icon regressions (`scripts/test-package-checksums.py`, `scripts/check-release-packaging.py`, `scripts/check-tray.ps1`).
 2. Builds `noyce`, `noyce-hook` and the 1.x forwarder launchers with `cargo build --locked -p noyce --release`, with `NOYCE_UPDATE_PUBLIC_KEY` from the repository variable (the job stops unless it is 64 hex), and checks `noyce --version` against the release version.
