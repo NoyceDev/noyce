@@ -337,6 +337,14 @@ test('a run stopped during the checksums PR CI is re-run onto the same PR', { sk
     const branch = 'chore/v2.3.3-checksums-old';
     f.stopped(branch, 'stopped run');
     writeFileSync(path.join(f.dir, 'open.json'), JSON.stringify([{ number: 7, title: 'chore(release): v2.3.3 checksums', headRefName: branch, url: 'https://github.com/NoyceDev/noyce/pull/7' }]));
+    // An unrelated edit to a tracked file is never thrown away: it stops the run on the branch.
+    writeFileSync(path.join(f.clone, 'README'), 'my edit');
+    assert.throws(() => leaveChecksumsBranch('2.3.3', f.clone), /uncommitted tracked changes.*README/s);
+    assert.equal(f.git('branch', '--show-current'), branch);
+    assert.equal(readFileSync(path.join(f.clone, 'README'), 'utf8'), 'my edit');
+    f.git('checkout', 'README');
+    // The release files themselves are rewritten by every run, so an edit there does not stop it.
+    writeFileSync(path.join(f.clone, 'web/public/downloads/SHA256SUMS'), 'rewritten');
     leaveChecksumsBranch('2.3.3', f.clone);
     assert.equal(f.git('branch', '--show-current'), 'main');
     f.write('re-run');

@@ -179,6 +179,9 @@ export function leaveChecksumsBranch(version, cwd = root) {
   // Back on main, this run reaches step 5 again and pushes onto that PR instead of stopping at the main check.
   // Stopped after the merge, the setup's fast-forward brings in the merged checksums, and step 5 finds them on main.
   if (run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd }).trim().startsWith(`chore/v${version}-checksums-`)) {
+    // checkout -f would throw away any other edit; the release files it skips are written again by this run.
+    const changes = uncommittedChanges(cwd);
+    if (changes) throw new Error(`Working tree has uncommitted tracked changes on a checksums branch; commit or stash them before running this:\n${changes}`);
     run('git', ['checkout', '-f', 'main'], { cwd });
     log('setup', 'was on a checksums branch from a stopped run; checked out main');
   }
