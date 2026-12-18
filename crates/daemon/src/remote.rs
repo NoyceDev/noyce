@@ -2411,7 +2411,10 @@ async fn dispatch_request(
             | "repo_prep_cancel" | "repo_prep_retry" | "repo_prep_continue",
         ) => crate::repo_prep::command(db, &request, origin == CommandOrigin::Remote).await,
         Some("host_capabilities") => crate::byovm::host_capabilities(),
-        Some("credential_sync") => crate::credential_sync::command(db, &request).await,
+        Some("credential_sync") => {
+            let read_only = origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode();
+            crate::credential_sync::command(db, &request, read_only).await
+        }
         Some(
             "host_readiness"
             | "set_profile_secret"
