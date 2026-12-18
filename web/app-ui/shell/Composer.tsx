@@ -1076,7 +1076,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           );
         };
         return (
-          <div className="menu slash-menu" id={slashId} role="listbox" aria-label="Quick actions, skills and commands" style={{ ...menuStyle, width: 400, maxWidth: 'calc(100vw - 16px)' }}>
+          <div className="menu slash-menu" style={{ ...menuStyle, width: 400, maxWidth: 'calc(100vw - 16px)' }}>
+            {/* Only options and their headings sit in the listbox; loading and Retry come after it. */}
+            <div id={slashId} role="listbox" aria-label="Quick actions, skills and commands">
             {(slashGroups.actions.length > 0 || actions?.length === 0) && <div className="label">Quick actions</div>}
             {slashGroups.actions.map((a) => option(`a:${a.id}`, a.label, '', a.prompt))}
             {actions?.length === 0 && <div className="foot">No quick actions yet. Add them in Settings.</div>}
@@ -1084,6 +1086,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {slashGroups.skills.map((c) => option(`s:${c.name}`, slashLabel(c), c.description, c.insert, slashTag(c)))}
             {slashGroups.commands.length > 0 && <div className="label">Commands</div>}
             {slashGroups.commands.map((c) => option(`c:${c.name}`, slashLabel(c), c.description, c.insert, slashTag(c)))}
+            </div>
             <LoadingState loading={commandsLoading} error={commandsError || undefined} what="this agent's skills and commands" compact
               recovery={commandsRecovery(commandsError)} onRetry={() => setAgentCommands({ key: '', items: null, error: '' })}
               skeleton={<SkRows n={2} icon={false} />} />
