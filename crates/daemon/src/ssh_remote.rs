@@ -244,9 +244,11 @@ async fn machine_terminal(target: &SshTarget, close: bool) -> Value {
 // ---------------------------------------------------------------------------------------
 
 /// Quotes one word for a POSIX shell or fish, which read it the same. Plain words stay
-/// readable; anything else is wrapped in single quotes, with each `'` written as `'\''` and
-/// each `\` as `'\\'`: fish reads `\\` and `\'` inside single quotes as escapes, so neither
-/// is left there.
+/// readable; anything else goes in single quotes, except that each `'` is written outside
+/// them as `\'`. Inside single quotes fish reads `\\` and `\'` as escapes, so a `\` that
+/// another `\`, a `'` or the end follows is written outside them too, as `\\`; any other `\`
+/// stays inside, where both read it as itself. Quotes open only around the rest, so a run of
+/// escapes costs two bytes a character.
 pub(crate) fn sh_quote(value: &str) -> String {
     if !value.is_empty()
         && value
@@ -255,16 +257,26 @@ pub(crate) fn sh_quote(value: &str) -> String {
     {
         return value.to_owned();
     }
-    let mut quoted = String::with_capacity(value.len() + 2);
-    quoted.push('\'');
-    for c in value.chars() {
-        match c {
-            '\'' => quoted.push_str(r"'\''"),
-            '\\' => quoted.push_str(r"'\\'"),
-            c => quoted.push(c),
-        }
+    if value.is_empty() {
+        return "''".to_owned();
     }
-    quoted.push('\'');
+    let mut quoted = String::with_capacity(value.len() + 2);
+    let mut open = false;
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escape = c == '\'' || (c == '\\' && matches!(chars.peek(), None | Some('\\' | '\'')));
+        if escape == open {
+            quoted.push('\'');
+            open = !open;
+        }
+        if escape {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    if open {
+        quoted.push('\'');
+    }
     quoted
 }
 
@@ -768,13 +780,21 @@ async fn remove_attachments(target: &SshTarget, id: &str, paths: &[String]) {
 /// bytes for the command's words with a NUL after each (measured with tmux 3.2a and 3.4).
 const TMUX_COMMAND_MAX: usize = 16_364;
 
-/// The ssh command goes JSON-escaped into the pty host's launch variable, and on Windows into a
-/// command line; both hold at most 32,767 characters. The rest is left for the ssh program, its
-/// options and a worktree folder in place of the project folder.
-const SSH_COMMAND_MAX: usize = 30_000;
+/// The ssh command goes JSON-escaped into the pty host's launch variable and into the ssh
+/// command line. Windows holds each to 32,767 characters; Linux holds one argument or variable
+/// to 128 KiB, here and on the host (macOS allows more). The rest is left for the ssh program,
+/// its options and a worktree folder in place of the project folder.
+const WINDOWS_COMMAND_MAX: usize = 30_000;
+const UNIX_COMMAND_MAX: usize = 120_000;
+const SSH_COMMAND_MAX: usize = if cfg!(windows) {
+    WINDOWS_COMMAND_MAX
+} else {
+    UNIX_COMMAND_MAX
+};
 
-/// Whether a chat started by `line` in `folder` fits what tmux and Windows take.
-fn start_fits(folder: &str, tmux: Option<&str>, line: &str) -> bool {
+/// Whether a chat started by `line` in `folder` fits what tmux takes and an ssh command of at
+/// most `max` characters (escaped) holds.
+fn start_fits(folder: &str, tmux: Option<&str>, line: &str, max: usize) -> bool {
     let tmux_fits = tmux.is_none_or(|name| {
         // The launch script's tmux words.
         let words = [
@@ -801,7 +821,7 @@ fn start_fits(folder: &str, tmux: Option<&str>, line: &str) -> bool {
             _ => 1,
         })
         .sum();
-    tmux_fits && escaped <= SSH_COMMAND_MAX
+    tmux_fits && escaped <= max
 }
 
 /// The agent's command line on the host, as shell words.
@@ -1890,7 +1910,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     words.extend(launch_words(agent, model, prompt));
     let line = launch_line(&agent_path, &words);
     // Checked with the attached files listed, before a worktree is made.
-    if !start_fits(&folder, tmux.as_deref(), &line) {
+    if !start_fits(&folder, tmux.as_deref(), &line, SSH_COMMAND_MAX) {
         remove_attachments(&target, &id, &paths).await;
         return refuse("bad_prompt", PROMPT_TOO_LONG);
     }
@@ -3095,9 +3115,11 @@ mod tests {
         assert_eq!(sh_quote(""), "''");
         assert_eq!(sh_quote("my project"), "'my project'");
         assert_eq!(sh_quote("it's"), r"'it'\''s'");
+        assert_eq!(sh_quote("''"), r"\'\'");
         assert_eq!(sh_quote("$(rm -rf /)"), "'$(rm -rf /)'");
         assert_eq!(sh_quote("~/x"), "'~/x'");
-        assert_eq!(sh_quote(r"a\'b\"), r"'a'\\''\''b'\\''");
+        assert_eq!(sh_quote(r"a\'b\"), r"'a'\\\''b'\\");
+        assert_eq!(sh_quote(r"C:\x \\y"), r"'C:\x '\\'\y'");
     }
 
     #[cfg(unix)]
@@ -3258,6 +3280,25 @@ mod tests {
         assert!(found < bare + 300, "{found} against {bare}");
     }
 
+    /// A backslash costs what any other character costs unless fish would read it as an escape,
+    /// so a first message of Windows paths or LaTeX fits as much as plain text does.
+    #[test]
+    fn backslashes_do_not_use_up_the_command_budget() {
+        let longest = |unit: &str| {
+            let fits = |n: usize| {
+                let text = unit.repeat(n / unit.len() + 1)[..n].to_owned();
+                let line = launch_line("/usr/bin/claude", &[text]);
+                start_fits("/srv/app", None, &line, WINDOWS_COMMAND_MAX)
+            };
+            (0..20_000usize)
+                .collect::<Vec<_>>()
+                .partition_point(|&n| fits(n))
+        };
+        let paths = longest(r"C:\Users\me\src\app.rs:12 ");
+        let latex = longest(r"\a");
+        assert!(paths >= 16_000 && latex >= 16_000, "{paths} {latex}");
+    }
+
     /// tmux refuses a command over 16 KiB ("command too long") and Windows a command line over
     /// 32,767 characters, so a first message that would not fit is refused before the chat
     /// starts. The real tmux, when this machine has one, takes the longest line that fits.
@@ -3269,15 +3310,17 @@ mod tests {
             |n: usize| launch_line("/bin/sh", &["-c".into(), "sleep 5".into(), "x".repeat(n)]);
         let longest = (0..20_000usize)
             .collect::<Vec<_>>()
-            .partition_point(|&n| start_fits("/srv/app", Some(&name), &line(n)))
+            .partition_point(|&n| start_fits("/srv/app", Some(&name), &line(n), UNIX_COMMAND_MAX))
             - 1;
         assert!(longest > 15_000, "{longest}");
-        assert!(start_fits("/srv/app", None, &line(20_000)));
-        let quotes = launch_line("/bin/sh", &["'".repeat(2_000)]);
-        assert!(
-            !start_fits("/srv/app", None, &quotes),
-            "over Windows' limit"
-        );
+        for max in [WINDOWS_COMMAND_MAX, UNIX_COMMAND_MAX] {
+            assert!(start_fits("/srv/app", None, &line(20_000), max));
+        }
+        // Each quote counts about 7 times once quoted twice and escaped: Windows' limit is
+        // reached at about 4,200 of them, Linux's and macOS's far later.
+        let quotes = launch_line("/bin/sh", &["'".repeat(6_000)]);
+        assert!(!start_fits("/srv/app", None, &quotes, WINDOWS_COMMAND_MAX));
+        assert!(start_fits("/srv/app", None, &quotes, UNIX_COMMAND_MAX));
 
         if std::process::Command::new("tmux")
             .arg("-V")
@@ -3377,6 +3420,9 @@ exec /bin/sh -c "$cmd"
             r"C:\Users\me",
             r"\\d+ and \n",
             r"\'",
+            r"\frac{a}{b} \\ \alpha",
+            r"a\'b\",
+            r"''\\''\",
             "trailing\\",
             "'",
             "\\",
