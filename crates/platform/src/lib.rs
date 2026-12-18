@@ -860,8 +860,9 @@ pub fn attach_parent_console() {}
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 pub fn keep_handles_private() {
-    /// `PROCESS_HANDLE_TABLE_ENTRY_INFO`.
+    /// `PROCESS_HANDLE_TABLE_ENTRY_INFO`; only `handle` is read, the rest fixes the layout.
     #[repr(C)]
+    #[allow(dead_code)]
     struct HandleEntry {
         handle: isize,
         handle_count: usize,
@@ -1397,6 +1398,7 @@ mod tests {
     #[allow(unsafe_code)]
     fn inherited_handles_stop_being_inheritable() {
         #[repr(C)]
+        #[allow(dead_code)]
         struct SecurityAttributes {
             length: u32,
             descriptor: *mut u8,
