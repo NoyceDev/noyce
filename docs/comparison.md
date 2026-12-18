@@ -30,7 +30,9 @@ Capabilities change often; check each project directly before relying on a row.
 
 Noyce is a workspace as well as a monitor. Each agent can run in its own Git worktree with an editor, diff review with line comments, a Git pane and pull request review, so parallel agents do not edit the same checkout, and the usage, limits and Remote features sit in the same app.
 
-The distinguishing capability is **cross-vendor handoff**: when one agent runs out of quota or context, Noyce compiles a bounded briefing (objective, changed files, recent activity) and starts the task on another agent, in any direction. It can suggest the switch or make it for you using a fallback order you set.
+**Cross-vendor handoff** is part of that: when one agent runs out of quota or context, Noyce compiles a bounded briefing (objective, changed files, recent activity) and starts the task on another agent, in any direction. It can suggest the switch or make it for you using a fallback order you set. Handoff is not particular to Noyce: among tools not in the matrix above, Paradev, T3 Code and Paseo each document a way to pass a task to another agent.
+
+What Noyce offers is the combination in one app: Windows as a first-class platform, phone and browser Remote at no charge, no telemetry, and handoff between different vendors' agents.
 
 Supporting differences: a trust label (`exact`, `estimated`, `api`, `unknown`) on every reported number so an estimate is never shown as exact; several agents in one place instead of one tool per vendor; project trust levels; and first-class Windows and Linux rather than macOS-first.
 
