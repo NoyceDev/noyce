@@ -3063,6 +3063,7 @@ test('a scheduled task on a machine saved without a folder asks for the folder t
       type: 'ssh_targets', tunnels: [], sessions: [],
       targets: [{ id: 'vm1', name: 'My VM', host: 'vm.example', user: 'ubuntu', cwd: '' }],
       checks: { vm1: { reachable: true, checked_at: new Date().toISOString(), agents: [{ id: 'codex', path: '/usr/bin/codex' }], git: true, folder: '', folder_exists: true, git_repo: false, tmux: '/usr/bin/tmux' } },
+      launch: { vm1: { agents: ['codex'], blocked: null } },
     } });
     if (body.type === 'automation_jobs_list') return route.fulfill({ json: { type: 'automation_jobs_list', jobs: [] } });
     if (body.type === 'automation_job_create') {
