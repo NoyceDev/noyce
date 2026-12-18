@@ -29,7 +29,8 @@ import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRuns
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const downloads = path.join(root, 'web/public/downloads');
 const argValue = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
-const git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+// git's stderr goes into the error message, so a push or check expected to fail prints nothing by itself.
+const git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const node = (script) => execFileSync(process.execPath, [path.join(root, 'scripts/release', script), downloads, path.join(downloads, 'latest.json')], { stdio: 'inherit' });
 const log = (message) => console.log(`[prepare-windows] ${message}`);
 
@@ -150,10 +151,13 @@ try {
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Preparing the Windows release failed.');
-  // A gh or git that Ctrl-C stopped: prepare stops here, before the signal handler would run, so cancel the runs here,
-  // and offer to reuse them only if they were not cancelled.
+  // A gh or git that Ctrl-C stopped: the signal handler does not run (Node exits once this ends), so cancel the runs
+  // here, and offer to reuse them only if they were not cancelled.
   const stopped = stopSignal(error);
+  // Stopped while starting the runs: GitHub may have accepted a dispatch whose run id prepare never read.
+  const starting = !reuse && branch && flags.some((flag) => !runs[flag]);
   if (!(stopped && cancelStarted())) for (const line of prepareFailureHint(error, { runs, started, passed })) console.error(line);
+  if (stopped && starting) console.error(`A run started as prepare stopped may not be listed above; check gh run list --branch ${branch} and cancel any still going.`);
   process.exitCode = stopped ? 128 + constants.signals[stopped] : 1;
 } finally {
   // Runs check out their commit, so they and their re-runs do not need the branch.

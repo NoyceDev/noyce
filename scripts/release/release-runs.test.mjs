@@ -576,7 +576,7 @@ test('prepare reusing runs deletes a release branch an earlier prepare left, and
       assert.equal(status, 1, stderr);
       assert.doesNotMatch(calls(), /workflow run|push origin \+/);
       assert.ok(calls().endsWith(`git push origin :refs/heads/${branch}\n`), calls());
-      assert.doesNotMatch(stderr, /Could not delete/);
+      assert.doesNotMatch(stderr, /Could not delete|unable to delete|failed to push/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -623,7 +623,7 @@ test('prepare stopped by Ctrl-C while gh polls the runs cancels them and deletes
     const { code, stderr } = await interrupt(args, env, /waiting for all three/, { group: true });
     assert.equal(code, 130, stderr);
     for (const id of ['11', '33', '22']) assert.ok(calls().includes(`gh run cancel ${id}\n`), calls());
-    assert.doesNotMatch(stderr, /reuse them/);
+    assert.doesNotMatch(stderr, /reuse them|may not be listed/);
     assert.ok(calls().endsWith(`git push origin :refs/heads/${releaseBranch()}\n`), calls());
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -639,6 +639,20 @@ test('prepare stopped by Ctrl-C while starting the runs cancels the ones already
     for (const id of ['11', '33']) assert.ok(calls().includes(`gh run cancel ${id}\n`), calls());
     assert.doesNotMatch(calls(), /gh run cancel 22/);
     assert.ok(calls().endsWith(`git push origin :refs/heads/${releaseBranch()}\n`), calls());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('prepare stopped by Ctrl-C while starting a run says to look for it on the release branch', { skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
+  try {
+    const { args, env, calls } = prepareStandIn(dir, { run: { status: 'in_progress', conclusion: '' }, slow: '"workflow run ci.yml"*' });
+    const { code, stderr } = await interrupt(args, env, /started release-build\.yml run 11/, { group: true });
+    assert.equal(code, 130, stderr);
+    assert.ok(calls().includes('gh run cancel 11\n'), calls());
+    // GitHub may have accepted the dispatch gh was sending, and prepare never learned that run's id.
+    assert.ok(stderr.includes(`A run started as prepare stopped may not be listed above; check gh run list --branch ${releaseBranch()} and cancel any still going.`), stderr);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -664,6 +678,9 @@ test('stopSignal reads the signal that stopped gh, also from a wrapped error and
   assert.equal(stopSignal({ cause: ctrlC }), 'SIGINT');
   // As a signed 32-bit exit code.
   assert.equal(stopSignal({ status: 0xC000013A | 0 }), 'SIGINT');
+  // Git for Windows raises SIGINT on Ctrl-C, which exits 128 + 2.
+  assert.equal(stopSignal({ status: 130, signal: null }), 'SIGINT');
+  assert.equal(stopSignal({ cause: { status: 130 } }), 'SIGINT');
   for (const error of [{ status: 1, signal: null }, new Error('x'), undefined]) assert.equal(stopSignal(error), undefined);
 });
 

@@ -157,8 +157,8 @@ export class RunFailedError extends Error {
 
 /**
  * What prepare prints after `error`, besides its message. `runs` maps each RUN_WORKFLOWS flag to the run it names
- * (absent until started); `started` is set once a run is known to build the release commit, `passed` once every
- * run passed. Reusing the runs helps only while they may still be running.
+ * (absent until started); `started` is set once prepare started a run for this release (one it could not read too) or
+ * found the given runs build the release commit, `passed` once every run passed. Reusing the runs helps only while they may still be running.
  */
 export function prepareFailureHint(error, { runs, started, passed }) {
   const flags = Object.keys(RUN_WORKFLOWS);
@@ -342,12 +342,13 @@ export function waitForRun(runId, timeoutMs = 3 * 60 * 60 * 1000) {
 
 /**
  * The signal that stopped the gh or git behind `error` (or the error it wraps), if one did. On Windows Ctrl-C sends no
- * signal: gh, a Go program, exits with STATUS_CONTROL_C_EXIT, read here as SIGINT.
+ * signal: gh, a Go program, exits with STATUS_CONTROL_C_EXIT and Git for Windows with 130 (128 + SIGINT), both read here
+ * as SIGINT.
  */
 export function stopSignal(error) {
   for (const stopped of [error, error?.cause]) {
     if (stopped?.signal) return stopped.signal;
-    if (stopped?.status >>> 0 === 0xC000013A) return 'SIGINT';
+    if (stopped?.status >>> 0 === 0xC000013A || stopped?.status === 130) return 'SIGINT';
   }
   return undefined;
 }
