@@ -1567,14 +1567,12 @@ async fn send_continue(db: &Arc<Mutex<Database>>, id: &str) -> Result<(), crate:
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         let _control = crate::CONVERSATION_CONTROL.for_conversation(db, id).await;
-        sent = match crate::project_trust::unwatched(crate::ensure_conversation_running(db, id))
-            .await
-        {
-            Ok(_) => {
-                crate::deliver_conversation_prompt_locked(db, id, CONTINUE_AFTER_RESET, false).await
-            }
-            Err(error) => Err(error),
-        };
+        // Nobody is watching: whatever starts the chat here never gets Skip all.
+        sent = crate::project_trust::unwatched(async {
+            crate::ensure_conversation_running(db, id).await?;
+            crate::deliver_conversation_prompt_locked(db, id, CONTINUE_AFTER_RESET, false).await
+        })
+        .await;
         if !matches!(sent, Err(crate::HandoffError::NotReady)) {
             break;
         }
