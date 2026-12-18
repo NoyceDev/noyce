@@ -1159,12 +1159,10 @@ fn run_script(home: &Path, script: &str, args: &[&str], stdin: &[u8]) -> (i32, V
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("sh");
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(stdin)
-        .expect("write");
+    // A script that exits without reading its input (exit 3, 4 or 5) may close the pipe first.
+    if let Err(error) = child.stdin.take().expect("stdin").write_all(stdin) {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "write");
+    }
     let out = child.wait_with_output().expect("wait");
     (out.status.code().unwrap_or(-1), out.stdout)
 }
