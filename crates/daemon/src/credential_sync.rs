@@ -149,11 +149,11 @@ impl Files {
         Self::with_home(&noyce_platform::user_home_dir(), noyce_core::env::user_dir)
     }
 
-    /// Each agent's sign-in under `home`, with `var` reading a folder variable.
-    fn with_home(home: &Path, var: impl Fn(&str) -> Option<PathBuf>) -> Self {
-        let env = |name: &str, fallback: PathBuf| var(name).unwrap_or(fallback);
+    /// Each agent's sign-in under `home`, with `folder` reading a folder variable.
+    fn with_home(home: &Path, folder: impl Fn(&str) -> Option<PathBuf>) -> Self {
+        let env = |name: &str, fallback: PathBuf| folder(name).unwrap_or(fallback);
         let profile = noyce_core::integration::claude_user_config_path(
-            var("CLAUDE_CONFIG_DIR").as_deref(),
+            folder("CLAUDE_CONFIG_DIR").as_deref(),
             home,
         );
         let claude = if cfg!(target_os = "macos") {
