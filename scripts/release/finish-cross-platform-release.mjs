@@ -295,6 +295,33 @@ export function sha256Lines(dir, skip) {
 }
 
 /**
+ * Throws unless `file` has the SHA-256 that SHA256SUMS `lines` lists for its name. Third-party code (the site build's
+ * npm dependencies, vercel) runs after the checksums are made, so each upload checks its files again first.
+ */
+export function assertListedSha256(file, lines) {
+  const name = path.basename(file);
+  const listed = lines.split('\n').find((line) => line.slice(66) === name)?.slice(0, 64);
+  if (!listed || !existsSync(file) || createHash('sha256').update(readFileSync(file)).digest('hex') !== listed) {
+    throw new Error(`${file}: ${name} is not the file SHA256SUMS lists. Something that ran after the checksums were made changed it; nothing more was uploaded.`);
+  }
+}
+
+/**
+ * Throws unless both SHA256SUMS files in `dir` are `lines` and every file they list, but those in `skip`, is in `dir`
+ * unchanged (assertListedSha256); with `only`, also unless `dir` holds nothing else, as for a folder uploaded whole.
+ */
+export function assertChecksums(dir, lines, version, { skip = [], only = false } = {}) {
+  const sums = ['SHA256SUMS', `SHA256SUMS-v${version}.txt`];
+  for (const name of sums) {
+    if (!existsSync(path.join(dir, name)) || readFileSync(path.join(dir, name), 'utf8') !== lines) throw new Error(`${path.join(dir, name)}: ${name} changed after finish wrote it; nothing more was uploaded.`);
+  }
+  const listed = lines.split('\n').filter(Boolean).map((line) => line.slice(66));
+  for (const name of listed.filter((name) => !skip.includes(name))) assertListedSha256(path.join(dir, name), lines);
+  const extra = only ? readdirSync(dir).filter((name) => !listed.includes(name) && !sums.includes(name)) : [];
+  if (extra.length) throw new Error(`${dir} holds ${extra.join(', ')}, which SHA256SUMS does not list; nothing more was uploaded.`);
+}
+
+/**
  * Throws when this run's SHA256SUMS lines (`fresh`) differ from the ones main records for `version` and its GitHub
  * release is published: a re-run would then open a second checksums PR and replace the live SHA256SUMS. Passing
  * --android-apk on one run and not the other is the usual cause.
@@ -566,6 +593,8 @@ try {
   run('node', ['check-release.cjs'], { cwd: path.join(root, 'npm') });
   run('node', ['smoke-release.cjs'], { cwd: path.join(root, 'npm') });
   log('verify', 'all release gates passed');
+  // The site build ran web's npm dependencies: check what the checksums PR, the release and the deploy take from here.
+  assertChecksums(downloads, checksumLines, version, { skip: [androidName] });
 
   // --- Step 5: checksums PR ---
   checksumsPr(version);
@@ -575,6 +604,8 @@ try {
   // GitHub releases API fail with HTTP 500 (seen on 1.3.4, 1.3.5 and 1.3.6).
   const notesPath = path.join(stage, 'notes.md');
   writeFileSync(notesPath, releaseNotes(readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8'), version) || `Noyce v${version}`);
+  // Every file the release uploads, and nothing else, as SHA256SUMS lists it.
+  assertChecksums(final, checksumLines, version, { only: true });
   const updated = publishRelease(version, readdirSync(final).map((name) => path.join(final, name)), notesPath, tagCommit);
   log('release', `GitHub release v${version} ${updated ? 'updated' : 'created'} with ${readdirSync(final).length} assets`);
 
@@ -592,7 +623,9 @@ try {
   if (await siteServes('latest.json') && await siteServes('SHA256SUMS')) {
     log('release', 'website already serves this release; skipping the deploy');
   } else {
-    run('npx', ['vercel@latest', 'deploy', '--prod', '--yes'], { cwd: root });
+    assertChecksums(downloads, checksumLines, version, { skip: [androidName] });
+    // An exact version, the one the cut-release skill's manual deploy uses: npx runs whatever a range resolves to on the day.
+    run('npx', ['vercel@69.5.0', 'deploy', '--prod', '--yes'], { cwd: root });
     log('release', 'website deployed to production');
   }
   // Every README download link must resolve now that the assets and the site are live.
@@ -600,7 +633,8 @@ try {
   log('verify', 'README download links resolve');
 
   // --- Step 7b: Scoop bucket and Homebrew tap ---
-  // Both point at this release's assets by URL and SHA-256, so they follow the upload.
+  // Both point at this release's assets by URL and SHA-256, so they follow the upload. vercel ran last: check again.
+  assertChecksums(downloads, checksumLines, version, { skip: [androidName] });
   try {
     const scoopDir = path.join(managers, 'scoop-noyce');
     const brewDir = path.join(managers, 'homebrew-noyce');
@@ -627,6 +661,7 @@ try {
       if (current === version) { log('publish', `${name}@${version} already published, skipping`); continue; }
       log('publish', `publishing ${name}@${version} (approve in your browser if npm asks)`);
       // The checked tarball, not the folder: npm publish on Windows would drop the binary's execute bit again.
+      assertListedSha256(path.join(downloads, npmTarballName(name)), checksumLines);
       npm(['publish', path.join(downloads, npmTarballName(name)), '--access', 'public'], { cwd: npmDir, stdio: 'inherit' });
     }
     log('publish', 'all npm packages published');

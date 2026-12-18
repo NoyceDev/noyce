@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, ensureConsoleBundle, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
+const { assertChecksums, assertListedSha256, assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, ensureConsoleBundle, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
 const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
 
 test('assertSignedManifest requires this version and at least one platform', () => {
@@ -165,6 +165,78 @@ test('sha256Lines writes sha256sum lines for every file but the skipped ones, so
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('assertChecksums stops an upload once a file differs from the SHA256SUMS made before third-party code ran', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-sums-'));
+  try {
+    writeFileSync(path.join(dir, 'a.exe'), 'a');
+    writeFileSync(path.join(dir, 'noycedev-cli-1.0.0.tgz'), 'tgz');
+    const lines = sha256Lines(dir, []);
+    for (const name of ['SHA256SUMS', 'SHA256SUMS-v1.0.0.txt']) writeFileSync(path.join(dir, name), lines);
+    assert.doesNotThrow(() => assertChecksums(dir, lines, '1.0.0', { only: true }));
+    // web/public/downloads also holds the site's own files, and finish leaves the APK out of it.
+    writeFileSync(path.join(dir, 'install.sh'), 'site');
+    assert.doesNotThrow(() => assertChecksums(dir, lines, '1.0.0'));
+    // The folder a release uploads whole must hold nothing SHA256SUMS does not list.
+    assert.throws(() => assertChecksums(dir, lines, '1.0.0', { only: true }), /install\.sh, which SHA256SUMS does not list/);
+    rmSync(path.join(dir, 'install.sh'));
+    writeFileSync(path.join(dir, 'noycedev-cli-1.0.0.tgz'), 'swapped');
+    assert.throws(() => assertChecksums(dir, lines, '1.0.0'), /noycedev-cli-1\.0\.0\.tgz is not the file SHA256SUMS lists/);
+    writeFileSync(path.join(dir, 'noycedev-cli-1.0.0.tgz'), 'tgz');
+    // Rewritten to match a swapped file, the checksums themselves differ from the ones finish made.
+    writeFileSync(path.join(dir, 'SHA256SUMS-v1.0.0.txt'), `${lines}0000  extra\n`);
+    assert.throws(() => assertChecksums(dir, lines, '1.0.0'), /SHA256SUMS-v1\.0\.0\.txt changed after finish wrote it/);
+    writeFileSync(path.join(dir, 'SHA256SUMS-v1.0.0.txt'), lines);
+    rmSync(path.join(dir, 'a.exe'));
+    assert.throws(() => assertChecksums(dir, lines, '1.0.0'), /a\.exe is not the file SHA256SUMS lists/);
+    assert.doesNotThrow(() => assertChecksums(dir, lines, '1.0.0', { skip: ['a.exe'] }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('assertListedSha256 checks one npm tarball against its SHA256SUMS line', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-sums-'));
+  try {
+    const tarball = path.join(dir, 'noycedev-cli-1.0.0.tgz');
+    writeFileSync(tarball, 'tgz');
+    const lines = sha256Lines(dir, []);
+    assert.doesNotThrow(() => assertListedSha256(tarball, lines));
+    writeFileSync(tarball, 'swapped');
+    assert.throws(() => assertListedSha256(tarball, lines), /noycedev-cli-1\.0\.0\.tgz is not the file SHA256SUMS lists/);
+    // A file SHA256SUMS does not list is never published.
+    assert.throws(() => assertListedSha256(path.join(dir, 'other.tgz'), lines), /other\.tgz is not the file SHA256SUMS lists/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('finish checks the files again after the last third-party code and before each upload, with vercel pinned', () => {
+  const source = readFileSync(new URL('./finish-cross-platform-release.mjs', import.meta.url), 'utf8');
+  const main = source.slice(source.indexOf('async function main()'));
+  // The site build runs web's npm dependencies; npx runs vercel.
+  const thirdParty = [/run\('npm', \['run', 'build'\]/g, /run\('npx'/g];
+  const at = (pattern) => [...main.matchAll(pattern)].map((match) => match.index);
+  // Each upload, and the check of what it takes, which must come after the third-party code and the step before it.
+  const steps = [
+    [/checksumsPr\(version\)/g, /assertChecksums\(downloads,/g],
+    [/publishRelease\(version/g, /assertChecksums\(final, checksumLines, version, \{ only: true \}\)/g],
+    [/run\('npx'/g, /assertChecksums\(downloads,/g],
+    [/package-managers\.mjs/g, /assertChecksums\(downloads,/g],
+    [/npm\(\['publish'/g, /assertListedSha256\(/g],
+  ];
+  for (const [upload, check] of steps) {
+    const [index] = at(upload);
+    assert.ok(index > 0, String(upload));
+    const after = Math.max(...[...thirdParty, ...steps.map(([other]) => other)].flatMap(at).filter((other) => other < index));
+    assert.ok(at(check).some((other) => other > after && other < index), `no ${check} between ${main.slice(after, after + 30)} and ${main.slice(index, index + 30)}`);
+  }
+  const vercel = /vercel@(\S+?)'/.exec(main)?.[1];
+  assert.match(vercel ?? '', /^\d+\.\d+\.\d+$/, 'vercel runs at an exact version');
+  // The manual deploy in the cut-release skill uses the same one.
+  const skill = readFileSync(new URL('../../.agents/skills/cut-release/SKILL.md', import.meta.url), 'utf8');
+  assert.deepEqual([...new Set([...skill.matchAll(/vercel@(\S+)/g)].map(([, version]) => version))], [vercel]);
 });
 
 test('publishRelease publishes the draft a killed gh release create left, and refuses one that stays a draft', { skip: process.platform === 'win32' }, () => {
