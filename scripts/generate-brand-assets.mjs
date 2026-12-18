@@ -12,20 +12,24 @@ const sharp = require('sharp');
 const TILE = '#07171D';
 const CANVAS = '#040D11';
 const root = new URL('../', import.meta.url);
-const source = await readFile(new URL('web/public/noyce-mark.svg', root));
+const lanes = await readFile(new URL('web/public/noyce-mark.svg', root));
+// The lanes blur when the mark is drawn smaller than this; below it every asset uses the solid cut.
+const SMALL_BELOW = 56;
+const small = await readFile(new URL('web/public/noyce-mark-small.svg', root));
+const markSource = (px) => (px < SMALL_BELOW ? small : lanes);
 const directory = new URL('web/public/icons/', root);
 await mkdir(directory, { recursive: true });
 const sizes = [16, 24, 32, 48, 64, 128, 192, 256, 384, 512, 1024];
 const images = new Map();
 for (const size of sizes) {
-  const png = await sharp(source).resize(size, size).png().toBuffer();
+  const png = await sharp(markSource(size)).resize(size, size).png().toBuffer();
   images.set(size, png);
   await writeFile(new URL(`noyce-${size}.png`, directory), png);
 }
 for (const size of [192, 512]) {
   const markSize = Math.round(size * 0.75);
   const inset = Math.floor((size - markSize) / 2);
-  const maskable = await sharp(source)
+  const maskable = await sharp(markSource(markSize))
     .resize(markSize, markSize)
     .extend({
       top: inset, left: inset, bottom: size - markSize - inset, right: size - markSize - inset,
@@ -44,7 +48,7 @@ const frames = new Map();
 for (const size of iconSizes) {
   const markSize = Math.round(size * scale);
   const inset = Math.floor((size - markSize) / 2);
-  const windowsImage = await sharp(images.get(size)).resize(markSize, markSize).extend({
+  const windowsImage = await sharp(markSource(markSize)).resize(markSize, markSize).extend({
     top: inset, left: inset, bottom: size - markSize - inset, right: size - markSize - inset,
     background: TILE
   }).flatten({ background: TILE }).png().toBuffer();
@@ -92,7 +96,7 @@ for (let count = 1; count <= 10; count++) {
 for (const path of ['scripts/noyce.ico', 'web/app/favicon.ico', 'web/public/downloads/noyce.ico']) {
   await writeFile(new URL(path, root), ico);
 }
-await writeFile(new URL('web/app/apple-icon.png', root), await sharp(source).resize(180, 180).flatten({ background: TILE }).png().toBuffer());
+await writeFile(new URL('web/app/apple-icon.png', root), await sharp(lanes).resize(180, 180).flatten({ background: TILE }).png().toBuffer());
 // Modern macOS icon family: 512 and 1024 px PNG representations.
 const chunks = [ [512, 'ic09'], [1024, 'ic10'] ].map(([size, type]) => {
   const chunk = Buffer.alloc(8);
@@ -109,7 +113,7 @@ await writeFile(new URL('noyce.icns', directory), Buffer.concat([icns, ...chunks
 // existing file has. Icons sit on the petrol-black tile; splash screens on the app canvas.
 const BLACK = TILE;
 const res = new URL('mobile/android/app/src/main/res/', root);
-const markAt = (size) => sharp(source).resize(size, size).png().toBuffer();
+const markAt = (size) => sharp(markSource(size)).resize(size, size).png().toBuffer();
 async function launcher(size, round) {
   const shape = round
     ? `<circle cx="${size / 2}" cy="${size / 2}" r="${size / 2}" fill="${BLACK}"/>`
@@ -138,4 +142,9 @@ for (const folder of (await readdir(res)).filter(name => name === 'drawable' || 
   await writeFile(file, await sharp({ create: { width: meta.width, height: meta.height, channels: 4, background: CANVAS } })
     .composite([{ input: await markAt(mark), gravity: 'centre' }]).png().toBuffer());
 }
-console.log('Generated Windows, macOS, Linux, Android, favicon and Apple assets from noyce-mark.svg');
+// macOS menu bar template: the solid cut in black on transparency (macOS tints it), 18 pt at 1x and 2x.
+const template = Buffer.from((await readFile(new URL('web/public/noyce-mark-small.svg', root), 'utf8')).replace(/fill="#[0-9A-Fa-f]{6}"/g, 'fill="#000000"'));
+for (const [size, name] of [[18, 'noyce-trayTemplate.png'], [36, 'noyce-trayTemplate@2x.png']]) {
+  await writeFile(new URL(`scripts/${name}`, root), await sharp(template).resize(size, size).png().toBuffer());
+}
+console.log('Generated Windows, macOS, Linux, Android, favicon and Apple assets from noyce-mark.svg and noyce-mark-small.svg');
