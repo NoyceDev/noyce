@@ -85,33 +85,74 @@ fn allowed(path: &Path, in_test: bool, temp: &Path) -> bool {
 }
 
 /// The person's home folder: `HOME`, else `USERPROFILE`. A cargo test binary without a home in
-/// the temp folder gets `target/<profile>/noyce-test-home` instead: shared by the tests of one
-/// build, and not under a temp folder, which Noyce files as a scratch project.
+/// the temp folder gets its own `target/<profile>/noyce-test-home-<process id>` instead, so
+/// nothing one test binary or run leaves (the file secret store, state files) reaches another.
+/// It is not under the temp folder, which Noyce files as a scratch project.
 #[must_use]
 pub fn home_dir() -> PathBuf {
     user_dir("HOME")
         .or_else(|| user_dir("USERPROFILE"))
-        .or_else(|| test_binary_dir().map(|profile| profile.join("noyce-test-home")))
+        .or_else(test_home)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Whether this process is a cargo test binary: cargo builds unit and integration tests into
-/// `target/<profile>/deps`, where no installed or `cargo run` copy of Noyce lives. This holds
-/// for every crate's tests, unlike `cfg(test)`, which a dependency is never built with.
-#[must_use]
-pub fn in_test_binary() -> bool {
-    test_binary_dir().is_some()
+/// This test binary's own home, emptied when first used, since an earlier process may have had
+/// the same id. Homes of earlier runs a day old or more are removed too (best effort).
+fn test_home() -> Option<PathBuf> {
+    static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    HOME.get_or_init(|| {
+        if !in_test_binary() {
+            return None;
+        }
+        let exe = std::env::current_exe().ok()?;
+        let profile = exe.parent()?.parent()?;
+        for entry in std::fs::read_dir(profile).into_iter().flatten().flatten() {
+            let stale = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|age| age.as_secs() >= 24 * 60 * 60);
+            if stale && entry.file_name().to_string_lossy().starts_with(TEST_HOME) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+        let home = profile.join(format!("{TEST_HOME}{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        Some(home)
+    })
+    .clone()
 }
 
-/// `target/<profile>` when this process is a cargo test binary.
-fn test_binary_dir() -> Option<&'static Path> {
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let exe = std::env::current_exe().ok()?;
-        let deps = exe.parent()?;
-        (deps.file_name()? == "deps").then(|| deps.parent().map(Path::to_path_buf))?
-    })
-    .as_deref()
+const TEST_HOME: &str = "noyce-test-home-";
+
+/// Whether this process is a cargo test binary: cargo builds unit and integration tests into
+/// `target/<profile>/deps` as `<crate>-<16 hex digit hash>`, where no installed or `cargo run`
+/// copy of Noyce lives. This holds for every crate's tests, unlike `cfg(test)`, which a
+/// dependency is never built with. It reads the process's own path once and lives here, not in
+/// `platform`, because `store` (which does not depend on `platform`) resolves folders through
+/// [`user_dir`] too.
+#[must_use]
+pub fn in_test_binary() -> bool {
+    static TEST: OnceLock<bool> = OnceLock::new();
+    *TEST.get_or_init(|| std::env::current_exe().is_ok_and(|exe| cargo_test_binary(&exe)))
+}
+
+/// `<anything>/deps/<name>-<16 hex digits>[.exe]`: cargo's test binary layout. A program merely
+/// installed in a folder named `deps` has no such hash.
+fn cargo_test_binary(exe: &Path) -> bool {
+    let hashed = exe
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.rsplit_once('-'))
+        .is_some_and(|(name, hash)| {
+            !name.is_empty()
+                && hash.len() == 16
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        });
+    hashed && exe.parent().and_then(Path::file_name) == Some("deps".as_ref())
 }
 
 fn warn_legacy_once(name: &str) {
@@ -140,11 +181,57 @@ mod tests {
         assert!(allowed(Path::new("/home/me/.codex"), false, temp));
         let home = home_dir();
         assert!(
-            home.ends_with("noyce-test-home") || home.starts_with(std::env::temp_dir()),
+            home.starts_with(std::env::temp_dir())
+                || home
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(TEST_HOME)),
             "{}",
             home.display()
         );
         assert_eq!(user_path(PathBuf::from("  ")), None);
+    }
+
+    /// Only cargo's own test binary layout counts: a real install in a folder that happens to
+    /// be named `deps` keeps the person's home and agent folders.
+    #[test]
+    fn only_cargos_test_binaries_count_as_tests() {
+        for test in [
+            "/w/target/debug/deps/noyce_core-71144725b8a8a44d",
+            "/w/target/release/deps/approval_hook-0123456789abcdef",
+        ] {
+            assert!(cargo_test_binary(Path::new(test)), "{test}");
+        }
+        assert!(cargo_test_binary(
+            &Path::new("C:")
+                .join("w")
+                .join("deps")
+                .join("noyce_daemon-0123456789abcdef.exe")
+        ));
+        for real in [
+            "/opt/vendor/deps/noyce",
+            "/opt/vendor/deps/noyce-hook",
+            "/opt/vendor/deps/noyce.exe",
+            "/w/target/debug/noyce",
+            "/opt/vendor/deps/noyce-0123456789ABCDEF",
+            "/opt/vendor/deps/-0123456789abcdef",
+            "/w/target/debug/noyce-0123456789abcdef",
+        ] {
+            assert!(!cargo_test_binary(Path::new(real)), "{real}");
+        }
+    }
+
+    /// Each test binary gets its own home beside the build, so files one leaves (a secret
+    /// store, state files) never reach another binary or a later run.
+    #[test]
+    fn each_test_process_gets_its_own_home() {
+        if user_dir("HOME").is_none() && user_dir("USERPROFILE").is_none() {
+            let exe = std::env::current_exe().expect("exe");
+            let profile = exe.parent().and_then(Path::parent).expect("profile");
+            assert_eq!(
+                home_dir(),
+                profile.join(format!("noyce-test-home-{}", std::process::id()))
+            );
+        }
     }
 
     /// Product code reads per-user folder variables only through [`user_dir`], so no test can
