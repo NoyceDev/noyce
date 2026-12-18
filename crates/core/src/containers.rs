@@ -731,7 +731,8 @@ pub const NO_KUBE_CONTEXT: &str = "kubectl has no current context, so there is n
 /// Most bytes of `docker ps` or `kubectl get pods` output read from one machine.
 const MAX_MACHINE_OUTPUT: usize = 4 * 1024 * 1024;
 
-/// Run over SSH, in `sh`, on a machine where chats run: lists its containers with `docker`, or
+/// Run over SSH, in `sh`, on a machine where chats run (and in a WSL distro's login shell for
+/// this computer's distros): lists its containers with `docker`, or
 /// `podman` when it has no `docker`, then (unless `$1` is `docker-only`) the pods in kubectl's
 /// current context, each bounded by `timeout` when the machine has it. Read by
 /// [`parse_machine_snapshot`]. Container command lines, environments and logs are never read.

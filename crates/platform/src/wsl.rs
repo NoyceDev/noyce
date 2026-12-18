@@ -355,6 +355,19 @@ pub fn scan_args<'a>(
     distro: &str,
     programs: impl IntoIterator<Item = &'a str>,
 ) -> Option<Vec<String>> {
+    login_shell_args(distro, &noyce_core::agent_cli::unix_scan_script(), programs)
+}
+
+/// The `wsl.exe` arguments that run `script` with `extra` arguments in the user's own login shell in
+/// `distro` (bash, zsh or another POSIX shell; `sh` otherwise), so it sees the PATH and
+/// variables (such as `DOCKER_HOST`) they get in a terminal there. `None` for an unsafe distro
+/// name.
+#[must_use]
+pub fn login_shell_args<'a>(
+    distro: &str,
+    script: &str,
+    extra: impl IntoIterator<Item = &'a str>,
+) -> Option<Vec<String>> {
     let safe = !distro.is_empty()
         && !distro.starts_with('-')
         && distro
@@ -367,8 +380,8 @@ pub fn scan_args<'a>(
     let mut args: Vec<String> = ["-d", distro, "--exec", "sh", "-c", LOGIN]
         .map(str::to_owned)
         .to_vec();
-    args.push(noyce_core::agent_cli::unix_scan_script());
-    args.extend(programs.into_iter().map(str::to_owned));
+    args.push(script.to_owned());
+    args.extend(extra.into_iter().map(str::to_owned));
     Some(args)
 }
 
