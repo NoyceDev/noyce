@@ -53,6 +53,37 @@ create table if not exists public.noyce_credential_items (
   primary key (user_id,item)
 );
 
+-- Only listed hosts publish, and only listed hosts get envelopes: an envelope for a host removed
+-- while a write was on its way is dropped here, so a removed host cannot get a later renewal.
+create or replace function public.noyce_credential_item_guard()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if (tg_op = 'INSERT' or new.version is distinct from old.version)
+    and not exists (
+      select 1 from public.noyce_credential_hosts h
+      where h.user_id = new.user_id and h.id = new.source_id
+    ) then
+    raise exception 'This host is not in sign-in sync.' using errcode = '23503';
+  end if;
+  new.envelopes := coalesce((
+    select jsonb_object_agg(e.key, e.value)
+    from jsonb_each(new.envelopes) as e(key, value)
+    where exists (
+      select 1 from public.noyce_credential_hosts h
+      where h.user_id = new.user_id and h.id = e.key
+    )
+  ), '{}'::jsonb);
+  return new;
+end;
+$$;
+drop trigger if exists noyce_credential_item_guard on public.noyce_credential_items;
+create trigger noyce_credential_item_guard before insert or update on public.noyce_credential_items
+  for each row execute function public.noyce_credential_item_guard();
+revoke all on function public.noyce_credential_item_guard() from public, anon, authenticated;
+
 -- Revocation: a host that leaves sign-in sync (or is removed from the account) loses its envelopes
 -- at once, so it cannot pick up later renewals. The version stays: other hosts' envelopes are unchanged.
 create or replace function public.noyce_credential_host_removed()

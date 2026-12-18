@@ -166,6 +166,10 @@ test('sign-in sync tables are owner-only, ciphertext-shaped, revoke on host remo
   assert.match(sql,/references public\.spawnt_desktops\(user_id,id\) on delete cascade/);
   assert.match(sql,/set envelopes = envelopes - old\.id/);
   assert.match(sql,/after delete on public\.noyce_credential_hosts/);
+  // A write that races a removal cannot give the removed host an envelope, and only listed hosts publish.
+  assert.match(sql,/before insert or update on public\.noyce_credential_items/);
+  assert.match(sql,/where h\.user_id = new\.user_id and h\.id = e\.key/);
+  assert.match(sql,/where h\.user_id = new\.user_id and h\.id = new\.source_id/);
   // Delete my account clears both, before the desktops they hang from.
   const body=sql.slice(sql.indexOf('create or replace function public.delete_my_account()'));
   assert.match(body,/security definer/);
