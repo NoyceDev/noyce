@@ -123,8 +123,12 @@ pub(crate) trait Cloud {
     async fn put(&self, row: &ItemRow, expected: i64) -> Result<bool, CloudError>;
 }
 
-/// Where each agent keeps its sign-in on this computer, or why Noyce cannot sync it here.
-pub(crate) struct Files(BTreeMap<&'static str, Result<PathBuf, &'static str>>);
+/// Where each agent keeps its sign-in on this computer, or why Noyce cannot sync it here, and
+/// Claude Code's `.claude.json` ([`Files::profile`]).
+pub(crate) struct Files(
+    BTreeMap<&'static str, Result<PathBuf, &'static str>>,
+    PathBuf,
+);
 
 const CLAUDE_KEYCHAIN: &str = "Not available on a Mac: Claude Code keeps its sign-in in the macOS Keychain, which Noyce does not read.";
 const ANTIGRAVITY_KEYRING: &str = "Not available: Antigravity keeps its sign-in in the system keyring, which Noyce does not read. Sign in on each machine with agy login (agy login --no-browser over SSH).";
@@ -141,12 +145,20 @@ const DISTRO_STOPPED: &str =
 
 impl Files {
     fn current() -> Self {
-        let home = noyce_platform::user_home_dir();
-        let env = |var: &str, fallback: PathBuf| noyce_core::env::user_dir(var).unwrap_or(fallback);
+        Self::with_home(&noyce_platform::user_home_dir(), noyce_core::env::user_dir)
+    }
+
+    /// Each agent's sign-in under `home`, with `var` reading a folder variable.
+    fn with_home(home: &Path, var: impl Fn(&str) -> Option<PathBuf>) -> Self {
+        let env = |name: &str, fallback: PathBuf| var(name).unwrap_or(fallback);
+        let profile = noyce_core::integration::claude_user_config_path(
+            var("CLAUDE_CONFIG_DIR").as_deref(),
+            home,
+        );
         let claude = if cfg!(target_os = "macos") {
             Err(CLAUDE_KEYCHAIN)
         } else {
-            Ok(crate::vendor_limits::claude_config_dir().join(".credentials.json"))
+            Ok(env("CLAUDE_CONFIG_DIR", home.join(".claude")).join(".credentials.json"))
         };
         let codex_home = env("CODEX_HOME", home.join(".codex"));
         let codex = if codex_uses_file(&codex_home) {
@@ -157,12 +169,15 @@ impl Files {
         let opencode = env("XDG_DATA_HOME", home.join(".local").join("share"))
             .join("opencode")
             .join("auth.json");
-        Self(BTreeMap::from([
-            ("claude-code", claude),
-            ("codex", codex),
-            ("antigravity", Err(ANTIGRAVITY_KEYRING)),
-            ("opencode", Ok(opencode)),
-        ]))
+        Self(
+            BTreeMap::from([
+                ("claude-code", claude),
+                ("codex", codex),
+                ("antigravity", Err(ANTIGRAVITY_KEYRING)),
+                ("opencode", Ok(opencode)),
+            ]),
+            profile,
+        )
     }
 
     fn path(&self, item: &str) -> Result<&PathBuf, &'static str> {
@@ -185,22 +200,15 @@ impl Files {
         }
     }
 
-    /// Claude Code's `.claude.json`, which names the account its sign-in is for: beside the
-    /// sign-in when `CLAUDE_CONFIG_DIR` is set, else in the home folder (`~/.claude/..`).
+    /// Claude Code's `.claude.json`, which names the account its sign-in is for: in
+    /// `CLAUDE_CONFIG_DIR` when set, else in the home folder, as Claude Code keeps it.
     /// `None`: there is none. Err: it could not be read, which is not the same.
-    fn profile(&self, item: &str) -> Result<Option<Vec<u8>>, ()> {
-        let Some(dir) = self.path(item).ok().and_then(|path| path.parent()) else {
-            return Ok(None);
-        };
-        for dir in [Some(dir), dir.parent()].into_iter().flatten() {
-            let path = dir.join(".claude.json");
-            match noyce_platform::read_from_offset(&path, 0) {
-                Ok(chunk) => return Ok(Some(chunk.bytes)),
-                Err(_) if !path.exists() => {}
-                Err(_) => return Err(()),
-            }
+    fn profile(&self) -> Result<Option<Vec<u8>>, ()> {
+        match noyce_platform::read_from_offset(&self.1, 0) {
+            Ok(chunk) => Ok(Some(chunk.bytes)),
+            Err(_) if matches!(self.1.try_exists(), Ok(false)) => Ok(None),
+            Err(_) => Err(()),
         }
-        Ok(None)
     }
 
     /// Replaces the sign-in. The first file it replaces is kept as `<name>.noyce-backup`.
@@ -659,7 +667,7 @@ pub(crate) async fn machine_round<M: Machine>(
                 // A renewal there reaches every host from here, so only the same account's comes
                 // back. Neither side is written otherwise, until this computer's renews.
                 let (here, there) = if item == "claude-code" {
-                    match (files.profile(&item), machine.profile(&item).await) {
+                    match (files.profile(), machine.profile(&item).await) {
                         (Ok(here), Ok(there)) => (here, there),
                         _ => {
                             notes.push(format!("{name}: {ACCOUNT_UNREAD}"));
@@ -745,7 +753,7 @@ async fn profile_record<M: Machine>(
     if item != "claude-code" {
         return Ok(None);
     }
-    let here = files.profile(item)?;
+    let here = files.profile()?;
     let there = machine.profile(item).await.map_err(drop)?;
     let named = account_of(item, local, there.as_deref());
     Ok((named != account_of(item, local, here.as_deref())).then(|| named.unwrap_or_default()))

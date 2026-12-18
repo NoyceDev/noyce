@@ -105,6 +105,8 @@ impl Host {
                 .iter()
                 .map(|item| (*item, Ok(home.path().join(item).join("auth.json"))))
                 .collect(),
+            // Beside Claude Code's sign-in, as with `CLAUDE_CONFIG_DIR` set.
+            home.path().join("claude-code").join(".claude.json"),
         );
         let mut state = State {
             owner: USER.into(),
@@ -950,6 +952,36 @@ async fn a_dropped_round_still_keeps_the_claude_account_noyce_wrote_there() {
     let note = ssh_round(&mut a, "vm", &machine).await;
     assert_eq!(note, "In step.");
     assert_eq!(a.sign_in_text("claude-code").as_deref(), Some(renewed));
+}
+
+/// Claude Code keeps `.claude.json` in `CLAUDE_CONFIG_DIR` when that is set, else in the home
+/// folder, never in `~/.claude`; the account script reads the same file on other machines.
+#[test]
+fn claude_codes_account_is_read_where_claude_code_keeps_it() {
+    let home = tempfile::tempdir().expect("home");
+    let h = home.path();
+    let write = |path: PathBuf, account: &str| {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(path, claude_profile(account, None)).expect("profile");
+    };
+    write(h.join(".claude.json"), "acct-home");
+    write(h.join(".claude").join(".claude.json"), "acct-stray");
+    let named = |files: &Files| {
+        account_of(
+            "claude-code",
+            b"{}",
+            files.profile().expect("read").as_deref(),
+        )
+    };
+    assert_eq!(
+        named(&Files::with_home(h, |_| None)),
+        Some("acct-home ".into())
+    );
+    let work = h.join(".claude-work");
+    let files = Files::with_home(h, |var| (var == "CLAUDE_CONFIG_DIR").then(|| work.clone()));
+    assert_eq!(named(&files), None, "not the home folder's");
+    write(work.join(".claude.json"), "acct-work");
+    assert_eq!(named(&files), Some("acct-work ".into()));
 }
 
 /// The state file of the previous version (machines hold only hashes) loads as it was.
