@@ -20,8 +20,8 @@ use tokio::sync::Mutex;
 const PREF_KEY: &str = "project_trust";
 const MAX_FOLDER: usize = 4096;
 
-/// How far a project's agents may go without asking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// How far a project's agents may go without asking, from least to most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Level {
     Ask,
@@ -221,16 +221,26 @@ fn launched_level(host: &str) -> Option<Level> {
 }
 
 /// `noyce_pty`'s lookup at every launch: remembers what the host started with, and returns the
-/// level to pass on (`None` at Ask).
-fn launch_level(host: &str, agent: &str, repo: &Path) -> Option<String> {
+/// level to pass on (`None` at Ask). A run nobody watches keeps its `unattended` access; it is
+/// noted only when that is below the project's level, so Project trust offers a restart.
+fn launch_level(host: &str, agent: &str, repo: &Path, unattended: Option<&str>) -> Option<String> {
     if !has_permission_flags(agent) {
         return None;
     }
     let level = level_for(repo);
-    if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
+    let started = match unattended {
+        None => level,
+        // Antigravity runs commands unasked only with its skip flag, so it accepts edits.
+        Some("commands") if !matches!(agent, "agy" | "antigravity") => Level::Full,
+        Some("edits" | "commands") => Level::Edits,
+        Some(_) => Level::Ask,
+    };
+    if (unattended.is_none() || started < level)
+        && let Err(error) = std::fs::write(launch_record(host), started.as_str())
+    {
         tracing::debug!(%error, "could not note the trust a host started with");
     }
-    level.trusted().then(|| level.as_str().to_owned())
+    (unattended.is_none() && level.trusted()).then(|| level.as_str().to_owned())
 }
 
 /// The trust arguments for an agent started some other way (an SSH host's folder label).
@@ -282,24 +292,20 @@ pub(crate) fn unattended_access(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// Launch environment for `host`, `agent` started by Noyce on its own in `path` (auto-resume, an
-/// automatic switch): the project's own level, except that Skip all permissions starts at what an
-/// unattended run gets, and Antigravity, whose only way to run commands unasked is its skip flag,
-/// at accepting edits (invariant 7). The host's level is noted, so Project trust offers the person
-/// a restart at the project's level.
-pub(crate) fn unattended_launch_env(host: &str, agent: &str, path: &Path) -> Vec<(String, String)> {
-    if level_for(path) != Level::SkipAll {
-        return Vec::new();
-    }
-    let (level, access) = if matches!(agent, "agy" | "antigravity") {
-        (Level::Edits, "edits")
-    } else {
-        (Level::Full, "commands")
+/// Launch environment for `agent`, started by Noyce on its own in `path` (auto-resume, an
+/// automatic switch, a restart after a crash): the project's own level, unless that level would
+/// pass a skip flag (Skip all permissions, or Trust fully for Antigravity). Then it starts at what
+/// an unattended run gets (invariant 7), and Project trust offers the person a restart.
+pub(crate) fn unattended_launch_env(agent: &str, path: &Path) -> Vec<(String, String)> {
+    let skips = match level_for(path) {
+        Level::SkipAll => true,
+        Level::Full => matches!(agent, "agy" | "antigravity"),
+        _ => false,
     };
-    if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
-        tracing::debug!(%error, "could not note the trust a host started with");
+    match unattended_access(path) {
+        Some(access) if skips => vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())],
+        _ => Vec::new(),
     }
-    vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())]
 }
 
 /// Whether `host` was started at Skip all permissions.
@@ -307,14 +313,11 @@ pub(crate) fn started_skipping_all(host: &str) -> bool {
     launched_level(host) == Some(Level::SkipAll)
 }
 
-/// Whether `host` runs below its project's Skip all permissions, as an agent Noyce started on
-/// its own does (see [`unattended_launch_env`]).
+/// Whether `host` runs below its project's level, as an agent Noyce started on its own does
+/// (see [`unattended_launch_env`]).
 pub(crate) fn held_back(host: &noyce_pty::SessionRecord) -> bool {
-    level_for(Path::new(&host.repo_path)) == Level::SkipAll
-        && matches!(
-            launched_level(&host.session_id),
-            Some(Level::Full | Level::Edits)
-        )
+    launched_level(&host.session_id)
+        .is_some_and(|started| started < level_for(Path::new(&host.repo_path)))
 }
 
 /// Whether the agent's "do you trust this folder" screen may be answered for the person.
@@ -679,14 +682,19 @@ mod tests {
         assert_eq!(unattended_access(path("/p/full/x")), Some("commands"));
         assert_eq!(unattended_access(path("/p/edits")), Some("edits"));
         assert_eq!(unattended_access(path("/p/ask")), None);
-        // Below Skip all, an agent Noyce starts on its own keeps the project's own level.
+        // Below Skip all, an agent Noyce starts on its own keeps the project's own level,
+        // except Antigravity at Trust fully, whose level there is its skip flag.
         for folder in ["/p/ask", "/p/edits", "/p/full"] {
             assert!(
-                unattended_launch_env("never-noted", "claude-code", path(folder)).is_empty(),
+                unattended_launch_env("claude-code", path(folder)).is_empty(),
                 "{folder}"
             );
         }
-        assert_eq!(launched_level("never-noted"), None);
+        assert!(unattended_launch_env("antigravity", path("/p/edits")).is_empty());
+        assert_eq!(
+            unattended_launch_env("antigravity", path("/p/full")),
+            [(noyce_pty::UNATTENDED_ENV.to_owned(), "commands".to_owned())]
+        );
         assert!(args_for("codex", "/p/ask").is_empty());
         cache().write().unwrap().clear();
     }
@@ -784,25 +792,13 @@ mod tests {
             unattended,
         };
         let unattended = [(noyce_pty::UNATTENDED_ENV.to_owned(), "commands".to_owned())];
-        // Auto-resume and an automatic switch start at the unattended level, never with a skip
-        // or bypass flag.
-        assert_eq!(
-            unattended_launch_env("resumed", "codex", dir.path()),
-            unattended
-        );
-        assert_eq!(switch(true).launch_env("switched"), unattended);
-        // Antigravity can run commands unasked only with its skip flag, so it accepts edits.
-        assert_eq!(
-            unattended_launch_env("to-agy", "antigravity", dir.path()),
-            [(noyce_pty::UNATTENDED_ENV.to_owned(), "edits".to_owned())]
-        );
-        assert_eq!(launched_level("to-agy"), Some(Level::Edits));
-        for (agent, access) in [
-            ("claude", "commands"),
-            ("codex", "commands"),
-            ("antigravity", "edits"),
-        ] {
-            let args = noyce_pty::unattended_args(agent, access);
+        // Auto-resume, an automatic switch and a crash restart of a held-back agent start at the
+        // unattended level, never with a skip or bypass flag.
+        assert_eq!(unattended_launch_env("codex", dir.path()), unattended);
+        assert_eq!(unattended_launch_env("antigravity", dir.path()), unattended);
+        assert_eq!(switch(true).launch_env(), unattended);
+        for agent in ["claude", "codex", "antigravity"] {
+            let args = noyce_pty::unattended_args(agent, "commands");
             assert!(!args.is_empty());
             assert!(
                 args.iter()
@@ -810,9 +806,20 @@ mod tests {
                 "{args:?}"
             );
         }
+        // The launch lookup passes nothing on for such a run, and notes what it started with:
+        // Trust fully, or accepting edits for Antigravity.
+        assert_eq!(
+            launch_level("switched", "claude-code", dir.path(), Some("commands")),
+            None
+        );
+        assert_eq!(launched_level("switched"), Some(Level::Full));
+        assert_eq!(
+            launch_level("to-agy", "antigravity", dir.path(), Some("commands")),
+            None
+        );
+        assert_eq!(launched_level("to-agy"), Some(Level::Edits));
         // A switch the person starts adds nothing, so the launch takes the project's level.
-        assert!(switch(false).launch_env("by-hand").is_empty());
-        assert_eq!(launched_level("by-hand"), None);
+        assert!(switch(false).launch_env().is_empty());
         // Project trust lists the agent Noyce started at Trust fully, for a restart by hand.
         let switched = noyce_pty::SessionRecord {
             session_id: "switched".into(),
@@ -841,11 +848,34 @@ mod tests {
         // That restart (`resume_conversation`) passes no unattended level, so its launch gets
         // the project's own level, Skip all, and the row goes away.
         assert_eq!(
-            launch_level("switched", "claude-code", dir.path()).as_deref(),
+            launch_level("switched", "claude-code", dir.path(), None).as_deref(),
             Some("skip_all")
         );
         assert_eq!(running().await, json!([]));
         assert!(!held_back(&switched));
+        // A scheduled Antigravity run in a Trust fully project accepts edits, is noted, and
+        // shows for a restart by hand; a Claude Code one there runs at the project's level.
+        let full = remote_command(
+            &db,
+            &json!({"type": "set_project_trust", "folder": folder, "level": "full"}),
+        )
+        .await;
+        assert_eq!(full["level"], "full");
+        assert_eq!(
+            launch_level("scheduled-agy", "antigravity", dir.path(), Some("commands")),
+            None
+        );
+        assert_eq!(launched_level("scheduled-agy"), Some(Level::Edits));
+        assert_eq!(
+            launch_level(
+                "scheduled-claude",
+                "claude-code",
+                dir.path(),
+                Some("commands")
+            ),
+            None
+        );
+        assert_eq!(launched_level("scheduled-claude"), None);
         cache().write().unwrap().clear();
     }
 }

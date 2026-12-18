@@ -578,12 +578,11 @@ pub(crate) struct PreparedSwitch {
 }
 
 impl PreparedSwitch {
-    /// What a new agent `host` starts with for this switch.
-    fn launch_env(&self, host: &str) -> Vec<(String, String)> {
+    /// What a new agent starts with for this switch.
+    fn launch_env(&self) -> Vec<(String, String)> {
         let mut env = self.env_overrides.clone();
         if self.unattended {
             env.extend(project_trust::unattended_launch_env(
-                host,
                 self.agent,
                 Path::new(&self.repo),
             ));
@@ -960,7 +959,6 @@ pub(crate) async fn ensure_conversation_running_with(
     let (bound_profile_id, mut env_overrides) = bound_profile;
     if auto_resume {
         env_overrides.extend(project_trust::unattended_launch_env(
-            &host,
             &agent,
             Path::new(&repo),
         ));
@@ -1623,7 +1621,7 @@ pub(crate) async fn execute_switch(
             raw_native,
             model,
             None,
-            &prepared.launch_env(&new_id),
+            &prepared.launch_env(),
         )
         .await
         .map_err(|e| HandoffError::Launch(e.to_string()));
@@ -1636,7 +1634,7 @@ pub(crate) async fn execute_switch(
         repo,
         model,
         None,
-        &prepared.launch_env(&new_id),
+        &prepared.launch_env(),
     )
     .await
     .map_err(|e| HandoffError::Launch(e.to_string()))

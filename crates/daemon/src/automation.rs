@@ -983,7 +983,7 @@ async fn record_interrupted_headless_host(
 /// same path as Resume, so no permission flag is ever added. Only the conversation's latest host
 /// is restarted; a deliberate stop, Ctrl+C or the agent's own exit never reaches here.
 /// `NOYCE_AUTO_RESUME=0` turns it off. The outcome is recorded so the chat can say what
-/// happened. A host Noyce had `held_back` below Skip all permissions restarts held back too.
+/// happened. A host Noyce had `held_back` below its project's level restarts held back too.
 async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool, held_back: bool) {
     let mut info = noyce_pty::read_exit_info(host).unwrap_or(noyce_pty::ExitInfo {
         exit_code: None,
@@ -1482,8 +1482,8 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
     }
 }
 
-/// Adds, when an agent Noyce started on its own is held below the project's Skip all
-/// permissions, how the person gets that level back.
+/// Adds, when an agent Noyce started on its own is held below the project's level
+/// (see [`crate::project_trust::held_back`]), how the person gets that level back.
 fn with_held_back(text: &str, held_back: bool) -> String {
     if held_back {
         format!("{text} {HELD_BACK}")
@@ -1492,8 +1492,8 @@ fn with_held_back(text: &str, held_back: bool) -> String {
     }
 }
 
-/// Said when Noyce started an agent on its own in a Skip all permissions project.
-const HELD_BACK: &str = "Noyce started it without Skip all permissions, because nobody was watching. Restart it from Project trust to use Skip all permissions.";
+/// Said when Noyce started an agent on its own below its project's level (invariant 7).
+const HELD_BACK: &str = "Noyce started it below the project's trust level, without the skip flag, because nobody was watching. Restart it from Project trust to use the project's level.";
 
 /// The one message auto-resume sends after a reset.
 const CONTINUE_AFTER_RESET: &str =
@@ -3001,7 +3001,7 @@ mod tests {
         .await;
         assert_eq!(trust["level"], "skip_all", "{trust}");
         assert_eq!(
-            crate::project_trust::unattended_launch_env("probe-host", "codex", repo.path()),
+            crate::project_trust::unattended_launch_env("codex", repo.path()),
             [(noyce_pty::UNATTENDED_ENV.to_owned(), "commands".to_owned())]
         );
         set_state(SessionState::Error).await;

@@ -237,8 +237,9 @@ pub const UNATTENDED_ENV: &str = "NOYCE_UNATTENDED_ACCESS";
 /// - `edits`: Claude Code may edit files inside the folder and is refused everything else
 ///   without a prompt (`dontAsk`); Codex runs in its `workspace-write` sandbox (commands can
 ///   write only inside the folder, no network) and never asks; Antigravity accepts edits.
-/// - `commands`: as `edits`, and Claude Code may also run commands, Codex's sandbox gets
-///   network access, and Antigravity approves every tool.
+/// - `commands`: as `edits`, and Claude Code may also run commands and Codex's sandbox gets
+///   network access. Antigravity still only accepts edits: its one way to run commands without
+///   asking is its skip flag, which nothing unattended gets (AGENTS.md invariant 7).
 ///
 /// Any other value, or another agent, adds nothing.
 #[must_use]
@@ -276,8 +277,7 @@ pub fn unattended_args(agent: &str, access: &str) -> Vec<String> {
             "-c",
             "sandbox_workspace_write.network_access=true",
         ],
-        ("agy" | "antigravity", false) => &["--mode", "accept-edits"],
-        ("agy" | "antigravity", true) => &["--dangerously-skip-permissions"],
+        ("agy" | "antigravity", _) => &["--mode", "accept-edits"],
         _ => &[],
     };
     args.iter().map(|arg| (*arg).to_owned()).collect()
@@ -300,8 +300,10 @@ fn with_unattended_access(
 pub const PROJECT_TRUST_ENV: &str = "NOYCE_PROJECT_TRUST";
 
 /// Looks up the trust level (`edits`/`full`) of the project a launch works in, given the host
-/// id, the agent and the folder. The daemon installs it; `None` means Ask (no flags).
-pub type ProjectTrustResolver = fn(&str, &str, &Path) -> Option<String>;
+/// id, the agent, the folder and, for a run nobody watches, its [`UNATTENDED_ENV`] access (that
+/// run keeps its own arguments; the lookup only notes what it started with). The daemon installs
+/// it; `None` means Ask (no flags).
+pub type ProjectTrustResolver = fn(&str, &str, &Path, Option<&str>) -> Option<String>;
 
 static PROJECT_TRUST: std::sync::OnceLock<ProjectTrustResolver> = std::sync::OnceLock::new();
 
@@ -374,9 +376,10 @@ pub fn project_trust_args(agent: &str, level: &str) -> Vec<String> {
             "-c",
             "sandbox_workspace_write.network_access=true",
         ],
-        ("agy" | "antigravity", _) => {
-            return unattended_args(agent, if full { "commands" } else { "edits" });
-        }
+        // Someone watches this chat: at Trust fully Antigravity approves every tool, which only
+        // its skip flag does.
+        ("agy" | "antigravity", true) => &["--dangerously-skip-permissions"],
+        ("agy" | "antigravity", false) => &["--mode", "accept-edits"],
         _ => &[],
     };
     args.iter().map(|arg| (*arg).to_owned()).collect()
@@ -402,14 +405,17 @@ fn project_trust_env(
     repo: &Path,
     env: &[(String, String)],
 ) -> Option<(String, String)> {
-    if env
-        .iter()
-        .any(|(key, _)| key == UNATTENDED_ENV || key == PROJECT_TRUST_ENV)
-    {
+    if env.iter().any(|(key, _)| key == PROJECT_TRUST_ENV) {
         return None;
     }
-    let level = PROJECT_TRUST.get()?(session_id, agent, repo)?;
-    Some((PROJECT_TRUST_ENV.to_owned(), level))
+    let unattended = env
+        .iter()
+        .find(|(key, _)| key == UNATTENDED_ENV)
+        .map(|(_, access)| access.as_str());
+    let level = PROJECT_TRUST.get()?(session_id, agent, repo, unattended)?;
+    unattended
+        .is_none()
+        .then(|| (PROJECT_TRUST_ENV.to_owned(), level))
 }
 
 fn attachment_key_path(sessions: &Path, host: &str) -> PathBuf {
@@ -5898,7 +5904,19 @@ mod tests {
         for agent in ["claude", "codex", "agy", "antigravity"] {
             assert!(unattended_args(agent, "skip_all").is_empty());
             assert!(unattended_args(agent, "yolo").is_empty());
+            for access in ["edits", "commands"] {
+                assert!(
+                    unattended_args(agent, access)
+                        .iter()
+                        .all(|arg| !arg.contains("dangerously") && arg != "--yolo"),
+                    "{agent} {access}"
+                );
+            }
         }
+        assert_eq!(
+            unattended_args("antigravity", "commands"),
+            ["--mode", "accept-edits"]
+        );
         let repo = tempfile::tempdir().unwrap();
         let base = launch_command("claude", repo.path(), None).unwrap();
         let unattended = with_project_trust(base, "claude", Some("commands"), Some("skip_all"));

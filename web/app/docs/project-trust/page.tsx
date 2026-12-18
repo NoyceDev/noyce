@@ -31,7 +31,7 @@ export default function Page() {
       <section>
         <h2>{"How do I change it?"}</h2>
         <p>{"In the sidebar, open the project's More menu and choose Project trust. The shield in the chat header (for example Trusted: edits) opens the same setting. From your phone or the web, an approved device can view and change it too."}</p>
-        <p>{"A change applies to new launches. Agents that are already running keep their mode until they restart. Noyce lists them and offers Restart agent where it can. In a project set to Skip all permissions, an agent Noyce starts on its own (auto-resume, or an automatic switch at a limit) starts without the skip flag (at Trust fully, or accepting edits for Antigravity) and is listed here too; Restart agent starts it again with Skip all permissions."}</p>
+        <p>{"A change applies to new launches. Agents that are already running keep their mode until they restart. Noyce lists them and offers Restart agent where it can. An agent Noyce starts on its own (auto-resume, an automatic switch at a limit, or a restart after a crash) never gets a skip flag: in a project set to Skip all permissions it starts at Trust fully, and Antigravity, whose Trust fully is its skip flag, accepts edits in a project at Trust fully or Skip all permissions. Such an agent is listed here too, and Restart agent starts it again at the project's level."}</p>
       </section>
       <section>
         <h2>{"What about the start-up trust screen?"}</h2>
@@ -55,7 +55,7 @@ export default function Page() {
             <tr><td>{"Other CLI agents"}</td><td colSpan={2}>{"They have no permission system Noyce can set, so the setting has no effect."}</td></tr>
           </tbody>
         </table>
-        <p>{"Scheduled tasks that nobody is watching use variants that never stop at a prompt. See the automations guide."}</p>
+        <p>{"Scheduled tasks and bot runs that nobody is watching use variants that never stop at a prompt, and never a skip flag: an unattended Antigravity run accepts edits only, even at Trust fully, so a command it wants to run waits for you. See the automations guide."}</p>
       </section>
       <section>
         <h2>Related reading</h2>
