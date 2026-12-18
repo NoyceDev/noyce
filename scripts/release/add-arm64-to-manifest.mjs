@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Add the Windows on ARM installer to a prepared update manifest.
 //
-// Noyce-Setup-arm64.exe is built natively in CI (ci.yml package=true, windows-11-arm).
+// Noyce-Setup-arm64.exe is built natively in CI (release-build.yml, windows-11-arm).
 // prepare-windows-release.mjs downloads it into the assets directory and runs this after
 // prepare-update-manifest.mjs; then sign the manifest with sign-update-manifest.mjs: the new entry
 // and the version signature are only trusted once signed.

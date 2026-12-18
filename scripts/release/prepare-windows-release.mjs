@@ -2,25 +2,26 @@
 // Bring the Windows release files down from CI and prepare the unsigned update manifest.
 //
 // Run on main right after the release PR merges, with an authenticated gh and
-// NOYCE_UPDATE_PUBLIC_KEY set. It starts ci.yml (package=true) and npm-release-build.yml on main
-// and checks each run builds HEAD, so origin/main must still be at HEAD; or it reuses the runs
-// given with --package-run and --npm-run that built HEAD, which must be on origin/main. It waits for both runs to pass,
+// NOYCE_UPDATE_PUBLIC_KEY set. It starts release-build.yml (the files that ship), ci.yml (package=true:
+// every test, and the smoke and e2e tests of the same packages) and npm-release-build.yml on main and
+// checks each run builds HEAD, so origin/main must still be at HEAD; or it reuses the runs given with
+// --package-run, --ci-run and --npm-run that built HEAD, which must be on origin/main. It waits for all three to pass,
 // checks the Windows x64 and arm64 noyce.exe embed the update public key, and copies the Windows
-// files from the ci.yml run into web/public/downloads: Noyce-Setup.exe, Noyce-Setup-arm64.exe,
+// files from the release-build.yml run into web/public/downloads: Noyce-Setup.exe, Noyce-Setup-arm64.exe,
 // noyce.exe, Noyce-vX.Y.Z-windows-x64.zip, THIRD_PARTY_NOTICES.html and SHA256SUMS-vX.Y.Z.txt.
 // Then it writes an unsigned latest.json with the win32-x64 and win32-arm64 entries
 // (prepare-update-manifest.mjs, add-arm64-to-manifest.mjs). It never reads a private key, creates
 // no tag and publishes nothing.
 //
 // Next: smoke-test the setup, sign latest.json (docs/release-signing.md), tag HEAD, then run
-// finish-cross-platform-release.mjs with the two run ids this prints.
+// finish-cross-platform-release.mjs with the --package-run and --npm-run ids this prints.
 //
-// Usage: node scripts/release/prepare-windows-release.mjs [--package-run <id> --npm-run <id>] [--dry-run]
+// Usage: node scripts/release/prepare-windows-release.mjs [--package-run <id> --ci-run <id> --npm-run <id>] [--dry-run]
 import { execFileSync } from 'node:child_process';
 import { cpSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunBuilt, prepareFailureHint, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, npmState, releaseState } from './release-runs.mjs';
+import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunsBuilt, prepareFailureHint, RUN_WORKFLOWS, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, npmState, releaseState } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const downloads = path.join(root, 'web/public/downloads');
@@ -35,15 +36,17 @@ function staleTagError(version, tagCommit, commit) {
   return new Error(staleTagMessage({ version, tagCommit, commit, name, release: releaseState(version), npm: npmState(name, version) }));
 }
 
-let packageRun = argValue('--package-run');
-let npmRun = argValue('--npm-run');
+// --package-run, --ci-run and --npm-run (RUN_WORKFLOWS), each given to reuse a run or filled in as prepare starts it.
+const flags = Object.keys(RUN_WORKFLOWS);
+const runs = Object.fromEntries(flags.filter(argValue).map((flag) => [flag, argValue(flag)]));
+const reuse = Object.keys(runs).length > 0;
 // Set once a run is known to build this commit, so the hint below never names a run that does not.
 let started = false;
-// Set once both runs passed: from then on they are not running, so reusing them cannot help by itself.
+// Set once every run passed: from then on they are not running, so reusing them cannot help by itself.
 let passed = false;
 try {
   const dryRun = process.argv.includes('--dry-run');
-  if (Boolean(packageRun) !== Boolean(npmRun)) throw new Error('Pass both --package-run and --npm-run, or neither.');
+  if (reuse && Object.keys(runs).length !== flags.length) throw new Error(`Pass all of ${flags.join(', ')}, or none.`);
   const key = updatePublicKey();
   const { version } = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8'));
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
@@ -56,45 +59,48 @@ try {
   if (tagCommit && tagCommit !== commit) throw staleTagError(version, tagCommit, commit);
   // Even at this commit: once released, rewriting latest.json unsigned would break Windows updates on the next deploy.
   assertNotReleased(version, releaseState(version));
-  if (packageRun) {
+  if (reuse) {
     git(['fetch', 'origin', 'main']);
     try { git(['merge-base', '--is-ancestor', commit, 'origin/main']); } catch { throw new Error(`HEAD (${commit}) is not on origin/main; only a commit on main can be released.`); }
-    assertRunBuilt(packageRun, commit, 'ci.yml');
-    assertRunBuilt(npmRun, commit, 'npm-release-build.yml');
+    // Each flag must name a run of its own workflow: a ci.yml run as --package-run would ship files built beside third-party test code.
+    assertRunsBuilt(runs, commit);
     started = true;
   } else {
     const remote = git(['ls-remote', 'origin', 'refs/heads/main']).split('\t')[0];
-    if (remote !== commit) throw new Error(`origin/main is at ${remote || 'nothing'}, not HEAD (${commit}). Check out main at the release commit, or pass --package-run and --npm-run to reuse runs that built it.`);
+    if (remote !== commit) throw new Error(`origin/main is at ${remote || 'nothing'}, not HEAD (${commit}). Check out main at the release commit, or pass ${flags.join(', ')} to reuse runs that built it.`);
   }
+  const named = () => flags.map((flag) => `${RUN_WORKFLOWS[flag]} run ${runs[flag]}`).join(', ');
 
   if (dryRun) {
-    log(packageRun ? `would reuse ci.yml run ${packageRun} and npm-release-build.yml run ${npmRun}` : 'would start ci.yml (package=true) and npm-release-build.yml on main');
+    log(reuse ? `would reuse ${named()}` : 'would start release-build.yml, ci.yml (package=true) and npm-release-build.yml on main');
     log(`preconditions OK for v${version} at ${commit}`);
   } else {
-    if (!packageRun) {
-      const ci = startRun('ci.yml', 'main', commit, ['package=true']);
-      packageRun = ci.id;
-      started = true;
-      log(`started ci.yml run ${packageRun}: ${ci.url}`);
-      const npm = startRun('npm-release-build.yml', 'main', commit, [], [packageRun]);
-      npmRun = npm.id;
-      log(`started npm-release-build.yml run ${npmRun}: ${npm.url}`);
+    if (!reuse) {
+      for (const flag of flags) {
+        // A run started for this release is cancelled with the new one if main moves.
+        const run = startRun(RUN_WORKFLOWS[flag], 'main', commit, flag === '--ci-run' ? ['package=true'] : [], Object.values(runs));
+        runs[flag] = run.id;
+        started = true;
+        log(`started ${RUN_WORKFLOWS[flag]} run ${run.id}: ${run.url}`);
+      }
     }
-    log(`ci.yml run ${packageRun}, npm-release-build.yml run ${npmRun} build ${commit}; waiting for both to pass (about 45 minutes)`);
-    waitForReleaseRun(packageRun);
-    // Its key checks and builds must pass before the tag too: finish runs after the tag is pushed.
-    waitForRun(npmRun);
+    log(`${named()} build ${commit}; waiting for all three to pass (about an hour)`);
+    // Every test on the release commit, and the smoke and e2e tests of the packages ci.yml builds the same way.
+    waitForReleaseRun(runs['--ci-run']);
+    // The files that ship, and the npm binaries: their key checks and builds must pass before the tag, since finish runs after it.
+    waitForRun(runs['--package-run']);
+    waitForRun(runs['--npm-run']);
     passed = true;
 
     // The Windows artifacts land here; a run killed before its finally left it, so clear it now.
     // Cleared only here, so a --dry-run never empties a download another prepare is making.
     const work = tempDir(`noyce-windows-release-v${version}`);
     try {
-      execFileSync('gh', downloadArgs(packageRun, ARTIFACTS.windows, work), { cwd: root, stdio: 'inherit' });
+      execFileSync('gh', downloadArgs(runs['--package-run'], ARTIFACTS.windows, work), { cwd: root, stdio: 'inherit' });
       // Each setup is built in the same job as the noyce.exe beside it, which check-inputs.cjs ties to the staged copy.
       assertEmbedsKey(path.join(work, 'release-windows-x64', 'noyce.exe'), key);
       assertEmbedsKey(path.join(work, 'release-windows-arm64', 'noyce.exe'), key);
-      // ci.yml lists the Windows x64 files; take the whole artifact.
+      // release-build.yml lists the Windows x64 files; take the whole artifact.
       cpSync(path.join(work, 'release-windows-x64'), downloads, { recursive: true });
       cpSync(path.join(work, 'desktop-windows-11-arm-arm64', 'inno', 'arm64', 'Noyce-Setup-arm64.exe'), path.join(downloads, 'Noyce-Setup-arm64.exe'));
     } finally {
@@ -104,10 +110,10 @@ try {
     node('add-arm64-to-manifest.mjs');
     log(`Windows files for v${version} are in web/public/downloads with an unsigned latest.json.`);
     log(`Next: smoke-test Noyce-Setup.exe, sign latest.json (docs/release-signing.md), tag ${commit} as v${version}, then run`);
-    log(`  node scripts/release/finish-cross-platform-release.mjs --package-run ${packageRun} --npm-run ${npmRun}`);
+    log(`  node scripts/release/finish-cross-platform-release.mjs --package-run ${runs['--package-run']} --npm-run ${runs['--npm-run']}`);
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Preparing the Windows release failed.');
-  for (const line of prepareFailureHint(error, { packageRun, npmRun, started, passed })) console.error(line);
+  for (const line of prepareFailureHint(error, { runs, started, passed })) console.error(line);
   process.exitCode = 1;
 }

@@ -62,6 +62,7 @@ jobs:
               - '.agents/skills/cut-release/scripts/**'
               - '.github/workflows/ci.yml'
               - '.github/workflows/npm-release-build.yml'
+              - '.github/workflows/release-build.yml'
             e2e:
               - 'crates/**'
               - 'web/**/!(SHA256SUMS*|THIRD_PARTY_NOTICES.html|noyce-android-console-v*.json)'
@@ -196,72 +197,11 @@ jobs:
           name: handoff-evals
           path: ${{ runner.temp }}/handoff-evals.json
 
-  package:
+  release-build:
     if: inputs.package
-    name: native archive (${{ matrix.target }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            argument: linux-x86-64
-          - os: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
-            argument: linux-aarch64
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            argument: darwin-x86-64
-          - os: macos-15
-            target: aarch64-apple-darwin
-            argument: darwin-aarch64
-    runs-on: ${{ matrix.os }}
-    env:
-      NOYCE_UPDATE_PUBLIC_KEY: ${{ vars.GNOMCODE_UPDATE_PUBLIC_KEY }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Require release verification key
-        shell: bash
-        run: '[[ "$NOYCE_UPDATE_PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]'
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      # No cache of any kind (Rust, npm): a release file is always built from a clean tree, so nothing
-      # an earlier run or another branch left behind can reach a signed file.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-          package-manager-cache: false
-      # Pinned prebuilts only; there is none for Intel macOS, so build that one from crates.io.
-      - uses: taiki-e/install-action@40d213321337d7b6959c23dd0018c3c0580f1a96 # cargo-about 0.9.3
-        if: matrix.os != 'macos-15-intel'
-        with:
-          fallback: none
-      - name: Install cargo-about (Intel macOS)
-        if: matrix.os == 'macos-15-intel'
-        run: cargo install cargo-about --locked --features cli --version 0.9.3
-      - run: cargo build --locked --release -p noyce
-      - name: Check the binary embeds the update public key
-        run: node scripts/release/check-embedded-key.mjs target/release/noyce
-      - run: ./target/release/noyce --version
-      # The release's own notices; the committed copy is the previous release's until the checksums PR.
-      - name: Generate third-party notices
-        run: node scripts/release/third-party-notices.mjs web/public/downloads/THIRD_PARTY_NOTICES.html
-      - run: python scripts/package-artifacts.py --${{ matrix.argument }} target/release/noyce
-      - run: python scripts/check-unix-installer.py
-      - name: Stage current target only
-        shell: bash
-        run: |
-          version=$(./target/release/noyce --version | cut -d ' ' -f 2)
-          mkdir -p target/release-assets
-          cp web/public/downloads/noyce-v${version}-*.tar.gz target/release-assets/
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-${{ matrix.target }}
-          overwrite: true
-          path: target/release-assets/*.tar.gz
-          if-no-files-found: error
+    # The jobs of the release run (release-build.yml), so the jobs below test what it builds.
+    name: release build
+    uses: ./.github/workflows/release-build.yml
 
   web:
     needs: changes
@@ -388,212 +328,9 @@ jobs:
       - run: npm test --prefix npm/noyce
       - run: node scripts/sync-branding.mjs --check
 
-  package-desktop:
-    if: inputs.package
-    name: desktop package (${{ matrix.os }} / ${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            arch: x64
-            targets: "@electron-forge/maker-deb,@electron-forge/maker-zip"
-          - os: macos-15-intel
-            arch: x64
-            targets: "@electron-forge/maker-dmg,@electron-forge/maker-zip"
-          - os: macos-15
-            arch: arm64
-            targets: "@electron-forge/maker-dmg,@electron-forge/maker-zip"
-          - os: windows-latest
-            arch: x64
-            targets: "inno,@electron-forge/maker-zip"
-          # Windows on ARM: built natively, so the daemon and the app are both arm64.
-          - os: windows-11-arm
-            arch: arm64
-            targets: "inno,@electron-forge/maker-zip"
-    runs-on: ${{ matrix.os }}
-    env:
-      NOYCE_UPDATE_PUBLIC_KEY: ${{ vars.GNOMCODE_UPDATE_PUBLIC_KEY }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Require release verification key
-        shell: bash
-        run: '[[ "$NOYCE_UPDATE_PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]'
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      # No cache of any kind (Rust, npm): a release file is always built from a clean tree, so nothing
-      # an earlier run or another branch left behind can reach a signed file.
-      # Pinned prebuilts only; there is none for Intel macOS, so build that one from crates.io.
-      - uses: taiki-e/install-action@40d213321337d7b6959c23dd0018c3c0580f1a96 # cargo-about 0.9.3
-        if: matrix.os != 'macos-15-intel'
-        with:
-          fallback: none
-      - name: Install cargo-about (Intel macOS)
-        if: matrix.os == 'macos-15-intel'
-        run: cargo install cargo-about --locked --features cli --version 0.9.3
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-          package-manager-cache: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: matrix.os == 'windows-latest'
-        with:
-          python-version: '3.12'
-      # The Windows x64 job also makes the release's Windows files (setup, noyce.exe, zip, checksums).
-      - name: Release packaging, checksum and tray icon regressions
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          python scripts/test-package-checksums.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/check-release-packaging.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-tray.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build daemon binary
-        run: cargo build --locked --release -p noyce
-      - name: Check the binary embeds the update public key
-        run: node scripts/release/check-embedded-key.mjs target/release/noyce
-      - name: Check the binary is the release version
-        shell: bash
-        run: |
-          bin=target/release/noyce
-          [[ -f "$bin.exe" ]] && bin="$bin.exe"
-          test "$("$bin" --version)" = "noyce $(node -p "require('./apps/desktop/package.json').version")"
-      - name: Stage desktop release inputs
-        shell: bash
-        run: |
-          mkdir -p apps/desktop/staging/bin
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            # noyce-hook.exe runs agent hooks without a console window; the gnomcode launchers keep
-            # 1.x PATH entries and agent hooks working.
-            for name in noyce noyce-hook gnomcode gnomcode-hook; do cp "target/release/$name.exe" apps/desktop/staging/bin/; done
-          else
-            cp target/release/noyce apps/desktop/staging/bin/noyce
-            chmod +x apps/desktop/staging/bin/noyce
-          fi
-          cp LICENSE apps/desktop/staging/LICENSE
-          node scripts/release/third-party-notices.mjs apps/desktop/staging/THIRD_PARTY_NOTICES.html
-      - name: Install Inno Setup
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          # Pinned and checksum-verified, installed portably, so every build uses the same compiler.
-          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
-          Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $installer
-          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') { throw 'Inno Setup download does not match its checksum.' }
-          $dir = Join-Path $env:RUNNER_TEMP 'innosetup'
-          Start-Process $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/PORTABLE=1', '/NOICONS', "/DIR=$dir" -Wait
-          if (-not (Test-Path "$dir\ISCC.exe")) { throw 'Inno Setup did not install.' }
-          "INNO_SETUP_COMPILER=$dir\ISCC.exe" | Out-File $env:GITHUB_ENV -Append
-      - name: Test Windows installer migration
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File apps/desktop/installer/windows/test-migrate-legacy.ps1
-      - name: Build and package desktop app
-        working-directory: apps/desktop
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            # The dmg maker's native modules build against the headers that ship with this Node. Left to
-            # download them, node-gyp unpacks them with the tar it bundles, which the patched tar 8 we pin
-            # no longer fits, and npm then drops appdmg without a word.
-            export npm_config_nodedir="$(dirname "$(dirname "$(command -v node)")")"
-          fi
-          npm ci
-          if [[ "$RUNNER_OS" == "macOS" ]] && ! node -e "require.resolve('appdmg')" 2>/dev/null; then
-            echo "::error::appdmg did not install, so no disk image can be made. Its native modules failed to build: run npm ci --foreground-scripts to see why."
-            exit 1
-          fi
-          node -e "require('electron')"
-          node desktop-notices.cjs
-          npm run lint
-          npm run typecheck
-          npm run build
-          node check-inputs.cjs
-          # appdmg sometimes fails to detach its scratch volume on macOS runners ("hdiutil: detach failed"); one retry clears it.
-          npx electron-forge make --arch ${{ matrix.arch }} --targets ${{ matrix.targets }} || {
-            [[ "$RUNNER_OS" == "macOS" ]] || exit 1
-            echo "::warning::electron-forge make failed on macOS; retrying once after detaching leftover volumes."
-            for v in /Volumes/Noyce*; do [[ -d "$v" ]] && hdiutil detach -force "$v" || true; done
-            sleep 10
-            npx electron-forge make --arch ${{ matrix.arch }} --targets ${{ matrix.targets }}
-          }
-          find out/make -maxdepth 4 -type f
-      - name: Check the Windows on ARM app is arm64 throughout
-        if: matrix.os == 'windows-11-arm'
-        shell: pwsh
-        run: |
-          # PE machine type 0xAA64 is ARM64; 0x8664 would be x64 running under emulation.
-          $app = 'apps/desktop/out/Noyce-win32-arm64'
-          foreach ($file in @("$app/noyce-desktop.exe", "$app/resources/bin/noyce.exe", "$app/resources/bin/noyce-hook.exe")) {
-            $bytes = [IO.File]::ReadAllBytes($file)
-            $pe = [BitConverter]::ToInt32($bytes, 0x3c)
-            $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
-            if ($machine -ne 0xAA64) { throw ("{0} is machine 0x{1:X4}, not ARM64" -f $file, $machine) }
-            "ARM64: $file"
-          }
-          & "$app/resources/bin/noyce.exe" --version
-      - name: Install, reinstall and uninstall the Windows setup
-        if: runner.os == 'Windows'
-        shell: pwsh
-        # A clean runner, so the test uses the real per-user Start menu, Run key and PATH.
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File apps/desktop/installer/windows/test-installer.ps1 -Installer apps/desktop/out/make/inno/${{ matrix.arch }}/${{ matrix.arch == 'arm64' && 'Noyce-Setup-arm64.exe' || 'Noyce-Setup.exe' }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: desktop-${{ matrix.os }}-${{ matrix.arch }}
-          overwrite: true
-          path: apps/desktop/out/make/**/*
-          if-no-files-found: error
-      # prepare-windows-release.mjs checks this binary (the one in Noyce-Setup-arm64.exe) embeds the update key.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.os == 'windows-11-arm'
-        with:
-          name: release-windows-arm64
-          overwrite: true
-          path: target/release/noyce.exe
-          if-no-files-found: error
-      # scripts/release/prepare-windows-release.mjs downloads these for the release and its update manifest.
-      - name: Package the Windows release files
-        if: matrix.os == 'windows-latest'
-        shell: bash
-        run: |
-          cp apps/desktop/staging/THIRD_PARTY_NOTICES.html web/public/downloads/THIRD_PARTY_NOTICES.html
-          python scripts/package-artifacts.py --windows-exe target/release/noyce.exe --windows-setup apps/desktop/out/make/inno/x64/Noyce-Setup.exe
-          version=$(node -p "require('./apps/desktop/package.json').version")
-          mkdir -p target/release-windows
-          for name in noyce.exe Noyce-Setup.exe "Noyce-v$version-windows-x64.zip" THIRD_PARTY_NOTICES.html "SHA256SUMS-v$version.txt"; do
-            cp "web/public/downloads/$name" target/release-windows/
-          done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.os == 'windows-latest'
-        with:
-          name: release-windows-x64
-          overwrite: true
-          path: target/release-windows/*
-          if-no-files-found: error
-      # Last, after both uploads above: web's npm dependencies run here and must not reach the release files.
-      # A failure still fails the job, so prepare-windows-release.mjs stops.
-      - name: Console e2e against the release binary
-        if: matrix.os == 'windows-latest'
-        working-directory: web
-        shell: bash
-        env:
-          NOYCE_BINARY: ${{ github.workspace }}/target/release/noyce.exe
-        run: |
-          npm ci
-          npx playwright install chromium
-          npm run test:e2e
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure() && matrix.os == 'windows-latest'
-        with:
-          name: console-e2e-traces-release-windows
-          overwrite: true
-          path: web/test-results
-          if-no-files-found: ignore
-
   desktop-mac-smoke:
     if: inputs.package
-    needs: [package-desktop]
+    needs: [release-build]
     name: desktop smoke (macOS ${{ matrix.arch }})
     timeout-minutes: 15
     strategy:
@@ -630,7 +367,8 @@ jobs:
         shell: bash
         run: |
           # Installed beside the script so its ES module import resolves; no browser download is needed.
-          mkdir -p scripts/smoke/node_modules && npm i --prefix scripts/smoke --no-save --no-package-lock --silent playwright-core@1
+          # The exact version web/package-lock.json has, so a new release cannot change what runs here.
+          mkdir -p scripts/smoke/node_modules && npm i --prefix scripts/smoke --no-save --no-package-lock --silent playwright-core@1.64.1
           node scripts/smoke/desktop-mac-smoke.mjs --app /Applications/Noyce.app --out smoke-shots --version "$(node -p "require('./web/package.json').version")"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -641,7 +379,7 @@ jobs:
 
   package-smoke:
     if: inputs.package
-    needs: [package]
+    needs: [release-build]
     name: packaged smoke (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -669,6 +407,41 @@ jobs:
           tar -xzf dist-smoke/*.tar.gz -C dist-smoke
           chmod +x dist-smoke/noyce
           node scripts/smoke/run-packaged-smoke.mjs --binary dist-smoke/noyce
+
+  release-e2e:
+    if: inputs.package
+    needs: [release-build]
+    # The console browser tests against the Windows x64 release binary. Here, not in release-build.yml:
+    # web's npm dependencies must never share a run with the files a release ships.
+    name: console e2e (Windows release binary)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows-x64
+          path: release-windows
+      - name: Console e2e against the release binary
+        working-directory: web
+        shell: bash
+        env:
+          NOYCE_BINARY: ${{ github.workspace }}/release-windows/noyce.exe
+        run: |
+          npm ci
+          npx playwright install chromium
+          npm run test:e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: console-e2e-traces-release-windows
+          overwrite: true
+          path: web/test-results
+          if-no-files-found: ignore
 
   device-android:
     name: device e2e (android emulator)

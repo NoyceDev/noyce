@@ -3,7 +3,7 @@
 //
 // Preconditions (see the cut-release skill and docs/release-signing.md): the
 // version bump is merged on `main`, prepare-windows-release.mjs has built it in
-// CI (ci.yml with package=true, npm-release-build.yml) and brought the Windows
+// CI (release-build.yml, npm-release-build.yml, tested by ci.yml with package=true) and brought the Windows
 // files down, the owner has smoke-tested the setup and signed
 // web/public/downloads/latest.json, and only then tagged that commit vX.Y.Z.
 // Pass the two run ids prepare printed; this script reuses those runs, checks
@@ -13,7 +13,7 @@
 // What this script DOES automate (everything that needs no secret, only a
 // GitHub-authenticated `gh` and an npm/vercel login already present in the
 // environment — see README below for the full contract):
-//   1. Waits for the two GitHub Actions runs (ci.yml with package=true,
+//   1. Waits for the two GitHub Actions runs (release-build.yml,
 //      npm-release-build.yml) and checks they built the commit the tag points at.
 //   2. Downloads every artifact, extracts the raw binaries, and assembles
 //      all 7 npm/platform/* packages (binary + LICENSE + THIRD_PARTY_NOTICES).
@@ -57,12 +57,13 @@ import { mkdirSync, cpSync, readFileSync, writeFileSync, existsSync, readdirSync
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { consoleBundleAt } from './android-console-bundle.mjs';
-import { ARTIFACTS, assertEmbedsKey, cmdArgs, downloadArgs, npmState, releaseState, tempDir, assertRunBuilt, uncommittedChanges, updatePublicKey, waitForBranchCi, waitForReleaseRun, waitForRun } from './release-runs.mjs';
+import { ARTIFACTS, assertEmbedsKey, cmdArgs, downloadArgs, npmState, releaseState, tempDir, assertRunsBuilt, uncommittedChanges, updatePublicKey, waitForBranchCi, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dryRun = process.argv.includes('--dry-run');
 const skipPublish = process.argv.includes('--no-publish');
-// --package-run <id> --npm-run <id>: the runs prepare-windows-release.mjs started on the release commit.
+// --package-run <id> --npm-run <id>: the release-build.yml and npm-release-build.yml runs prepare-windows-release.mjs
+// started on the release commit. It also required a ci.yml run of that commit to pass; finish needs no more of it.
 const argValue = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
 const packageRunId = argValue('--package-run');
 const npmRunId = argValue('--npm-run');
@@ -428,14 +429,14 @@ assertNpmUnchanged(tagCommit, root, () => {
 log('setup', 'preconditions OK: signed manifest present, main up to date, tag exists');
 
 // --- Step 1: wait for the two build runs; they must have built the tagged commit ---
-assertRunBuilt(packageRunId, tagCommit, 'ci.yml');
-assertRunBuilt(npmRunId, tagCommit, 'npm-release-build.yml');
+// A ci.yml run passed as --package-run is refused: its artifacts share a run with third-party test code.
+assertRunsBuilt({ '--package-run': packageRunId, '--npm-run': npmRunId }, tagCommit);
 if (!dryRun) {
-  log('build', `waiting on ci.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
-  waitForReleaseRun(packageRunId);
+  log('build', `waiting on release-build.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
+  waitForRun(packageRunId);
   waitForRun(npmRunId);
 } else {
-  log('dry-run', `would reuse ci.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
+  log('dry-run', `would reuse release-build.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
   log('done', `dry run finished for v${version}: preconditions OK, nothing changed`);
   return;
 }
@@ -451,10 +452,10 @@ mkdirSync(final);
 
 // --- Step 2: download and assemble npm platform packages ---
 try {
-  run('gh', downloadArgs(packageRunId, ARTIFACTS.ci, artifacts));
+  run('gh', downloadArgs(packageRunId, ARTIFACTS.release, artifacts));
   run('gh', downloadArgs(npmRunId, ARTIFACTS.npm, artifacts));
 
-  // The Windows x64 files come from this run too (ci.yml lists them), and must be the installers the owner signed.
+  // The Windows x64 files come from this run too (release-build.yml lists them), and must be the installers the owner signed.
   const windowsX64 = path.join(artifacts, 'release-windows-x64');
   cpSync(windowsX64, downloads, { recursive: true });
   const consoleBundle = path.join(downloads, `noyce-android-console-v${version}.json`);

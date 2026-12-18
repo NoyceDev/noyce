@@ -9,18 +9,26 @@ import { fileURLToPath } from 'node:url';
 
 // Every ci.yml job gates a release except those with continue-on-error, which cannot fail the run.
 const NON_GATING_JOB = /^handoff evals/;
-// A package=true run has all four; the two smoke jobs are listed only once the jobs they need finish.
-const PACKAGE_JOBS = ['native archive', 'desktop package', 'packaged smoke', 'desktop smoke'];
+// A package=true ci.yml run has all of these; the jobs that test the packages are listed only once they are built.
+const PACKAGE_JOBS = ['release build / native archive', 'release build / desktop package', 'packaged smoke', 'desktop smoke', 'console e2e (Windows release binary)'];
 // gh finds the repository from its working folder, so it runs there wherever the script was started.
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
 /**
- * The artifacts the release downloads: prepare takes `windows` from the ci.yml run; finish takes `ci` from
- * the ci.yml run and `npm` from the npm-release-build.yml run. release-runs.test.mjs checks the workflows upload them.
+ * The workflow of each run a release uses, by the flag that names it. `--package-run` builds the files that ship
+ * (release-build.yml runs nothing else, so no third-party test code can replace them); `--ci-run` is ci.yml
+ * with package=true, every test plus the same packages again for the smoke and e2e jobs; `--npm-run` builds
+ * the two extra npm binaries and their command-line archives.
+ */
+export const RUN_WORKFLOWS = { '--package-run': 'release-build.yml', '--ci-run': 'ci.yml', '--npm-run': 'npm-release-build.yml' };
+
+/**
+ * The artifacts the release downloads: prepare takes `windows` from the release-build.yml run; finish takes
+ * `release` from that run and `npm` from the npm-release-build.yml run. release-runs.test.mjs checks the workflows upload them.
  */
 export const ARTIFACTS = {
   windows: ['release-windows-x64', 'release-windows-arm64', 'desktop-windows-11-arm-arm64'],
-  ci: [
+  release: [
     'release-windows-x64', 'desktop-windows-11-arm-arm64', 'desktop-ubuntu-22.04-x64', 'desktop-macos-15-intel-x64', 'desktop-macos-15-arm64',
     'native-aarch64-apple-darwin', 'native-x86_64-apple-darwin', 'native-aarch64-unknown-linux-gnu', 'native-x86_64-unknown-linux-gnu',
   ],
@@ -142,25 +150,29 @@ export class RunFailedError extends Error {
 }
 
 /**
- * What prepare prints after `error`, besides its message: `started` once a run is known to build the release
- * commit, `passed` once both runs passed. Reusing the runs helps only while they may still be running.
+ * What prepare prints after `error`, besides its message. `runs` maps each RUN_WORKFLOWS flag to the run it names
+ * (absent until started); `started` is set once a run is known to build the release commit, `passed` once every
+ * run passed. Reusing the runs helps only while they may still be running.
  */
-export function prepareFailureHint(error, { packageRun, npmRun, started, passed }) {
+export function prepareFailureHint(error, { runs, started, passed }) {
+  const flags = Object.keys(RUN_WORKFLOWS);
+  const reuse = flags.map((flag) => `${flag} ${runs[flag] || '<id>'}`).join(' ');
   if (error instanceof RunFailedError) {
     return [
       `Re-run its failed jobs with: gh run rerun ${error.runId} --failed`,
-      `Once gh run view ${error.runId} shows it in progress again, reuse both runs with --package-run ${packageRun} --npm-run ${npmRun}.`,
+      `Once gh run view ${error.runId} shows it in progress again, reuse the runs with ${reuse}.`,
     ];
   }
   if (!started || error.moved) return [];
+  const named = flags.filter((flag) => runs[flag]).map((flag) => `${RUN_WORKFLOWS[flag]} run ${runs[flag]}`).join(', ');
   if (passed) {
     return [
-      `ci.yml run ${packageRun} and npm-release-build.yml run ${npmRun} passed; fix the problem above. If it was on this machine (a download, a leftover file), run again with --package-run ${packageRun} --npm-run ${npmRun}; if it is in what the runs built, such as a missing update key, fix that and start new runs.`,
+      `${named} passed; fix the problem above. If it was on this machine (a download, a leftover file), run again with ${reuse}; if it is in what the runs built, such as a missing update key, fix that and start new runs.`,
     ];
   }
   return [
-    `ci.yml run ${packageRun}${npmRun ? ` and npm-release-build.yml run ${npmRun}` : ''} may still be running; reuse them with --package-run ${packageRun} --npm-run ${npmRun || '<id>'}.`,
-    ...(npmRun ? [] : ['If no npm-release-build.yml run started, start it with: gh workflow run npm-release-build.yml --ref main']),
+    `${named} may still be running; reuse them with ${reuse}.`,
+    ...flags.filter((flag) => !runs[flag]).map((flag) => `If no ${RUN_WORKFLOWS[flag]} run started, start it with: gh workflow run ${RUN_WORKFLOWS[flag]} --ref main${flag === '--ci-run' ? ' -f package=true' : ''}`),
   ];
 }
 
@@ -243,10 +255,15 @@ export function waitForBranchCi(branch, headSha) {
   waitForRun(run.databaseId);
 }
 
-/** Throws unless the run is a `workflow` run (ci.yml, npm-release-build.yml) that built `commit`. */
+/** Throws unless the run is a `workflow` run (a RUN_WORKFLOWS value) that built `commit`. */
 export function assertRunBuilt(runId, commit, workflow) {
   const { headSha, workflowName } = JSON.parse(gh(['run', 'view', String(runId), '--json', 'headSha,workflowName']));
   assertBuiltCommit({ databaseId: runId, headSha, workflowName }, commit, workflow);
+}
+
+/** Throws unless each run in `runs` (RUN_WORKFLOWS flag to run id) is a run of that flag's workflow that built `commit`. */
+export function assertRunsBuilt(runs, commit) {
+  for (const [flag, runId] of Object.entries(runs)) assertRunBuilt(runId, commit, RUN_WORKFLOWS[flag]);
 }
 
 /**
@@ -262,9 +279,9 @@ export function waitForReleaseRun(runId, attempts = 240, wait = sleep, view = ()
     if (state === 'done') return;
     const failed = failedJobs(run.jobs).map((job) => `${job.name} (${job.conclusion})`).join(', ');
     if (state === 'failed' && run.status === 'completed') {
-      // The package jobs run only with package=true (they need no other job), and GitHub lists a skipped
-      // matrix job under its raw name. Re-running such a run never builds them.
-      if (run.jobs.some((job) => /^(native archive|desktop package)\b/.test(job.name) && job.conclusion === 'skipped')) {
+      // The release build jobs run only with package=true (they need no other job), and GitHub lists a skipped
+      // reusable workflow call as the calling job alone. Re-running such a run never builds them.
+      if (run.jobs.some((job) => /^release build\b/.test(job.name) && job.conclusion === 'skipped')) {
         throw new Error(`Run ${runId} is not a package=true run, so it built no packages. Start ci.yml with package=true.`);
       }
       if (!failed) throw new Error(`Run ${runId} ended as ${run.conclusion || run.status} without the package jobs; start it with package=true.`);

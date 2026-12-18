@@ -6,16 +6,18 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, cmdArgs, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, tempDir, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, releaseState } from './release-runs.mjs';
+import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, assertRunsBuilt, RUN_WORKFLOWS, cmdArgs, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, tempDir, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, releaseState } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
+// GitHub names a job of a called workflow "<calling job> / <job>".
 const packaged = [
-  job('desktop package (windows-latest / x64)'),
-  job('native archive (x86_64-unknown-linux-gnu)'),
+  job('release build / desktop package (windows-latest / x64)'),
+  job('release build / native archive (x86_64-unknown-linux-gnu)'),
   job('clippy + test (ubuntu-latest)'),
   job('device e2e (android emulator)'),
   job('packaged smoke (ubuntu-22.04)'),
   job('desktop smoke (macOS arm64)'),
+  job('console e2e (Windows release binary)'),
 ];
 
 test('releaseRunState waits for the whole run and every package job', () => {
@@ -29,21 +31,23 @@ test('releaseRunState waits for the whole run and every package job', () => {
 });
 
 test('releaseRunState fails on any failed gating job or a run without the package jobs', () => {
-  assert.equal(releaseRunState({ status: 'in_progress', jobs: [job('native archive (aarch64-apple-darwin)', 'completed', 'failure'), job('desktop package (macos-15 / arm64)', 'in_progress', '')] }), 'failed');
+  assert.equal(releaseRunState({ status: 'in_progress', jobs: [job('release build / native archive (aarch64-apple-darwin)', 'completed', 'failure'), job('release build / desktop package (macos-15 / arm64)', 'in_progress', '')] }), 'failed');
   // Test jobs on the release commit gate too, not only packaging.
   assert.equal(releaseRunState({ status: 'in_progress', jobs: [...packaged.slice(0, 2), job('clippy + test (windows-latest)', 'completed', 'failure')] }), 'failed');
   assert.equal(releaseRunState({ status: 'in_progress', jobs: [...packaged.slice(0, 2), job('device e2e (android emulator)', 'completed', 'failure')] }), 'failed');
-  assert.equal(releaseRunState({ status: 'in_progress', jobs: [...packaged.slice(0, 2), job('desktop package (windows-11-arm / arm64)', 'completed', 'cancelled')] }), 'failed');
-  // package=false: the package jobs are skipped.
-  assert.equal(releaseRunState({ status: 'completed', jobs: [job('rustfmt'), job('native archive (${{ matrix.target }})', 'completed', 'skipped')] }), 'failed');
+  assert.equal(releaseRunState({ status: 'in_progress', jobs: [...packaged.slice(0, 2), job('release build / desktop package (windows-11-arm / arm64)', 'completed', 'cancelled')] }), 'failed');
+  // package=false: the release build call is skipped.
+  assert.equal(releaseRunState({ status: 'completed', jobs: [job('rustfmt'), job('release build', 'completed', 'skipped')] }), 'failed');
+  // Every package job present but the release binary's e2e.
+  assert.equal(releaseRunState({ status: 'completed', jobs: packaged.slice(0, -1) }), 'failed');
   assert.equal(releaseRunState({ status: 'completed', jobs: [job('rustfmt')] }), 'failed');
   // A gating job that was skipped did not run, so it did not pass.
   assert.equal(releaseRunState({ status: 'completed', jobs: [...packaged, job('rustfmt', 'completed', 'skipped')] }), 'failed');
 });
 
 test('waitForReleaseRun says a package=false run built no packages instead of suggesting a rerun', () => {
-  // The skipped package jobs keep their raw matrix name, as GitHub lists them.
-  const run = { status: 'completed', conclusion: 'success', jobs: [job('rustfmt'), job('native archive (${{ matrix.target }})', 'completed', 'skipped'), job('desktop package (${{ matrix.os }} / ${{ matrix.arch }})', 'completed', 'skipped')] };
+  // GitHub lists a skipped reusable workflow call as the calling job alone.
+  const run = { status: 'completed', conclusion: 'success', jobs: [job('rustfmt'), job('release build', 'completed', 'skipped'), job('packaged smoke (${{ matrix.os }})', 'completed', 'skipped')] };
   assert.throws(() => waitForReleaseRun(7, 1, () => {}, () => run), (error) => !(error instanceof RunFailedError) && /not a package=true run/.test(error.message));
 });
 
@@ -54,12 +58,12 @@ test('waitForReleaseRun polls until done and names the failed job', () => {
   assert.equal(waits, 1);
   // A failed job does not end the wait: GitHub re-runs failed jobs only once the run has finished.
   const failing = [
-    { status: 'in_progress', conclusion: '', jobs: [job('web lint, typecheck and tests', 'completed', 'failure'), job('native archive (x86_64-apple-darwin)', 'in_progress', '')] },
-    { status: 'completed', conclusion: 'failure', jobs: [job('web lint, typecheck and tests', 'completed', 'failure'), job('native archive (x86_64-apple-darwin)', 'completed', 'failure')] },
+    { status: 'in_progress', conclusion: '', jobs: [job('web lint, typecheck and tests', 'completed', 'failure'), job('release build / native archive (x86_64-apple-darwin)', 'in_progress', '')] },
+    { status: 'completed', conclusion: 'failure', jobs: [job('web lint, typecheck and tests', 'completed', 'failure'), job('release build / native archive (x86_64-apple-darwin)', 'completed', 'failure')] },
   ];
   let failingWaits = 0;
   assert.throws(() => waitForReleaseRun(2, 5, () => failingWaits++, () => failing.shift()), (error) => error instanceof RunFailedError && error.runId === '2'
-    && /Run 2 did not pass: web lint, typecheck and tests \(failure\), native archive \(x86_64-apple-darwin\) \(failure\)$/.test(error.message));
+    && /Run 2 did not pass: web lint, typecheck and tests \(failure\), release build \/ native archive \(x86_64-apple-darwin\) \(failure\)$/.test(error.message));
   assert.equal(failingWaits, 1);
   assert.throws(() => waitForReleaseRun(3, 5, () => {}, () => ({ status: 'completed', conclusion: 'success', jobs: [job('rustfmt')] })), (error) => !(error instanceof RunFailedError) && /ended as success without the package jobs/.test(error.message));
   assert.throws(() => waitForReleaseRun(4, 2, () => {}, () => ({ status: 'in_progress', jobs: packaged.slice(0, 4) })), /had not finished after 2 hours; check it with: gh run view 4/);
@@ -163,6 +167,10 @@ test('assertNotReleased stops prepare once the version has a GitHub release', ()
 test('assertBuiltCommit refuses a run from the other workflow', () => {
   const release = 'a'.repeat(40);
   assert.doesNotThrow(() => assertBuiltCommit({ databaseId: 1, headSha: release, workflowName: 'CI' }, release, 'ci.yml'));
+  assert.doesNotThrow(() => assertBuiltCommit({ databaseId: 3, headSha: release, workflowName: 'Release build' }, release, 'release-build.yml'));
+  // A package=true ci.yml run builds the same packages, beside third-party test code: never the files that ship.
+  assert.throws(() => assertBuiltCommit({ databaseId: 1, headSha: release, workflowName: 'CI' }, release, 'release-build.yml'), /Run 1 is a "CI" run, not release-build\.yml \("Release build"\)/);
+  assert.throws(() => assertBuiltCommit({ databaseId: 3, headSha: release, workflowName: 'Release build' }, release, 'ci.yml'), /not ci\.yml/);
   assert.doesNotThrow(() => assertBuiltCommit({ databaseId: 2, headSha: release, workflowName: 'Npm additional release targets' }, release, 'npm-release-build.yml'));
   // The npm run's id passed as --package-run, and the other way round.
   assert.throws(() => assertBuiltCommit({ databaseId: 2, headSha: release, workflowName: 'Npm additional release targets' }, release, 'ci.yml'), /Run 2 is a "Npm additional release targets" run, not ci\.yml \("CI"\)/);
@@ -256,19 +264,22 @@ const uploaded = (workflow, artifact) => jobsOf(workflow).some((job) => jobUploa
 
 test('the workflows upload every artifact the release scripts download, and the scripts name no other', () => {
   const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
-  const ci = readWorkflow('ci.yml');
+  const releaseBuild = readWorkflow('release-build.yml');
   const npm = readWorkflow('npm-release-build.yml');
-  for (const artifact of [...ARTIFACTS.windows, ...ARTIFACTS.ci]) assert.ok(uploaded(ci, artifact), `ci.yml does not upload ${artifact}`);
+  // Each set comes from the workflow of the run the scripts download it from.
+  assert.equal(RUN_WORKFLOWS['--package-run'], 'release-build.yml');
+  assert.equal(RUN_WORKFLOWS['--npm-run'], 'npm-release-build.yml');
+  for (const artifact of [...ARTIFACTS.windows, ...ARTIFACTS.release]) assert.ok(uploaded(releaseBuild, artifact), `release-build.yml does not upload ${artifact}`);
   for (const artifact of ARTIFACTS.npm) assert.ok(uploaded(npm, artifact), `npm-release-build.yml does not upload ${artifact}`);
-  assert.ok(!uploaded(ci, 'native-riscv64-unknown-linux-gnu') && !uploaded(ci, 'desktop-ubuntu-22.04-ia32'));
+  assert.ok(!uploaded(releaseBuild, 'native-riscv64-unknown-linux-gnu') && !uploaded(releaseBuild, 'desktop-ubuntu-22.04-ia32'));
   // Each value exists on some entry, but not together: macos-15 with x64 builds no desktop-macos-15-arm64.
-  const x64Only = ci.replace(/(- os: macos-15\n +arch: )arm64/, '$1x64');
-  assert.notEqual(x64Only, ci);
+  const x64Only = releaseBuild.replace(/(- os: macos-15\n +arch: )arm64/, '$1x64');
+  assert.notEqual(x64Only, releaseBuild);
   assert.ok(!uploaded(x64Only, 'desktop-macos-15-arm64'));
   // Every artifact name the scripts use is one they download.
   const named = (script) => [...read(script).matchAll(/'((?:release-windows|desktop|native|npm-extra|cli-archive)-[\w.-]+)'/g)].map(([, name]) => name);
   for (const name of named('./prepare-windows-release.mjs')) assert.ok(ARTIFACTS.windows.includes(name), `prepare uses ${name}`);
-  for (const name of named('./finish-cross-platform-release.mjs')) assert.ok([...ARTIFACTS.ci, ...ARTIFACTS.npm].includes(name), `finish uses ${name}`);
+  for (const name of named('./finish-cross-platform-release.mjs')) assert.ok([...ARTIFACTS.release, ...ARTIFACTS.npm].includes(name), `finish uses ${name}`);
   assert.ok(named('./finish-cross-platform-release.mjs').length >= 13);
 });
 
@@ -291,7 +302,7 @@ test('no job that uploads a release artifact restores or saves a cache', () => {
 test('every release script run directly loads its imports', () => {
   // The other scripts are imported or run by a test already.
   for (const [script, args, message] of [
-    ['prepare-windows-release.mjs', ['--package-run', '1'], /Pass both --package-run and --npm-run/],
+    ['prepare-windows-release.mjs', ['--package-run', '1', '--npm-run', '3'], /Pass all of --package-run, --ci-run, --npm-run, or none/],
     ['check-embedded-key.mjs', [], /Usage: node scripts\/release\/check-embedded-key\.mjs/],
     ['add-arm64-to-manifest.mjs', [], /Usage: node scripts\/release\/add-arm64-to-manifest\.mjs/],
   ]) {
@@ -309,17 +320,69 @@ test('cmdArgs quotes what cmd would split and refuses what it would expand', () 
 });
 
 test('prepareFailureHint offers to reuse the runs only while they may still be running', () => {
-  const runs = { packageRun: '11', npmRun: '22' };
-  assert.deepEqual(prepareFailureHint(new Error('x'), { ...runs, started: false, passed: false }), []);
-  assert.deepEqual(prepareFailureHint(Object.assign(new Error('x'), { moved: true }), { ...runs, started: true, passed: false }), []);
-  assert.match(prepareFailureHint(new RunFailedError('11', 'x'), { ...runs, started: true, passed: false })[0], /gh run rerun 11 --failed/);
-  assert.match(prepareFailureHint(new Error('x'), { ...runs, started: true, passed: false })[0], /may still be running; reuse them with --package-run 11 --npm-run 22/);
-  assert.match(prepareFailureHint(new Error('x'), { packageRun: '11', started: true, passed: false }).join('\n'), /--npm-run <id>[\s\S]*gh workflow run npm-release-build\.yml/);
-  // After both passed: a missing key, a failed download or a leftover file, never "may still be running".
-  const done = prepareFailureHint(new Error('x'), { ...runs, started: true, passed: true }).join('\n');
+  const runs = { '--package-run': '11', '--ci-run': '33', '--npm-run': '22' };
+  const all = '--package-run 11 --ci-run 33 --npm-run 22';
+  assert.deepEqual(prepareFailureHint(new Error('x'), { runs, started: false, passed: false }), []);
+  assert.deepEqual(prepareFailureHint(Object.assign(new Error('x'), { moved: true }), { runs, started: true, passed: false }), []);
+  const rerun = prepareFailureHint(new RunFailedError('33', 'x'), { runs, started: true, passed: false });
+  assert.match(rerun[0], /gh run rerun 33 --failed/);
+  assert.ok(rerun[1].endsWith(`reuse the runs with ${all}.`));
+  assert.equal(prepareFailureHint(new Error('x'), { runs, started: true, passed: false })[0],
+    `release-build.yml run 11, ci.yml run 33, npm-release-build.yml run 22 may still be running; reuse them with ${all}.`);
+  // Stopped after starting only the release build: say how to start the other two by hand.
+  const partial = prepareFailureHint(new Error('x'), { runs: { '--package-run': '11' }, started: true, passed: false }).join('\n');
+  assert.match(partial, /reuse them with --package-run 11 --ci-run <id> --npm-run <id>/);
+  assert.match(partial, /gh workflow run ci\.yml --ref main -f package=true/);
+  assert.match(partial, /gh workflow run npm-release-build\.yml --ref main$/m);
+  // After all passed: a missing key, a failed download or a leftover file, never "may still be running".
+  const done = prepareFailureHint(new Error('x'), { runs, started: true, passed: true }).join('\n');
   assert.doesNotMatch(done, /still be running/);
   assert.match(done, /passed/);
-  assert.match(done, /--package-run 11 --npm-run 22/);
+  assert.ok(done.includes(all));
+});
+
+test('assertRunsBuilt takes each run id only for the workflow its flag names', { skip: process.platform === 'win32' }, () => {
+  // A stand-in gh: run 1 is a Release build run, 2 a CI run, 3 an npm run, all of the release commit.
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-gh-'));
+  const PATH = process.env.PATH;
+  const commit = 'a'.repeat(40);
+  try {
+    writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+case "$3" in
+  1) name='Release build' ;;
+  2) name='CI' ;;
+  3) name='Npm additional release targets' ;;
+esac
+echo "{\\"headSha\\":\\"${commit}\\",\\"workflowName\\":\\"$name\\"}"
+`);
+    chmodSync(path.join(dir, 'gh'), 0o755);
+    process.env.PATH = `${dir}${path.delimiter}${PATH}`;
+    assert.doesNotThrow(() => assertRunsBuilt({ '--package-run': '1', '--ci-run': '2', '--npm-run': '3' }, commit));
+    // finish passes no ci.yml run.
+    assert.doesNotThrow(() => assertRunsBuilt({ '--package-run': '1', '--npm-run': '3' }, commit));
+    // The ci.yml run given as the package run, as prepare printed it before the release build had a run of its own.
+    assert.throws(() => assertRunsBuilt({ '--package-run': '2', '--npm-run': '3' }, commit), /Run 2 is a "CI" run, not release-build\.yml/);
+    assert.throws(() => assertRunsBuilt({ '--package-run': '1', '--ci-run': '1', '--npm-run': '3' }, commit), /Run 1 is a "Release build" run, not ci\.yml/);
+  } finally {
+    process.env.PATH = PATH;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the release run runs only first-party code and tools that ship, and ci.yml tests what it builds', () => {
+  const releaseBuild = readWorkflow('release-build.yml');
+  const ci = readWorkflow('ci.yml');
+  // Started only by hand (prepare) or by ci.yml: no push or pull request runs it.
+  assert.match(releaseBuild, /^on:\n {2}workflow_dispatch:\n {2}workflow_call:\n\n/m);
+  // Web dependencies, Playwright, linters and test runners stay in ci.yml, where they cannot reach a shipped file.
+  assert.doesNotMatch(releaseBuild, /playwright|npm (run )?(lint|typecheck|test)\b|npm (i|install) |npx (?!electron-forge )|working-directory: web\b|cd web\b/);
+  assert.equal([...releaseBuild.matchAll(/^ +npm ci$/gm)].length, 1, 'only the apps/desktop install Electron Forge needs');
+  assert.match(ci, /^ {2}release-build:\n {4}if: inputs\.package\n(?: {4}#.*\n)* {4}name: release build\n {4}uses: \.\/\.github\/workflows\/release-build\.yml\n/m);
+  // The tests of the packages need the call, and run in ci.yml only.
+  for (const name of ['desktop-mac-smoke', 'package-smoke', 'release-e2e']) {
+    assert.match(jobsOf(ci).find((text) => text.startsWith(`${name}:`)) ?? '', /\n {4}needs: \[release-build\]\n/, name);
+  }
+  assert.ok(!jobsOf(releaseBuild).some((text) => /download-artifact/.test(text)));
 });
 
 test('tempDir clears a stopped run\'s folder and creates its own, refusing one another user made first', () => {
