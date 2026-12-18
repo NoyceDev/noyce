@@ -485,6 +485,7 @@ async fn start_agent(
     } else {
         (run.request.model.clone(), None)
     };
+    crate::project_trust::note_unattended(&run.session_id, &run.request.agent, &env);
     let record = noyce_pty::launch_session_with_env(
         &run.session_id,
         &run.request.agent,
@@ -714,6 +715,7 @@ async fn continue_chat(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Re
     } else {
         (run.request.model.clone(), None)
     };
+    crate::project_trust::note_unattended(&run.id, &run.request.agent, &env);
     let record = noyce_pty::resume_session_with_env(
         &run.id,
         &run.request.agent,

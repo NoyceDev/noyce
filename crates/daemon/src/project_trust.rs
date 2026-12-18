@@ -237,6 +237,28 @@ fn launch_level(host: &str, agent: &str, repo: &Path) -> Option<String> {
     level.trusted().then(|| level.as_str().to_owned())
 }
 
+/// Notes what a host started for a run nobody watches may do without asking (its
+/// [`noyce_pty::UNATTENDED_ENV`] in `env`): edits as Trust edits, commands as Trust fully. Such
+/// a run skips the launch lookup, so without the note an edit its agent chose to ask about
+/// would be answered by the level. Agents without such options ask as at Ask: no note.
+pub(crate) fn note_unattended(host: &str, agent: &str, env: &[(String, String)]) {
+    let Some((_, access)) = env
+        .iter()
+        .find(|(key, _)| key == noyce_pty::UNATTENDED_ENV)
+        .filter(|_| has_permission_flags(agent))
+    else {
+        return;
+    };
+    let level = if access == "commands" {
+        Level::Full
+    } else {
+        Level::Edits
+    };
+    if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
+        tracing::debug!(%error, "could not note the trust a host started with");
+    }
+}
+
 tokio::task_local! {
     static UNWATCHED: ();
 }
@@ -1238,6 +1260,54 @@ mod tests {
             *cache().write().unwrap() = vec![entry(&folder, Level::Edits)];
             assert!(held().await, "started at Ask {agent}");
             let _ = std::fs::remove_file(launch_record(&host));
+            let _ = std::fs::remove_file(noyce_pty::session_file_path(&host));
+        }
+        cache().write().unwrap().clear();
+    }
+
+    /// A scheduled task or bot run starts its agent with its own options (edits, or edits and
+    /// commands) and no trust lookup: an edit it still holds is one it chose to ask about, so
+    /// the level does not answer it. A run in an Ask project starts with none and asks about
+    /// every edit, as a chat started at Ask does.
+    #[tokio::test]
+    async fn an_unattended_run_gets_no_held_edit_answered() {
+        let _turn = SHARED.lock().await;
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().canonicalize().expect("real");
+        std::fs::create_dir_all(root.join("src")).expect("src");
+        let folder = root.to_string_lossy().into_owned();
+        let inside = vec![root.join("src").join("a.rs").to_string_lossy().into_owned()];
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        for agent in ["claude-code", "codex", "antigravity", "opencode"] {
+            let host = format!("run-{agent}");
+            noyce_pty::save_session_record(&noyce_pty::SessionRecord {
+                session_id: host.clone(),
+                agent: agent.into(),
+                repo_path: folder.clone(),
+                model: None,
+                host_pid: std::process::id(),
+                child_pid: std::process::id(),
+                port: 1,
+                token: "fixture".into(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+                native_id: None,
+                first_input_at: None,
+            })
+            .expect("live host");
+            let held = || crate::approvals::project_trusted(&db, &host, agent, "Edit", &inside);
+            for level in [Level::Edits, Level::Full] {
+                *cache().write().unwrap() = vec![entry(&folder, level)];
+                for access in ["edits", "commands"] {
+                    let env = [(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())];
+                    note_unattended(&host, agent, &env);
+                    // OpenCode has no such options and asks about every edit.
+                    assert_eq!(held().await, agent == "opencode", "{agent} {level:?} {access}");
+                    let _ = std::fs::remove_file(launch_record(&host));
+                }
+                note_unattended(&host, agent, &[]);
+                assert!(held().await, "no access {agent} {level:?}");
+            }
             let _ = std::fs::remove_file(noyce_pty::session_file_path(&host));
         }
         cache().write().unwrap().clear();
