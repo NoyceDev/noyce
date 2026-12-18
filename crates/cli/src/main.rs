@@ -327,7 +327,9 @@ async fn main() -> Result<()> {
             let _ = MIGRATION_NOTE.set(note);
         }
     }
+    // Absolute before a long-lived command leaves the folder it was started from.
     let db_path = cli.db.unwrap_or_else(default_db_path);
+    let db_path = std::path::absolute(&db_path).unwrap_or(db_path);
     let default_cmd = if exe_is_installer {
         Commands::Install
     } else {
@@ -420,6 +422,8 @@ async fn main() -> Result<()> {
             effort,
             env,
         } => {
+            let repo = std::path::absolute(&repo).unwrap_or(repo);
+            leave_start_folder();
             cmd_pty_host(
                 &db_path,
                 &session_id,
@@ -437,6 +441,21 @@ async fn main() -> Result<()> {
 
 /// Data-folder migration problem, repeated in the daemon's log.
 static MIGRATION_NOTE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Moves a long-lived process (the daemon, a session host) and everything it starts into the
+/// data folder, so it never holds the folder it was started from: a terminal's folder, or the
+/// install folder that shortcuts start in. Path arguments must be absolute before this.
+fn leave_start_folder() {
+    let home = noyce_home();
+    if !home.is_absolute() {
+        return;
+    }
+    if let Err(error) =
+        std::fs::create_dir_all(&home).and_then(|()| std::env::set_current_dir(&home))
+    {
+        tracing::warn!(%error, "could not leave the folder Noyce was started from");
+    }
+}
 
 fn exit_ctl(code: i32) -> Result<()> {
     if code == ctl::EXIT_OK {
@@ -1441,6 +1460,7 @@ async fn cmd_daemon(
     if headless {
         noyce_daemon::byovm::set_headless_mode(true);
     }
+    leave_start_folder();
     let (mut lock, info) = match noyce_daemon::DaemonLock::hold(port) {
         Ok(res) => res,
         Err(noyce_daemon::Error::AlreadyRunning) => {
@@ -1765,8 +1785,9 @@ Add-Type -AssemblyName System.Windows.Forms
 }
 
 async fn cmd_launch(agent: &str, repo: Option<PathBuf>, model: Option<String>) -> Result<()> {
+    // Absolute: the session host does not stay in this terminal's folder.
     let repo_path = match repo {
-        Some(r) => r,
+        Some(r) => std::path::absolute(r)?,
         None => std::env::current_dir()?,
     };
 
