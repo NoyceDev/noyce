@@ -8,6 +8,16 @@ const C: &str = "cccccccccccccccccccccccccccccccc";
 const SECRET: &str = r#"{"tokens":{"refresh_token":"rt-do-not-leak-1"}}"#;
 const RENEWED: &str = r#"{"tokens":{"refresh_token":"rt-do-not-leak-2"}}"#;
 
+/// A Codex `auth.json` for `account` and `user`, as Codex writes it (an unsigned test JWT).
+fn codex_auth(account: &str, user: &str, refresh: &str) -> String {
+    let claims =
+        noyce_core::file_preview::encode_base64(json!({"sub": user}).to_string().as_bytes())
+            .replace('+', "-")
+            .replace('/', "_")
+            .replace('=', "");
+    json!({"tokens": {"account_id": account, "id_token": format!("e30.{claims}.sig"), "refresh_token": refresh}}).to_string()
+}
+
 /// The account tables as PostgREST serves them to one user, with the same compare-and-swap.
 #[derive(Default)]
 struct FakeCloud {
@@ -485,7 +495,11 @@ async fn a_repointed_ssh_machine_is_turned_off_until_turned_on_again_here() {
 #[tokio::test]
 async fn wsl_distros_sync_through_the_same_scripts_inside_the_distro() {
     let a = Host::new(A);
-    a.sign_in("codex", SECRET);
+    let (mine, renewed) = (
+        codex_auth("acct-1", "user-1", "rt-1"),
+        codex_auth("acct-1", "user-1", "rt-2"),
+    );
+    a.sign_in("codex", &mine);
     let distro_home = tempfile::tempdir().expect("distro home");
     let auth = distro_home.path().join(".codex").join("auth.json");
     std::fs::create_dir_all(auth.parent().expect("dir")).expect("dir");
@@ -508,14 +522,14 @@ async fn wsl_distros_sync_through_the_same_scripts_inside_the_distro() {
     let mut written = BTreeMap::new();
     let note = machine_round(&a.state.items, &mut written, &a.files, &wsl).await;
     assert_eq!(note, "In step.");
-    assert_eq!(std::fs::read(&auth).expect("auth"), SECRET.as_bytes());
+    assert_eq!(std::fs::read(&auth).expect("auth"), mine.as_bytes());
     let mut backup = auth.clone().into_os_string();
     backup.push(BACKUP_SUFFIX);
     assert_eq!(std::fs::read(backup).expect("backup"), b"{\"old\":1}");
-    // Renewed by the agent in the distro: it comes back here.
-    std::fs::write(&auth, RENEWED).expect("renew");
+    // Renewed by the agent in the distro, for the same account: it comes back here.
+    std::fs::write(&auth, &renewed).expect("renew");
     machine_round(&a.state.items, &mut written, &a.files, &wsl).await;
-    assert_eq!(a.sign_in_text("codex").as_deref(), Some(RENEWED));
+    assert_eq!(a.sign_in_text("codex"), Some(renewed));
     // An unsafe distro name is never passed to wsl.exe.
     assert_eq!(wsl_args("-x", "true", &[]), None);
     assert_eq!(wsl_args("", "true", &[]), None);
@@ -552,9 +566,13 @@ async fn ssh_machines_get_this_computers_sign_in_and_send_back_their_renewals() 
         .lock()
         .unwrap()
         .insert("codex".into(), b"{\"old\":1}".to_vec());
-    a.sign_in("codex", SECRET);
+    let (mine, renewed) = (
+        codex_auth("acct-1", "user-1", "rt-1"),
+        codex_auth("acct-1", "user-1", "rt-2"),
+    );
+    a.sign_in("codex", &mine);
     assert_eq!(ssh_round(&mut a, "vm", &machine).await, "In step.");
-    assert_eq!(machine.files.lock().unwrap()["codex"], SECRET.as_bytes());
+    assert_eq!(machine.files.lock().unwrap()["codex"], mine.as_bytes());
     assert_eq!(machine.backups.lock().unwrap()["codex"], b"{\"old\":1}");
     // In step: nothing is written again.
     ssh_round(&mut a, "vm", &machine).await;
@@ -563,13 +581,13 @@ async fn ssh_machines_get_this_computers_sign_in_and_send_back_their_renewals() 
         .files
         .lock()
         .unwrap()
-        .insert("codex".into(), RENEWED.as_bytes().to_vec());
+        .insert("codex".into(), renewed.as_bytes().to_vec());
     ssh_round(&mut a, "vm", &machine).await;
-    assert_eq!(a.sign_in_text("codex").as_deref(), Some(RENEWED));
+    assert_eq!(a.sign_in_text("codex"), Some(renewed));
     // Renewed here: written there.
-    a.sign_in("codex", SECRET);
+    a.sign_in("codex", &mine);
     ssh_round(&mut a, "vm", &machine).await;
-    assert_eq!(machine.files.lock().unwrap()["codex"], SECRET.as_bytes());
+    assert_eq!(machine.files.lock().unwrap()["codex"], mine.as_bytes());
     // A half-written file there is left for the agent to finish, not overwritten.
     machine
         .files
@@ -579,6 +597,80 @@ async fn ssh_machines_get_this_computers_sign_in_and_send_back_their_renewals() 
     let note = ssh_round(&mut a, "vm", &machine).await;
     assert!(note.contains("not complete"), "{note}");
     assert_eq!(machine.files.lock().unwrap()["codex"], b"{\"tok");
+}
+
+/// A changed sign-in on an SSH machine or WSL distro reaches every host from here, so it comes
+/// back only for the same account: Codex names its account and user; Claude Code and OpenCode
+/// files name none, so theirs never come back, and neither side is written.
+#[tokio::test]
+async fn a_machines_renewal_comes_back_only_for_the_same_account() {
+    let mut a = Host::new(A);
+    apply_settings(
+        &mut a.state,
+        None,
+        Some(&[json!("claude-code"), json!("codex"), json!("opencode")]),
+    )
+    .expect("items");
+    let machine = FakeMachine::default();
+    let mine = codex_auth("acct-1", "user-1", "rt-1");
+    let claude = r#"{"claudeAiOauth":{"accessToken":"at-1","refreshToken":"rt-1"}}"#;
+    let opencode = r#"{"anthropic":{"type":"oauth","refresh":"rt-1","access":"at-1"}}"#;
+    a.sign_in("codex", &mine);
+    a.sign_in("claude-code", claude);
+    a.sign_in("opencode", opencode);
+    assert_eq!(ssh_round(&mut a, "vm", &machine).await, "In step.");
+    let there = |item: &str| machine.files.lock().unwrap()[item].clone();
+    let put = |item: &str, text: &str| {
+        machine
+            .files
+            .lock()
+            .unwrap()
+            .insert(item.into(), text.as_bytes().to_vec());
+    };
+    // Someone else signs in there: another user in the same workspace, another account, or a
+    // file that does not say.
+    for (other, why) in [
+        (codex_auth("acct-1", "user-2", "rt-x"), "another account"),
+        (codex_auth("acct-2", "user-1", "rt-x"), "another account"),
+        (
+            r#"{"OPENAI_API_KEY":"sk-other"}"#.to_owned(),
+            "does not say which account",
+        ),
+    ] {
+        put("codex", &other);
+        let note = ssh_round(&mut a, "vm", &machine).await;
+        assert!(
+            note.contains("Codex: the sign-in there") && note.contains(why),
+            "{note}"
+        );
+        assert_eq!(
+            a.sign_in_text("codex").as_deref(),
+            Some(mine.as_str()),
+            "kept here"
+        );
+        assert_eq!(there("codex"), other.as_bytes(), "left there");
+    }
+    // Claude Code and OpenCode files name no account: never taken back, never overwritten.
+    put(
+        "claude-code",
+        r#"{"claudeAiOauth":{"accessToken":"at-2","refreshToken":"rt-2"}}"#,
+    );
+    put(
+        "opencode",
+        r#"{"anthropic":{"type":"oauth","refresh":"rt-2","access":"at-2"}}"#,
+    );
+    let note = ssh_round(&mut a, "vm", &machine).await;
+    for name in ["Claude Code", "OpenCode"] {
+        assert!(note.contains(&format!("{name}: the sign-in there changed, but {name}'s sign-in file does not say which account")), "{note}");
+    }
+    assert_eq!(a.sign_in_text("claude-code").as_deref(), Some(claude));
+    assert_eq!(a.sign_in_text("opencode").as_deref(), Some(opencode));
+    assert!(there("claude-code").ends_with(br#""rt-2"}}"#));
+    // The same account renewed there: it comes back.
+    let renewed = codex_auth("acct-1", "user-1", "rt-2");
+    put("codex", &renewed);
+    ssh_round(&mut a, "vm", &machine).await;
+    assert_eq!(a.sign_in_text("codex"), Some(renewed));
 }
 
 #[tokio::test]
@@ -766,7 +858,7 @@ fn signing_out_keeps_sync_and_another_account_starts_over_with_a_new_key() {
 }
 
 #[test]
-fn approval_needs_the_fingerprint_the_person_compared() {
+fn approval_needs_the_whole_code_typed_from_that_hosts_own_screen() {
     let mut state = State {
         owner: USER.into(),
         host_id: A.into(),
@@ -774,22 +866,73 @@ fn approval_needs_the_fingerprint_the_person_compared() {
     };
     let row = HostRow {
         id: B.into(),
-        name: "VM".into(),
+        name: "dev-vm".into(),
         public_key: sealing::public_key_hex([2; 32]),
         items: vec!["codex".into()],
         since: "t1".into(),
     };
-    let shown = sealing::fingerprint(USER, B, &row.public_key);
-    // The server swapped the key between showing the code and the click: refused.
+    // What the VM shows as its own code, from its own key.
+    let on_the_vm = sealing::fingerprint(USER, B, &row.public_key);
+    // The account lists another key under the VM's id: the code typed from the VM is refused.
     let swapped = HostRow {
         public_key: sealing::public_key_hex([7; 32]),
         ..row.clone()
     };
-    assert!(approve(&mut state, std::slice::from_ref(&swapped), B, &shown).is_err());
-    assert!(approve(&mut state, std::slice::from_ref(&row), A, &shown).is_err());
+    let refused = approve(&mut state, std::slice::from_ref(&swapped), B, &on_the_vm)
+        .expect_err("swapped key");
+    assert!(refused.contains("does not match dev-vm"), "{refused}");
+    // Nothing typed, part of it (its last 8 digits), or this machine itself: refused.
+    let digits: String = on_the_vm.chars().filter(|c| *c != ' ').collect();
+    for typed in ["", &digits[12..], &digits[..19]] {
+        assert!(
+            approve(&mut state, std::slice::from_ref(&row), B, typed).is_err(),
+            "{typed}"
+        );
+    }
+    assert!(approve(&mut state, std::slice::from_ref(&row), A, &on_the_vm).is_err());
     assert!(state.peers.is_empty());
-    approve(&mut state, std::slice::from_ref(&row), B, &shown).expect("approve");
+    // Typed as shown, or pasted with dashes, no spaces or capitals: approved.
+    let pasted = digits
+        .to_ascii_uppercase()
+        .as_bytes()
+        .chunks(4)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect::<Vec<_>>()
+        .join("-");
+    approve(&mut state, std::slice::from_ref(&row), B, &pasted).expect("approve");
     assert_eq!(state.peers[B], row.pin());
+}
+
+#[test]
+fn hosts_are_listed_without_a_code_and_with_their_date_and_a_same_name_flag() {
+    let state = State {
+        owner: USER.into(),
+        host_id: A.into(),
+        ..State::default()
+    };
+    let host = |id: &str, name: &str, since: &str| HostRow {
+        id: id.into(),
+        name: name.into(),
+        public_key: sealing::public_key_hex([3; 32]),
+        items: vec!["codex".into()],
+        since: since.into(),
+    };
+    let rows = host_rows(
+        &state,
+        &[
+            host(B, "dev-vm", "2026-12-01"),
+            host(C, "dev-vm", "2026-12-18"),
+            host("dddddddddddddddddddddddddddddddd", "laptop", "t"),
+        ],
+    );
+    // A code shown here would only repeat the key the account handed out.
+    assert!(
+        rows.iter()
+            .all(|row| row.get("fingerprint").is_none() && row.get("code").is_none())
+    );
+    assert_eq!(rows[1]["since"], "2026-12-18");
+    let flags: Vec<bool> = rows.iter().map(|row| row["same_name"] == true).collect();
+    assert_eq!(flags, [true, true, false]);
 }
 
 /// Records every log event's fields, to check that no sign-in ever reaches the log.
