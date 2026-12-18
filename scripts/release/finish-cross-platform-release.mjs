@@ -30,6 +30,8 @@
 //      section as notes, all assets attached).
 //   7. Deploys the website to production (`vercel deploy --prod`) and checks it then serves this
 //      release's latest.json and SHA256SUMS.
+//   7b. Points the Scoop bucket (NoyceDev/scoop-noyce) and the Homebrew tap (NoyceDev/homebrew-noyce) at
+//      this release's assets and their SHA-256 (package-managers.mjs), and pushes each that changed.
 //   8. Publishes every npm package (platform packages first, the `@noycedev/cli`
 //      launcher last) unless --no-publish is passed, then deprecates the
 //      pre-rename packages (`gnomcode`, `@gnomcode/cli-*`, hidden package names) with a pointer to it. npm's own web/2FA publish
