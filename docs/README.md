@@ -20,4 +20,4 @@ Detailed design notes, the full specification, the remaining ADRs and dated sess
 
 ## Device pane and `noyce_device`
 
-Open the **Device** row in Overview to view and drive an Android device (USB or Wi-Fi wireless debugging) or an iOS Simulator (macOS) beside your chat. Bind a target package name or bundle ID to scope `install`, `launch`, `stop`, and `clear_data` to your app. Agents access the bound device through the `noyce_device` MCP tool, governed by **Settings > Agents > Let agents control devices**.
+Open the **Device** row in Overview to view and drive an Android device (USB or Wi-Fi wireless debugging) or an iOS Simulator (macOS) beside your chat. Bind a target package name or bundle ID to scope `install`, `launch`, `stop`, and `clear_data` to your app. **Launch app** opens it on the device, and **Setup** lists what is missing and how to connect a device over USB or Wi-Fi, even before one is connected. Agents access the bound device through the `noyce_device` MCP tool, governed by **Settings > Agents > Let agents control devices**.
