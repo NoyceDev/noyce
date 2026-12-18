@@ -188,6 +188,38 @@ test('a removed or blocked machine falls back to the newest folder on This compu
   await expect(folderChip(page)).toContainText('site');
 });
 
+// Issue #719: only the automatic pick gives way. A place the person asked for stays, says why it
+// cannot take a chat in words above the box, and nothing is sent anywhere else.
+test('a new chat asked for in a project on a machine that cannot take one stays there and says why', async ({ page, openApp }) => {
+  const seen = await world(page, { projects: [ssh('t2', 'devbox', '/home/ubuntu/api', 1), site(5)], machines: [{ id: 't2', name: 'devbox', blocked: true }] });
+  await openApp();
+  await runsOn(page, 'This computer');
+  await page.keyboard.press('Control+p');
+  const quickOpen = page.getByRole('dialog', { name: 'Quick open' });
+  await quickOpen.getByRole('textbox', { name: 'Quick open' }).fill('api');
+  await quickOpen.getByRole('option', { name: /api/ }).first().click();
+  await runsOn(page, 'devbox');
+  await expect(folderChip(page)).toContainText('api');
+  await expect(page.locator('.home .notice[role="status"]')).toContainText('New chats cannot start on devbox now. Offline at the last Test.');
+  await send(page);
+  await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled();
+  await page.waitForTimeout(500);
+  expect(seen.sshLaunches).toEqual([]);
+  expect(seen.launches).toEqual([]);
+});
+
+test('an old link to a folder in a distro that is not registered keeps it and says why', async ({ page, openApp }) => {
+  // The desktop names the link's place (folder_place); the console reads nothing out of the path.
+  const seen = await world(page, { projects: [site(5)], distros: [] });
+  await openApp(`#chat?folder=${encodeURIComponent(UBUNTU)}`);
+  await runsOn(page, 'WSL: Ubuntu-22.04');
+  await expect(folderChip(page)).toContainText('shop');
+  await expect(page.locator('.home .notice[role="status"]')).toContainText('New chats cannot start in WSL: Ubuntu-22.04: that distribution is not installed on this computer, or WSL is off.');
+  await send(page);
+  await page.waitForTimeout(500);
+  expect(seen.launches).toEqual([]);
+});
+
 test('an SSH machine whose list is still loading never shows the setup card', async ({ page, openApp }) => {
   // Records whether the "Set up an agent" card was ever on screen.
   await page.addInitScript(() => {

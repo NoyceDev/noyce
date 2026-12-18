@@ -4,7 +4,6 @@
 import type { Machine } from './machines';
 import type { Project } from './source';
 import { isHiddenProject } from './source';
-import { originOfWorkspace } from './limits-origin';
 
 /** Where a project's folder lives, as the daemon reports it. */
 export type Place =
@@ -40,14 +39,12 @@ export function projectsFromRows(rows: readonly ProjectRow[]): Project[] {
 }
 
 /**
- * The place of a folder: the daemon's own answer when the folder came from the project list, else
- * (a folder picked by browsing, or an old link) a WSL share path belongs to that distro and anything
- * else to this computer, which is how the agent launcher routes it.
+ * The place of a folder, as the daemon named it: in the project list, or for a folder picked by
+ * browsing or from an old link through `folder_place` (Home asks). A folder it has not named (an
+ * older desktop) counts as this computer's.
  */
 export function placeOf(project: { folder: string; place?: Place | null }): Place {
-  if (project.place) return project.place;
-  const origin = originOfWorkspace(project.folder);
-  return origin ? { kind: 'wsl', distro: origin.slice('wsl:'.length) } : { kind: 'local' };
+  return project.place ?? { kind: 'local' };
 }
 
 /** The name a folder's project trust is kept under: the folder itself, or for a folder on an SSH
@@ -85,22 +82,51 @@ export function foldersFor<T extends { folder: string; place?: Place | null }>(p
   return projects.filter((p) => belongsTo(p, target));
 }
 
-/**
- * The target for a place, or null when the place cannot take a chat: a distro that is not
- * registered (or WSL is off), or an SSH machine that was removed or cannot start a chat now. A
- * stopped distro can: the launch starts it. A list not read yet (null) never counts against it.
- */
-export function targetFor(place: Place, distros: readonly Distro[] | null, machines: readonly Machine[] | null): Target | null {
+function findDistro(distros: readonly Distro[] | null, name: string): Distro | undefined {
+  return distros?.find((d) => d.name.toLowerCase() === name.toLowerCase());
+}
+
+function findMachine(machines: readonly Machine[] | null, id: string): Machine | undefined {
+  return machines?.find((m) => m.kind === 'ssh' && m.id === id);
+}
+
+/** The target a place runs in, whether or not it can take a chat now. What a machine has is
+ * known only once its list is read and it can take a chat (null otherwise, never "none"). */
+function targetOf(place: Place, distros: readonly Distro[] | null, machines: readonly Machine[] | null): Target {
   if (place.kind === 'local') return THIS_COMPUTER;
   if (place.kind === 'wsl') {
-    if (!distros) return { distro: place.distro, label: `WSL: ${place.distro}` };
-    const found = distros.find((d) => d.name.toLowerCase() === place.distro.toLowerCase());
-    return found ? { distro: found.name, label: found.label } : null;
+    const found = findDistro(distros, place.distro);
+    return found ? { distro: found.name, label: found.label } : { distro: place.distro, label: `WSL: ${place.distro}` };
   }
-  if (!machines) return { distro: null, label: place.machine, ssh: { id: place.machine_id, folder: place.folder, agents: null } };
-  const found = machines.find((m) => m.kind === 'ssh' && m.id === place.machine_id);
-  if (!found || found.blocked) return null;
-  return { distro: null, label: found.name, ssh: { id: found.id, folder: found.folder || '', agents: found.agents } };
+  const found = findMachine(machines, place.machine_id);
+  if (!found) return { distro: null, label: place.machine, ssh: { id: place.machine_id, folder: place.folder, agents: null } };
+  return { distro: null, label: found.name, ssh: { id: found.id, folder: found.folder || '', agents: found.blocked ? null : found.agents } };
+}
+
+/**
+ * Why a new chat cannot start where the target runs, in words; null when it can. A distro that is
+ * not registered (or WSL is off) cannot, nor can an SSH machine that was removed or whose last
+ * Test says no (machines.ts launchBlock). A stopped distro can: the launch starts it. A list not
+ * read yet (null) never counts against it.
+ */
+export function placeBlock(target: Target, distros: readonly Distro[] | null, machines: readonly Machine[] | null): string | null {
+  const other = 'To run somewhere else, choose another place in the folder menu.';
+  if (target.ssh) {
+    if (!machines) return null;
+    const found = findMachine(machines, target.ssh.id);
+    if (!found) return `New chats cannot start on ${target.label}: it was removed from Settings, Machines. ${other}`;
+    return found.blocked ? `New chats cannot start on ${found.name} now. ${found.blocked} ${other}` : null;
+  }
+  if (target.distro && distros && !findDistro(distros, target.distro)) {
+    return `New chats cannot start in ${target.label}: that distribution is not installed on this computer, or WSL is off. ${other}`;
+  }
+  return null;
+}
+
+/** The target for a place, or null when the place cannot take a chat now (see placeBlock). */
+export function targetFor(place: Place, distros: readonly Distro[] | null, machines: readonly Machine[] | null): Target | null {
+  const target = targetOf(place, distros, machines);
+  return placeBlock(target, distros, machines) ? null : target;
 }
 
 /** The distro the target runs in when it is registered but not running now; null otherwise. */
@@ -110,7 +136,9 @@ export function stoppedDistro(target: Target, distros: readonly Distro[] | null)
   return found && found.running === false ? found.label : null;
 }
 
-/** Home's choice of where to run and which folder, and whether the person has changed either. */
+/** Home's choice of where to run and which folder, and whether the person chose either (here,
+ * or by asking for a new chat in a project): a choice is kept even when its place cannot take a
+ * chat now, and the reason is shown instead. */
 export interface NewChatPlace { target: Target; folder: Project | null; touched: boolean }
 
 /** A place that cannot take a chat gives way to this computer and its newest folder. */
@@ -130,21 +158,22 @@ function sameTarget(a: Target, b: Target): boolean {
     && JSON.stringify(a.ssh?.agents) === JSON.stringify(b.ssh?.agents);
 }
 
-/** The distros or machines were read: a target that cannot take a chat gives way to this computer
- * and its newest folder; a machine's agents and folder are filled in from its last Test. */
+/** The distros or machines were read: a machine's agents and folder are filled in from its last
+ * Test. Only the automatic pick (the newest project) gives way to this computer and its newest
+ * folder when its place cannot take a chat; a chosen place stays, and Home says why it cannot. */
 export function settlePlace(state: NewChatPlace, distros: readonly Distro[] | null, machines: readonly Machine[] | null, projects: readonly Project[] = []): NewChatPlace {
   const place = placeOfTarget(state.target);
   if (place.kind === 'local') return state;
-  const target = targetFor(place, distros, machines);
-  if (!target) return onThisComputer(projects, state.touched);
+  const target = targetOf(place, distros, machines);
+  if (!state.touched && placeBlock(target, distros, machines)) return onThisComputer(projects, false);
   return sameTarget(target, state.target) ? state : { ...state, target };
 }
 
-/** The person picked a folder: the target follows it to where the folder lives. */
+/** The person picked a folder: the target follows it to where the folder lives, even a place
+ * that cannot take a chat now (Home says why and holds the send). */
 export function pickFolder(state: NewChatPlace, folder: Project, distros: readonly Distro[] | null, machines: readonly Machine[] | null): NewChatPlace {
-  if (belongsTo(folder, state.target)) return { ...state, folder, touched: true };
-  const target = targetFor(placeOf(folder), distros, machines);
-  return target ? { target, folder, touched: true } : { ...state, touched: true };
+  const target = belongsTo(folder, state.target) ? state.target : targetOf(placeOf(folder), distros, machines);
+  return { target, folder, touched: true };
 }
 
 /** The person chose where to run: a folder from elsewhere gives way to the newest folder there. */

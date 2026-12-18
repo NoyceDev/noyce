@@ -66,7 +66,7 @@ export default function Page() {
         <h2>{"Start an agent there"}</h2>
         <ol>
           <li>{"On the new chat screen, open the folder chip above the box and pick the machine under Runs on. Machines whose last Test did not pass, or found no agent, stay listed with their status and the reason a chat cannot start there."}</li>
-          <li>{"Choose the folder. The folder list shows the folders on that machine where you already had a chat, newest first; with none chosen, the chat starts in the machine's project folder. When your most recent project is on a machine, a new chat already has that machine and folder picked. If the machine was removed or cannot take a chat now, the new chat starts on This computer and asks for a folder."}</li>
+          <li>{"Choose the folder. The folder list shows the folders on that machine where you already had a chat, newest first; with none chosen, the chat starts in the machine's project folder. When your most recent project is on a machine, a new chat already has that machine and folder picked. If the machine was removed or cannot take a chat now, the new chat starts on This computer and asks for a folder. When you started the new chat in a project on that machine, it stays there instead, says why above the box, and sends nothing until you choose another place."}</li>
           <li>{"Pick the agent. Agents the Test did not find on that machine are marked Not found on it; other agent CLIs it found are listed under Also found on, followed by the machine name."}</li>
           <li>{"Turn on Isolate in worktree under Options, next to Send, to give the agent its own git worktree on that machine, then send your first message."}</li>
         </ol>
