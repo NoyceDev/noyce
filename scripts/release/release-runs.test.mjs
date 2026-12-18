@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ARTIFACTS, assertBuiltCommit, assertNotReleased, assertEmbedsKey, newRun, pollForRun, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
@@ -204,20 +205,40 @@ test('uncommittedChanges skips only the files the release writes, so an edited i
 
 test('the workflows upload every artifact the release scripts download, and the scripts name no other', () => {
   const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
-  // Each upload's name as a pattern, and the matrix of the job that uploads it.
-  const uploads = (workflow) => read(`../../.github/workflows/${workflow}`).split(/^ {2}(?=[\w-]+:$)/m).flatMap((job) =>
-    [...job.matchAll(/upload-artifact@[\s\S]*?\n\s+name: (.+)/g)].map(([, name]) => ({ job, name })));
-  const uploaded = (workflow, artifact) => uploads(workflow).some(({ job, name }) => {
-    const keys = [...name.matchAll(/\$\{\{ matrix\.(\w+) \}\}/g)].map(([, key]) => key);
-    const match = new RegExp(`^${name.split(/\$\{\{ matrix\.\w+ \}\}/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('(.+)')}$`).exec(artifact);
-    return match && keys.every((key, i) => new RegExp(`^\\s+-? ?${key}: ${match[i + 1].replace(/\./g, '\\.')}$`, 'm').test(job));
+  const ci = read('../../.github/workflows/ci.yml');
+  const npm = read('../../.github/workflows/npm-release-build.yml');
+  // True when a job uploads `artifact` under a name pattern whose matrix values all come from one matrix entry.
+  const uploaded = (workflow, artifact) => workflow.split(/^ {2}(?=[\w-]+:$)/m).some((job) => {
+    const entries = [...job.matchAll(/^( +)- \w+: .+(?:\n\1 {2}\w+: .+)*/gm)].map(([entry]) => Object.fromEntries([...entry.matchAll(/(\w+): (.+)/g)].map(([, key, value]) => [key, value.trim()])));
+    return [...job.matchAll(/upload-artifact@[\s\S]*?\n\s+name: (.+)/g)].some(([, name]) => {
+      const keys = [...name.matchAll(/\$\{\{ matrix\.(\w+) \}\}/g)].map(([, key]) => key);
+      const match = new RegExp(`^${name.split(/\$\{\{ matrix\.\w+ \}\}/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('(.+)')}$`).exec(artifact);
+      return match && (!keys.length || entries.some((entry) => keys.every((key, i) => entry[key] === match[i + 1])));
+    });
   });
-  for (const artifact of [...ARTIFACTS.windows, ...ARTIFACTS.ci]) assert.ok(uploaded('ci.yml', artifact), `ci.yml does not upload ${artifact}`);
-  for (const artifact of ARTIFACTS.npm) assert.ok(uploaded('npm-release-build.yml', artifact), `npm-release-build.yml does not upload ${artifact}`);
-  assert.ok(!uploaded('ci.yml', 'native-riscv64-unknown-linux-gnu') && !uploaded('ci.yml', 'desktop-ubuntu-22.04-ia32'));
+  for (const artifact of [...ARTIFACTS.windows, ...ARTIFACTS.ci]) assert.ok(uploaded(ci, artifact), `ci.yml does not upload ${artifact}`);
+  for (const artifact of ARTIFACTS.npm) assert.ok(uploaded(npm, artifact), `npm-release-build.yml does not upload ${artifact}`);
+  assert.ok(!uploaded(ci, 'native-riscv64-unknown-linux-gnu') && !uploaded(ci, 'desktop-ubuntu-22.04-ia32'));
+  // Each value exists on some entry, but not together: macos-15 with x64 builds no desktop-macos-15-arm64.
+  const x64Only = ci.replace(/(- os: macos-15\n +arch: )arm64/, '$1x64');
+  assert.notEqual(x64Only, ci);
+  assert.ok(!uploaded(x64Only, 'desktop-macos-15-arm64'));
   // Every artifact name the scripts use is one they download.
   const named = (script) => [...read(script).matchAll(/'((?:release-windows|desktop|native|npm-extra|cli-archive)-[\w.-]+)'/g)].map(([, name]) => name);
   for (const name of named('./prepare-windows-release.mjs')) assert.ok(ARTIFACTS.windows.includes(name), `prepare uses ${name}`);
   for (const name of named('./finish-cross-platform-release.mjs')) assert.ok([...ARTIFACTS.ci, ...ARTIFACTS.npm].includes(name), `finish uses ${name}`);
   assert.ok(named('./finish-cross-platform-release.mjs').length >= 13);
+});
+
+test('every release script run directly loads its imports', () => {
+  // The other scripts are imported or run by a test already.
+  for (const [script, args, message] of [
+    ['prepare-windows-release.mjs', ['--package-run', '1'], /Pass both --package-run and --npm-run/],
+    ['check-embedded-key.mjs', [], /Usage: node scripts\/release\/check-embedded-key\.mjs/],
+    ['add-arm64-to-manifest.mjs', [], /Usage: node scripts\/release\/add-arm64-to-manifest\.mjs/],
+  ]) {
+    const { status, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL(`./${script}`, import.meta.url)), ...args], { encoding: 'utf8' });
+    assert.equal(status, 1, script);
+    assert.match(stderr, message);
+  }
 });

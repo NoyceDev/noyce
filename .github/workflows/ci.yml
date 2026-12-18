@@ -60,6 +60,7 @@ jobs:
               - 'web/**/!(SHA256SUMS*|THIRD_PARTY_NOTICES.html|noyce-android-console-v*.json)'
               - 'scripts/**'
               - '.github/workflows/ci.yml'
+              - '.github/workflows/npm-release-build.yml'
             e2e:
               - 'crates/**'
               - 'web/**/!(SHA256SUMS*|THIRD_PARTY_NOTICES.html|noyce-android-console-v*.json)'
