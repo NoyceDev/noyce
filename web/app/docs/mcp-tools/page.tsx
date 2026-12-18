@@ -36,10 +36,11 @@ export default function Page() {
         <h2>{"Tools for GitHub, GitLab, Bitbucket, Linear, Jira, Slack and Discord"}</h2>
         <p>{"When you sign in to one of these services in Settings, agents also get a typed tool for it: noyce_github, noyce_gitlab, noyce_bitbucket, noyce_linear, noyce_jira, noyce_slack and noyce_discord. They use the sign-in of the chat's profile and never see the token."}</p>
         <ul>
-          <li>{"GitHub: list and read issues and pull requests, comment, and create an issue."}</li>
-          <li>{"GitLab and Bitbucket: list and read merge or pull requests, and comment."}</li>
-          <li>{"Linear: list your issues, read one, and comment. Agents cannot change an issue's state or create issues."}</li>
-          <li>{"Jira: search and read issues, comment, and move an issue with a transition such as Done."}</li>
+          <li>{"GitHub: list and read issues and pull requests, comment, create an issue, and close or reopen an issue or pull request."}</li>
+          <li>{"GitLab: list and read merge requests, comment on one, create an issue, and close or reopen an issue."}</li>
+          <li>{"Bitbucket: list and read pull requests, and comment."}</li>
+          <li>{"Linear: list your issues, read one, comment, move an issue to another workflow state of its team (by name, such as Done, or by ID), and create an issue in a team with an optional assignee (me, an email or a name), labels the team already has, and priority."}</li>
+          <li>{"Jira: search and read issues, comment, move an issue with a transition such as Done, and create an issue in a project (Task unless you name another issue type)."}</li>
           <li>{"Slack: post a message to a channel, by ID (C0123456789) or name (#builds). It needs a bot token (xoxb-...); a Slack connected with an incoming webhook cannot be used by agents. The bot must be in the channel."}</li>
           <li>{"Discord: post a message to a channel by its channel ID, as your Noyce bot. In Discord, turn on Developer Mode, right-click the channel and choose Copy Channel ID."}</li>
         </ul>
