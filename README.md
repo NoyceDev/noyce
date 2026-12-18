@@ -48,8 +48,6 @@ Noyce, the open-source Agentic Development Environment, is a desktop app that ru
 
 Every file is listed with its SHA-256 checksum on [noyce.dev/downloads](https://noyce.dev/downloads).
 
-Windows code signing is provided by [SignPath.io](https://signpath.io), with a certificate from the [SignPath Foundation](https://signpath.org) (rolling out for upcoming releases).
-
 The desktop installers are not yet signed with Apple or Microsoft certificates. Every release is built in public CI from tagged source with published checksums, and the install script and npm never show a warning. The first time you open a downloaded installer, macOS or Windows asks you to confirm once; [Open Noyce the first time](https://noyce.dev/docs/install-unsigned) shows how, and how to check the file first.
 
 <details>
