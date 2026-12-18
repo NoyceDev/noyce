@@ -24,16 +24,20 @@ struct LogFile {
 
 impl LogFile {
     /// Closes the file, moves it aside once it is full, and opens it again for appending. The
-    /// handle is closed first: Windows cannot rename an open file.
+    /// handle is closed first: Windows cannot rename an open file. When it cannot be moved (another
+    /// program holds it open), it starts again empty, so it never grows past its cap.
     fn reopen(&mut self) -> io::Result<()> {
         self.file = None;
-        if fs::metadata(&self.path).is_ok_and(|meta| meta.len() >= self.max) {
-            let _ = fs::rename(&self.path, self.path.with_file_name("daemon.previous.log"));
-        }
-        let file = OpenOptions::new()
+        let full = fs::metadata(&self.path).is_ok_and(|meta| meta.len() >= self.max);
+        let moved =
+            full && fs::rename(&self.path, self.path.with_file_name("daemon.previous.log")).is_ok();
+        // Truncated through its own handle: on Windows an append-only handle cannot set the length.
+        OpenOptions::new()
             .create(true)
-            .append(true)
+            .write(true)
+            .truncate(full && !moved)
             .open(&self.path)?;
+        let file = OpenOptions::new().append(true).open(&self.path)?;
         self.size = file.metadata()?.len();
         self.file = Some(file);
         Ok(())
@@ -133,5 +137,26 @@ mod tests {
         let all = previous + &fs::read_to_string(dir.path().join("daemon.log")).expect("log");
         assert!(!all.contains("noisy dependency"), "{all}");
         assert_eq!(all.matches("something degraded").count(), 4, "{all}");
+    }
+
+    /// When the full log cannot be moved aside (on Windows, another program holding it open), it
+    /// still never grows past its cap.
+    #[test]
+    fn a_log_that_cannot_be_moved_aside_stays_bounded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // A folder in the way makes every rename fail, on every system.
+        fs::create_dir_all(dir.path().join("daemon.previous.log").join("busy")).expect("block");
+        let log = DaemonLog::open(dir.path(), 200).expect("open");
+        tracing::subscriber::with_default(subscriber(log), || {
+            for _ in 0..50 {
+                tracing::warn!(target: "noyce_daemon", "something degraded");
+            }
+        });
+        let size = fs::metadata(dir.path().join("daemon.log"))
+            .expect("log")
+            .len();
+        assert!(size < 400, "the log grew to {size} bytes");
+        let text = fs::read_to_string(dir.path().join("daemon.log")).expect("log");
+        assert!(text.contains("something degraded"), "{text}");
     }
 }
