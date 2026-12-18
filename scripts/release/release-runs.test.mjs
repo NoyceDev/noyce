@@ -3,22 +3,42 @@ import test from 'node:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { assertBuiltCommit, assertEmbedsKey, failedPackagingJobs, newRun, pollForRun, tagCommitFromLsRemote, updatePublicKey } from './release-runs.mjs';
+import { assertBuiltCommit, assertEmbedsKey, newRun, packagingState, pollForRun, tagCommitFromLsRemote, updatePublicKey, waitForPackaging } from './release-runs.mjs';
 
-test('failedPackagingJobs gates only on packaging jobs', () => {
-  const passed = { conclusion: 'success' };
-  assert.deepEqual(failedPackagingJobs([
-    { name: 'desktop package (windows-latest / x64)', ...passed },
-    { name: 'native archive (x86_64-unknown-linux-gnu)', ...passed },
-    { name: 'packaged smoke (ubuntu-22.04)', ...passed },
-    { name: 'desktop smoke (macOS arm64)', ...passed },
-    { name: 'device e2e (ios simulator)', conclusion: 'failure' },
-  ]), []);
-  assert.deepEqual(failedPackagingJobs([
-    { name: 'desktop package (windows-11-arm / arm64)', conclusion: 'failure' },
-    { name: 'native archive (aarch64-apple-darwin)', conclusion: 'cancelled' },
-  ]), ['desktop package (windows-11-arm / arm64) (failure)', 'native archive (aarch64-apple-darwin) (cancelled)']);
-  assert.deepEqual(failedPackagingJobs([{ name: 'rustfmt', ...passed }]), ['no packaging jobs found']);
+const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
+const packaged = [
+  job('desktop package (windows-latest / x64)'),
+  job('native archive (x86_64-unknown-linux-gnu)'),
+  job('packaged smoke (ubuntu-22.04)'),
+  job('desktop smoke (macOS arm64)'),
+];
+
+test('packagingState waits for every packaging job and ignores the rest', () => {
+  // Device e2e still running or failed does not hold up or fail a release.
+  assert.equal(packagingState({ status: 'in_progress', jobs: [...packaged, job('device e2e (ios simulator)', 'in_progress', '')] }), 'done');
+  assert.equal(packagingState({ status: 'completed', jobs: [...packaged, job('device e2e (ios simulator)', 'completed', 'failure')] }), 'done');
+  assert.equal(packagingState({ status: 'in_progress', jobs: [...packaged.slice(1), job('desktop package (windows-11-arm / arm64)', 'in_progress', '')] }), 'pending');
+  // The smoke jobs are not listed until the packages they need are built.
+  assert.equal(packagingState({ status: 'in_progress', jobs: packaged.slice(0, 2) }), 'pending');
+  assert.equal(packagingState({ status: 'in_progress', jobs: packaged.slice(0, 3) }), 'pending');
+  assert.equal(packagingState({ status: 'queued', jobs: [job('rustfmt')] }), 'pending');
+});
+
+test('packagingState fails on a failed packaging job or a run that ended without them', () => {
+  assert.equal(packagingState({ status: 'in_progress', jobs: [job('native archive (aarch64-apple-darwin)', 'completed', 'failure'), job('desktop package (macos-15 / arm64)', 'in_progress', '')] }), 'failed');
+  assert.equal(packagingState({ status: 'in_progress', jobs: [...packaged.slice(1), job('desktop package (windows-11-arm / arm64)', 'completed', 'cancelled')] }), 'failed');
+  assert.equal(packagingState({ status: 'completed', jobs: [job('rustfmt')] }), 'failed');
+  assert.equal(packagingState({ status: 'completed', jobs: packaged.slice(0, 2) }), 'failed');
+});
+
+test('waitForPackaging polls until done and names the failed job', () => {
+  const views = [{ status: 'in_progress', jobs: packaged.slice(0, 2) }, { status: 'in_progress', jobs: packaged }];
+  let waits = 0;
+  waitForPackaging(1, 5, () => waits++, () => views.shift());
+  assert.equal(waits, 1);
+  const failed = { status: 'in_progress', conclusion: '', jobs: [job('desktop package (windows-latest / x64)', 'completed', 'failure'), job('native archive (x86_64-apple-darwin)', 'in_progress', '')] };
+  assert.throws(() => waitForPackaging(2, 5, () => {}, () => failed), /run 2 did not all pass: desktop package \(windows-latest \/ x64\) \(failure\)$/);
+  assert.throws(() => waitForPackaging(3, 2, () => {}, () => ({ status: 'in_progress', jobs: packaged.slice(0, 2) })), /had not finished after 2 hours; check it with: gh run view 3/);
 });
 
 test('assertBuiltCommit accepts only a run that built the release commit', () => {

@@ -44,6 +44,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build release binary
         run: cargo build --locked --release -p noyce --target ${{ matrix.target }}
+      - name: Check the binary embeds the update public key
+        run: node scripts/release/check-embedded-key.mjs target/${{ matrix.target }}/release/${{ matrix.binary }}
       - name: Check Windows ARM64 machine type
         if: runner.os == 'Windows'
         shell: python

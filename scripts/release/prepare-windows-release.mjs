@@ -32,6 +32,8 @@ const log = (message) => console.log(`[prepare-windows] ${message}`);
 
 let packageRun = argValue('--package-run');
 let npmRun = argValue('--npm-run');
+// Set once a run is known to build this commit, so the hint below never names a run that does not.
+let started = false;
 try {
   const dryRun = process.argv.includes('--dry-run');
   if (Boolean(packageRun) !== Boolean(npmRun)) throw new Error('Pass both --package-run and --npm-run, or neither.');
@@ -49,6 +51,7 @@ try {
     try { git(['merge-base', '--is-ancestor', commit, 'origin/main']); } catch { throw new Error(`HEAD (${commit}) is not on origin/main; only a commit on main can be released.`); }
     assertRunBuilt(packageRun, commit);
     assertRunBuilt(npmRun, commit);
+    started = true;
   } else {
     const remote = git(['ls-remote', 'origin', 'refs/heads/main']).split('\t')[0];
     if (remote !== commit) throw new Error(`origin/main is at ${remote || 'nothing'}, not HEAD (${commit}). Check out main at the release commit, or pass --package-run and --npm-run to reuse runs that built it.`);
@@ -59,9 +62,10 @@ try {
     log(`preconditions OK for v${version} at ${commit}`);
   } else {
     if (!packageRun) {
-      const started = startRun('ci.yml', 'main', commit, ['package=true']);
-      packageRun = started.id;
-      log(`started ci.yml run ${packageRun}: ${started.url}`);
+      const ci = startRun('ci.yml', 'main', commit, ['package=true']);
+      packageRun = ci.id;
+      started = true;
+      log(`started ci.yml run ${packageRun}: ${ci.url}`);
       const npm = startRun('npm-release-build.yml', 'main', commit);
       npmRun = npm.id;
       log(`started npm-release-build.yml run ${npmRun}: ${npm.url}`);
@@ -89,6 +93,6 @@ try {
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Preparing the Windows release failed.');
-  if (packageRun) console.error(`ci.yml run ${packageRun}${npmRun ? ` and npm-release-build.yml run ${npmRun}` : ''} may still be running; reuse them with --package-run ${packageRun} --npm-run ${npmRun || '<id>'}.`);
+  if (started) console.error(`ci.yml run ${packageRun}${npmRun ? ` and npm-release-build.yml run ${npmRun}` : ''} may still be running; reuse them with --package-run ${packageRun} --npm-run ${npmRun || '<id>'}.`);
   process.exitCode = 1;
 }

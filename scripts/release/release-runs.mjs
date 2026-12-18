@@ -39,11 +39,19 @@ export function assertEmbedsKey(file, key) {
   }
 }
 
-/** Names of the packaging jobs that did not pass; empty when the run can ship. */
-export function failedPackagingJobs(jobs) {
+/**
+ * 'done', 'failed' or 'pending' for a package=true run, from `gh run view --json status,conclusion,jobs`.
+ * The smoke jobs only appear once the jobs they need finish, so a run with archives or desktop
+ * packages but no smoke jobs yet is still pending.
+ */
+export function packagingState({ status, jobs }) {
   const packaging = jobs.filter((job) => PACKAGING_JOB.test(job.name));
-  if (!packaging.length) return ['no packaging jobs found'];
-  return packaging.filter((job) => job.conclusion !== 'success').map((job) => `${job.name} (${job.conclusion})`);
+  const has = (prefix) => packaging.some((job) => job.name.startsWith(prefix));
+  if (packaging.some((job) => job.status === 'completed' && job.conclusion !== 'success')) return 'failed';
+  const complete = packaging.length > 0 && packaging.every((job) => job.status === 'completed')
+    && (!has('native archive') || has('packaged smoke')) && (!has('desktop package') || has('desktop smoke'));
+  if (complete) return 'done';
+  return status === 'completed' ? 'failed' : 'pending';
 }
 
 /** Throws unless the run built `commit`. */
@@ -72,8 +80,19 @@ export function pollForRun(find, what, attempts = 30, wait = sleep) {
 export function startRun(workflow, ref, commit, fields = []) {
   const before = dispatchedRuns(workflow, ref);
   gh(['workflow', 'run', workflow, '--ref', ref, ...fields.flatMap((field) => ['-f', field])]);
-  const run = pollForRun(() => newRun(before, dispatchedRuns(workflow, ref)), `${workflow} on ${ref}`);
-  assertBuiltCommit(run, commit);
+  let run;
+  try {
+    run = pollForRun(() => newRun(before, dispatchedRuns(workflow, ref)), `${workflow} on ${ref}`);
+  } catch {
+    throw new Error(`Started ${workflow} on ${ref}, but no run appeared within a minute. Find it with: gh run list --workflow ${workflow} --branch ${ref} --event workflow_dispatch`);
+  }
+  try {
+    assertBuiltCommit(run, commit);
+  } catch (error) {
+    let note = `Cancelled run ${run.databaseId}.`;
+    try { gh(['run', 'cancel', String(run.databaseId)]); } catch { note = `Could not cancel it; run: gh run cancel ${run.databaseId}`; }
+    throw new Error(`${error.message} ${note}`, { cause: error });
+  }
   return { id: String(run.databaseId), url: run.url };
 }
 
@@ -90,11 +109,22 @@ export function assertRunBuilt(runId, commit) {
   assertBuiltCommit({ databaseId: runId, headSha }, commit);
 }
 
-/** Waits for a package=true ci.yml run and throws unless every packaging job passed. */
-export function waitForPackaging(runId) {
-  execFileSync('gh', ['run', 'watch', String(runId)], { stdio: 'inherit' });
-  const failed = failedPackagingJobs(JSON.parse(gh(['run', 'view', String(runId), '--json', 'jobs'])).jobs);
-  if (failed.length) throw new Error(`Packaging jobs in run ${runId} did not all pass: ${failed.join(', ')}`);
+/**
+ * Polls a package=true ci.yml run every 30 s, for up to 2 hours, until its packaging jobs are done.
+ * Throws as soon as one fails; the run's other jobs (device e2e) are not waited for.
+ */
+export function waitForPackaging(runId, attempts = 240, wait = sleep, view = () => JSON.parse(gh(['run', 'view', String(runId), '--json', 'status,conclusion,jobs']))) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const run = view();
+    const state = packagingState(run);
+    if (state === 'done') return;
+    if (state === 'failed') {
+      const failed = run.jobs.filter((job) => PACKAGING_JOB.test(job.name) && job.status === 'completed' && job.conclusion !== 'success');
+      throw new Error(`Packaging jobs in run ${runId} did not all pass: ${failed.map((job) => `${job.name} (${job.conclusion})`).join(', ') || `the run ended as ${run.conclusion || run.status}`}`);
+    }
+    wait(30_000);
+  }
+  throw new Error(`Run ${runId}'s packaging jobs had not finished after 2 hours; check it with: gh run view ${runId}`);
 }
 
 /** Waits for a run and throws unless it succeeded. */
