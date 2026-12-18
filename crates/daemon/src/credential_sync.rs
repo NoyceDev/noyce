@@ -648,10 +648,9 @@ pub(crate) async fn machine_round<M: Machine>(
                 } else {
                     (None, None)
                 };
-                match (
-                    account_of(&item, local, here.as_deref()),
-                    account_of(&item, remote, there.as_deref()),
-                ) {
+                let here = account_of(&item, local, here.as_deref());
+                let there = account_of(&item, remote, there.as_deref());
+                match (here, there) {
                     (Some(here), Some(there)) if here == there => match files.write(&item, remote) {
                         Ok(()) => wrote = remote_hash.clone(),
                         Err(note) => notes.push(format!("{name}: {note}")),
@@ -690,17 +689,18 @@ pub(crate) async fn machine_round<M: Machine>(
 
 /// The account a sign-in is for, when the agent names it: Codex names the ChatGPT account
 /// (`tokens.account_id`) and the user in it (`sub` of `tokens.id_token`; workspace members share
-/// the account) in its `auth.json`; Claude Code names its account (`oauthAccount.accountUuid`) in
-/// `profile`, its `.claude.json`. OpenCode's `auth.json` holds bare tokens for each provider and
-/// names none.
+/// the account) in its `auth.json`; Claude Code names its account and the organization that pays
+/// for it (`oauthAccount.accountUuid`, `organizationUuid`; none for a personal plan) in `profile`,
+/// its `.claude.json`. OpenCode's `auth.json` holds bare tokens for each provider and names none.
 fn account_of(item: &str, bytes: &[u8], profile: Option<&[u8]>) -> Option<String> {
     if item == "claude-code" {
         let file: Value = serde_json::from_slice(profile?).ok()?;
-        return file
-            .pointer("/oauthAccount/accountUuid")?
+        let account = &file["oauthAccount"];
+        let id = account["accountUuid"]
             .as_str()
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned);
+            .filter(|id| !id.is_empty())?;
+        let org = account["organizationUuid"].as_str().unwrap_or_default();
+        return Some(format!("{id} {org}"));
     }
     if item != "codex" {
         return None;
@@ -735,19 +735,21 @@ fn remote_file(item: &str) -> &'static str {
     }
 }
 
-/// Prints, between the read script's marks, only the account line of Claude Code's
-/// `.claude.json` (in `CLAUDE_CONFIG_DIR` when set, else the home folder), as
-/// `{"oauthAccount":{"accountUuid":...}}`: the rest of that file stays there. Exit 3: no such
-/// file; 4: `item` names its account in its sign-in file, or names none.
+/// Prints, between the read script's marks, only the account and organization ids in the
+/// `oauthAccount` of Claude Code's `.claude.json` (in `CLAUDE_CONFIG_DIR` when set, else the home
+/// folder), as `{"oauthAccount":{"accountUuid":..,"organizationUuid":..}}`, each `null` unless
+/// shaped like an id: the rest of that file stays there. Exit 3: no such file; 4: `item` names
+/// its account in its sign-in file, or names none.
 fn profile_script(item: &str) -> String {
     if item != "claude-code" {
         return "exit 4".to_owned();
     }
     r#"f=${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json
 [ -f "$f" ] || exit 3
-printf '\036NOYCE-SIGN-IN\036{"oauthAccount":{'
-grep -o '"accountUuid"[[:space:]]*:[[:space:]]*"[^"]*"' "$f" | head -n 1
-printf '}}\036NOYCE-END\036'"#
+o=$(tr -d '\n' < "$f" | grep -o '"oauthAccount"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n 1)
+v() { printf '%s' "$o" | grep -o "\"$1\"[[:space:]]*:[[:space:]]*\"[0-9A-Fa-f-]*\"" | head -n 1 | sed 's/.*:[[:space:]]*//'; }
+a=$(v accountUuid); g=$(v organizationUuid)
+printf '\036NOYCE-SIGN-IN\036{"oauthAccount":{"accountUuid":%s,"organizationUuid":%s}}\036NOYCE-END\036' "${a:-null}" "${g:-null}""#
         .to_owned()
 }
 
