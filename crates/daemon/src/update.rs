@@ -63,7 +63,7 @@ pub(crate) fn update_method_for(os: &str, exe: Option<&Path>) -> UpdateMethod {
     {
         return UpdateMethod::Homebrew;
     }
-    if os == "linux" && parts.iter().any(|part| *part == "noyce-bin") {
+    if os == "linux" && exe.is_some_and(|path| path.starts_with("/usr/lib/noyce-bin")) {
         return UpdateMethod::Aur;
     }
     // `<app>\resources\bin\noyce.exe`: the folder the desktop setup installs and updates.
@@ -596,6 +596,11 @@ mod tests {
         assert_eq!(
             method("linux", "/usr/lib/noyce-bin/noyce"),
             UpdateMethod::Aur
+        );
+        // Only the folder the package installs to: a checkout named noyce-bin is a plain copy.
+        assert_eq!(
+            method("linux", "/home/a/src/noyce-bin/target/release/noyce"),
+            UpdateMethod::Download
         );
         assert_eq!(
             method(

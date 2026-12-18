@@ -36,7 +36,7 @@ Noyce, the open-source Agentic Development Environment (ambiente de desenvolvime
 
 ## Download
 
-Última verificação: 2026-12-18 (v2.3.2)
+Última verificação: 2026-12-18 (main após v2.3.2)
 
 | Plataforma | Obter o Noyce |
 | :--- | :--- |

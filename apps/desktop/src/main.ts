@@ -12,7 +12,7 @@ import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
 import { activationArguments, workspaceLaunchHash, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayBadgeName, trayTooltip, windowChrome } from './security';
 import { handleLinks } from './links';
-import { dataHome, readDaemon, daemonRequest, daemonProcessAlive, noticeBodies } from './daemon-client';
+import { childRunning, dataHome, readDaemon, daemonRequest, daemonProcessAlive, noticeBodies, startDaemon } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
 import { formatTrayMenu, formatTrayTooltip, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
@@ -32,7 +32,8 @@ let trayLimitsTooltip: string | null = null;
 let trayStatusTooltip = 'Noyce';
 
 function stopDaemon(): void {
-  if (spawnedDaemon && !spawnedDaemon.killed) {
+  // An exited child's PID may belong to another process by now; taskkill /T would stop its whole tree.
+  if (childRunning(spawnedDaemon)) {
     try {
       if (process.platform === 'win32' && spawnedDaemon.pid) {
         spawn('taskkill', ['/F', '/T', '/PID', String(spawnedDaemon.pid)], { windowsHide: true, stdio: 'ignore' });
@@ -49,10 +50,6 @@ function notify(body: string): void {
   retainNotification(notification,retainedNotifications,showWindow,process.platform);
   notification.show();
 }
-
-// A deadline, not a count: each health check may now wait up to 3 s.
-const DAEMON_CONNECT_MS = 40_000;
-const DAEMON_CONNECT_INTERVAL_MS = 250;
 
 function noyceBinary(): string {
   const extension = process.platform === 'win32' ? '.exe' : '';
@@ -101,7 +98,8 @@ function spawnDaemonBinary(): { child: ChildProcess; exitedEarly: () => boolean 
   });
   child.on('error', () => { exited = true; });
   child.once('exit', () => { exited = true; });
-  spawnedDaemon = child;
+  // A copy started next to a running daemon exits at once; keep the one that holds the lock.
+  if (!childRunning(spawnedDaemon)) spawnedDaemon = child;
   child.unref();
   return { child, exitedEarly: () => exited };
 }
@@ -116,27 +114,12 @@ function desktopLog(line: string): void {
 async function connectDaemon(): Promise<string> {
   const running = await readDaemon(dataHome());
   if (running) return running;
-  // A running daemon that is slow to answer gets waited for, not a second copy.
-  const alive = await daemonProcessAlive(dataHome());
-  if (alive && !daemonSlowLogged) {
+  if (!daemonSlowLogged && await daemonProcessAlive(dataHome())) {
     daemonSlowLogged = true;
-    desktopLog('daemon is running but did not answer its health check in time; waiting for it');
+    desktopLog('daemon process is running but did not answer its health check in time; starting the daemon anyway');
   }
-  let spawned = alive ? null : spawnDaemonBinary();
-  let retried = false;
-  for (const deadline = Date.now() + DAEMON_CONNECT_MS; Date.now() < deadline;) {
-    await new Promise(resolve => setTimeout(resolve, DAEMON_CONNECT_INTERVAL_MS));
-    const url = await readDaemon(dataHome());
-    if (url) { daemonSlowLogged = false; return url; }
-    // Retry spawning once if the first boot spawn exited prematurely during AV/login contention.
-    if (spawned?.exitedEarly() && !retried) {
-      retried = true;
-      await new Promise(resolve => setTimeout(resolve, 500));
-      const raceUrl = await readDaemon(dataHome());
-      if (raceUrl) return raceUrl;
-      if (!await daemonProcessAlive(dataHome())) spawned = spawnDaemonBinary();
-    }
-  }
+  const url = await startDaemon(spawnDaemonBinary, () => readDaemon(dataHome()));
+  if (url) { daemonSlowLogged = false; return url; }
   throw new Error('The local daemon could not be started. Check the installation and try again.');
 }
 

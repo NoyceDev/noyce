@@ -12,7 +12,7 @@ const read = (relative) => readFileSync(path.join(root, relative), 'utf8');
 const facts = JSON.parse(read('web/platforms.json'));
 const list = (...paths) => execFileSync('git', ['ls-files', ...paths], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
 const translations = list('docs/readme/README.*.md');
-const site = list('web/app/docs', 'web/app/downloads').filter((file) => file.endsWith('.tsx') || file.endsWith('.ts'));
+const site = list('web/app/docs', 'web/app/downloads', 'web/lib/*.ts', 'web/public/llms*.txt').filter((file) => /\.(tsx?|txt)$/.test(file));
 const english = ['docs/PLATFORMS.md', 'README.md', 'docs/NPM_RELEASE.md'];
 // Markdown writes a versioned name with <version>; the site with ${version} or ${unix}.
 const named = (installer, file) => file.endsWith('.md')
@@ -68,6 +68,10 @@ test('no page calls a desktop platform CLI only or leaves Windows on ARM out', (
       const where = `${file}:${index + 1}`;
       for (const { platform } of facts.desktop) {
         if (line.toLowerCase().includes(platform.toLowerCase()) && /CLI[- ]only|no desktop|targets x64/i.test(line)) hits.push(`${where} calls ${platform} CLI only`);
+      }
+      // "plus an ARM64 CLI" or "Windows arm64 (CLI)"; a CLI download button or file name is fine.
+      for (const match of line.matchAll(/(?<!Download Windows )\barm64\W*\(?CLI\)?(?![-.]?zip)/gi)) {
+        if (/windows/i.test(line.slice(0, match.index))) hits.push(`${where} offers Windows ARM64 as CLI only`);
       }
       // A prose line that names Windows x64 alone is the old "only x64 has a desktop app or updates" claim.
       if (!line.trimStart().startsWith('|') && /Windows x64/.test(line) && !/ARM64/i.test(line)) hits.push(`${where} names Windows x64 without ARM64`);

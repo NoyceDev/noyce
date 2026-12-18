@@ -36,7 +36,7 @@ Noyce, the open-source Agentic Development Environment(오픈 소스 에이전�
 
 ## 다운로드
 
-마지막 확인: 2026-12-18 (v2.3.2)
+마지막 확인: 2026-12-18 (v2.3.2 이후의 main)
 
 | 플랫폼 | Noyce 받기 |
 | :--- | :--- |

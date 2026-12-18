@@ -14,7 +14,7 @@ class Noyce < Formula
   desc "Noyce, the open-source Agentic Development Environment"
   homepage "https://noyce.dev"
   version "PLACEHOLDER"
-  license "BUSL-1.1"
+  license "Apache-2.0"
 
   on_macos do
     on_intel do
