@@ -6,7 +6,7 @@ const path = "/docs/agentic-development-environment";
 export const metadata = pageMetadata(
   path,
   "What Is an Agentic Development Environment? | Noyce",
-  "An agentic development environment is an app built around running AI coding agents. A plain definition, other names for it, and the open-source ones.",
+  "An agentic development environment is an app built around running AI coding agents. A plain definition, other names for it, and open-source examples.",
 );
 
 const faq = [
@@ -24,7 +24,7 @@ const faq = [
   },
   {
     question: "Where does Noyce fit?",
-    answer: "Noyce, the open-source Agentic Development Environment, is an Apache-2.0 desktop app for Windows, macOS and Linux. It runs Claude Code, Codex and Antigravity in full and other command-line agents as plain terminals, and can give each chat its own Git worktree. It puts weight on two things: showing each agent's usage limits, and moving a task to another agent with a short briefing when a limit runs out. A phone or browser can reach the desktop while it is online. It is newer than most tools in the table and has had less real-world use.",
+    answer: "Noyce, the open-source Agentic Development Environment, is an Apache-2.0 desktop app for Windows, macOS and Linux. It runs Claude Code, Codex and Antigravity in full and other command-line agents as plain terminals, and can give each chat its own Git worktree. It puts weight on two things: showing each agent's usage limits, and moving a task to another agent with a short briefing when a limit runs out. A phone or browser signed in to the same Noyce account can reach the desktop while it is online. It is newer than most tools in the table and has had less real-world use.",
   },
   {
     question: "What should I check before picking one?",
@@ -33,14 +33,14 @@ const faq = [
 ];
 
 const tools: Array<{ name: string; href: string; licence: string; line: string }> = [
-  { name: "Noyce", href: "https://github.com/NoyceDev/noyce", licence: "Apache-2.0", line: "A desktop app for Windows, macOS and Linux that shows each agent's limits and hands a task to another agent when one runs out." },
+  { name: "Noyce", href: "https://github.com/NoyceDev/noyce", licence: "Apache-2.0", line: "A desktop app for Windows, macOS and Linux that shows each agent's limits and can hand a task to another agent with a short briefing when one runs out." },
   { name: "Paseo", href: "https://github.com/getpaseo/paseo", licence: "Apache-2.0, according to its README", line: "Calls itself \"an open source agentic development environment for desktop, mobile, web, and CLI\"." },
   { name: "Orca", href: "https://github.com/stablyai/orca", licence: "MIT", line: "A desktop app for macOS, Windows and Linux with iOS and Android apps. \"Works with any CLI agent\", its README says." },
-  { name: "Emdash", href: "https://github.com/generalaction/emdash", licence: "Apache-2.0", line: "In its README's words, \"the open-source desktop app for running coding agents in parallel\", for macOS, Windows and Linux." },
+  { name: "Emdash Classic", href: "https://github.com/generalaction/emdash", licence: "Apache-2.0", line: "In its README's words, \"the open-source desktop app for running coding agents in parallel\", for macOS, Windows and Linux." },
   { name: "Paradev", href: "https://github.com/ParadevAI/Paradev", licence: "MIT", line: "Formerly Superset. Runs on macOS, with a Linux AppImage marked experimental. Its README lists Windows as not yet available." },
   { name: "T3 Code", href: "https://github.com/pingdotgg/t3code", licence: "MIT", line: "\"The open-source control plane for coding agents\", with desktop, web and mobile apps." },
-  { name: "Vibe Kanban", href: "https://github.com/BloopAI/vibe-kanban", licence: "Apache-2.0", line: "Community maintained since its maker closed in April 2026. Started with npx and used in a browser." },
-  { name: "cmux", href: "https://github.com/manaflow-ai/cmux", licence: "GPL-3.0-or-later", line: "A macOS terminal for coding agents, not a full environment. It is here because people compare it with the others." },
+  { name: "Vibe Kanban", href: "https://github.com/BloopAI/vibe-kanban", licence: "Apache-2.0", line: "Its maker closed in April 2026 and said the project would live on as community-maintained open source. Started with npx and used in a browser." },
+  { name: "cmux", href: "https://github.com/manaflow-ai/cmux", licence: "GPL-3.0-or-later. Its server software is under the Business Source License 1.1.", line: "A macOS terminal for coding agents rather than a desktop app. It is here because people compare it with the others." },
 ];
 
 export default function Page() {
@@ -68,7 +68,7 @@ export default function Page() {
             {tools.map((tool) => <tr key={tool.name}><td><a href={tool.href}>{tool.name}</a></td><td>{tool.licence}</td><td>{tool.line}</td></tr>)}
           </tbody>
         </table>
-        <p>Checked on 18 December 2026 against each project&apos;s repository. The category also has tools that are not open source, which this table leaves out. For platforms, phone access and handoff, see <a href="/docs/alternatives">the alternatives table</a>.</p>
+        <p>Checked on 18 December 2026 against each project&apos;s repository. This is not a complete list. The category also has tools that are not open source, which this table leaves out. For platforms, phone access and handoff, see <a href="/docs/alternatives">the alternatives table</a>.</p>
       </section>
 
       {faq.slice(3).map((item) => (

@@ -6,7 +6,7 @@ const path = "/docs/alternatives";
 export const metadata = pageMetadata(
   path,
   "Alternatives to Conductor, Paradev, cmux and More | Noyce",
-  "A fair table of tools that run AI coding agents in parallel: platforms, licence, phone access and agent handoff for Noyce, Paradev, cmux and others.",
+  "One table of tools that run AI coding agents in parallel: platforms, licence, phone access and agent handoff for Noyce, Paradev, cmux and others.",
 );
 
 const tools: Array<{ name: string; href: string; platforms: string; phone: string; handoff: string }> = [
@@ -14,7 +14,7 @@ const tools: Array<{ name: string; href: string; platforms: string; phone: strin
     name: "Noyce",
     href: "https://github.com/NoyceDev/noyce",
     platforms: "Windows, macOS and Linux. Apache-2.0.",
-    phone: "Android app or a phone browser, included. The desktop must be online.",
+    phone: "Android app or a phone browser, included. It needs a Noyce account, and the desktop must be online.",
     handoff: "A briefing built on your machine. You start it, or Noyce suggests or makes the switch when a limit runs out.",
   },
   {
@@ -27,7 +27,7 @@ const tools: Array<{ name: string; href: string; platforms: string; phone: strin
   {
     name: "cmux",
     href: "https://github.com/manaflow-ai/cmux",
-    platforms: "Its README says \"macOS only, for now\". GPL-3.0-or-later.",
+    platforms: "Its README says \"macOS only, for now\". GPL-3.0-or-later. Its server software is under the Business Source License 1.1.",
     phone: "An iOS app in beta, included with cmux Pro.",
     handoff: "Its README does not document one.",
   },
@@ -35,7 +35,7 @@ const tools: Array<{ name: string; href: string; platforms: string; phone: strin
     name: "Conductor",
     href: "https://www.conductor.build/",
     platforms: "macOS. Its installation page says it is \"not available for Windows or Linux yet\". Its docs do not state a licence.",
-    phone: "Not covered on the docs pages checked.",
+    phone: "The docs pages checked do not document one.",
     handoff: "Its docs do not document one.",
   },
   {
@@ -43,7 +43,7 @@ const tools: Array<{ name: string; href: string; platforms: string; phone: strin
     href: "https://github.com/BloopAI/vibe-kanban",
     platforms: "Started with npx and used in a browser. Apache-2.0.",
     phone: "Its README does not document a phone app. It describes reaching the web page through a tunnel.",
-    handoff: "Its README does not document one.",
+    handoff: "Its README says \"Switch between 10+ coding agents\" and does not describe carrying a task's context to another agent.",
   },
   {
     name: "Orca",
@@ -67,7 +67,7 @@ const tools: Array<{ name: string; href: string; platforms: string; phone: strin
     handoff: "Its README lists a /paseo-handoff skill to \"hand off work between agents\".",
   },
   {
-    name: "Emdash",
+    name: "Emdash Classic",
     href: "https://github.com/generalaction/emdash",
     platforms: "macOS, Windows and Linux. Apache-2.0.",
     phone: "Its README does not document phone access.",
@@ -103,7 +103,7 @@ export default function Page() {
         <h2>How to choose</h2>
         <ul>
           <li>On a Mac, all of them are options. Conductor and cmux are Mac apps and list no Windows or Linux version.</li>
-          <li>On Windows, Noyce, Orca, T3 Code and Emdash each list a Windows desktop app.</li>
+          <li>On Windows, Noyce, Orca, T3 Code and Emdash Classic each list a Windows desktop app.</li>
           <li>If you want a terminal rather than a larger app, cmux is the one built as a terminal.</li>
           <li>If you want a planning board, Vibe Kanban&apos;s README describes planning work as kanban issues. Noyce has no board of its own.</li>
           <li>If running out of usage in one agent is your main problem, compare what each tool documents in the last column, then test the handoff on a real task.</li>
@@ -117,7 +117,7 @@ export default function Page() {
 
       <section>
         <h2>Closer comparisons</h2>
-        <p><a href="/docs/paradev-alternative-windows">Paradev alternative for Windows</a> · <a href="/docs/cmux-alternative-windows-linux">cmux for Windows and Linux</a> · <a href="/docs/conductor-alternative-windows-linux">Conductor alternative for Windows and Linux</a> · <a href="/docs/vibe-kanban-alternative">Vibe Kanban alternative</a></p>
+        <p><a href="/docs/paradev-alternative-windows">Paradev alternative for Windows</a> · <a href="/docs/cmux-alternative-windows-linux">cmux alternative for Windows and Linux</a> · <a href="/docs/conductor-alternative-windows-linux">Conductor alternative for Windows and Linux</a> · <a href="/docs/vibe-kanban-alternative">Vibe Kanban alternative</a></p>
       </section>
 
       <section>

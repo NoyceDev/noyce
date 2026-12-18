@@ -5,16 +5,16 @@ const path = "/docs/cmux-alternative-windows-linux";
 
 export const metadata = pageMetadata(
   path,
-  "cmux for Windows and Linux: An Alternative | Noyce",
-  "cmux is a macOS-only terminal for AI coding agents. On Windows and Linux, Noyce runs the same agents in a desktop app. How the two differ.",
+  "cmux Alternative for Windows and Linux | Noyce",
+  "cmux is a terminal for AI coding agents, macOS only for now. On Windows and Linux, Noyce runs the same agents in a desktop app. How the two differ.",
 );
 
 const rows: Array<[string, string, string]> = [
   ["What it is", "In its README's words, \"A Ghostty-based macOS terminal with vertical tabs and notifications for AI coding agents\".", "A desktop app with chats, an editor, diff review, a Git pane, terminals and a browser pane."],
   ["Platforms", "Its README says \"macOS only, for now\".", "Windows, macOS and Linux."],
-  ["Licence", "GPL-3.0-or-later.", "Apache-2.0."],
+  ["Licence", "GPL-3.0-or-later. Its server software is under the Business Source License 1.1.", "Apache-2.0."],
   ["Agents", "Its README says \"any agent that runs in a terminal works out of the box\".", "Claude Code, Codex and Antigravity in full. Other CLIs as plain terminal agents."],
-  ["Phone", "An iOS app in beta. Its README says early access is included with cmux Pro.", "An Android app or a phone browser, included. The desktop must be online."],
+  ["Phone", "An iOS app in beta. Its README says early access is included with cmux Pro.", "An Android app or a phone browser, included. It needs a Noyce account, and the desktop must be online."],
   ["Price", "A free plan for the local terminal. Paid plans on its pricing page add cloud machines and the iOS app.", "Free. There is no paid plan."],
 ];
 
@@ -46,7 +46,7 @@ export default function Page() {
       <section>
         <h2>What Noyce gives you on Windows and Linux</h2>
         <ul>
-          <li>Several agents at once, each in its own Git worktree and branch, so they do not edit the same files.</li>
+          <li>Several agents at once, each able to run in its own Git worktree and branch, so they do not edit the same files.</li>
           <li>A notification when an agent finishes or needs your approval, on the desktop and on your phone.</li>
           <li>On Windows, agents running inside WSL. On any system, chats on another machine you reach over SSH, kept running in tmux.</li>
           <li>Each agent&apos;s remaining limit in the status bar, and a handoff to another agent when one runs out.</li>

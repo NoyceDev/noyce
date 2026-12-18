@@ -22,7 +22,7 @@ export default function Page() {
       path={path}
       updated="2026-12-18"
       title="A Conductor alternative for Windows and Linux"
-      answer="Conductor runs coding agents in parallel on a Mac, and its installation page says it is not available for Windows or Linux yet. Noyce is an open-source desktop app for Windows, Linux and macOS that runs Claude Code, Codex and Antigravity side by side, each in its own Git worktree. The facts about Conductor below were checked on 18 December 2026."
+      answer="Conductor runs coding agents in parallel on a Mac, and its installation page says it is not available for Windows or Linux yet. Noyce is an open-source desktop app for Windows, Linux and macOS that runs Claude Code, Codex and Antigravity side by side, each able to run in its own Git worktree. The facts about Conductor below were checked on 18 December 2026."
     >
       <section>
         <h2>What changed at Conductor</h2>
@@ -53,7 +53,7 @@ export default function Page() {
 
       <section>
         <h2>Where Conductor is stronger</h2>
-        <p>Conductor lists Cursor and Muse Code among its agents, which Noyce does not support in full. Noyce is also the newer of the two.</p>
+        <p>Conductor lists Cursor and Muse Code among its agents, which Noyce does not support in full. Noyce is also the newer of the two. If you work only on a Mac and Conductor covers your agents, nothing on this page is a reason to move.</p>
       </section>
 
       <section>

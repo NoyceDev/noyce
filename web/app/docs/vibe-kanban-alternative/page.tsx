@@ -6,14 +6,14 @@ const path = "/docs/vibe-kanban-alternative";
 export const metadata = pageMetadata(
   path,
   "Vibe Kanban Alternative: Open Source and Local | Noyce",
-  "Vibe Kanban continues as community-maintained open source. How it differs from Noyce, an open-source desktop app that runs coding agents in parallel.",
+  "Vibe Kanban's maker closed in April 2026 and the project stays open source. How it differs from Noyce, an open-source desktop app for parallel agents.",
 );
 
 const rows: Array<[string, string, string]> = [
   ["How you run it", "From a terminal with npx vibe-kanban, then in a browser.", "A desktop app for Windows, macOS and Linux."],
   ["Planning", "Its README describes planning work as kanban issues.", "No board of its own. Tasks lists GitHub issues, Linear and Jira."],
-  ["Agents", "Its README lists more than ten, among them Claude Code, Codex, Gemini CLI, GitHub Copilot, Amp, Cursor and OpenCode.", "Claude Code, Codex and Antigravity in full. OpenCode with history and a launcher. Other CLIs as plain terminal agents."],
-  ["Phone", "Its README describes reaching the web page through a tunnel such as Cloudflare Tunnel or ngrok.", "An Android app or a phone browser over an end-to-end encrypted relay. The desktop must be online."],
+  ["Agents", "Its README says \"10+ coding agents\", among them Claude Code, Codex, Gemini CLI, GitHub Copilot, Amp, Cursor and OpenCode.", "Claude Code, Codex and Antigravity in full. OpenCode with history and a launcher. Other CLIs as plain terminal agents."],
+  ["Phone", "Its README describes reaching the web page through a tunnel such as Cloudflare Tunnel or ngrok.", "An Android app or a phone browser over an end-to-end encrypted relay, included. It needs a Noyce account, and the desktop must be online."],
   ["Licence", "Apache-2.0.", "Apache-2.0."],
 ];
 
@@ -23,7 +23,7 @@ export default function Page() {
       path={path}
       updated="2026-12-18"
       title="A Vibe Kanban alternative that is open source and local"
-      answer="Vibe Kanban still exists. Its maker, bloop, closed in April 2026, and the project carries on as community-maintained open source. If you are looking for another open-source tool that runs Claude Code, Codex and other agents in parallel on your own machine, Noyce is a desktop app for Windows, macOS and Linux. The facts about Vibe Kanban below were checked on 18 December 2026."
+      answer="Vibe Kanban still exists. Its maker, bloop, closed in April 2026 and said the project would live on as community-maintained open source. If you are looking for another open-source tool that runs Claude Code, Codex and other agents in parallel on your own machine, Noyce is a desktop app for Windows, macOS and Linux. The facts about Vibe Kanban below were checked on 18 December 2026."
     >
       <section>
         <h2>What happened to Vibe Kanban</h2>

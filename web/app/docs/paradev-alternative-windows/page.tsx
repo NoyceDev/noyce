@@ -15,7 +15,7 @@ const rows: Array<[string, string, string]> = [
   ["macOS and Linux", "A macOS app, and a Linux x64 AppImage marked experimental.", "A macOS disk image and a Linux .deb package."],
   ["Licence", "MIT.", "Apache-2.0."],
   ["Price", "A free plan. Pro is $20 per user per month on its pricing page.", "Free. There is no paid plan."],
-  ["Phone", "iOS and Android apps. Its pricing page lists the mobile app and remote access from Pro upward.", "An Android app or a phone browser, included. The desktop must be online."],
+  ["Phone", "iOS and Android apps. Its pricing page lists the mobile app and remote access from Pro upward.", "An Android app or a phone browser, included. It needs a Noyce account, and the desktop must be online."],
   ["Agents", "Claude Code, Codex, OpenCode, Gemini, Cursor Agent \"and any other CLI agent\".", "Claude Code, Codex and Antigravity in full. OpenCode with history and a launcher. Other CLIs as plain terminal agents."],
   ["Moving a task to another agent", "Its README describes Continue with another agent, which starts a different agent with the recent context.", "A briefing built on your machine. You start it, or Noyce suggests or makes the switch when a limit runs out."],
 ];
