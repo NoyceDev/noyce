@@ -273,19 +273,60 @@ pub(crate) fn unwatched_env(host: &str, agent: &str, repo: &Path) -> Option<(Str
 
 /// Whether the running host behind `session_id` (its own id, or the agent's session id) started
 /// below Skip all, as one started inside [`unwatched`] does: what it holds for approval is then
-/// answered as at Trust fully at most.
-pub(crate) fn started_below_skip_all(agent: &str, session_id: &str) -> bool {
-    let prefix = format!("{}:", noyce_core::canonical_agent(agent));
+/// answered as at Trust fully at most. A host that did not know its agent's chat yet is found by
+/// the daemon's binding and keeps the chat from then on. Until that binding exists (a fresh chat
+/// whose transcript is not read yet), a live host of `agent` in `path` that knows no chat and
+/// started below Skip all may be the one asking, so it caps the request.
+pub(crate) fn started_below_skip_all(
+    db: &Database,
+    agent: &str,
+    session_id: &str,
+    path: &str,
+) -> bool {
+    let agent = noyce_core::canonical_agent(agent);
+    let prefix = format!("{agent}:");
     let native = if session_id.starts_with(&prefix) {
         session_id.to_owned()
     } else {
         format!("{prefix}{session_id}")
     };
-    noyce_pty::list_active_sessions()
-        .into_iter()
+    let below = |host: &noyce_pty::SessionRecord| {
+        launched_level(&host.session_id).is_some_and(|level| level != Level::SkipAll)
+    };
+    let hosted = noyce_pty::list_active_sessions();
+    if let Some(host) = hosted
+        .iter()
         .find(|host| host.session_id == session_id || host.native_id.as_deref() == Some(&native))
-        .and_then(|host| launched_level(&host.session_id))
-        .is_some_and(|level| level != Level::SkipAll)
+    {
+        return below(host);
+    }
+    let bound = crate::remote::binding_sessions(db, &[&native], &hosted)
+        .ok()
+        .and_then(|sessions| {
+            crate::remote::conversation_host(db, &native, &sessions, &hosted)
+                .ok()
+                .flatten()
+        });
+    if let Some(host) = bound {
+        if host.native_id.is_none()
+            && let Ok(mut record) = noyce_pty::load_session_record(&host.session_id)
+        {
+            record.native_id = Some(native);
+            if let Err(error) = noyce_pty::save_session_record(&record) {
+                tracing::debug!(%error, "could not note the chat a host runs");
+            }
+        }
+        return below(host);
+    }
+    let root = normalize(path);
+    hosted.iter().any(|host| {
+        host.native_id.is_none()
+            && noyce_core::canonical_agent(&host.agent) == agent
+            && candidates(Path::new(&host.repo_path))
+                .iter()
+                .any(|folder| within(folder, &root))
+            && below(host)
+    })
 }
 
 /// The trust arguments for an agent started some other way (an SSH host's folder label).
@@ -956,19 +997,15 @@ mod tests {
         })
         .expect("live host");
         let _ = std::fs::remove_file(launch_record("resume-unwatched"));
-        assert!(
-            !started_below_skip_all("claude", "native-unwatched"),
-            "no note yet"
-        );
+        let db = Database::open_in_memory().expect("db");
+        let below = |id: &str| started_below_skip_all(&db, "claude", id, "/p/skip");
+        assert!(!below("native-unwatched"), "no note yet");
         unwatched(async { launch_args("resume-unwatched", "claude-code", "/p/skip") }).await;
         for id in ["native-unwatched", native, "resume-unwatched"] {
-            assert!(started_below_skip_all("claude", id), "{id}");
+            assert!(below(id), "{id}");
         }
         launch_args("resume-unwatched", "claude-code", "/p/skip");
-        assert!(
-            !started_below_skip_all("claude", native),
-            "a clicked Resume keeps Skip all"
-        );
+        assert!(!below(native), "a clicked Resume keeps Skip all");
         let _ = std::fs::remove_file(launch_record("resume-unwatched"));
         let _ = std::fs::remove_file(noyce_pty::session_file_path("resume-unwatched"));
         // Agents without permission flags get nothing either way.
@@ -977,6 +1014,88 @@ mod tests {
                 .await
                 .is_empty()
         );
+        cache().write().unwrap().clear();
+    }
+
+    /// A fresh host Noyce started by itself does not know its agent's chat until the agent names
+    /// it, so the first requests come with an id no host has: a live host of that agent in that
+    /// folder that started below Skip all and knows no chat caps them. Once the daemon binds the
+    /// chat to its host, the host keeps it and is found by it.
+    #[tokio::test]
+    async fn a_fresh_restart_is_capped_before_its_agent_names_its_chat() {
+        let _turn = SHARED.lock().await;
+        let db = Database::open_in_memory().expect("db");
+        let dir = tempfile::tempdir().expect("dir");
+        let folder = dir.path().canonicalize().expect("real");
+        let folder = folder.to_string_lossy().into_owned();
+        *cache().write().unwrap() = vec![entry(&folder, Level::SkipAll)];
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        let host = |id: &str, agent: &str, repo: &str| {
+            noyce_pty::save_session_record(&noyce_pty::SessionRecord {
+                session_id: id.into(),
+                agent: agent.into(),
+                repo_path: repo.into(),
+                model: None,
+                host_pid: std::process::id(),
+                child_pid: std::process::id(),
+                port: 1,
+                token: "fixture".into(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+                native_id: None,
+                first_input_at: None,
+            })
+            .expect("live host");
+        };
+        let gone = |id: &str| {
+            let _ = std::fs::remove_file(launch_record(id));
+            let _ = std::fs::remove_file(noyce_pty::session_file_path(id));
+        };
+        for agent in ["claude-code", "codex", "antigravity"] {
+            let fresh = format!("fresh-auto-{agent}");
+            host(&fresh, agent, &folder);
+            unwatched(async { launch_args(&fresh, agent, &folder) }).await;
+            assert!(
+                started_below_skip_all(&db, agent, "brand-new", &folder),
+                "{agent}"
+            );
+            // Not for another agent, nor in another folder.
+            let other = if agent == "codex" {
+                "claude-code"
+            } else {
+                "codex"
+            };
+            assert!(
+                !started_below_skip_all(&db, other, "brand-new", &folder),
+                "{agent}"
+            );
+            assert!(
+                !started_below_skip_all(&db, agent, "brand-new", "/elsewhere"),
+                "{agent}"
+            );
+            gone(&fresh);
+        }
+        // A chat the person started at Skip all is not capped.
+        host("clicked", "claude-code", &folder);
+        launch_args("clicked", "claude-code", &folder);
+        assert!(!started_below_skip_all(&db, "claude", "new-chat", &folder));
+        // The daemon binds the automatic host's chat: the host keeps it, so it no longer caps
+        // the person's other chats there.
+        host("fresh-auto", "claude-code", &folder);
+        unwatched(async { launch_args("fresh-auto", "claude-code", &folder) }).await;
+        db.bind_conversation_host("fresh-auto", "claude-code:bound-chat")
+            .expect("bind");
+        assert!(started_below_skip_all(&db, "claude", "bound-chat", &folder));
+        assert_eq!(
+            noyce_pty::load_session_record("fresh-auto")
+                .expect("host")
+                .native_id
+                .as_deref(),
+            Some("claude-code:bound-chat")
+        );
+        assert!(!started_below_skip_all(&db, "claude", "new-chat", &folder));
+        for id in ["clicked", "fresh-auto"] {
+            gone(id);
+        }
         cache().write().unwrap().clear();
     }
 

@@ -398,7 +398,7 @@ pub(crate) async fn project_trusted(
         // A run nobody watches, or a chat Noyce restarted on its own, never gets Skip all.
         let unattended =
             crate::automation_runs::unattended_session(&guard, &agent, &session_id, Some(&path))
-                || crate::project_trust::started_below_skip_all(&agent, &session_id);
+                || crate::project_trust::started_below_skip_all(&guard, &agent, &session_id, &path);
         crate::project_trust::covers(
             std::path::Path::new(&path),
             &agent,
