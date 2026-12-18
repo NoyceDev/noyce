@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 // Every ci.yml job gates a release except those with continue-on-error, which cannot fail the run.
 const NON_GATING_JOB = /^handoff evals/;
 // A package=true ci.yml run has all of these; the jobs that test the packages are listed only once they are built.
-const PACKAGE_JOBS = ['release build / native archive', 'release build / desktop package', 'packaged smoke', 'desktop smoke', 'console e2e (Windows release binary)'];
+const PACKAGE_JOBS = ['release build / native archive', 'release build / desktop package', 'desktop smoke', 'console e2e (Windows release binary)'];
 // gh finds the repository from its working folder, so it runs there wherever the script was started.
 const root = fileURLToPath(new URL('../../', import.meta.url));
 

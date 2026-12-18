@@ -72,7 +72,7 @@ cd apps/desktop && npm ci && npm run lint && npm run typecheck && npm test
 
 To run the full gate on Windows, use `scripts/check-local.ps1` (`-SkipE2E`, `-E2EGrep <pattern>`, `-Quick`, `-RustPackages a,b`, `-E2ESpecs e2e/x.spec.ts`; console e2e runs only with `NOYCE_LOCAL_E2E=1`). For Rust alone, use the `rust-quality-gate` skill (`.agents/skills/rust-quality-gate/scripts/check.ps1` or `check.sh`).
 
-CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: rustfmt, clippy and tests on Linux, Windows and macOS, the embedded-update-key check, MSRV, cargo-deny, handoff evals (report only), web lint, typecheck, tests and site checks, console e2e on Linux and Windows, desktop tests, the npm shim on three OSes, and (with `package=true`) native archives and desktop packages (the jobs of `release-build.yml`, called here), packaged and desktop smoke tests and the console e2e against the Windows release binary. `release-build.yml` (the files a release ships, with no third-party test or tooling code in its run) and the npm workflows are manual.
+CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: rustfmt, clippy and tests on Linux, Windows and macOS, the embedded-update-key check, MSRV, cargo-deny, handoff evals (report only), web lint, typecheck, tests and site checks, console e2e on Linux and Windows, desktop tests, the npm shim on three OSes, and (with `package=true`) native archives and desktop packages (the jobs of `release-build.yml`, called here), the macOS desktop smoke test and the console e2e against the Windows release binary. `release-build.yml` (the files a release ships, with no third-party test or tooling code in its run) and the npm workflows are manual.
 
 ## 5. Rust standards
 

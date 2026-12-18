@@ -15,7 +15,6 @@ const packaged = [
   job('release build / native archive (x86_64-unknown-linux-gnu)'),
   job('clippy + test (ubuntu-latest)'),
   job('device e2e (android emulator)'),
-  job('packaged smoke (ubuntu-22.04)'),
   job('desktop smoke (macOS arm64)'),
   job('console e2e (Windows release binary)'),
 ];
@@ -47,7 +46,7 @@ test('releaseRunState fails on any failed gating job or a run without the packag
 
 test('waitForReleaseRun says a package=false run built no packages instead of suggesting a rerun', () => {
   // GitHub lists a skipped reusable workflow call as the calling job alone.
-  const run = { status: 'completed', conclusion: 'success', jobs: [job('rustfmt'), job('release build', 'completed', 'skipped'), job('packaged smoke (${{ matrix.os }})', 'completed', 'skipped')] };
+  const run = { status: 'completed', conclusion: 'success', jobs: [job('rustfmt'), job('release build', 'completed', 'skipped'), job('desktop smoke (macOS ${{ matrix.arch }})', 'completed', 'skipped')] };
   assert.throws(() => waitForReleaseRun(7, 1, () => {}, () => run), (error) => !(error instanceof RunFailedError) && /not a package=true run/.test(error.message));
 });
 
@@ -379,10 +378,24 @@ test('the release run runs only first-party code and tools that ship, and ci.yml
   assert.equal([...releaseBuild.matchAll(/^ +npm ci$/gm)].length, 1, 'only the apps/desktop install Electron Forge needs');
   assert.match(ci, /^ {2}release-build:\n {4}if: inputs\.package\n(?: {4}#.*\n)* {4}name: release build\n {4}uses: \.\/\.github\/workflows\/release-build\.yml\n/m);
   // The tests of the packages need the call, and run in ci.yml only.
-  for (const name of ['desktop-mac-smoke', 'package-smoke', 'release-e2e']) {
+  for (const name of ['desktop-mac-smoke', 'release-e2e']) {
     assert.match(jobsOf(ci).find((text) => text.startsWith(`${name}:`)) ?? '', /\n {4}needs: \[release-build\]\n/, name);
   }
   assert.ok(!jobsOf(releaseBuild).some((text) => /download-artifact/.test(text)));
+});
+
+test('release-build.yml smoke-tests the archive each native archive job uploads, for every target', () => {
+  const job = jobsOf(readWorkflow('release-build.yml')).find((text) => text.startsWith('package:')) ?? '';
+  const step = /\n +- name: Smoke-test the archive\n(?: {8}.*\n)+/.exec(job)?.[0] ?? '';
+  assert.match(step, /tar -xzf target\/release-assets\/\*\.tar\.gz -C "\$RUNNER_TEMP\/smoke"\n +node scripts\/smoke\/run-packaged-smoke\.mjs --binary "\$RUNNER_TEMP\/smoke\/noyce"\n/);
+  // Between staging the archive and uploading it, in the job every target runs.
+  assert.ok(job.indexOf('Stage current target only') < job.indexOf(step) && job.indexOf(step) < job.indexOf('upload-artifact@'));
+  assert.equal([...job.matchAll(/^ {12}target: /gm)].length, 4);
+  assert.doesNotMatch(job, /^ {4}if:/m);
+  assert.doesNotMatch(step, /^ {8}if:/m);
+  // ci.yml no longer smoke-tests its own copies of the archives instead.
+  assert.ok(!jobsOf(readWorkflow('ci.yml')).some((text) => text.startsWith('package-smoke:')));
+  assert.equal(releaseRunState({ status: 'completed', jobs: packaged }), 'done');
 });
 
 test('tempDir clears a stopped run\'s folder and creates its own, refusing one another user made first', () => {

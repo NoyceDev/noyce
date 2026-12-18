@@ -3,7 +3,8 @@ name: Release build
 # The files a release ships, built in a run of their own. Every step is first-party or a tool whose output
 # ships (cargo, cargo-about, the apps/desktop install Electron Forge needs, Inno Setup), so no third-party
 # test or tooling code shares this run, and none can replace an artifact it uploads. ci.yml (package=true)
-# calls these same jobs and tests what they build there (web e2e, packaged smoke tests, desktop lint).
+# calls these same jobs and tests its own copies there (web e2e, the macOS disk images), since those tests need
+# third-party code. The native archive jobs smoke-test the archives they upload here, with first-party code only.
 # prepare-windows-release.mjs starts both on the release commit and needs both to pass.
 on:
   workflow_dispatch:
@@ -78,6 +79,13 @@ jobs:
           version=$(./target/release/noyce --version | cut -d ' ' -f 2)
           mkdir -p target/release-assets
           cp web/public/downloads/noyce-v${version}-*.tar.gz target/release-assets/
+      # The archive this job uploads, unpacked the way a person installs it, so the bytes that ship are the ones tested.
+      - name: Smoke-test the archive
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke"
+          tar -xzf target/release-assets/*.tar.gz -C "$RUNNER_TEMP/smoke"
+          node scripts/smoke/run-packaged-smoke.mjs --binary "$RUNNER_TEMP/smoke/noyce"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.target }}
