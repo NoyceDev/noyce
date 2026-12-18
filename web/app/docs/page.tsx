@@ -9,12 +9,12 @@ export const metadata = pageMetadata("/docs", "Noyce Documentation", "Install No
 const docsJsonLd = {
   "@context": "https://schema.org",
   "@type": "TechArticle",
-  headline: "noyce Technical Documentation and Architecture Guide",
+  headline: `${branding.productName} Technical Documentation and Architecture Guide`,
   description:
     "Manual for running Claude Code, Codex and Antigravity with Noyce: setup, switching, phone control, CLI usage and REST API.",
   author: {
     "@type": "Organization",
-    name: "noyce",
+    name: branding.productName,
     url: branding.baseUrl,
   },
   dependencies: "Windows x64, macOS (arm64 & x86_64), and Linux (x86_64 & arm64)",
