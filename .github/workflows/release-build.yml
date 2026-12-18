@@ -5,7 +5,8 @@ name: Release build
 # test or tooling code shares this run, and none can replace an artifact it uploads. ci.yml (package=true)
 # calls these same jobs and tests its own copies there (web e2e, the macOS disk images), since those tests need
 # third-party code. The native archive jobs smoke-test the archives they upload here, with first-party code only.
-# prepare-windows-release.mjs starts both on the release commit and needs both to pass.
+# prepare-windows-release.mjs starts this run, ci.yml (package=true) and npm-release-build.yml on the release commit,
+# and needs all three to pass.
 on:
   workflow_dispatch:
   workflow_call:
@@ -48,7 +49,8 @@ jobs:
       - name: Require release verification key
         shell: bash
         run: '[[ "$NOYCE_UPDATE_PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]'
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      # The toolchain rust-toolchain.toml pins, with the runner's own rustup.
+      - run: rustup toolchain install
       # No cache of any kind (Rust, npm): a release file is always built from a clean tree, so nothing
       # an earlier run or another branch left behind can reach a signed file.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -127,7 +129,8 @@ jobs:
       - name: Require release verification key
         shell: bash
         run: '[[ "$NOYCE_UPDATE_PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]'
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      # The toolchain rust-toolchain.toml pins, with the runner's own rustup.
+      - run: rustup toolchain install
       # No cache of any kind (Rust, npm): a release file is always built from a clean tree, so nothing
       # an earlier run or another branch left behind can reach a signed file.
       # Pinned prebuilts only; there is none for Intel macOS, so build that one from crates.io.

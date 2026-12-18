@@ -551,3 +551,16 @@ test('the Rust toolchain is pinned to one release, and no workflow installs targ
   // dtolnay/rust-toolchain installs its own toolchain, which rust-toolchain.toml overrides: what it adds goes unused.
   for (const file of readdirSync(workflows)) assert.doesNotMatch(readWorkflow(file), /dtolnay\/rust-toolchain@[^\n]*\n\s+with:/, file);
 });
+
+test('the release workflows install the pinned toolchain with rustup, and run no toolchain action', () => {
+  for (const file of ['release-build.yml', 'npm-release-build.yml']) {
+    const workflow = readWorkflow(file);
+    // dtolnay/rust-toolchain installs stable, which rust-toolchain.toml overrides: third-party code with no effect.
+    assert.doesNotMatch(workflow, /dtolnay\//, file);
+    for (const job of jobsOf(workflow).filter((text) => /\bcargo /.test(text))) {
+      // Before any cargo or rustup command: rustup's install of a missing active toolchain is deprecated.
+      const install = job.indexOf('- run: rustup toolchain install\n');
+      assert.ok(install > 0 && install < job.search(/\b(cargo|rustup target) /), `${file}: ${job.split('\n')[0]}`);
+    }
+  }
+});
