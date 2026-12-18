@@ -16,8 +16,9 @@ export type Place =
 export interface Target {
   distro: string | null;
   label: string;
-  /** An SSH target: its project folder there, and the agents its last Test found. */
-  ssh?: { id: string; folder: string; agents: string[] };
+  /** An SSH target: its project folder there, and the agents its last Test found (null until the
+   * machine list is read, so nothing says "no agent found" before it is known). */
+  ssh?: { id: string; folder: string; agents: string[] | null };
 }
 
 /** A WSL distribution as `wsl_distros` lists it. `running` is absent from older desktops. */
@@ -96,7 +97,7 @@ export function targetFor(place: Place, distros: readonly Distro[] | null, machi
     const found = distros.find((d) => d.name.toLowerCase() === place.distro.toLowerCase());
     return found ? { distro: found.name, label: found.label } : null;
   }
-  if (!machines) return { distro: null, label: place.machine, ssh: { id: place.machine_id, folder: place.folder, agents: [] } };
+  if (!machines) return { distro: null, label: place.machine, ssh: { id: place.machine_id, folder: place.folder, agents: null } };
   const found = machines.find((m) => m.kind === 'ssh' && m.id === place.machine_id);
   if (!found || found.blocked) return null;
   return { distro: null, label: found.name, ssh: { id: found.id, folder: found.folder || '', agents: found.agents } };
@@ -112,26 +113,30 @@ export function stoppedDistro(target: Target, distros: readonly Distro[] | null)
 /** Home's choice of where to run and which folder, and whether the person has changed either. */
 export interface NewChatPlace { target: Target; folder: Project | null; touched: boolean }
 
+/** A place that cannot take a chat gives way to this computer and its newest folder. */
+function onThisComputer(projects: readonly Project[], touched: boolean): NewChatPlace {
+  return { target: THIS_COMPUTER, folder: foldersFor(projects, THIS_COMPUTER)[0] ?? null, touched };
+}
+
 /** The starting choice: a folder (given, or the newest project) and the place it belongs to. */
-export function seedPlace(folder: Project | null, distros: readonly Distro[] | null = null, machines: readonly Machine[] | null = null): NewChatPlace {
+export function seedPlace(folder: Project | null, distros: readonly Distro[] | null = null, machines: readonly Machine[] | null = null, projects: readonly Project[] = []): NewChatPlace {
   if (!folder) return { target: THIS_COMPUTER, folder: null, touched: false };
   const target = targetFor(placeOf(folder), distros, machines);
-  // A place that cannot take a chat: this computer, and the person chooses a folder there.
-  return target ? { target, folder, touched: false } : { target: THIS_COMPUTER, folder: null, touched: true };
+  return target ? { target, folder, touched: false } : onThisComputer(projects, false);
 }
 
 function sameTarget(a: Target, b: Target): boolean {
   return a.distro === b.distro && a.label === b.label && a.ssh?.id === b.ssh?.id && a.ssh?.folder === b.ssh?.folder
-    && (a.ssh?.agents ?? []).join() === (b.ssh?.agents ?? []).join();
+    && JSON.stringify(a.ssh?.agents) === JSON.stringify(b.ssh?.agents);
 }
 
 /** The distros or machines were read: a target that cannot take a chat gives way to this computer
- * with no folder; a machine's agents and folder are filled in from its last Test. */
-export function settlePlace(state: NewChatPlace, distros: readonly Distro[] | null, machines: readonly Machine[] | null): NewChatPlace {
+ * and its newest folder; a machine's agents and folder are filled in from its last Test. */
+export function settlePlace(state: NewChatPlace, distros: readonly Distro[] | null, machines: readonly Machine[] | null, projects: readonly Project[] = []): NewChatPlace {
   const place = placeOfTarget(state.target);
   if (place.kind === 'local') return state;
   const target = targetFor(place, distros, machines);
-  if (!target) return { target: THIS_COMPUTER, folder: null, touched: true };
+  if (!target) return onThisComputer(projects, state.touched);
   return sameTarget(target, state.target) ? state : { ...state, target };
 }
 
@@ -152,5 +157,5 @@ export function pickTarget(state: NewChatPlace, target: Target, projects: readon
  * project and its place; after that a list change never fills in a folder from another place. */
 export function projectsChanged(state: NewChatPlace, projects: readonly Project[], distros: readonly Distro[] | null, machines: readonly Machine[] | null): NewChatPlace {
   if (state.folder || state.touched || !projects[0]) return state;
-  return seedPlace(projects[0], distros, machines);
+  return seedPlace(projects[0], distros, machines, projects);
 }

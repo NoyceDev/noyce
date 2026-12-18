@@ -15,6 +15,7 @@ import type { Chat, Reply, Source } from '../data/source';
 import { commandReply } from '../data/source';
 import { canUseTerminalPush, startTerminalTransport } from '../data/terminal-push';
 import { Confirm } from '../ui/Confirm';
+import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
 import { GitConflicts } from '../ui/GitConflicts';
 import type { RepoState } from '../ui/git-actions';
@@ -1401,14 +1402,25 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
       .catch((e: Error) => { if (current) setError(e.message); });
     return () => { current = false; };
   }, [path, source, retryTick]);
+  // Focus moves in and stays in; Escape or Cancel gives it back to where it was.
+  const dialog = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialog);
+  // The parent passes a new onClose each render; a ref keeps focus from jumping back on every one.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const before = document.activeElement as HTMLElement | null;
+    dialog.current?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) close.current(); };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      if (before && before.isConnected) before.focus({ preventScroll: true });
+    };
+  }, []);
   return (
     <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal browser" role="dialog" aria-modal="true" aria-labelledby="browser-title">
+      <div ref={dialog} className="modal browser" role="dialog" aria-modal="true" aria-labelledby="browser-title" tabIndex={-1}>
         <header className="diff-head"><h2 id="browser-title" className="grow">Choose a folder</h2><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button></header>
         <form className="browser-path" onSubmit={(e) => { e.preventDefault(); if (typed.trim()) setPath(typed.trim()); }}>
           <label htmlFor="browser-input" className="sr">Folder path</label>

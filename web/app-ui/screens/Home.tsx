@@ -24,7 +24,7 @@ function wslFolder(distro: string, path: string): string {
   return clean.startsWith('/') ? `${wslRoot(distro)}${clean.slice(1).replace(/\//g, '\\')}` : clean;
 }
 
-const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+const AGENT_NAMES: Record<string, string> = Object.fromEntries(REMOTE_AGENTS.map((a) => [a.agent, a.name]));
 
 /** The Windows share root of a WSL distribution. */
 function wslRoot(distro: string): string {
@@ -79,7 +79,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     loadMachines(source).then(({ machines: list }) => { if (live) setMachines(list); }).catch(() => { if (live) setMachines([]); });
     return () => { live = false; };
   }, [source]);
-  useEffect(() => { setPlace((p) => settlePlace(p, distros, machines)); }, [distros, machines]);
+  useEffect(() => { setPlace((p) => settlePlace(p, distros, machines, projects)); }, [distros, machines, projects]);
 
   // A project added or archived anywhere updates the picker at once.
   const [projectsHeard, setProjectsHeard] = useState(0);
@@ -94,7 +94,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
 
   const [model, setModel] = useState<string | null>(null);
   // On a machine without the picked agent, switch to one its last Test found.
-  const machineAgents = target.ssh?.agents.join() ?? '';
+  const machineAgents = target.ssh?.agents?.join() ?? '';
   useEffect(() => {
     const found = machineAgents ? machineAgents.split(',') : [];
     if (found[0] && !found.includes(agent)) { onAgent(found[0]); setModel(null); }
@@ -126,7 +126,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const compareModels = models.filter((m) => m.agent === compareWith);
   const compareLevels = target.distro ? [] : compareModels.find((m) => m.id === compareModel)?.reasoningEffort?.levels ?? [];
   const compareProfiles = profiles.filter((p) => p.agent === compareWith);
-  const compareName = AGENT_NAMES[compareWith] ?? compareWith;
+  const compareName = AGENT_NAMES[compareWith] ?? compareWith.replace(/^generic-cli:(plugin:)?/, '');
   const [worktree, setWorktree] = useState(false);
   // Where the new chat's files come from: a folder here, or a hosted repository Noyce prepares.
   const [startFrom, setStartFrom] = useState<'folder' | 'repo'>('folder');
@@ -317,9 +317,11 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     if (target.ssh) {
       const remote = REMOTE_AGENTS.find((a) => a.agent === agent);
       const name = remote?.name ?? AGENT_NAMES[agent] ?? agent;
-      if (compareWith && !target.ssh.agents.includes(compareWith)) { setError(`${AGENT_NAMES[compareWith] ?? compareWith} was not found on ${target.label} at the last Test. Compare with an agent found there, or turn Compare off.`); return false; }
+      // Until the machine list is read, what it has is not known: the machine itself answers.
+      const found = target.ssh.agents;
+      if (compareWith && found && !found.includes(compareWith)) { setError(`${AGENT_NAMES[compareWith] ?? compareWith} was not found on ${target.label} at the last Test. Compare with an agent found there, or turn Compare off.`); return false; }
       if (!remote) { setError(`Noyce cannot start ${name} on another machine. Pick an agent listed under ${target.label} in the agent menu.`); return false; }
-      if (!target.ssh.agents.includes(agent)) { setError(`${name} was not found on ${target.label} at the last Test. Install ${remote.cli} there and press Test in Settings, Machines, or pick an agent the menu lists as found there.`); return false; }
+      if (found && !found.includes(agent)) { setError(`${name} was not found on ${target.label} at the last Test. Install ${remote.cli} there and press Test in Settings, Machines, or pick an agent the menu lists as found there.`); return false; }
       return startRemote(text, true, files, folder?.folder);
     }
     if (!folder) {
@@ -385,17 +387,16 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   };
 
   const stopped = stoppedDistro(target, distros);
-  // Compare with and Isolate in worktree, in the Options menu by Send.
-  const options = (
+  // Compare with and Isolate in worktree, in the Options menu by Send. Compare offers the agents
+  // the agent menu can start where the chat runs: installed ones, terminal and plugin agents too.
+  const options = (startable: { agent: string; name: string }[]) => (
     <div className="new-chat-options">
       {onCompare && (
         <label className="compare-pick">
           Compare with
           <Select value={compareWith} onValueChange={setCompareWith} aria-label="Compare with another agent">
             <SelectOption value="">Off</SelectOption>
-            {target.ssh
-              ? target.ssh.agents.filter((a) => a !== agent).map((a) => <SelectOption key={a} value={a}>{REMOTE_AGENTS.find((r) => r.agent === a)?.name ?? AGENT_NAMES[a] ?? a}</SelectOption>)
-              : (['claude-code', 'codex', 'antigravity'] as const).filter((a) => a !== agent).map((a) => <SelectOption key={a} value={a}>{AGENT_NAMES[a]}</SelectOption>)}
+            {startable.filter((a) => a.agent !== agent).map((a) => <SelectOption key={a.agent} value={a.agent}>{a.name}</SelectOption>)}
           </Select>
         </label>
       )}

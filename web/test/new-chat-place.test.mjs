@@ -58,14 +58,15 @@ test('each target lists only its own folders', () => {
 test('the last project picks the place it lives in, for every place', () => {
   assert.deepEqual(seedPlace(local).target, THIS_COMPUTER);
   assert.deepEqual(seedPlace(wsl).target, { distro: 'Ubuntu-22.04', label: 'WSL: Ubuntu-22.04' });
-  assert.deepEqual(seedPlace(remote).target, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev/api', agents: [] } });
+  // Before the machine list is read, what the machine has is not known (never "none found").
+  assert.deepEqual(seedPlace(remote).target, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev/api', agents: null } });
   assert.deepEqual(seedPlace(remote, distros, machines).target, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev', agents: ['claude-code', 'codex'] } });
   // An old link with only a folder still finds its distro.
   assert.deepEqual(seedPlace(project('x', UNC)).target.distro, 'Ubuntu-22.04');
   assert.deepEqual(seedPlace(null), { target: THIS_COMPUTER, folder: null, touched: false });
 });
 
-test('a stopped distro keeps its folder; a missing distro or machine falls back to this computer with no folder', () => {
+test('a stopped distro keeps its folder; a missing distro or machine falls back to this computer', () => {
   const debian = project('db', '\\\\wsl.localhost\\Debian\\srv\\db', { kind: 'wsl', distro: 'Debian' });
   const kept = settlePlace(seedPlace(debian), distros, machines);
   assert.equal(kept.folder, debian);
@@ -73,13 +74,16 @@ test('a stopped distro keeps its folder; a missing distro or machine falls back 
   assert.equal(stoppedDistro(kept.target, distros), 'WSL: Debian');
   assert.equal(stoppedDistro(seedPlace(wsl).target, distros), null);
   // Not registered (or WSL off, or not Windows): nothing to start there.
-  assert.deepEqual(settlePlace(seedPlace(wsl), [], machines), { target: THIS_COMPUTER, folder: null, touched: true });
+  assert.deepEqual(settlePlace(seedPlace(wsl), [], machines), { target: THIS_COMPUTER, folder: null, touched: false });
+  assert.deepEqual(settlePlace(seedPlace(wsl), [], machines, [wsl, local]), { target: THIS_COMPUTER, folder: local, touched: false });
   // A list not read yet never counts against the folder.
   assert.equal(settlePlace(seedPlace(wsl), null, null).folder, wsl);
   // A removed machine, or one that cannot take a chat now.
-  assert.deepEqual(settlePlace(seedPlace(remote), distros, [machines[0]]), { target: THIS_COMPUTER, folder: null, touched: true });
+  assert.deepEqual(settlePlace(seedPlace(remote), distros, [machines[0]], [remote, local]), { target: THIS_COMPUTER, folder: local, touched: false });
   const blocked = project('b', '/srv/b', ssh('t2', '/srv/b'));
-  assert.deepEqual(settlePlace(seedPlace(blocked), distros, machines), { target: THIS_COMPUTER, folder: null, touched: true });
+  assert.deepEqual(settlePlace(seedPlace(blocked), distros, machines, [blocked, wsl, local]), { target: THIS_COMPUTER, folder: local, touched: false });
+  // A place the person chose stays their choice when it gives way.
+  assert.equal(settlePlace({ ...seedPlace(blocked), touched: true }, distros, machines, [local]).touched, true);
   assert.equal(targetFor({ kind: 'local' }, [], []), THIS_COMPUTER);
 });
 
@@ -116,4 +120,13 @@ test('before anything is chosen, the newest project fills in with its place', ()
   assert.equal(filled.folder, remote);
   assert.equal(filled.target.ssh?.id, 'vm1');
   assert.equal(projectsChanged(empty, [], distros, machines), empty);
+});
+
+test('the newest project on a machine that cannot take a chat gives way to the newest folder here', () => {
+  const blocked = project('b', '/srv/b', ssh('t2', '/srv/b'));
+  assert.deepEqual(projectsChanged(seedPlace(null), [blocked, local], distros, machines), { target: THIS_COMPUTER, folder: local, touched: false });
+  assert.deepEqual(seedPlace(blocked, distros, machines, [blocked, wsl]), { target: THIS_COMPUTER, folder: null, touched: false });
+  // Nothing chosen yet: a folder here that shows up later still fills in.
+  const later = projectsChanged(seedPlace(blocked, distros, machines, [blocked]), [blocked, local], distros, machines);
+  assert.equal(later.folder, local);
 });
