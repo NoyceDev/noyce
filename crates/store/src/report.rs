@@ -617,7 +617,8 @@ impl Database {
                 COUNT(u.dedup_key) AS turns,
                 MIN(u.timestamp) AS earliest,
                 MAX(u.timestamp) AS latest,
-                SUM(CASE WHEN u.cost_basis = 'unknown' THEN 1 ELSE 0 END) AS unpriced
+                SUM(CASE WHEN u.cost_basis = 'unknown' THEN 1 ELSE 0 END) AS unpriced,
+                SUM(CASE WHEN u.cost_basis = 'exact' THEN 1 ELSE 0 END) AS exact
             FROM usage_record u
             JOIN session s ON u.session_id = s.id
             JOIN project p ON s.project_id = p.id
@@ -633,6 +634,7 @@ impl Database {
         let mut total_read = 0u64;
         let mut total_out = 0u64;
         let mut total_turns = 0u64;
+        let mut exact_turns = 0u64;
         let mut global_earliest: Option<String> = None;
         let mut global_latest: Option<String> = None;
 
@@ -646,6 +648,7 @@ impl Database {
             savings: f64,
             turns: u64,
             unpriced: u64,
+            exact: u64,
         }
         let mut raw_items = Vec::new();
 
@@ -683,6 +686,7 @@ impl Database {
                     savings,
                     turns: turns_u,
                     unpriced: row.get::<_, i64>(11)?.max(0) as u64,
+                    exact: row.get::<_, i64>(12)?.max(0) as u64,
                 },
                 earliest,
                 latest,
@@ -707,7 +711,10 @@ impl Database {
                 let full_in = (item.read_tok as f64 / mtok) * custom.input_per_mtok_usd;
                 item.savings = (full_in - read_c).max(0.0);
                 item.unpriced = 0;
+                // A price the person typed in is their estimate, not what the provider billed.
+                item.exact = 0;
             }
+            exact_turns += item.exact;
 
             total_spend += item.cost;
             total_savings += item.savings;
@@ -819,8 +826,11 @@ impl Database {
         Ok(TimelineReport {
             priced_turns: providers.iter().map(|p| p.priced_turns).sum(),
             unpriced_turns,
+            // Exact only when the agent reported what every call cost.
             cost_basis: if unpriced_turns > 0 {
                 TrustLevel::Unknown
+            } else if total_turns > 0 && exact_turns == total_turns {
+                TrustLevel::Exact
             } else {
                 TrustLevel::Estimated
             },
@@ -1170,7 +1180,8 @@ mod tests {
         assert_eq!(rep_all.total_cost_usd, 15.0);
         assert_eq!(rep_all.daily.len(), 2);
         assert_eq!(rep_all.total_tokens, 1_650);
-        assert_eq!(rep_all.cost_basis, TrustLevel::Estimated);
+        // Every call's cost was reported exactly, so the total is exact.
+        assert_eq!(rep_all.cost_basis, TrustLevel::Exact);
         assert_eq!(rep_all.cache_share_pct, Some(0.0));
         assert_eq!(rep_all.daily[0].total_tokens, 1_100);
         assert_eq!(rep_all.daily[1].total_tokens, 550);

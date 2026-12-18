@@ -336,7 +336,7 @@ export class LocalSource implements Source {
 
   async insights(range: Range): Promise<Insights> {
     type Report = {
-      timeline?: { total_tokens?: number; total_cost_usd?: number; priced_turns?: number; unpriced_turns?: number; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number; priced_turns?: number; unpriced_turns?: number }[] };
+      timeline?: { total_tokens?: number; total_cost_usd?: number; priced_turns?: number; unpriced_turns?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number; priced_turns?: number; unpriced_turns?: number }[] };
       roi_by_provider?: { provider: string; spend_usd: number; plan_usd: number; monthly_plan_usd?: number; multiplier: number }[];
     };
     type Heat = { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
@@ -349,7 +349,7 @@ export class LocalSource implements Source {
     const roi = new Map((report.roi_by_provider || []).map((r) => [r.provider, r]));
     return {
       tokens: t.total_tokens ?? 0,
-      ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns),
+      ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis),
       cacheSavedUsd: t.total_cache_savings_usd ?? 0,
       days: (heat?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
       activeDays: heat?.stats.active_days ?? 0,
@@ -419,8 +419,8 @@ export class LocalSource implements Source {
   }
 
   async today(): Promise<Today> {
-    const t = (await get<{ timeline?: { total_tokens?: number; total_cost_usd?: number; priced_turns?: number; unpriced_turns?: number } }>('/api/v1/report?range=today')).timeline || {};
-    return { tokens: t.total_tokens ?? 0, ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns) };
+    const t = (await get<{ timeline?: { total_tokens?: number; total_cost_usd?: number; priced_turns?: number; unpriced_turns?: number; cost_basis?: string } }>('/api/v1/report?range=today')).timeline || {};
+    return { tokens: t.total_tokens ?? 0, ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis) };
   }
 
   async userName(): Promise<string | null> {

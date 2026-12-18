@@ -670,29 +670,36 @@ export function isHiddenProject(name: string): boolean {
 
 export interface ProjectReportRow { name: string; sessions: number; total_tokens?: number | null; cost_usd?: number | null; priced_turns?: number; unpriced_turns?: number }
 
-/** A cost total as the daemon counted it: null when none of its usage has a known price, so it is never shown as zero. */
-export function reportCost(usd: number | null | undefined, priced = 0, unpriced = 0): { costUsd: number | null; basis: Trust } {
-  return { costUsd: unpriced > 0 && priced === 0 ? null : usd ?? 0, basis: unpriced > 0 ? 'unknown' : 'estimated' };
+/** A cost total as the daemon counted it: null when none of its usage has a known price, so it is never shown as zero.
+ * Exact only when the daemon says every call was priced exactly (`basis`). A desktop too old to send the counts
+ * gives no way to tell a real zero from usage with no price, so a zero from it is not known either. */
+export function reportCost(usd: number | null | undefined, priced?: number, unpriced?: number, basis?: string): { costUsd: number | null; basis: Trust } {
+  if (priced == null && unpriced == null) return usd ? { costUsd: usd, basis: 'estimated' } : { costUsd: null, basis: 'unknown' };
+  const missing = unpriced ?? 0;
+  if (missing > 0) return { costUsd: (priced ?? 0) === 0 ? null : usd ?? 0, basis: 'unknown' };
+  return { costUsd: usd ?? 0, basis: basis === 'exact' ? 'exact' : 'estimated' };
 }
 
 /** Insights project list from report rows. Desktop and Remote both use it so they cannot disagree:
  * folders sharing a name are added up, scratch folders hidden, the twelve costliest kept. */
 export function projectTotals(rows: ProjectReportRow[]): Insights['projects'] {
-  const byName = new Map<string, { name: string; chats: number; tokens: number; usd: number; priced: number; unpriced: number }>();
+  const byName = new Map<string, { name: string; chats: number; tokens: number; usd: number; priced: number; unpriced: number; counted: boolean }>();
   for (const row of rows) {
     if (isHiddenProject(row.name)) continue;
-    const p = byName.get(row.name) || { name: row.name, chats: 0, tokens: 0, usd: 0, priced: 0, unpriced: 0 };
+    const p = byName.get(row.name) || { name: row.name, chats: 0, tokens: 0, usd: 0, priced: 0, unpriced: 0, counted: false };
     p.chats += row.sessions;
     p.tokens += row.total_tokens || 0;
     p.usd += row.cost_usd || 0;
     p.priced += row.priced_turns || 0;
     p.unpriced += row.unpriced_turns || 0;
+    // Desktops before the counts send none: their zero cannot be told from usage with no price.
+    p.counted ||= row.priced_turns != null || row.unpriced_turns != null;
     byName.set(row.name, p);
   }
   return [...byName.values()]
     .sort((a, b) => b.usd - a.usd)
     .slice(0, 12)
-    .map(({ name, chats, tokens, usd, priced, unpriced }) => ({ name, chats, tokens, ...reportCost(usd, priced, unpriced) }));
+    .map(({ name, chats, tokens, usd, priced, unpriced, counted }) => ({ name, chats, tokens, ...(counted ? reportCost(usd, priced, unpriced) : reportCost(usd)) }));
 }
 
 /** Why Stop had nothing to stop. An agent waiting on a question in its terminal is not working, and

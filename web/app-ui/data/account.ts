@@ -37,7 +37,7 @@ type Snapshot = {
   waiting?: { id?: string; agent?: string; session_id?: string; host_name?: string; profile_name?: string; remaining_secs?: number }[];
   projects_by_timeline?: Record<string, ProjectReportRow[] | undefined>;
   quota?: (RawWindow & { provider: string; plan?: string | null; state?: string; expired?: boolean; used_pct?: number | null })[];
-  timelines?: Record<string, { total_tokens?: number; total_cost_usd?: number; priced_turns?: number; unpriced_turns?: number; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number; priced_turns?: number; unpriced_turns?: number }[] } | undefined>;
+  timelines?: Record<string, { total_tokens?: number; total_cost_usd?: number; priced_turns?: number; unpriced_turns?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number; priced_turns?: number; unpriced_turns?: number }[] } | undefined>;
   activity_heatmap?: { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
   roi_by_timeline?: Record<string, { roi_by_provider?: { provider: string; plan_usd: number; monthly_plan_usd?: number; multiplier: number }[] }>;
 };
@@ -512,7 +512,7 @@ export class AccountSource implements Source {
 
   async today(): Promise<Today> {
     const t = (await this.snap()).timelines?.today || {};
-    return { tokens: t.total_tokens ?? 0, ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns) };
+    return { tokens: t.total_tokens ?? 0, ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis) };
   }
 
   async userName(): Promise<string | null> {
@@ -869,7 +869,7 @@ export class AccountSource implements Source {
     const projects = projectTotals(reported || (s.sessions || []).map((row) => ({ name: row.project_name || 'No project', sessions: 1, total_tokens: row.total_tokens, cost_usd: row.total_cost_usd, priced_turns: row.priced_turns, unpriced_turns: row.unpriced_turns })));
     return {
       tokens: t.total_tokens ?? 0,
-      ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns),
+      ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis),
       cacheSavedUsd: t.total_cache_savings_usd ?? 0,
       days: (s.activity_heatmap?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
       activeDays: s.activity_heatmap?.stats.active_days ?? 0,

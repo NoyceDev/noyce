@@ -16,7 +16,8 @@ test('project totals add same-name folders and hide scratch folders', () => {
   assert.deepEqual(source.projectTotals(rows), [
     { name: 'daemon', chats: 5, tokens: 500, costUsd: 4, basis: 'estimated' },
     { name: 'web', chats: 1, tokens: 50, costUsd: 0.5, basis: 'estimated' },
-    { name: 'noprice', chats: 1, tokens: 5, costUsd: 0, basis: 'estimated' },
+    // An older desktop sends no priced or unpriced counts, so its zero is not known.
+    { name: 'noprice', chats: 1, tokens: 5, costUsd: null, basis: 'unknown' },
   ]);
 });
 
@@ -26,6 +27,14 @@ test('a cost with no known price is never a zero, and a partly priced one says s
   assert.deepEqual(source.reportCost(1.2, 3, 0), { costUsd: 1.2, basis: 'estimated' });
   // No usage at all is a real zero.
   assert.deepEqual(source.reportCost(0, 0, 0), { costUsd: 0, basis: 'estimated' });
+  // Exact only when the daemon says every call was priced exactly.
+  assert.deepEqual(source.reportCost(1.2, 3, 0, 'exact'), { costUsd: 1.2, basis: 'exact' });
+  assert.deepEqual(source.reportCost(1.2, 3, 0, 'estimated'), { costUsd: 1.2, basis: 'estimated' });
+  assert.deepEqual(source.reportCost(1.2, 2, 1, 'exact'), { costUsd: 1.2, basis: 'unknown' });
+  // An older desktop sends no counts: a cost it reports is an estimate, a zero is not known.
+  assert.deepEqual(source.reportCost(1.2), { costUsd: 1.2, basis: 'estimated' });
+  assert.deepEqual(source.reportCost(0), { costUsd: null, basis: 'unknown' });
+  assert.deepEqual(source.reportCost(undefined), { costUsd: null, basis: 'unknown' });
   assert.deepEqual(source.projectTotals([
     { name: 'a', sessions: 1, total_tokens: 1, cost_usd: 0, priced_turns: 0, unpriced_turns: 2 },
     { name: 'b', sessions: 1, total_tokens: 1, cost_usd: 0.5, priced_turns: 1, unpriced_turns: 0 },
