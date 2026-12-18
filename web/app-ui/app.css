@@ -35,6 +35,8 @@
   --attention: #E39A6E;
   --on-attention: #07171D;
   --brand-mark: #DD9064;
+  --brand-lane-light: #FFB38A;
+  --brand-lane-deep: #B85A2A;
   --toggle-on: #5E7F85;
   --toggle-knob: #F5EEE5;
   --ok: #BCD1C1;
@@ -100,6 +102,8 @@
   --attention: #A4511F;
   --on-attention: #FFFFFF;
   --brand-mark: #103C46;
+  --brand-lane-light: #103C46;
+  --brand-lane-deep: #103C46;
   --ok: #2F6B4A;
   --warn: #8A5300;
   --on-warn: #FFFFFF;
@@ -141,6 +145,8 @@
     --attention: #A4511F;
     --on-attention: #FFFFFF;
     --brand-mark: #103C46;
+    --brand-lane-light: #103C46;
+    --brand-lane-deep: #103C46;
     --ok: #2F6B4A;
     --warn: #8A5300;
     --on-warn: #FFFFFF;
