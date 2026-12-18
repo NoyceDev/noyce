@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
-import { expect, test } from './fixtures';
+import { expect, reportInstalled, test } from './fixtures';
 import { type Daemon, startDaemon } from './daemon';
 // Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).
 test.use({ claudeInstalled: true });
@@ -48,8 +48,12 @@ async function pinStatus(page: Page, world: { claudeSignedIn: boolean; pinUsable
 
 test.describe('a fresh install whose agents already have history', () => {
   let fresh: Daemon;
-  // The default seed is Claude Code and Codex logs: outside history, not Noyce use.
-  test.beforeEach(async () => { fresh = await startDaemon({ setup: 'fresh' }); });
+  // The default seed is Claude Code and Codex logs: outside history, not Noyce use. Its console
+  // reports Claude Code installed, as the file's `claudeInstalled` does for the worker's daemon.
+  test.beforeEach(async ({ page }) => {
+    fresh = await startDaemon({ setup: 'fresh' });
+    await reportInstalled(page, fresh.base, ['claude']);
+  });
   test.afterEach(async () => { await fresh.stop(); });
 
   test('opens setup with live agent checks, moves focus to each step and resumes where it was left', async ({ page }) => {
@@ -77,8 +81,8 @@ test.describe('a fresh install whose agents already have history', () => {
     await expect(page.getByRole('dialog', { name: 'Set up Noyce' }).getByRole('heading', { name: 'Pick your first project' })).toBeFocused();
 
     // Close keeps progress and does not reopen by itself; Settings runs it again. (An agent is
-    // pinned as installed so a machine with none does not get the no-agent reminder here.)
-    await pinStatus(page, { claudeSignedIn: true });
+    // pinned as installed and signed in so a machine with none does not get the no-agent reminder here.)
+    await pinStatus(page, { claudeSignedIn: true, pinUsable: true });
     await page.getByRole('button', { name: /^Close setup/ }).click();
     await expect(dialog).toBeHidden();
     await page.reload();

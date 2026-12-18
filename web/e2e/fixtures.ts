@@ -1,4 +1,4 @@
-import { test as base, expect } from '@playwright/test';
+import { type Page, test as base, expect } from '@playwright/test';
 import { type Daemon, startDaemon } from './daemon';
 
 interface Fixtures {
@@ -6,6 +6,18 @@ interface Fixtures {
   openApp: (hash?: string) => Promise<void>;
   /** Off by default: when on, the model catalog reports Claude Code installed, see `page`. */
   claudeInstalled: boolean;
+  /** More agents the model catalog reports installed, for specs that need two (Compare with). */
+  alsoInstalled: string[];
+}
+
+/** Makes the model catalog at `origin` report these agents installed, as on a computer that has their CLIs. */
+export async function reportInstalled(page: Page, origin: string, agents: string[]): Promise<void> {
+  await page.route(`${origin}/api/v1/model-catalog**`, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json() as { providers?: { agent?: string; installed?: boolean | null }[] };
+    for (const p of json.providers ?? []) if (p.agent && agents.includes(p.agent) && p.installed === false) p.installed = true;
+    await route.fulfill({ response, json });
+  });
 }
 
 /** One real daemon per worker; every test opens the app in a fresh browser context. */
@@ -19,19 +31,15 @@ export const test = base.extend<Fixtures, { daemon: Daemon }>({
     { scope: 'worker' },
   ],
   claudeInstalled: [false, { option: true }],
+  alsoInstalled: [[], { option: true }],
   // CI machines have no agent CLIs, and a new chat with none shows a setup card instead of the
   // message box (issue #709). A spec that needs the new chat's message box turns this on
   // (`test.use({ claudeInstalled: true })`): its console then runs as on a developer's computer
-  // with Claude Code installed. Every other spec sees what the daemon really reports.
-  page: async ({ page, daemon, claudeInstalled }, use) => {
-    if (claudeInstalled) {
-      await page.route(`${daemon.base}/api/v1/model-catalog**`, async (route) => {
-        const response = await route.fetch();
-        const json = await response.json() as { providers?: { agent?: string; installed?: boolean | null }[] };
-        for (const p of json.providers ?? []) if (p.agent === 'claude' && p.installed === false) p.installed = true;
-        await route.fulfill({ response, json });
-      });
-    }
+  // with Claude Code installed. Every other spec sees what the daemon really reports. A spec that
+  // starts its own daemon calls `reportInstalled` for it.
+  page: async ({ page, daemon, claudeInstalled, alsoInstalled }, use) => {
+    const agents = [...(claudeInstalled ? ['claude'] : []), ...alsoInstalled];
+    if (agents.length) await reportInstalled(page, daemon.base, agents);
     await use(page);
   },
   openApp: async ({ page, daemon }, use) => {
