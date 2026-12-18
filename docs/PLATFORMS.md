@@ -17,7 +17,7 @@ Agent habits use the shared Noyce MCP server on all three operating systems. Cla
 | macOS arm64 | Verified: CI archive and packaged smoke | Verified: `Noyce-<version>-arm64.dmg` and `.zip` built in CI | Not signed or notarized |
 | macOS x64 | Verified: CI archive and packaged smoke | Verified: `Noyce-<version>-x64.dmg` and `.zip` built in CI | Not signed or notarized |
 | Linux x64 (`ubuntu-22.04`) | Verified: CI archive and packaged smoke | Verified: `noyce-desktop_<version>_amd64.deb` and `.zip` built in CI; the Forge config also defines an `.rpm` | None |
-| Linux arm64 | Verified: native archive on an arm64 runner | None | None |
+| Linux arm64 | Verified: native archive on an arm64 runner and packaged smoke | None | None |
 | Linux x64 musl | Verified: static binary, packaged smoke | None | None |
 
 Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. The update manifest carries the two Windows installers and `android-console`, the console the Android app downloads to stay current between APK updates; macOS, Linux, npm and Homebrew installs are told a new version exists and how to get it (the downloads page, `npm install -g @noycedev/cli@latest` or `brew upgrade noyce`). A Scoop install runs the Windows setup, so it updates in the app. A standalone CLI (release archive or `noyce.exe`) is pointed at the downloads page.
@@ -102,7 +102,7 @@ A saved default that is no longer installed falls back to the platform default. 
 ### Verified
 - Release daemon builds and tarballs for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, and `x86_64-unknown-linux-musl` through the npm release build.
 - Clippy, tests, desktop tests under `xvfb-run` and console e2e on `ubuntu-latest`.
-- Desktop `.deb` and `.zip` packaging, and the packaged smoke test of the CLI archive, on `ubuntu-22.04` (x64).
+- Desktop `.deb` and `.zip` packaging on `ubuntu-22.04` (x64), and the packaged smoke test of the CLI archive on x64 and arm64.
 
 ### Known gaps
 - `.rpm` is configured in Electron Forge but not built in CI.

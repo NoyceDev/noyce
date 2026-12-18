@@ -1,5 +1,5 @@
 {
-  "_comment": "Platforms whose packages for the current version are not built yet keep serving these versions. Set each to the current version (web/package.json) once its packages are on the GitHub release.",
+  "_comment": "The release install.sh and the download links serve for macOS and Linux (unix) and the Windows on ARM command-line zip. bump-version.mjs sets each to the new version, since every platform ships in each release; with --pre-release it leaves them at the last stable release.",
   "unix": "2.3.2",
   "windowsArm64Cli": "2.3.2"
 }

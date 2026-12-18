@@ -5,7 +5,7 @@
 //
 //   node scripts/smoke/desktop-mac-smoke.mjs --app /Applications/Noyce.app --out smoke-shots --version 2.0.1
 //
-// Needs playwright-core resolvable (npm i --no-save playwright-core). The packaged app's fuses block
+// Needs playwright-core resolvable (npm i --no-save playwright-core@1.64.1, the version ci.yml installs). The packaged app's fuses block
 // --inspect, so Playwright attaches over Chromium's remote debugging port instead.
 // CI installs playwright-core next to this script (npm i --prefix scripts/smoke playwright-core@1).
 import { execFileSync, spawn } from 'node:child_process';

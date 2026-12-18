@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Add the Windows on ARM installer to a prepared update manifest.
 //
-// Noyce-Setup-arm64.exe is built natively in CI (ci.yml package=true, windows-11-arm), after the
-// local Windows x64 packaging prepared latest.json. Download that artifact into the assets
-// directory, run this, then sign the manifest again with sign-update-manifest.mjs: the new entry
+// Noyce-Setup-arm64.exe is built natively in CI (release-build.yml, windows-11-arm).
+// prepare-windows-release.mjs downloads it into the assets directory and runs this after
+// prepare-update-manifest.mjs; then sign the manifest with sign-update-manifest.mjs: the new entry
 // and the version signature are only trusted once signed.
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
 try {
@@ -28,6 +28,8 @@ try {
   delete manifest.version_signature;
   for (const asset of Object.values(manifest.platforms)) { delete asset.signature; delete asset.asset_signature; }
   const temporary = `${manifestPath}.arm64-part`;
+  // Only ever a partial write: a killed run leaves it, and the exclusive write below would stop on it.
+  rmSync(temporary, { force: true });
   writeFileSync(temporary, JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
   renameSync(temporary, manifestPath);
   console.log(`Added win32-arm64 to the v${version} manifest. Sign it again before publishing.`);

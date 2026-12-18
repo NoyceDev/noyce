@@ -19,8 +19,10 @@ for (const dir of [shim, platform]) {
 }
 
 const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-npm-smoke-'));
+// On Windows npm and noyce.cmd start through cmd, which splits unquoted paths at spaces (a temp folder under a user name with one).
+const quote = (arg) => (process.platform === 'win32' && /\s/.test(arg) ? `"${arg}"` : arg);
 function run(command, args, cwd, env = process.env) {
-  const result = spawnSync(command, args, { cwd, env, encoding: 'utf8', shell: process.platform === 'win32' });
+  const result = spawnSync(quote(command), args.map(quote), { cwd, env, encoding: 'utf8', shell: process.platform === 'win32' });
   if (result.error || result.status !== 0) {
     throw new Error(`${command} ${args.join(' ')} failed: ${result.error?.message || result.stderr}`);
   }

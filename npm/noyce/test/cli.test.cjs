@@ -25,6 +25,6 @@ test('runs the installed platform binary and forwards arguments and exit status'
     assert.equal(result.stdout, 'forwarded');
     assert.equal(result.status, 17);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
   }
 });
