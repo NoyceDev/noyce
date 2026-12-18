@@ -1006,13 +1006,6 @@ pub mod client {
     /// Budget for the daemon to answer a short request.
     pub const REPLY_BUDGET: Duration = Duration::from_millis(500);
 
-    /// `path` by its real path where the hook runs (links followed, in WSL too), so the daemon
-    /// can tell whether an edit stays inside its project. As given when it cannot be read.
-    #[must_use]
-    pub fn real_path(path: &str) -> String {
-        crate::remote_scope::real_spelling(path).unwrap_or_else(|| path.to_owned())
-    }
-
     /// Where the running daemon listens.
     #[derive(Debug, Clone)]
     pub struct Endpoint {

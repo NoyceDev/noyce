@@ -581,11 +581,11 @@ fn hook_permission_request(payload: &serde_json::Value) {
         Vec::new()
     };
     let summary = approval::summarize_tool(tool, tool_input);
-    // The file an edit writes, so a trusted project answers only edits inside it.
-    let paths: Vec<String> = ["file_path", "notebook_path"]
+    // The file an edit writes, as given, so a trusted project answers only edits inside it.
+    // The daemon reads its real path: nothing here touches the disk before the connect budget.
+    let paths: Vec<&str> = ["file_path", "notebook_path"]
         .iter()
         .filter_map(|key| tool_input.get(*key).and_then(|v| v.as_str()))
-        .map(noyce_daemon::approvals::client::real_path)
         .collect();
     // Noyce's id for the chat, so the console and phone can put the card in it.
     let session = format!("claude-code:{session}");
