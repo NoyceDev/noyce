@@ -1382,6 +1382,7 @@ dependencies = [
  "noyce-store",
  "reqwest",
  "serde_json",
+ "sysinfo",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
@@ -1450,6 +1451,7 @@ dependencies = [
  "toml",
  "tower",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

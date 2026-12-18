@@ -98,7 +98,7 @@ export default function Page() {
           <li>Settings then shows Pick your repositories. Select Choose repositories to open GitHub&apos;s install page for the Noyce app, and choose the repositories Noyce may use. The page notices when you are done.</li>
           <li>To change the list later, use Change which ones under the same section.</li>
         </ol>
-        <p>If the app is not installed yet, the Repository picker on the new chat screen shows Choose repositories on GitHub. If the GitHub CLI is signed in on this computer, Noyce uses that sign-in when the app is not installed, so you can skip the app.</p>
+        <p>If the app is not installed yet, the repository picker (Start from a repository... in the folder chip on the new chat screen) shows Choose repositories on GitHub. If the GitHub CLI is signed in on this computer, Noyce uses that sign-in when the app is not installed, so you can skip the app.</p>
       </section>
 
       <section>

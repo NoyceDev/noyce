@@ -74,6 +74,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Headless host (daemon)"}</h2>
+        <Cmd name="noyce sign-in-code"><p>{"Prints this machine's sign-in sync code, for a VM or server you reach over SSH. Type it on the computer that approves this machine, under Settings > Machines > Sign-in sync. Says so when sign-in sync is off here or the machine has not synced with your account yet."}</p></Cmd>
         <Cmd name="noyce host"><p>{"For a machine without the desktop app. status shows the host's identity, capabilities and paired devices. enroll --confirm turns on account Remote access; it needs a signed-in Noyce account on that machine, and says to sign in from the Noyce app under Settings > Account when there is none. revoke removes all devices and turns Remote off, or --device ID removes one."}</p></Cmd>
       </section>
       <section>

@@ -24,7 +24,7 @@ export async function readDaemon(home: string): Promise<string | null> {
     if (!url) return null;
     const parsed = new URL(url);
     const healthy = await new Promise<boolean>(resolve => {
-      const request = get({ hostname: '127.0.0.1', port: parsed.port, path: '/health', headers: { Authorization: `Bearer ${parsed.searchParams.get('token')}`, Host: `127.0.0.1:${parsed.port || '80'}` }, timeout: 1000 }, response => { response.resume(); resolve(response.statusCode === 200); });
+      const request = get({ hostname: '127.0.0.1', port: parsed.port, path: '/health', headers: { Authorization: `Bearer ${parsed.searchParams.get('token')}`, Host: `127.0.0.1:${parsed.port || '80'}` }, timeout: 3000 }, response => { response.resume(); resolve(response.statusCode === 200); });
       request.on('timeout', () => request.destroy());
       request.on('error', () => resolve(false));
     });
@@ -32,6 +32,57 @@ export async function readDaemon(home: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/** A child that started and has not exited, so stopping it cannot hit a reused PID. */
+export function childRunning<T extends { pid?: number; exitCode: number | null; signalCode: NodeJS.Signals | null }>(child: T | null): child is T {
+  return !!child && child.pid !== undefined && child.exitCode === null && child.signalCode === null;
+}
+
+/**
+ * Starts the daemon and waits until `read` finds it answering, or the deadline passes. A running
+ * daemon keeps its lock, so a copy started next to it only prints "already active" and exits.
+ * Starting regardless means a stale daemon.json whose PID now belongs to another process cannot
+ * keep Noyce from opening.
+ */
+export async function startDaemon(spawnDaemon: () => { exitedEarly: () => boolean }, read: () => Promise<string | null>, deadlineMs = 40_000, intervalMs = 250): Promise<string | null> {
+  let spawned = spawnDaemon();
+  let retried = false;
+  for (const deadline = Date.now() + deadlineMs; Date.now() < deadline;) {
+    await new Promise(resolve => setTimeout(resolve, intervalMs));
+    const url = await read();
+    if (url) return url;
+    // Retry once if the first copy exited early during AV/login contention.
+    if (spawned.exitedEarly() && !retried) {
+      retried = true;
+      await new Promise(resolve => setTimeout(resolve, 500));
+      const raceUrl = await read();
+      if (raceUrl) return raceUrl;
+      spawned = spawnDaemon();
+    }
+  }
+  return null;
+}
+
+/** Notification bodies from the daemon's claim reply: strings only, single-line, at most 512 characters. */
+export function noticeBodies(reply: unknown): string[] {
+  const messages = (reply as { messages?: unknown } | null)?.messages;
+  if (!Array.isArray(messages)) return [];
+  return messages.filter((m): m is string => typeof m === 'string')
+    // eslint-disable-next-line no-control-regex -- notification text is one plain line
+    .map(m => m.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 512))
+    .filter(Boolean)
+    .slice(0, 5);
+}
+
+/**
+ * Claims the daemon's pending notices. A claim marks them shown, so nothing is claimed where this
+ * system cannot show a notification (the daemon then uses its own helper), and the wait is longer
+ * than a plain request's: a reply that arrives after the wait is lost.
+ */
+export async function claimNotices(baseUrl: string, canShow: boolean, request: typeof daemonRequest = daemonRequest): Promise<string[]> {
+  if (!canShow) return [];
+  return noticeBodies(await request(baseUrl, 'POST', '/api/v1/notifications/claim', 15_000));
 }
 
 /** Authenticated request to the local daemon; resolves parsed JSON, or null on any failure (fail open). */

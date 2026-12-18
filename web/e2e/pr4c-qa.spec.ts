@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test, expect } from './fixtures';
+import { test, expect, setTheme } from './fixtures';
 
 for (const width of [1440, 960, 390]) {
   for (const stress of [false, true]) {
@@ -43,7 +43,7 @@ for (const width of [1440, 960, 390]) {
       const output = process.env.NOYCE_FOLLOWUP_QA_DIR;
       if (output) fs.mkdirSync(output, { recursive: true });
       for (const theme of ['dark', 'light']) {
-        await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+        await setTheme(page, theme);
         const audit = await new AxeBuilder({ page }).include('.question-card').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
         expect(audit.violations).toEqual([]);
         if (output) await card.screenshot({ path: path.join(output, `question-${scenario}-${width}-${theme}.png`) });

@@ -1,6 +1,8 @@
 import { test, expect } from './fixtures';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
+// Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).
+test.use({ claudeInstalled: true });
 
 /** The token form sits under a closed "instead" area once sign-in is offered: open it. */
 async function openTokenForm(page: import('@playwright/test').Page) {

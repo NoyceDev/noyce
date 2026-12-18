@@ -8,7 +8,11 @@
 //! Every launch Noyce makes looks the level up here (`noyce_pty` calls [`launch_level`]) and
 //! starts the agent with its own flags for it (`noyce_pty::project_trust_args`). A host keeps the
 //! mode it started with, so the setting reports which running agents need a restart.
-//! At any trusted level, the agent's "do you trust this folder" screen is answered for you.
+//! At any trusted level (above Ask), the agent's "do you trust this folder" screen is answered
+//! for you, on this computer, in WSL, on an SSH machine and on a VM, and so it is in a project
+//! the person remembered with "Trust this project" (`session_setup::answers_trust`). Otherwise
+//! it never is: that screen guards against code a repository runs by itself (Claude Code hooks
+//! and project MCP servers, a Codex project config), so the person answers it.
 
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
@@ -233,6 +237,125 @@ fn launch_level(host: &str, agent: &str, repo: &Path) -> Option<String> {
     level.trusted().then(|| level.as_str().to_owned())
 }
 
+/// Notes what a host started for a run nobody watches may do without asking (its
+/// [`noyce_pty::UNATTENDED_ENV`] in `env`): edits as Trust edits, commands as Trust fully. Such
+/// a run skips the launch lookup, so without the note an edit its agent chose to ask about
+/// would be answered by the level. Agents without such options ask as at Ask: no note.
+pub(crate) fn note_unattended(host: &str, agent: &str, env: &[(String, String)]) {
+    let Some((_, access)) = env
+        .iter()
+        .find(|(key, _)| key == noyce_pty::UNATTENDED_ENV)
+        .filter(|_| has_permission_flags(agent))
+    else {
+        return;
+    };
+    let level = if access == "commands" {
+        Level::Full
+    } else {
+        Level::Edits
+    };
+    if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
+        tracing::debug!(%error, "could not note the trust a host started with");
+    }
+}
+
+tokio::task_local! {
+    static UNWATCHED: ();
+}
+
+/// Runs `work` as a start nobody asked for just now: auto-resume, resume on reset, a scheduled
+/// or queued message, a worker's or a run's message to a chat. A chat it starts or wakes never
+/// gets Skip all permissions ([`unwatched_env`]).
+pub(crate) async fn unwatched<F: std::future::Future>(work: F) -> F::Output {
+    UNWATCHED.scope((), work).await
+}
+
+/// The trust entry for a host started inside [`unwatched`]: the project's level with Skip all
+/// capped at Trust fully, noted as what the host started with. `None` outside it (and at Ask),
+/// so the launch asks [`launch_level`] and a Resume the person clicks keeps the project's level.
+pub(crate) fn unwatched_env(host: &str, agent: &str, repo: &Path) -> Option<(String, String)> {
+    UNWATCHED.try_with(|()| ()).ok()?;
+    if !has_permission_flags(agent) {
+        return None;
+    }
+    let level = match level_for(repo) {
+        Level::SkipAll => Level::Full,
+        level => level,
+    };
+    if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
+        tracing::debug!(%error, "could not note the trust a host started with");
+    }
+    level.trusted().then(|| {
+        (
+            noyce_pty::PROJECT_TRUST_ENV.to_owned(),
+            level.as_str().to_owned(),
+        )
+    })
+}
+
+/// The level the running host behind `session_id` (its own id, or the agent's session id)
+/// started with, as [`launch_level`] or [`unwatched_env`] noted it: `None` when no host is
+/// found or it noted none. A host that did not know its agent's chat yet is found by the
+/// daemon's binding. Until that binding exists (a fresh chat whose transcript is not read
+/// yet), any live host of `agent` in `path` that knows no chat and started below Skip all may
+/// be the one asking, so its level is taken, Trust edits or Trust fully first when several
+/// could be: that only ever asks the person more.
+pub(crate) fn launched_with(
+    db: &Database,
+    agent: &str,
+    session_id: &str,
+    path: &str,
+) -> Option<Level> {
+    let agent = noyce_core::canonical_agent(agent);
+    let prefix = format!("{agent}:");
+    let native = if session_id.starts_with(&prefix) {
+        session_id.to_owned()
+    } else {
+        format!("{prefix}{session_id}")
+    };
+    let hosted = noyce_pty::list_active_sessions();
+    if let Some(host) = hosted
+        .iter()
+        .find(|host| host.session_id == session_id || host.native_id.as_deref() == Some(&native))
+    {
+        return launched_level(&host.session_id);
+    }
+    let bound = crate::remote::binding_sessions(db, &[&native], &hosted)
+        .ok()
+        .and_then(|sessions| {
+            crate::remote::conversation_host(db, &native, &sessions, &hosted)
+                .ok()
+                .flatten()
+        });
+    if let Some(host) = bound {
+        return launched_level(&host.session_id);
+    }
+    let root = normalize(path);
+    hosted
+        .iter()
+        .filter(|host| {
+            host.native_id.is_none()
+                && !matches!(db.host_native_id(&host.session_id), Ok(Some(_)))
+                && noyce_core::canonical_agent(&host.agent) == agent
+                && candidates(Path::new(&host.repo_path))
+                    .iter()
+                    .any(|folder| within(folder, &root))
+        })
+        .filter_map(|host| {
+            launched_level(&host.session_id).filter(|level| *level != Level::SkipAll)
+        })
+        // Any of them may be asking: one at its trust flags sends the edit to the person.
+        .max_by_key(|level| matches!(level, Level::Edits | Level::Full))
+}
+
+/// Whether an agent that started with `launched` holds `tool` by its own choice: at Trust edits
+/// or Trust fully its options already let it make ordinary edits in the project, so an edit it
+/// still holds (a protected file, a path outside) is one it chose to ask about. Only the person
+/// answers it; a host at Skip all asks nothing.
+pub(crate) fn asks_by_choice(launched: Option<Level>, tool: &str) -> bool {
+    matches!(launched, Some(Level::Edits | Level::Full)) && is_edit(tool)
+}
+
 /// The trust arguments for an agent started some other way (an SSH host's folder label).
 pub(crate) fn args_for(agent: &str, folder: &str) -> Vec<String> {
     let agent = match agent {
@@ -251,20 +374,159 @@ const EDIT_TOOLS: [&str; 7] = [
     "move",
     "applypatch",
 ];
-const COMMAND_TOOLS: [&str; 3] = ["bash", "execute", "shell"];
+const COMMAND_TOOLS: [&str; 4] = ["bash", "powershell", "execute", "shell"];
 
-/// Whether a request held for approval in `path` is already covered by the project's level:
-/// the folder-trust screen at any trusted level, edits at `edits`, edits and commands at `full`.
-/// Anything else (web, other tools, asking for more access) still asks.
-pub(crate) fn covers(path: &Path, tool: &str) -> bool {
-    let level = level_for(path);
-    let tool = tool.to_ascii_lowercase();
+/// Whether `tool` held for `agent` is a command from an agent that keeps its own sandbox at
+/// every trusted level below Skip all (Codex `workspace-write`, Antigravity `--sandbox`).
+/// Such an agent asks only to run a command outside that sandbox, so the person decides.
+pub(crate) fn leaves_sandbox(agent: &str, tool: &str) -> bool {
+    matches!(noyce_core::canonical_agent(agent), "codex" | "antigravity")
+        && COMMAND_TOOLS.contains(&tool.to_ascii_lowercase().as_str())
+}
+
+/// Files and folders in a project that make an agent, an editor or a tool run code there
+/// (hooks, project MCP servers and skills, agent, editor, shell and build tool settings,
+/// Claude Code's protected paths): an edit to one, at any depth, is the person's to allow, as
+/// the folder-trust screen is.
+const RUNS_CODE: &[&str] = &[
+    // Git and agents.
+    ".git",
+    ".gitconfig",
+    ".gitmodules",
+    ".gitattributes",
+    ".claude",
+    ".claude.json",
+    ".mcp.json",
+    ".codex",
+    ".agents",
+    ".agent",
+    ".gemini",
+    ".opencode",
+    "opencode.json",
+    "opencode.jsonc",
+    // Editors and containers.
+    ".vscode",
+    ".idea",
+    ".cursor",
+    ".zed",
+    ".devcontainer",
+    ".devcontainer.json",
+    ".config",
+    // Shells and environments.
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_aliases",
+    ".bash_logout",
+    ".zshrc",
+    ".zprofile",
+    ".zshenv",
+    ".zlogin",
+    ".zlogout",
+    ".profile",
+    ".envrc",
+    "mise.toml",
+    ".mise.toml",
+    ".mise",
+    // Hooks and tools.
+    ".husky",
+    ".pre-commit-config.yaml",
+    "lefthook.yml",
+    "lefthook.yaml",
+    ".lefthook.yml",
+    ".lefthook.yaml",
+    ".ripgreprc",
+    "pyrightconfig.json",
+    // Package managers and build tools.
+    ".cargo",
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    ".yarn",
+    ".pnp.cjs",
+    ".pnp.loader.mjs",
+    ".pnpmfile.cjs",
+    "bunfig.toml",
+    ".bunfig.toml",
+    ".bazelrc",
+    ".bazelversion",
+    ".bazeliskrc",
+    ".mvn",
+    "gradle-wrapper.properties",
+    "maven-wrapper.properties",
+];
+
+/// Whether `rest`, a path inside the project, passes through one of [`RUNS_CODE`]: without
+/// case (macOS and Windows), and as Windows reads a name (trailing dots and spaces, and a
+/// `:stream` suffix, dropped).
+fn runs_code(rest: &str) -> bool {
+    rest.split('/').any(|part| {
+        let name = part.split(':').next().unwrap_or_default();
+        let name = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+        RUNS_CODE.contains(&name.as_str())
+    })
+}
+
+/// Whether `tool` is an edit.
+pub(crate) fn is_edit(tool: &str) -> bool {
+    EDIT_TOOLS.contains(&tool.to_ascii_lowercase().as_str())
+}
+
+/// Whether a held request stays in the project folder `project`: anything but an edit, or an
+/// edit whose every file (`files`, as the agent names them, never none) is inside it by its
+/// real path on this computer and does not pass through one of [`RUNS_CODE`]. A WSL or SSH
+/// chat's files cannot be read by their real path here (a link there could lead out), and
+/// reading them there takes longer than a held request may wait, so they are not inside.
+pub(crate) fn stays_inside(project: &Path, tool: &str, files: &[String]) -> bool {
+    if !is_edit(tool) {
+        return true;
+    }
+    // The project as written and by its real path, as the files are compared by theirs.
+    let roots: Vec<String> = std::iter::once(normalize(&project.to_string_lossy()))
+        .chain(crate::remote_scope::real_spelling(
+            &project.to_string_lossy(),
+        ))
+        .filter(|root| !root.contains("://"))
+        .collect();
+    !files.is_empty()
+        && files.iter().all(|file| {
+            crate::remote_scope::real_spelling(file)
+                .or_else(|| crate::remote_scope::real_spelling(&normalize(file)))
+                .is_some_and(|real| {
+                    roots
+                        .iter()
+                        .any(|root| within(&real, root) && !runs_code(&real[root.len()..]))
+                })
+        })
+}
+
+/// Whether a request `agent` holds for approval in `path` is already covered by the project's
+/// level: the folder-trust screen at any trusted level, edits inside the project
+/// ([`stays_inside`]) at `edits`, those and Claude Code's commands at `full` (its `full`
+/// options already allow `Bash` and `PowerShell`), and everything at an attended `skip_all`.
+/// Codex and Antigravity commands ([`leaves_sandbox`]), other agents' commands, edits outside
+/// the project and anything else (web, other tools, asking for more access) still ask. A run
+/// nobody watches, or a chat Noyce started again by itself (`unattended`), never gets Skip
+/// all: it is covered as at `full`.
+pub(crate) fn covers(
+    path: &Path,
+    agent: &str,
+    tool: &str,
+    files: &[String],
+    unattended: bool,
+) -> bool {
+    let level = match level_for(path) {
+        Level::SkipAll if unattended => Level::Full,
+        level => level,
+    };
+    let edit = is_edit(tool) && stays_inside(path, tool, files);
     match level {
         Level::Ask => false,
-        _ if tool == "trustfolder" => true,
-        Level::Edits => EDIT_TOOLS.contains(&tool.as_str()),
+        _ if tool.eq_ignore_ascii_case("trustfolder") => true,
+        Level::Edits => edit,
         Level::Full => {
-            EDIT_TOOLS.contains(&tool.as_str()) || COMMAND_TOOLS.contains(&tool.as_str())
+            edit || (noyce_core::canonical_agent(agent) == "claude-code"
+                && COMMAND_TOOLS.contains(&tool.to_ascii_lowercase().as_str()))
         }
         Level::SkipAll => true,
     }
@@ -282,9 +544,23 @@ pub(crate) fn unattended_access(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// Whether the agent's "do you trust this folder" screen may be answered for the person.
-pub(crate) fn answers_folder_question(repo_path: &str) -> bool {
-    level_for(Path::new(repo_path)).trusted()
+/// Whether the agent's "do you trust this folder" screen may be answered for the person in
+/// `folder` by its level: its project is trusted above Ask, cloned by Noyce or not.
+fn answers_in(folder: &str) -> bool {
+    level_for(Path::new(folder)).trusted()
+}
+
+/// [`answers_in`] for a hosted chat. An SSH chat in a worktree reads its repository's folder.
+pub(crate) async fn answers_folder_question(
+    db: &Arc<Mutex<Database>>,
+    record: &noyce_pty::SessionRecord,
+) -> bool {
+    if !record.repo_path.starts_with("ssh://") {
+        return answers_in(&record.repo_path);
+    }
+    let folder =
+        crate::ssh_remote::trust_folder(&*db.lock().await, &record.session_id, &record.repo_path);
+    answers_in(&folder)
 }
 
 fn failure(message: &str) -> Value {
@@ -349,7 +625,38 @@ fn report(db: &Database, path: &str) -> Value {
         "trust": level.as_str(),
         "projects": entries,
         "running": if path.is_empty() { Vec::new() } else { needing_restart(db, &project, level) },
+        "agy_sandbox": agy_sandbox_note(db, path),
     })
+}
+
+/// Plain words when Antigravity cannot use its command sandbox where `folder` is (this computer,
+/// the folder's WSL distro or SSH machine, as last checked), so at Trust fully it still asks
+/// before each of its commands there and a scheduled task stops at the first one. Noyce never
+/// passes a bypass flag instead.
+fn agy_sandbox_note(db: &Database, folder: &str) -> Option<String> {
+    let place = if folder.is_empty() {
+        return None;
+    } else if folder.starts_with("ssh://") {
+        let checks = crate::ssh_remote::load_checks(db);
+        let target = crate::ssh::load_targets(db).into_iter().find(|target| {
+            let root = crate::ssh_remote::workspace_label(target, "/");
+            folder.starts_with(&root) || root.strip_suffix('/') == Some(folder)
+        })?;
+        checks.get(&target.id)?.agy_sandbox_blocked.then(|| {
+            format!(
+                "on {}",
+                target.name.as_deref().unwrap_or(target.host.as_str())
+            )
+        })?
+    } else if let Some(distro) = noyce_core::wsl::distro_of(folder) {
+        noyce_platform::wsl::last_scan(distro)?
+            .agy_sandbox_blocked()
+            .then(|| format!("in {distro}"))?
+    } else {
+        (!noyce_platform::sandbox::agy_sandbox_available())
+            .then(|| "on this computer".to_owned())?
+    };
+    Some(noyce_core::agent_cli::agy_no_sandbox_warning(&place))
 }
 
 fn folder_of(db: &Database, request: &Value) -> Result<String, Value> {
@@ -506,11 +813,55 @@ mod tests {
     /// Tests that touch the shared saved levels take turns.
     static SHARED: Mutex<()> = Mutex::const_new(());
 
+    /// Whether the chat's host started below Skip all, as an approval reads it.
+    fn started_below_skip_all(db: &Database, agent: &str, id: &str, path: &str) -> bool {
+        launched_with(db, agent, id, path).is_some_and(|level| level != Level::SkipAll)
+    }
+
     fn entry(folder: &str, level: Level) -> Entry {
         Entry {
             folder: folder.to_owned(),
             level,
         }
+    }
+
+    /// Where Antigravity's command sandbox cannot run (here: an SSH machine whose last check
+    /// found user namespaces blocked), the trust reply says so in plain words, for that machine
+    /// only.
+    #[test]
+    fn the_reply_says_where_antigravity_has_no_sandbox() {
+        let db = Database::open_in_memory().expect("db");
+        db.conn_execute_pref(
+            "ssh_targets",
+            &json!([
+                {"id": "a", "host": "box", "cwd": "~", "name": "Build box"},
+                {"id": "b", "host": "other", "cwd": "~"},
+            ])
+            .to_string(),
+        )
+        .expect("targets");
+        let checked = |userns: &str| {
+            crate::ssh_remote::parse_check(
+                &format!("\u{1e}NOYCE-CHECK\u{1e}\nsystem=Linux x86_64\nuserns={userns}\n"),
+                "now",
+            )
+            .expect("check")
+        };
+        db.conn_execute_pref(
+            "ssh_target_checks",
+            &json!({"a": checked(",15000,1"), "b": checked("1,15000,0")}).to_string(),
+        )
+        .expect("checks");
+        let note = |folder: &str| report(&db, folder)["agy_sandbox"].clone();
+        let warning = note("ssh://box/srv/app");
+        assert!(
+            warning
+                .as_str()
+                .is_some_and(|text| text.contains("on Build box") && text.contains("asks")),
+            "{warning}"
+        );
+        assert_eq!(note("ssh://other/srv/app"), Value::Null);
+        assert_eq!(note(""), Value::Null);
     }
 
     #[test]
@@ -613,38 +964,623 @@ mod tests {
     }
 
     #[test]
-    fn approvals_and_the_folder_screen_follow_the_level() {
+    fn no_level_below_skip_all_passes_a_bypass_flag_here_or_over_ssh() {
         let _turn = SHARED.blocking_lock();
-        let entries = [
+        *cache().write().unwrap() = vec![
             entry("/p/ask", Level::Ask),
             entry("/p/edits", Level::Edits),
             entry("/p/full", Level::Full),
+            entry("/p/skip", Level::SkipAll),
+        ];
+        let escalates = |args: &[String]| {
+            args.iter().any(|arg| {
+                let arg = arg.to_ascii_lowercase();
+                [
+                    "dangerously",
+                    "yolo",
+                    "bypass",
+                    "danger-full-access",
+                    "always-proceed",
+                    "approve-all",
+                    "allow-all",
+                ]
+                .iter()
+                .any(|flag| arg.contains(flag))
+            })
+        };
+        let agents = [
+            "claude",
+            "claude-code",
+            "codex",
+            "agy",
+            "antigravity",
+            "opencode",
+            "generic-cli:aider",
+        ];
+        for agent in agents {
+            for folder in ["/p/ask", "/p/edits/src", "/p/full", "/elsewhere"] {
+                assert!(!escalates(&args_for(agent, folder)), "{agent} {folder}");
+                for unattended in [false, true] {
+                    let words = crate::ssh_remote::trust_words(agent, folder, unattended);
+                    assert!(!escalates(&words), "{agent} {folder} {unattended}");
+                }
+            }
+            // Unattended runs never get Skip all, here or on an SSH host.
+            assert!(!escalates(&crate::ssh_remote::trust_words(
+                agent, "/p/skip", true
+            )));
+        }
+        // Only the confirmed Skip all level passes them, to an attended chat.
+        for agent in ["claude", "codex", "antigravity"] {
+            assert!(escalates(&args_for(agent, "/p/skip")), "{agent}");
+        }
+        // Held requests: Codex and Antigravity commands go to the person at every level below
+        // Skip all, and an unattended run never gets Skip all's answer-everything.
+        for agent in ["codex", "agy", "antigravity"] {
+            for unattended in [false, true] {
+                for folder in ["/p/ask", "/p/edits", "/p/full", "/p/skip"] {
+                    let held = !covers(Path::new(folder), agent, "execute", &[], unattended);
+                    assert_eq!(held, unattended || folder != "/p/skip", "{agent} {folder}");
+                }
+            }
+        }
+        assert!(covers(
+            Path::new("/p/skip"),
+            "claude",
+            "WebFetch",
+            &[],
+            false
+        ));
+        assert!(!covers(
+            Path::new("/p/skip"),
+            "claude",
+            "WebFetch",
+            &[],
+            true
+        ));
+        cache().write().unwrap().clear();
+    }
+
+    /// What `noyce_pty` passes the agent: the launch's own trust entry, else [`launch_level`].
+    fn launch_args(host: &str, agent: &str, repo: &str) -> Vec<String> {
+        let level = unwatched_env(host, agent, Path::new(repo))
+            .map(|(_, level)| level)
+            .or_else(|| launch_level(host, agent, Path::new(repo)))
+            .unwrap_or_default();
+        noyce_pty::project_trust_args(agent, &level)
+    }
+
+    #[tokio::test]
+    async fn a_restart_nobody_asked_for_never_gets_skip_all() {
+        let _turn = SHARED.lock().await;
+        *cache().write().unwrap() = vec![
+            entry("/p/skip", Level::SkipAll),
+            entry("/p/edits", Level::Edits),
+        ];
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        for agent in ["claude-code", "codex", "antigravity"] {
+            let host = format!("resume-unwatched-{agent}");
+            let restarted = unwatched(async { launch_args(&host, agent, "/p/skip/src") }).await;
+            assert!(
+                !restarted.iter().any(|arg| arg.contains("dangerously")),
+                "{agent}: {restarted:?}"
+            );
+            assert_eq!(
+                restarted,
+                noyce_pty::project_trust_args(agent, "full"),
+                "{agent}"
+            );
+            // The host says it started below the project's level, so Restart agent is offered.
+            assert_eq!(launched_level(&host), Some(Level::Full), "{agent}");
+            // Lower levels are unchanged, and a Resume the person clicks keeps Skip all.
+            let edits = unwatched(async { launch_args(&host, agent, "/p/edits") }).await;
+            assert_eq!(
+                edits,
+                noyce_pty::project_trust_args(agent, "edits"),
+                "{agent}"
+            );
+            let clicked = launch_args(&host, agent, "/p/skip");
+            assert_eq!(
+                clicked,
+                noyce_pty::project_trust_args(agent, "skip_all"),
+                "{agent}"
+            );
+            let _ = std::fs::remove_file(launch_record(&host));
+        }
+        // What a restarted Claude Code holds (web fetch, say) is not answered as at Skip all.
+        let native = "claude-code:native-unwatched";
+        noyce_pty::save_session_record(&noyce_pty::SessionRecord {
+            session_id: "resume-unwatched".into(),
+            agent: "claude-code".into(),
+            repo_path: "/p/skip".into(),
+            model: None,
+            host_pid: std::process::id(),
+            child_pid: std::process::id(),
+            port: 1,
+            token: "fixture".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            native_id: Some(native.into()),
+            first_input_at: None,
+        })
+        .expect("live host");
+        let _ = std::fs::remove_file(launch_record("resume-unwatched"));
+        let db = Database::open_in_memory().expect("db");
+        let below = |id: &str| started_below_skip_all(&db, "claude", id, "/p/skip");
+        assert!(!below("native-unwatched"), "no note yet");
+        unwatched(async { launch_args("resume-unwatched", "claude-code", "/p/skip") }).await;
+        for id in ["native-unwatched", native, "resume-unwatched"] {
+            assert!(below(id), "{id}");
+        }
+        launch_args("resume-unwatched", "claude-code", "/p/skip");
+        assert!(!below(native), "a clicked Resume keeps Skip all");
+        let _ = std::fs::remove_file(launch_record("resume-unwatched"));
+        let _ = std::fs::remove_file(noyce_pty::session_file_path("resume-unwatched"));
+        // Agents without permission flags get nothing either way.
+        assert!(
+            unwatched(async { launch_args("h", "opencode", "/p/skip") })
+                .await
+                .is_empty()
+        );
+        cache().write().unwrap().clear();
+    }
+
+    /// A fresh host Noyce started by itself does not know its agent's chat until the agent names
+    /// it, so the first requests come with an id no host has: a live host of that agent in that
+    /// folder that started below Skip all and knows no chat caps them. Once the daemon binds the
+    /// chat to its host, the host keeps it and is found by it.
+    #[tokio::test]
+    async fn a_fresh_restart_is_capped_before_its_agent_names_its_chat() {
+        let _turn = SHARED.lock().await;
+        let db = Database::open_in_memory().expect("db");
+        let dir = tempfile::tempdir().expect("dir");
+        let folder = dir.path().canonicalize().expect("real");
+        let folder = folder.to_string_lossy().into_owned();
+        *cache().write().unwrap() = vec![entry(&folder, Level::SkipAll)];
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        let host = |id: &str, agent: &str, repo: &str| {
+            noyce_pty::save_session_record(&noyce_pty::SessionRecord {
+                session_id: id.into(),
+                agent: agent.into(),
+                repo_path: repo.into(),
+                model: None,
+                host_pid: std::process::id(),
+                child_pid: std::process::id(),
+                port: 1,
+                token: "fixture".into(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+                native_id: None,
+                first_input_at: None,
+            })
+            .expect("live host");
+        };
+        let gone = |id: &str| {
+            let _ = std::fs::remove_file(launch_record(id));
+            let _ = std::fs::remove_file(noyce_pty::session_file_path(id));
+        };
+        for agent in ["claude-code", "codex", "antigravity"] {
+            let fresh = format!("fresh-auto-{agent}");
+            host(&fresh, agent, &folder);
+            unwatched(async { launch_args(&fresh, agent, &folder) }).await;
+            assert!(
+                started_below_skip_all(&db, agent, "brand-new", &folder),
+                "{agent}"
+            );
+            // Not for another agent, nor in another folder.
+            let other = if agent == "codex" {
+                "claude-code"
+            } else {
+                "codex"
+            };
+            assert!(
+                !started_below_skip_all(&db, other, "brand-new", &folder),
+                "{agent}"
+            );
+            assert!(
+                !started_below_skip_all(&db, agent, "brand-new", "/elsewhere"),
+                "{agent}"
+            );
+            gone(&fresh);
+        }
+        // A chat the person started at Skip all is not capped.
+        host("clicked", "claude-code", &folder);
+        launch_args("clicked", "claude-code", &folder);
+        assert!(!started_below_skip_all(&db, "claude", "new-chat", &folder));
+        // The daemon binds the automatic host's chat: the host keeps it, so it no longer caps
+        // the person's other chats there.
+        host("fresh-auto", "claude-code", &folder);
+        unwatched(async { launch_args("fresh-auto", "claude-code", &folder) }).await;
+        db.bind_conversation_host("fresh-auto", "claude-code:bound-chat")
+            .expect("bind");
+        assert!(started_below_skip_all(&db, "claude", "bound-chat", &folder));
+        // Found by the binding alone: the host's own record is never rewritten from here.
+        assert_eq!(
+            noyce_pty::load_session_record("fresh-auto")
+                .expect("host")
+                .native_id,
+            None
+        );
+        assert!(!started_below_skip_all(&db, "claude", "new-chat", &folder));
+        for id in ["clicked", "fresh-auto"] {
+            gone(id);
+        }
+        cache().write().unwrap().clear();
+    }
+
+    /// Two fresh chats of one agent in one project, neither bound to its host yet: one host
+    /// started at Ask, the other after the level was raised. Either may be the one asking, so
+    /// the held edit goes to the person whichever host is listed first.
+    #[tokio::test]
+    async fn an_unsure_fresh_host_sends_a_held_edit_to_the_person() {
+        let _turn = SHARED.lock().await;
+        let db = Database::open_in_memory().expect("db");
+        let dir = tempfile::tempdir().expect("dir");
+        let folder = dir.path().canonicalize().expect("real");
+        let folder = folder.to_string_lossy().into_owned();
+        *cache().write().unwrap() = vec![entry(&folder, Level::Edits)];
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        for agent in ["claude-code", "codex", "antigravity"] {
+            let hosts = [format!("unsure-a-{agent}"), format!("unsure-b-{agent}")];
+            for id in &hosts {
+                noyce_pty::save_session_record(&noyce_pty::SessionRecord {
+                    session_id: id.clone(),
+                    agent: agent.into(),
+                    repo_path: folder.clone(),
+                    model: None,
+                    host_pid: std::process::id(),
+                    child_pid: std::process::id(),
+                    port: 1,
+                    token: "fixture".into(),
+                    started_at: chrono::Utc::now().to_rfc3339(),
+                    native_id: None,
+                    first_input_at: None,
+                })
+                .expect("live host");
+            }
+            let held = |first: Level, second: Level| {
+                std::fs::write(launch_record(&hosts[0]), first.as_str()).expect("note");
+                std::fs::write(launch_record(&hosts[1]), second.as_str()).expect("note");
+                asks_by_choice(launched_with(&db, agent, "brand-new", &folder), "Edit")
+            };
+            for flags in [Level::Edits, Level::Full] {
+                assert!(held(Level::Ask, flags), "{agent} Ask then {flags:?}");
+                assert!(held(flags, Level::Ask), "{agent} {flags:?} then Ask");
+            }
+            // Both started at Ask: the level answers, as for one host.
+            assert!(!held(Level::Ask, Level::Ask), "{agent}");
+            for id in &hosts {
+                let _ = std::fs::remove_file(launch_record(id));
+                let _ = std::fs::remove_file(noyce_pty::session_file_path(id));
+            }
+        }
+        cache().write().unwrap().clear();
+    }
+
+    /// An agent Noyce started with its trust flags (Trust edits or Trust fully) already makes
+    /// ordinary edits in the project itself, so an edit it still holds is one it chose to ask
+    /// about: neither the level nor a remembered "Trust this project" answers it. One started
+    /// at Ask asks about every edit, so the level answers those inside the project.
+    #[tokio::test]
+    async fn an_agent_at_its_trust_flags_gets_no_held_edit_answered() {
+        let _turn = SHARED.lock().await;
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().canonicalize().expect("real");
+        std::fs::create_dir_all(root.join("src")).expect("src");
+        let folder = root.to_string_lossy().into_owned();
+        let inside = vec![root.join("src").join("a.rs").to_string_lossy().into_owned()];
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        for agent in ["claude-code", "codex", "antigravity"] {
+            let host = format!("flags-{agent}");
+            noyce_pty::save_session_record(&noyce_pty::SessionRecord {
+                session_id: host.clone(),
+                agent: agent.into(),
+                repo_path: folder.clone(),
+                model: None,
+                host_pid: std::process::id(),
+                child_pid: std::process::id(),
+                port: 1,
+                token: "fixture".into(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+                native_id: None,
+                first_input_at: None,
+            })
+            .expect("live host");
+            let held = || crate::approvals::project_trusted(&db, &host, agent, "Edit", &inside);
+            for level in [Level::Edits, Level::Full] {
+                *cache().write().unwrap() = vec![entry(&folder, level)];
+                launch_args(&host, agent, &folder);
+                assert!(!held().await, "{agent} {level:?}");
+                db.lock()
+                    .await
+                    .set_project_trusted(&folder, true)
+                    .expect("remember");
+                assert!(!held().await, "remembered {agent} {level:?}");
+                db.lock()
+                    .await
+                    .set_project_trusted(&folder, false)
+                    .expect("forget");
+            }
+            *cache().write().unwrap() = vec![entry(&folder, Level::Ask)];
+            launch_args(&host, agent, &folder);
+            *cache().write().unwrap() = vec![entry(&folder, Level::Edits)];
+            assert!(held().await, "started at Ask {agent}");
+            let _ = std::fs::remove_file(launch_record(&host));
+            let _ = std::fs::remove_file(noyce_pty::session_file_path(&host));
+        }
+        cache().write().unwrap().clear();
+    }
+
+    /// A scheduled task or bot run starts its agent with its own options (edits, or edits and
+    /// commands) and no trust lookup: an edit it still holds is one it chose to ask about, so
+    /// the level does not answer it. A run in an Ask project starts with none and asks about
+    /// every edit, as a chat started at Ask does.
+    #[tokio::test]
+    async fn an_unattended_run_gets_no_held_edit_answered() {
+        let _turn = SHARED.lock().await;
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().canonicalize().expect("real");
+        std::fs::create_dir_all(root.join("src")).expect("src");
+        let folder = root.to_string_lossy().into_owned();
+        let inside = vec![root.join("src").join("a.rs").to_string_lossy().into_owned()];
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        for agent in ["claude-code", "codex", "antigravity", "opencode"] {
+            let host = format!("run-{agent}");
+            noyce_pty::save_session_record(&noyce_pty::SessionRecord {
+                session_id: host.clone(),
+                agent: agent.into(),
+                repo_path: folder.clone(),
+                model: None,
+                host_pid: std::process::id(),
+                child_pid: std::process::id(),
+                port: 1,
+                token: "fixture".into(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+                native_id: None,
+                first_input_at: None,
+            })
+            .expect("live host");
+            let held = || crate::approvals::project_trusted(&db, &host, agent, "Edit", &inside);
+            for level in [Level::Edits, Level::Full] {
+                *cache().write().unwrap() = vec![entry(&folder, level)];
+                for access in ["edits", "commands"] {
+                    let env = [(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())];
+                    note_unattended(&host, agent, &env);
+                    // OpenCode has no such options and asks about every edit.
+                    assert_eq!(
+                        held().await,
+                        agent == "opencode",
+                        "{agent} {level:?} {access}"
+                    );
+                    let _ = std::fs::remove_file(launch_record(&host));
+                }
+                note_unattended(&host, agent, &[]);
+                assert!(held().await, "no access {agent} {level:?}");
+            }
+            let _ = std::fs::remove_file(noyce_pty::session_file_path(&host));
+        }
+        cache().write().unwrap().clear();
+    }
+
+    #[test]
+    fn approvals_and_the_folder_screen_follow_the_level() {
+        let _turn = SHARED.blocking_lock();
+        // A rooted path on Windows has a drive; one without names no real file there.
+        let p = |s: &str| {
+            if cfg!(windows) {
+                format!("C:{s}")
+            } else {
+                s.to_owned()
+            }
+        };
+        let entries = [
+            entry(&p("/p/ask"), Level::Ask),
+            entry(&p("/p/edits"), Level::Edits),
+            entry(&p("/p/full"), Level::Full),
         ];
         *cache().write().unwrap() = entries.to_vec();
         let path = Path::new;
-        assert!(!covers(path("/p/ask"), "Edit"));
-        assert!(!covers(path("/p/ask"), "TrustFolder"));
-        assert!(!answers_folder_question("/p/ask"));
-        assert!(!covers(path("/elsewhere"), "TrustFolder"));
-        assert!(covers(path("/p/edits/src"), "TrustFolder"));
-        assert!(answers_folder_question("/p/edits"));
-        assert!(covers(path("/p/edits"), "Write"));
-        assert!(covers(path("/p/edits"), "edit"));
-        assert!(!covers(path("/p/edits"), "Bash"));
-        assert!(!covers(path("/p/edits"), "execute"));
-        assert!(covers(path("/p/full"), "Bash"));
-        assert!(covers(path("/p/full"), "execute"));
-        assert!(!covers(path("/p/full"), "WebFetch"));
-        assert!(!covers(path("/p/full"), "Permissions"));
+        let covers = |folder: &str, agent, tool| {
+            covers(
+                path(folder),
+                agent,
+                tool,
+                &[format!("{folder}/src/a.rs")],
+                false,
+            )
+        };
+        assert!(!covers(&p("/p/ask"), "claude", "Edit"));
+        // The folder-trust screen: answered at every trusted level, never at Ask.
+        for folder in [&p("/p/ask"), "/elsewhere"] {
+            assert!(!answers_in(folder), "{folder}");
+            assert!(!covers(folder, "codex", "TrustFolder"), "{folder}");
+        }
+        for folder in [&p("/p/edits/src"), &p("/p/full")] {
+            assert!(answers_in(folder), "{folder}");
+            assert!(covers(folder, "codex", "TrustFolder"), "{folder}");
+        }
+        assert!(covers(&p("/p/edits"), "codex", "Write"));
+        assert!(covers(&p("/p/edits"), "antigravity", "edit"));
+        assert!(!covers(&p("/p/edits"), "claude-code", "Bash"));
+        assert!(!covers(&p("/p/edits"), "agy", "execute"));
+        // Trust fully allows Claude Code's commands, as its `--allowedTools Bash PowerShell`.
+        assert!(covers(&p("/p/full"), "claude-code", "Bash"));
+        assert!(covers(&p("/p/full"), "claude", "PowerShell"));
+        // Codex and Antigravity ask only to leave their sandbox: the person decides.
+        for agent in ["codex", "agy", "antigravity"] {
+            for tool in ["Bash", "execute", "shell", "PowerShell"] {
+                assert!(!covers(&p("/p/full"), agent, tool), "{agent} {tool}");
+                assert!(leaves_sandbox(agent, tool), "{agent} {tool}");
+            }
+            assert!(covers(&p("/p/full"), agent, "Edit"), "{agent}");
+        }
+        assert!(!leaves_sandbox("claude-code", "Bash"));
+        // Not widened for agents Noyce sets no permissions for.
+        for agent in ["opencode", "generic-cli:aider", "terminal"] {
+            assert!(!covers(&p("/p/full"), agent, "Bash"), "{agent}");
+        }
+        for agent in ["claude-code", "codex", "antigravity"] {
+            assert!(!covers(&p("/p/full"), agent, "WebFetch"));
+            assert!(!covers(&p("/p/full"), agent, "Permissions"));
+        }
         assert_eq!(
-            args_for("claude-code", "/p/full"),
+            args_for("claude-code", &p("/p/full")),
             noyce_pty::project_trust_args("claude", "full")
         );
-        assert!(args_for("opencode", "/p/full").is_empty());
-        assert_eq!(unattended_access(path("/p/full/x")), Some("commands"));
-        assert_eq!(unattended_access(path("/p/edits")), Some("edits"));
-        assert_eq!(unattended_access(path("/p/ask")), None);
-        assert!(args_for("codex", "/p/ask").is_empty());
+        assert!(args_for("opencode", &p("/p/full")).is_empty());
+        assert_eq!(unattended_access(path(&p("/p/full/x"))), Some("commands"));
+        assert_eq!(unattended_access(path(&p("/p/edits"))), Some("edits"));
+        assert_eq!(unattended_access(path(&p("/p/ask"))), None);
+        assert!(args_for("codex", &p("/p/ask")).is_empty());
+        cache().write().unwrap().clear();
+    }
+
+    /// A project opened through a link is compared by its real path too, as the files are: an
+    /// edit inside it is answered, one outside it still goes to the person.
+    #[cfg(unix)]
+    #[test]
+    fn a_project_reached_through_a_link_answers_edits_inside_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let real = dir.path().canonicalize().expect("real").join("real");
+        std::fs::create_dir_all(real.join("src")).expect("src");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("link");
+        let inside = real.join("src").join("a.rs").to_string_lossy().into_owned();
+        let outside = dir.path().join("b.rs").to_string_lossy().into_owned();
+        assert!(stays_inside(&link, "Edit", &[inside]));
+        assert!(!stays_inside(&link, "Edit", &[outside]));
+    }
+
+    /// Below an attended Skip all, an edit is answered only when every file it names is inside
+    /// the project folder by its real path; an agent at its trust flags asks only about edits
+    /// that leave its scope, so the rest goes to the person.
+    #[test]
+    fn an_edit_is_answered_only_inside_the_project_folder() {
+        let _turn = SHARED.blocking_lock();
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().canonicalize().expect("real");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).expect("outside");
+        let wsl = r"\\wsl.localhost\Ubuntu\home\me\proj";
+        let ssh = "ssh://dev@vm.example/srv/app";
+        let mut entries = vec![entry(wsl, Level::Full), entry(ssh, Level::Full)];
+        let mut projects = Vec::new();
+        for level in [Level::Edits, Level::Full, Level::SkipAll] {
+            let project = root.join(level.as_str());
+            std::fs::create_dir_all(project.join("src")).expect("project");
+            entries.push(entry(&project.to_string_lossy(), level));
+            projects.push((level, project));
+        }
+        *cache().write().unwrap() = entries;
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        for (level, project) in &projects {
+            let edit = |files: &[String], unattended| {
+                ["codex", "claude-code", "antigravity"]
+                    .iter()
+                    .all(|agent| covers(project, agent, "Edit", files, unattended))
+            };
+            let inside = text(&project.join("src").join("new.rs"));
+            assert!(edit(std::slice::from_ref(&inside), false), "{level:?}");
+            assert!(edit(std::slice::from_ref(&inside), true), "{level:?}");
+            let attended_skip_all = *level == Level::SkipAll;
+            for files in [
+                Vec::new(),
+                vec![text(&outside.join(".bashrc"))],
+                vec![inside.clone(), text(&outside.join("x"))],
+                vec![format!("{}/src/../../outside/x", text(project))],
+                vec!["src/new.rs".to_owned()],
+                // Files that make an agent or git run code are the person's to allow.
+                vec![text(&project.join(".claude").join("settings.json"))],
+                vec![text(&project.join(".git").join("hooks").join("pre-commit"))],
+                vec![text(&project.join(".mcp.json"))],
+                // At any depth, in any case, as Windows spells them (trailing dots and spaces
+                // dropped), and for every agent's and tool's own settings.
+                vec![text(
+                    &project.join("sub").join(".claude").join("settings.json"),
+                )],
+                vec![text(
+                    &project.join("sub").join(".git").join("hooks").join("x"),
+                )],
+                vec![text(&project.join(".Claude").join("settings.json"))],
+                vec![text(&project.join(".MCP.json"))],
+                vec![text(&project.join(".claude.").join("settings.json"))],
+                vec![text(&project.join(".git ").join("config"))],
+                vec![text(&project.join("opencode.json"))],
+                vec![text(&project.join("opencode.jsonc"))],
+                vec![text(&project.join(".opencode").join("plugin").join("x.ts"))],
+                vec![text(&project.join(".vscode").join("tasks.json"))],
+                vec![text(&project.join(".config").join("git").join("config"))],
+                vec![text(&project.join(".husky").join("pre-commit"))],
+                vec![text(&project.join(".envrc"))],
+                vec![text(&project.join("lefthook.yml"))],
+                vec![text(&project.join(".pre-commit-config.yaml"))],
+                vec![text(&project.join(".npmrc"))],
+                // Claude Code's protected files, and editor and tool settings that run code.
+                vec![text(&project.join(".gitconfig"))],
+                vec![text(&project.join(".bashrc"))],
+                vec![text(&project.join("sub").join(".zshrc"))],
+                vec![text(&project.join(".profile"))],
+                vec![text(&project.join(".ripgreprc"))],
+                vec![text(&project.join(".yarn").join("plugins").join("x.cjs"))],
+                vec![text(&project.join(".mvn").join("wrapper").join("x"))],
+                vec![text(&project.join("bunfig.toml"))],
+                vec![text(&project.join(".bazelrc"))],
+                vec![text(&project.join("lefthook.yaml"))],
+                vec![text(
+                    &project.join("gradle").join("gradle-wrapper.properties"),
+                )],
+                vec![text(&project.join(".devcontainer.json"))],
+                vec![text(&project.join("pyrightconfig.json"))],
+                vec![text(&project.join(".cursor").join("mcp.json"))],
+                vec![text(&project.join(".zed").join("settings.json"))],
+                vec![text(&project.join("mise.toml"))],
+                vec![text(&project.join(".mise.toml"))],
+                vec![text(&project.join(".agents").join("skills").join("x.md"))],
+                vec![text(&project.join(".agent").join("workflows").join("x.md"))],
+            ] {
+                assert_eq!(
+                    edit(&files, false),
+                    attended_skip_all,
+                    "{level:?} {files:?}"
+                );
+                assert!(!edit(&files, true), "unattended {level:?} {files:?}");
+            }
+            #[cfg(unix)]
+            {
+                let link = project.join("link");
+                let _ = std::os::unix::fs::symlink(&outside, &link);
+                assert_eq!(
+                    edit(&[text(&link.join("x"))], false),
+                    attended_skip_all,
+                    "a link out of the project"
+                );
+            }
+        }
+        // A WSL chat's files cannot be read by their real path here (the Claude Code hook runs
+        // through Windows interop too), so its edits go to the person, for every agent.
+        for agent in ["claude-code", "codex", "antigravity", "opencode"] {
+            for file in [
+                "/home/me/proj/src/a.rs",
+                r"\\wsl.localhost\Ubuntu\home\me\proj\src\a.rs",
+                "/home/me/.bashrc",
+            ] {
+                assert!(
+                    !covers(Path::new(wsl), agent, "Write", &[file.to_owned()], false),
+                    "{agent} {file}"
+                );
+            }
+        }
+        // An SSH machine's files cannot be checked here: they go to the person.
+        assert!(!covers(
+            Path::new(ssh),
+            "claude-code",
+            "Write",
+            &["/srv/app/a.rs".to_owned()],
+            false
+        ));
+        // Commands and the folder screen name no file and are unchanged.
+        assert!(covers(&projects[1].1, "claude-code", "Bash", &[], false));
+        assert!(covers(&projects[0].1, "codex", "TrustFolder", &[], false));
         cache().write().unwrap().clear();
     }
 
@@ -707,7 +1643,176 @@ mod tests {
             args_for("codex", &sub.to_string_lossy()),
             ["--dangerously-bypass-approvals-and-sandbox"]
         );
-        assert_eq!(args_for("antigravity", &sub.to_string_lossy()), ["--yolo"]);
+        assert_eq!(
+            args_for("antigravity", &sub.to_string_lossy()),
+            ["--dangerously-skip-permissions"]
+        );
+        cache().write().unwrap().clear();
+    }
+
+    fn host(id: &str, folder: &str) -> noyce_pty::SessionRecord {
+        noyce_pty::SessionRecord {
+            session_id: id.into(),
+            agent: "generic-cli".into(),
+            repo_path: folder.into(),
+            model: None,
+            host_pid: 0,
+            child_pid: 0,
+            port: 0,
+            token: String::new(),
+            started_at: String::new(),
+            native_id: None,
+            first_input_at: None,
+        }
+    }
+
+    /// The folder question is answered only on the person's say-so: a level above Ask, or the
+    /// project remembered with "Trust this project" on an approval (which keeps the level at Ask).
+    /// Neither one: the agent asks.
+    #[tokio::test]
+    async fn a_project_remembered_from_an_approval_also_answers_the_folder_question() {
+        let _turn = SHARED.lock().await;
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let dir = tempfile::tempdir().expect("dir");
+        let folder = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(&path).expect("folder");
+            path.canonicalize()
+                .expect("real")
+                .to_string_lossy()
+                .into_owned()
+        };
+        let (remembered, plain, trusted) =
+            (folder("remembered"), folder("plain"), folder("trusted"));
+        {
+            let guard = db.lock().await;
+            for (chat, path) in [("a", &remembered), ("b", &plain), ("c", &trusted)] {
+                guard
+                    .save_conversation_launch(&format!("codex:{chat}"), "codex", path, None)
+                    .expect("launch");
+            }
+            guard
+                .set_project_trusted(&remembered, true)
+                .expect("remember");
+        }
+        for folder in [&remembered, &plain] {
+            remote_command(
+                &db,
+                &json!({"type": "set_project_trust", "folder": folder, "level": "ask"}),
+            )
+            .await;
+        }
+        remote_command(
+            &db,
+            &json!({"type": "set_project_trust", "folder": trusted, "level": "edits"}),
+        )
+        .await;
+        // As the background watch sees a host: by its own id, with no chat open.
+        let answers = |chat: &str, path: &str| {
+            let db = Arc::clone(&db);
+            let mut record = host(&format!("pty-{chat}"), path);
+            record.agent = "codex".into();
+            async move { crate::session_setup::answers_trust(&db, &record).await }
+        };
+        assert_eq!(level_for(Path::new(&remembered)), Level::Ask);
+        // The level alone (what the background watch used to ask) misses a remembered project.
+        assert!(!answers_folder_question(&db, &host("pty-a", &remembered)).await);
+        assert!(answers("a", &remembered).await, "remembered at Ask");
+        assert!(!answers("b", &plain).await, "neither level nor remembered");
+        assert!(answers("c", &trusted).await, "level above Ask");
+        assert!(
+            !answers("missing", &dir.path().join("elsewhere").to_string_lossy()).await,
+            "an unknown chat"
+        );
+        cache().write().unwrap().clear();
+    }
+
+    /// Issue 695: the agent's folder question is answered at every trusted level and never at
+    /// Ask, whether or not Noyce cloned the folder: on this computer, in a WSL share, on an SSH
+    /// machine (worktrees included) and on a VM (whose Noyce sees its own local folders).
+    #[tokio::test]
+    async fn the_folder_question_follows_the_level_everywhere() {
+        let _turn = SHARED.lock().await;
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let dir = tempfile::tempdir().expect("dir");
+        let clone = dir.path().join("acme").join("widgets");
+        let mine = dir.path().join("mine");
+        std::fs::create_dir_all(clone.join("src")).expect("clone");
+        std::fs::create_dir_all(&mine).expect("mine");
+        let local = clone.to_string_lossy().into_owned();
+        let mine = mine.to_string_lossy().into_owned();
+        let ssh = "ssh://dev@box/home/dev/noyce/repos/github.com/acme/widgets";
+        let wsl = r"\\wsl.localhost\Ubuntu\home\ada\api";
+        let answers = |path: &str| {
+            let db = Arc::clone(&db);
+            let record = host("ssh-1", path);
+            async move { answers_folder_question(&db, &record).await }
+        };
+        let set = |folder: &str, level: &str| {
+            let db = Arc::clone(&db);
+            let request = json!({"type": "set_project_trust", "folder": folder, "level": level});
+            async move { remote_command(&db, &request).await }
+        };
+        let folders = [local.as_str(), mine.as_str(), ssh, wsl];
+        // Never chosen, and at Ask: the agent asks, and nothing else changes either.
+        for folder in folders {
+            assert!(!answers(folder).await, "{folder}");
+        }
+        for folder in folders {
+            assert_eq!(set(folder, "ask").await["level"], "ask", "{folder}");
+            assert!(!answers(folder).await, "at Ask: {folder}");
+        }
+        for agent in ["claude-code", "codex", "antigravity", "opencode"] {
+            assert!(args_for(agent, &local).is_empty(), "{agent}");
+            assert!(args_for(agent, ssh).is_empty(), "{agent}");
+        }
+        // Every level above Ask answers it, in each place and in subfolders.
+        for level in ["edits", "full", "skip_all"] {
+            for folder in folders {
+                assert_eq!(set(folder, level).await["level"], level, "{folder}");
+                assert!(answers(folder).await, "{level}: {folder}");
+            }
+            assert!(
+                answers(&clone.join("src").to_string_lossy()).await,
+                "{level}"
+            );
+            assert!(
+                answers(&format!("{wsl}\\src")).await,
+                "{level}: WSL subfolder"
+            );
+        }
+        assert!(!answers("ssh://dev@other/home/dev/noyce/repos/github.com/acme/widgets").await);
+        assert!(
+            !answers(&dir.path().to_string_lossy()).await,
+            "not the parent"
+        );
+        // An SSH chat in a worktree Noyce cut reads the repository it was cut from.
+        let tree = "/home/dev/.noyce/worktrees/checkouts/ssh-1/widgets";
+        {
+            let guard = db.lock().await;
+            let session = json!([{
+                "session_id": "ssh-1", "target_id": "t", "agent": "codex", "folder": tree,
+                "tmux": null, "title": "Codex on box", "started_at": "", "attached_at": "",
+                "state": "connected", "note": null, "attempts": 0,
+                "worktree": {"path": tree, "branch": "noyce/ssh-1", "base_commit": "abc",
+                    "repo": "/home/dev/noyce/repos/github.com/acme/widgets"}
+            }]);
+            guard
+                .conn_execute_pref("ssh_sessions", &session.to_string())
+                .expect("sessions");
+        }
+        assert!(answers(&format!("ssh://dev@box{tree}")).await);
+        let other = host("ssh-2", &format!("ssh://dev@box{tree}"));
+        assert!(
+            !answers_folder_question(&db, &other).await,
+            "another chat's worktree"
+        );
+        // A new start reads the saved levels.
+        init(&*db.lock().await);
+        assert!(answers(ssh).await);
+        // Back to Ask: asked again.
+        set(ssh, "ask").await;
+        assert!(!answers(ssh).await);
         cache().write().unwrap().clear();
     }
 }

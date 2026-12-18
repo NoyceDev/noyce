@@ -3,6 +3,8 @@ import { announceChange } from '../data/changes';
 import { activateUnifiedProfile, type UnifiedProfile } from '../data/profiles';
 import type { Source } from '../data/source';
 import { Icon } from './Icon';
+import { usePopoverFocus } from './popover-focus';
+import { onMenuKey } from './roving';
 
 export function ProfileSwitcher({
   source,
@@ -47,6 +49,7 @@ export function ProfileSwitcher({
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open, onOpenChange]);
+  usePopoverFocus(open, () => wrapRef.current?.querySelector<HTMLElement>('.profile-popover'));
 
   if (!active) return null;
 
@@ -86,7 +89,7 @@ export function ProfileSwitcher({
         <Icon name="chevronDown" size={12} />
       </button>
       {open && (
-        <div className="menu profile-popover" role="menu" aria-label="Switch profile">
+        <div className="menu profile-popover" role="menu" aria-label="Switch profile" onKeyDown={onMenuKey}>
           <div className="label">Profiles</div>
           {profiles.map((p) => {
             const isCurrent = p.id === active.id;

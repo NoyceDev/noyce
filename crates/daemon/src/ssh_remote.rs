@@ -232,7 +232,7 @@ async fn machine_terminal(target: &SshTarget, close: bool) -> Value {
             &[&target.cwd, &machine_terminal_tmux(&id)],
         );
         let workspace = workspace_label(target, &target.cwd);
-        if let Err(message) = start_client(&id, target, &workspace, remote).await {
+        if let Err(message) = start_client(&id, target, &workspace, remote, None).await {
             return json!({"type": "error", "message": message});
         }
     }
@@ -243,8 +243,12 @@ async fn machine_terminal(target: &SshTarget, close: bool) -> Value {
 // Pure helpers: quoting, scripts, naming and parsing.
 // ---------------------------------------------------------------------------------------
 
-/// Quotes one word for a POSIX shell. Plain words stay readable; anything else is wrapped in
-/// single quotes, with each `'` written as `'\''`.
+/// Quotes one word for a POSIX shell or fish, which read it the same. Plain words stay
+/// readable; anything else goes in single quotes, except that each `'` is written outside
+/// them as `\'`. Inside single quotes fish reads `\\` and `\'` as escapes, so a `\` that
+/// another `\`, a `'` or the end follows is written outside them too, as `\\`; any other `\`
+/// stays inside, where both read it as itself. Quotes open only around the rest, so a run of
+/// escapes costs two bytes a character.
 pub(crate) fn sh_quote(value: &str) -> String {
     if !value.is_empty()
         && value
@@ -253,7 +257,27 @@ pub(crate) fn sh_quote(value: &str) -> String {
     {
         return value.to_owned();
     }
-    format!("'{}'", value.replace('\'', r"'\''"))
+    if value.is_empty() {
+        return "''".to_owned();
+    }
+    let mut quoted = String::with_capacity(value.len() + 2);
+    let mut open = false;
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escape = c == '\'' || (c == '\\' && matches!(chars.peek(), None | Some('\\' | '\'')));
+        if escape == open {
+            quoted.push('\'');
+            open = !open;
+        }
+        if escape {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    if open {
+        quoted.push('\'');
+    }
+    quoted
 }
 
 /// The remote command line: `sh -lc '<script>' sh '<arg>'...`.
@@ -272,17 +296,21 @@ pub(crate) const RESOLVE_DIR: &str =
 
 fn check_script() -> String {
     format!(
-        r#"printf '\036NOYCE-CHECK\036\n'
+        r#"{find}
+printf '\036NOYCE-CHECK\036\n'
 {RESOLVE_DIR}
 printf 'folder=%s\n' "$d"
-for a in {agents}; do p=$(command -v "$a" 2>/dev/null) && printf 'agent=%s=%s\n' "$a" "$p"; done
+for a in {agents}; do p=$(noyce_find "$a") && printf 'agent=%s=%s\n' "$a" "$p"; done
 t=; command -v timeout >/dev/null 2>&1 && t="timeout 10"
 {checks}
 p=$(command -v tmux 2>/dev/null) && printf 'tmux=%s\n' "$p"
 command -v git >/dev/null 2>&1 && echo git=yes
 if [ -d "$d" ]; then echo folder_exists=yes; git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1 && echo git_repo=yes; fi
 printf 'system=%s\n' "$(uname -sm 2>/dev/null)"
+{userns}
 exit 0"#,
+        find = noyce_core::agent_cli::unix_find_function(),
+        userns = noyce_core::agent_cli::USERNS_PROBE,
         agents = AGENTS.iter().map(|a| a.cli).collect::<Vec<_>>().join(" "),
         checks = sign_in_checks(),
     )
@@ -295,8 +323,9 @@ fn sign_in_checks() -> String {
         .iter()
         .filter_map(|agent| agent_setup(agent.cli).status.map(|status| (agent.cli, status)))
         .map(|(cli, status)| {
+            let rest = status.strip_prefix(cli).unwrap_or(status);
             format!(
-                r#"if command -v {cli} >/dev/null 2>&1; then $t {status} </dev/null >/dev/null 2>&1; printf 'signin=%s=%s\n' {cli} $?; fi"#
+                r#"if p=$(noyce_find {cli}); then PATH="${{p%/*}}:$PATH" $t "$p"{rest} </dev/null >/dev/null 2>&1; printf 'signin=%s=%s\n' {cli} $?; fi"#
             )
         })
         .collect::<Vec<_>>()
@@ -467,25 +496,32 @@ pub(crate) struct AgentSetup {
     pub status: Option<&'static str>,
 }
 
+/// The shared (`noyce_core::agent_cli`) install command on a Linux or macOS machine.
+fn unix_install(cli: &str) -> &'static str {
+    noyce_core::agent_cli::find(cli).map_or("", |agent| {
+        agent.install_command(noyce_core::agent_cli::TargetOs::Linux)
+    })
+}
+
 pub(crate) fn agent_setup(cli: &str) -> AgentSetup {
     match cli {
         "claude" => AgentSetup {
-            install: "curl -fsSL https://claude.ai/install.sh | bash",
+            install: unix_install("claude"),
             sign_in: "claude auth login",
             status: Some("claude auth status"),
         },
         "codex" => AgentSetup {
-            install: "npm install -g @openai/codex",
+            install: unix_install("codex"),
             sign_in: "codex login --device-auth",
             status: Some("codex login status"),
         },
         "agy" => AgentSetup {
-            install: "Install the Antigravity CLI for Linux from https://antigravity.google/download",
+            install: unix_install("agy"),
             sign_in: "agy login --no-browser",
             status: Some("agy login --status"),
         },
         "opencode" => AgentSetup {
-            install: "curl -fsSL https://opencode.ai/install | bash",
+            install: unix_install("opencode"),
             sign_in: "opencode auth login",
             status: None,
         },
@@ -563,6 +599,9 @@ pub(crate) struct TargetCheck {
     pub git_repo: bool,
     #[serde(default)]
     pub system: Option<String>,
+    /// Linux there blocks the user namespaces Antigravity's command sandbox needs.
+    #[serde(default)]
+    pub agy_sandbox_blocked: bool,
     #[serde(default)]
     pub error_code: Option<String>,
     #[serde(default)]
@@ -576,6 +615,25 @@ impl TargetCheck {
             .find(|a| a.id == executable)
             .map(|a| a.path.as_str())
     }
+
+    fn signed_in(&self, executable: &str) -> Option<&str> {
+        self.agents
+            .iter()
+            .find(|a| a.id == executable)
+            .and_then(|a| a.signed_in.as_deref())
+    }
+}
+
+/// Permission words for an agent started in `workspace` on a host: the project's trust for a
+/// chat, and for an unattended run what the same trust gives a run on this computer, which is
+/// never Skip all permissions.
+pub(crate) fn trust_words(agent: &str, workspace: &str, unattended: bool) -> Vec<String> {
+    if !unattended {
+        return crate::project_trust::args_for(agent, workspace);
+    }
+    crate::project_trust::unattended_access(Path::new(workspace))
+        .map(|access| noyce_pty::unattended_args(agent, access))
+        .unwrap_or_default()
 }
 
 /// Parses `check_script` output. `None` when the marker is missing (the script did not run).
@@ -625,6 +683,7 @@ pub(crate) fn parse_check(stdout: &str, checked_at: &str) -> Option<TargetCheck>
             "folder_exists" => check.folder_exists = value == "yes",
             "git_repo" => check.git_repo = value == "yes",
             "system" if !value.trim().is_empty() => check.system = Some(value.trim().to_owned()),
+            "userns" => check.agy_sandbox_blocked = noyce_core::agent_cli::userns_blocked(value),
             _ => {}
         }
     }
@@ -688,6 +747,83 @@ pub(crate) fn parse_worktrees(stdout: &str) -> Vec<WorktreeEntry> {
     out
 }
 
+/// The agent's command line for the launch script. The host's PATH is kept as it is when it
+/// already has the agent's folder anywhere, so its own order (pyenv, nvm or asdf shims first)
+/// still wins; otherwise the folder goes first, so an npm CLI found in an nvm folder starts
+/// with the Node beside it rather than an older system one. tmux runs the line with its
+/// default-shell, which may be fish, so the PATH setup is a fixed `/bin/sh` script and the
+/// agent and its arguments follow as words quoted once.
+fn launch_line(path: &str, args: &[String]) -> String {
+    let line = agent_command_line(path, args);
+    match path.rsplit_once('/') {
+        Some((dir, _)) if !dir.is_empty() => {
+            format!("/bin/sh -c {} {line}", sh_quote(AGENT_PATH_SCRIPT))
+        }
+        _ => line,
+    }
+}
+
+/// `$0` the agent by its path, `$@` its arguments.
+const AGENT_PATH_SCRIPT: &str = r#"case ":$PATH:" in (*:"${0%/*}":*) ;; (*) PATH=${0%/*}${PATH:+:$PATH}; export PATH;; esac; exec "$0" "$@""#;
+
+const PROMPT_TOO_LONG: &str = "The first message is too long to start a remote agent with. Shorten it, then send the rest in the agent terminal.";
+
+/// Removes the files copied to the host for a chat that did not start.
+async fn remove_attachments(target: &SshTarget, id: &str, paths: &[String]) {
+    if !paths.is_empty() {
+        let script = r#"rm -rf "$HOME/.noyce/attachments/$1""#;
+        let _ = run(target, script, &[id], CHECK_TIMEOUT).await;
+    }
+}
+
+/// tmux sends a command to its server as one message of at most 16 KiB, which leaves 16,364
+/// bytes for the command's words with a NUL after each (measured with tmux 3.2a and 3.4).
+const TMUX_COMMAND_MAX: usize = 16_364;
+
+/// The ssh command goes JSON-escaped into the pty host's launch variable and into the ssh
+/// command line. Windows holds each to 32,767 characters; Linux holds one argument or variable
+/// to 128 KiB, here and on the host (macOS allows more). The rest is left for the ssh program,
+/// its options and a worktree folder in place of the project folder.
+const WINDOWS_COMMAND_MAX: usize = 30_000;
+const UNIX_COMMAND_MAX: usize = 120_000;
+const SSH_COMMAND_MAX: usize = if cfg!(windows) {
+    WINDOWS_COMMAND_MAX
+} else {
+    UNIX_COMMAND_MAX
+};
+
+/// Whether a chat started by `line` in `folder` fits what tmux takes and an ssh command of at
+/// most `max` characters (escaped) holds.
+fn start_fits(folder: &str, tmux: Option<&str>, line: &str, max: usize) -> bool {
+    let tmux_fits = tmux.is_none_or(|name| {
+        // The launch script's tmux words.
+        let words = [
+            "new-session",
+            "-A",
+            "-s",
+            name,
+            line,
+            ";",
+            "set-option",
+            "-t",
+            name,
+            "status",
+            "off",
+        ];
+        words.iter().map(|word| word.len() + 1).sum::<usize>() <= TMUX_COMMAND_MAX
+    });
+    let remote = remote_sh(&launch_script(), &[folder, tmux.unwrap_or(""), line]);
+    let escaped: usize = remote
+        .bytes()
+        .map(|b| match b {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+            0..=0x1f => 6,
+            _ => 1,
+        })
+        .sum();
+    tmux_fits && escaped <= max
+}
+
 /// The agent's command line on the host, as shell words.
 pub(crate) fn agent_command_line(path: &str, args: &[String]) -> String {
     std::iter::once(path)
@@ -723,17 +859,13 @@ pub(crate) fn workspace_label(target: &SshTarget, folder: &str) -> String {
 }
 
 fn install_hint(executable: &str, host: &str) -> String {
-    let how = match executable {
-        "claude" => "with `curl -fsSL https://claude.ai/install.sh | bash`",
-        "codex" => "with `npm install -g @openai/codex`",
-        "opencode" => "with `curl -fsSL https://opencode.ai/install | bash`",
-        "aider" => "with `python -m pip install aider-install && aider-install`",
-        "gemini" => "with `npm install -g @google/gemini-cli`",
-        "agy" => "with the Antigravity CLI for Linux",
-        _ => "by following its install guide",
+    let how = if AGENTS.iter().any(|agent| agent.cli == executable) {
+        format!("with `{}`", agent_setup(executable).install)
+    } else {
+        "by following its install guide".to_owned()
     };
     format!(
-        "{executable} was not found on {host}. Noyce looks on the PATH of a login shell there. Install it on {host} {how} (or add its folder to PATH in ~/.profile), then press Test in Devices and start the chat again."
+        "{executable} was not found on {host}. Noyce looks on the PATH of a login shell there and in the folders installers use (~/.local/bin, the default nvm Node folder and others). Install it on {host} {how}, then press Test in Devices and start the chat again."
     )
 }
 
@@ -1034,6 +1166,36 @@ pub(crate) fn check_view(check: &TargetCheck) -> Value {
     view
 }
 
+/// Whether a new chat may start on a target, from its last Test (`None`: never tested): the
+/// agents Noyce can start there, by app id, and otherwise why not in plain words. The console
+/// shows this as it is; `launch` still looks again right before starting.
+pub(crate) fn launch_view(check: Option<&TargetCheck>) -> Value {
+    let agents: Vec<&str> = check
+        .filter(|c| c.reachable && c.folder_exists)
+        .map(|c| {
+            AGENTS
+                .iter()
+                .filter(|a| c.agent_path(a.cli).is_some())
+                .map(|a| a.id)
+                .collect()
+        })
+        .unwrap_or_default();
+    let blocked = match check {
+        None => Some("Not tested yet. Press Test in Settings, Machines."),
+        Some(c) if !c.reachable => {
+            Some("Offline at the last Test. Press Test in Settings, Machines once it is back.")
+        }
+        Some(c) if !c.folder_exists => {
+            Some("Its project folder was not found. Edit the machine in Settings, Machines.")
+        }
+        Some(_) if agents.is_empty() => {
+            Some("No supported agent was found there. Install one, then press Test.")
+        }
+        Some(_) => None,
+    };
+    json!({"agents": agents, "blocked": blocked})
+}
+
 pub(crate) fn load_checks(db: &Database) -> BTreeMap<String, TargetCheck> {
     db.conn_query_pref(CHECKS_KEY)
         .ok()
@@ -1096,7 +1258,22 @@ pub(crate) struct RemoteSession {
     pub attempts: u32,
 }
 
-fn load_sessions(db: &Database) -> Vec<RemoteSession> {
+/// The folder whose project trust covers a hosted SSH chat: for a chat in a worktree Noyce cut
+/// (under `~/.noyce/worktrees`, outside the repository), the repository's; else its own.
+pub(crate) fn trust_folder(db: &Database, session_id: &str, workspace: &str) -> String {
+    load_sessions(db)
+        .into_iter()
+        .find(|session| session.session_id == session_id)
+        .and_then(|session| {
+            let repo = session.worktree?.repo;
+            let machine = workspace.strip_suffix(&session.folder)?;
+            Some(format!("{machine}{repo}"))
+        })
+        .unwrap_or_else(|| workspace.to_owned())
+}
+
+/// Every chat this computer runs on an SSH machine, as saved.
+pub(crate) fn load_sessions(db: &Database) -> Vec<RemoteSession> {
     db.conn_query_pref(SESSIONS_KEY)
         .ok()
         .flatten()
@@ -1509,6 +1686,8 @@ async fn clone_repo(db: &Db, request: &Value) -> Value {
     match ran {
         Ok(ran) if ran.code == 0 => {
             let folder = String::from_utf8_lossy(&ran.stdout).trim().to_owned();
+            // The folder a phone may start the chat in, whether it was cloned or updated.
+            remember_clone(&*db.lock().await, &workspace_label(&target, &folder));
             json!({"type": "ssh_cloned", "target_id": target.id, "folder": folder})
         }
         Ok(ran) => {
@@ -1570,6 +1749,31 @@ printf '%s
     )
 }
 
+const CLONES_KEY: &str = "ssh_cloned_folders";
+
+/// Folders Noyce cloned or updated on SSH machines, as `ssh://` labels: known projects, so a
+/// phone may start a chat there (`remote_scope::known_folders`).
+pub(crate) fn clone_folders(db: &Database) -> Vec<String> {
+    db.conn_query_pref(CLONES_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn remember_clone(db: &Database, label: &str) {
+    let mut folders = clone_folders(db);
+    if folders.iter().any(|folder| folder == label) {
+        return;
+    }
+    folders.push(label.to_owned());
+    if let Ok(json) = serde_json::to_string(&folders)
+        && db.conn_execute_pref(CLONES_KEY, &json).is_err()
+    {
+        tracing::warn!("could not note a folder Noyce cloned on an SSH machine");
+    }
+}
+
 pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     let Some(mut target) = target_from(db, request).await else {
         return no_target();
@@ -1605,6 +1809,12 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         .get("worktree")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    // A scheduled task's run: nobody watches it, so it needs a signed-in agent and never gets
+    // more than the project's trust allows a run on this computer.
+    let unattended = request
+        .get("unattended")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let model = request
         .get("model")
         .and_then(Value::as_str)
@@ -1627,10 +1837,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         .map(str::trim)
         .filter(|p| !p.is_empty());
     if prompt.is_some_and(|p| p.len() > 16_000 || p.contains('\0')) {
-        return refuse(
-            "bad_prompt",
-            "The first message is too long to start a remote agent with. Shorten it, then send the rest in the agent terminal.",
-        );
+        return refuse("bad_prompt", PROMPT_TOO_LONG);
     }
 
     // Always look again right before starting: the agent, tmux and the folder must be there.
@@ -1654,6 +1861,16 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     let Some(agent_path) = check.agent_path(agent.cli).map(str::to_owned) else {
         return refuse("agent_missing", install_hint(agent.cli, &host));
     };
+    if unattended && check.signed_in(agent.cli) == Some("no") {
+        return refuse(
+            "signed_out",
+            format!(
+                "{} is not signed in on {host}. Run `{}` there, then press Test in Settings, Machines.",
+                agent.name,
+                agent_setup(agent.cli).sign_in
+            ),
+        );
+    }
     if persistent && check.tmux.is_none() {
         return refuse("tmux_missing", tmux_missing(&host));
     }
@@ -1679,21 +1896,9 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     };
     let prompt_text = crate::ssh_host::with_attachments(prompt, &paths);
     let prompt = prompt_text.as_deref();
-    let worktree = if isolate {
-        match create_worktree(&target, &folder, &id).await {
-            Ok(tree) => Some(tree),
-            Err(reply) => return reply,
-        }
-    } else {
-        None
-    };
-    let run_in = worktree
-        .as_ref()
-        .map_or_else(|| folder.clone(), |(_, cwd)| cwd.clone());
-    let worktree = worktree.map(|(tree, _)| tree);
     let tmux = persistent.then(|| tmux_name(&id));
     // The project's trust (Project trust) goes first, before the first message.
-    let mut words = crate::project_trust::args_for(agent.id, &workspace_label(&target, &folder));
+    let mut words = trust_words(agent.id, &workspace_label(&target, &folder), unattended);
     words.extend(web_words(db, agent).await);
     if let Some(effort) = effort {
         match agent.id {
@@ -1703,13 +1908,33 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         }
     }
     words.extend(launch_words(agent, model, prompt));
-    let line = agent_command_line(&agent_path, &words);
+    let line = launch_line(&agent_path, &words);
+    // Checked with the attached files listed, before a worktree is made.
+    if !start_fits(&folder, tmux.as_deref(), &line, SSH_COMMAND_MAX) {
+        remove_attachments(&target, &id, &paths).await;
+        return refuse("bad_prompt", PROMPT_TOO_LONG);
+    }
+    let worktree = if isolate {
+        match create_worktree(&target, &folder, &id).await {
+            Ok(tree) => Some(tree),
+            Err(reply) => {
+                remove_attachments(&target, &id, &paths).await;
+                return reply;
+            }
+        }
+    } else {
+        None
+    };
+    let run_in = worktree
+        .as_ref()
+        .map_or_else(|| folder.clone(), |(_, cwd)| cwd.clone());
+    let worktree = worktree.map(|(tree, _)| tree);
     let remote = remote_sh(
         &launch_script(),
         &[&run_in, tmux.as_deref().unwrap_or(""), &line],
     );
     let workspace = workspace_label(&target, &run_in);
-    let record = match start_client(&id, &target, &workspace, remote).await {
+    let record = match start_client(&id, &target, &workspace, remote, Some(agent.id)).await {
         Ok(record) => record,
         Err(message) => {
             if let Some(tree) = &worktree {
@@ -1721,6 +1946,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
                 )
                 .await;
             }
+            remove_attachments(&target, &id, &paths).await;
             return refuse("launch_failed", message);
         }
     };
@@ -1792,12 +2018,14 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     })
 }
 
-/// Starts the local terminal host whose program is `ssh -t <target> <remote>`.
+/// Starts the local terminal host whose program is `ssh -t <target> <remote>`. `agent` is the
+/// agent whose screen it shows, if any, so its start-up questions are read as on this computer.
 pub(crate) async fn start_client(
     id: &str,
     target: &SshTarget,
     workspace: &str,
     remote: String,
+    agent: Option<&str>,
 ) -> Result<noyce_pty::SessionRecord, String> {
     let program = ssh_program().ok_or_else(|| SSH_MISSING.to_owned())?;
     let launch = noyce_pty::GenericLaunch {
@@ -1808,6 +2036,7 @@ pub(crate) async fn start_client(
         cwd: local_cwd(),
         env: Vec::new(),
         mcp: noyce_pty::agent_tools::GenericMcp::Unknown,
+        screen_agent: agent.map(str::to_owned),
     };
     noyce_pty::launch_generic_session(id, Path::new(workspace), &launch)
         .await
@@ -1826,6 +2055,116 @@ fn local_cwd() -> PathBuf {
     }
 }
 
+/// The project a chat in `folder` on `target` belongs to. Keyed by host and folder so every chat in
+/// that folder groups as one project. It has no local folder, so it is never offered as a place to
+/// start a local agent: its folder and machine travel in its [`Place`](noyce_core::place::Place).
+fn ssh_project(target: &SshTarget, folder: &str) -> noyce_core::Project {
+    let mut project = noyce_core::Project::from_origin(
+        Some(&format!(
+            "ssh://{}{}",
+            crate::ssh::destination(target),
+            folder
+        )),
+        "",
+        None,
+    );
+    project.repo_root = String::new();
+    project
+}
+
+/// One project row for every folder on a saved SSH machine (or VM) that has had a chat, with its
+/// machine and folder as its place, newest first. A chat whose machine was removed is left out:
+/// nothing can start there any more.
+pub(crate) fn project_rows(db: &Database) -> Vec<noyce_store::ProjectUsage> {
+    let targets = load_targets(db);
+    let archived = db.archived_projects().unwrap_or_default();
+    let mut rows: Vec<noyce_store::ProjectUsage> = Vec::new();
+    for session in load_sessions(db) {
+        let Some(target) = targets.iter().find(|t| t.id == session.target_id) else {
+            continue;
+        };
+        // A worktree chat belongs to the folder its worktree was cut from.
+        let folder = session
+            .worktree
+            .as_ref()
+            .map_or(session.folder.as_str(), |tree| tree.repo.as_str());
+        if folder.trim().is_empty() {
+            continue;
+        }
+        let project = ssh_project(target, folder);
+        let at = [&session.started_at, &session.attached_at]
+            .into_iter()
+            .filter_map(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .max()
+            .map(|at| at.to_utc().to_rfc3339());
+        if let Some(row) = rows.iter_mut().find(|row| row.id == project.id) {
+            if at > row.last_active {
+                row.last_active = at;
+                row.place = Some(place_on(target, folder));
+            }
+            if !row.agents.contains(&session.agent) {
+                row.agents.push(session.agent.clone());
+            }
+            continue;
+        }
+        rows.push(noyce_store::ProjectUsage {
+            priced_turns: 0,
+            unpriced_turns: 0,
+            archived: archived.contains(&project.id),
+            id: project.id,
+            name: project.name,
+            total_tokens: 0,
+            cost_usd: 0.0,
+            // No usage is read from a remote agent, so there is no number to stand behind.
+            cost_basis: noyce_core::TrustLevel::Unknown,
+            sessions: 0,
+            repo_root: String::new(),
+            last_active: at,
+            agents: vec![session.agent.clone()],
+            place: Some(place_on(target, folder)),
+        });
+    }
+    rows.sort_by(|a, b| b.last_active.cmp(&a.last_active));
+    rows
+}
+
+/// The project list a new chat picks its folder from: the usage report's projects, each with its
+/// place, plus every SSH machine or VM folder that has had a chat (those have no local usage, so
+/// the report alone never lists them). Shared by `GET /api/v1/projects?ssh=true` and the Remote
+/// `projects` request, so the desktop and the phone offer the same folders.
+///
+/// # Errors
+/// Returns an error when the usage report cannot be read.
+pub(crate) fn projects_with_machines(
+    db: &Database,
+    range: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<Vec<noyce_store::ProjectUsage>, noyce_store::Error> {
+    let mut rows = db.generate_project_report(range, from, to)?;
+    for ssh in project_rows(db) {
+        match rows.iter_mut().find(|row| row.id == ssh.id) {
+            Some(row) => {
+                row.place = ssh.place;
+                if ssh.last_active > row.last_active {
+                    row.last_active = ssh.last_active;
+                }
+            }
+            None => rows.push(ssh),
+        }
+    }
+    Ok(rows)
+}
+
+fn place_on(target: &SshTarget, folder: &str) -> noyce_core::place::Place {
+    noyce_core::place::Place::Ssh {
+        machine_id: target.id.clone(),
+        machine: crate::ssh::machine_name(target),
+        folder: folder.to_owned(),
+        workspace: workspace_label(target, folder),
+    }
+}
+
 /// Writes the project, the chat row and its first activity, like a CLI chat.
 #[allow(clippy::too_many_arguments)]
 fn save_chat_rows(
@@ -1839,21 +2178,8 @@ fn save_chat_rows(
     started_at: chrono::DateTime<chrono::Utc>,
     first: bool,
 ) -> Result<(), noyce_store::Error> {
-    use noyce_core::{
-        ActivityEvent, ActivityKind, AgentId, Project, Session, SessionState, Surface,
-    };
-    // Keyed by host and folder so every chat in that folder groups as one project. It has no
-    // local folder, so it is never offered as a place to start a local agent.
-    let mut project = Project::from_origin(
-        Some(&format!(
-            "ssh://{}{}",
-            crate::ssh::destination(target),
-            folder
-        )),
-        "",
-        None,
-    );
-    project.repo_root = String::new();
+    use noyce_core::{ActivityEvent, ActivityKind, AgentId, Session, SessionState, Surface};
+    let project = ssh_project(target, folder);
     let session = Session {
         id: id.to_owned(),
         agent: AgentId::GenericCli,
@@ -2040,7 +2366,14 @@ async fn attach(
     name: &str,
 ) -> Result<(), String> {
     let workspace = workspace_label(target, &session.folder);
-    let record = start_client(id, target, &workspace, remote_sh(ATTACH_SCRIPT, &[name])).await?;
+    let record = start_client(
+        id,
+        target,
+        &workspace,
+        remote_sh(ATTACH_SCRIPT, &[name]),
+        Some(&session.agent),
+    )
+    .await?;
     let started_at = chrono::DateTime::parse_from_rfc3339(&session.started_at)
         .map_or_else(|_| chrono::Utc::now(), |time| time.to_utc());
     {
@@ -2133,13 +2466,13 @@ async fn resume(db: &Db, id: &str) -> Value {
         &workspace_label(&target, project),
     ));
     words.extend(web_words(db, agent).await);
-    let line = agent_command_line(&agent_path, &words);
+    let line = launch_line(&agent_path, &words);
     let remote = remote_sh(
         &launch_script(),
         &[&session.folder, tmux.as_deref().unwrap_or(""), &line],
     );
     let workspace = workspace_label(&target, &session.folder);
-    let record = match start_client(id, &target, &workspace, remote).await {
+    let record = match start_client(id, &target, &workspace, remote, Some(agent.id)).await {
         Ok(record) => record,
         Err(message) => return refuse("launch_failed", message),
     };
@@ -2189,14 +2522,16 @@ pub(crate) fn typed_message(text: &str, bracketed: bool) -> String {
 }
 
 /// Types the first message into an agent that does not take it as an argument, once the
-/// agent has drawn its screen and its output has been quiet for a moment.
+/// agent has drawn its screen and its output has been quiet for a moment. While the agent shows
+/// a question first (folder trust, sign-in), its host refuses the message and it waits for the
+/// person to answer, up to ten minutes.
 pub(crate) async fn type_first_message(id: String, text: String) {
     const QUIET: Duration = Duration::from_millis(1500);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     let mut cursor: Option<u64> = None;
     let mut bracketed = false;
     let mut changed = tokio::time::Instant::now();
-    let record = loop {
+    loop {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let Ok(record) = noyce_pty::load_session_record(&id) else {
             return;
@@ -2224,25 +2559,38 @@ pub(crate) async fn type_first_message(id: String, text: String) {
             }
         }
         let now = tokio::time::Instant::now();
-        if cursor.unwrap_or(0) > 0 && now.duration_since(changed) >= QUIET {
-            break record;
-        }
         if now >= deadline {
-            tracing::warn!(%id, "remote agent never went quiet; first message not typed");
+            tracing::warn!(%id, "remote agent never took its first message");
             return;
         }
-    };
-    let message = typed_message(&text, bracketed);
-    for chunk in message.as_bytes().chunks(1024) {
-        if noyce_pty::send_input(&record, chunk).await.is_err() {
-            return;
+        if cursor.unwrap_or(0) == 0 || now.duration_since(changed) < QUIET {
+            continue;
         }
+        let message = typed_message(&text, bracketed);
+        let mut chunks = message.as_bytes().chunks(1024);
+        match chunks
+            .next()
+            .map(|first| noyce_pty::send_input(&record, first))
+        {
+            Some(sent) => match sent.await {
+                Ok(()) => {}
+                Err(noyce_pty::Error::NotReady) => continue,
+                Err(_) => return,
+            },
+            None => return,
+        }
+        for chunk in chunks {
+            if noyce_pty::send_input(&record, chunk).await.is_err() {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = noyce_pty::send_input(&record, b"\r").await;
+        return;
     }
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let _ = noyce_pty::send_input(&record, b"\r").await;
 }
 
-pub(crate) async fn end(db: &Db, id: &str) -> Value {
+pub(crate) async fn end(db: &AsyncMutex<Database>, id: &str) -> Value {
     let Some((session, target)) = find_session(db, id).await else {
         return not_remote();
     };
@@ -2277,7 +2625,7 @@ async fn stop_client(id: &str) {
     }
 }
 
-async fn mark_ended(db: &Db, id: &str, session: &RemoteSession, note: &str) {
+async fn mark_ended(db: &AsyncMutex<Database>, id: &str, session: &RemoteSession, note: &str) {
     update_session(db, id, |s| {
         s.state = "ended".into();
         s.note = Some(note.to_owned());
@@ -2651,6 +2999,47 @@ async fn watch(db: &Db, id: &str) {
 #[cfg(test)]
 mod tests {
 
+    #[test]
+    fn a_new_chat_starts_only_where_the_last_test_found_the_folder_and_an_agent() {
+        let found = |cli: &str| FoundAgent {
+            id: cli.into(),
+            path: format!("/usr/bin/{cli}"),
+            signed_in: None,
+        };
+        let ready = TargetCheck {
+            reachable: true,
+            folder_exists: true,
+            agents: vec![found("codex"), found("claude"), found("unknown-tool")],
+            ..TargetCheck::default()
+        };
+        // Agents in Noyce's order, by app id; a CLI Noyce cannot start is not offered.
+        assert_eq!(
+            launch_view(Some(&ready)),
+            json!({"agents": ["claude-code", "codex"], "blocked": null})
+        );
+        let blocked = |check: Option<&TargetCheck>| {
+            let view = launch_view(check);
+            assert_eq!(view["agents"], json!([]));
+            view["blocked"].as_str().unwrap_or_default().to_owned()
+        };
+        assert!(blocked(None).starts_with("Not tested yet"));
+        let offline = TargetCheck {
+            reachable: false,
+            ..ready.clone()
+        };
+        assert!(blocked(Some(&offline)).starts_with("Offline"));
+        let no_folder = TargetCheck {
+            folder_exists: false,
+            ..ready.clone()
+        };
+        assert!(blocked(Some(&no_folder)).contains("folder was not found"));
+        let no_agent = TargetCheck {
+            agents: vec![found("unknown-tool")],
+            ..ready
+        };
+        assert!(blocked(Some(&no_agent)).starts_with("No supported agent"));
+    }
+
     #[tokio::test]
     async fn a_target_with_open_chats_keeps_its_machine() {
         use std::sync::Arc;
@@ -2726,8 +3115,11 @@ mod tests {
         assert_eq!(sh_quote(""), "''");
         assert_eq!(sh_quote("my project"), "'my project'");
         assert_eq!(sh_quote("it's"), r"'it'\''s'");
+        assert_eq!(sh_quote("''"), r"\'\'");
         assert_eq!(sh_quote("$(rm -rf /)"), "'$(rm -rf /)'");
         assert_eq!(sh_quote("~/x"), "'~/x'");
+        assert_eq!(sh_quote(r"a\'b\"), r"'a'\\\''b'\\");
+        assert_eq!(sh_quote(r"C:\x \\y"), r"'C:\x '\\'\y'");
     }
 
     #[cfg(unix)]
@@ -2788,6 +3180,338 @@ mod tests {
             &["/no/such/folder", "", "true"],
         ));
         assert_eq!(missing.status.code(), Some(97));
+    }
+
+    /// #687 over SSH: a login shell whose PATH misses the agent still finds it in the folders
+    /// installers use, signs in and starts it with the Node of its nvm folder.
+    #[cfg(unix)]
+    #[test]
+    fn the_check_finds_agents_in_install_folders_and_nvm() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("home");
+        let write = |rel: &str, body: &str| {
+            let file = home.path().join(rel);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+            std::fs::write(&file, body).expect("write");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        };
+        // Like an npm CLI: it runs only when `node` is on PATH.
+        let npm = "#!/bin/sh\ncommand -v node >/dev/null || exit 9\necho started \"$@\"\n";
+        write(".nvm/alias/default", "22");
+        write(".nvm/versions/node/v22.4.1/bin/node", "#!/bin/sh\n");
+        write(".nvm/versions/node/v22.4.1/bin/codex", npm);
+        write(".local/bin/claude", "#!/bin/sh\nexit 1\n");
+        let run = |line: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", line])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .expect("sh")
+        };
+        let out = run(&remote_sh(&check_script(), &["~"]));
+        let check = parse_check(&String::from_utf8_lossy(&out.stdout), "now").expect("check");
+        let found = |id: &str| check.agents.iter().find(|agent| agent.id == id);
+        let codex = found("codex").expect("codex in nvm");
+        assert!(
+            codex.path.ends_with(".nvm/versions/node/v22.4.1/bin/codex"),
+            "{}",
+            codex.path
+        );
+        assert_eq!(codex.signed_in.as_deref(), Some("yes"));
+        let claude = found("claude").expect("claude in ~/.local/bin");
+        assert!(
+            claude.path.ends_with(".local/bin/claude"),
+            "{}",
+            claude.path
+        );
+        assert_eq!(claude.signed_in.as_deref(), Some("no"));
+        assert_eq!(
+            check.folder.as_deref(),
+            home.path().to_str(),
+            "the folder is kept"
+        );
+        let line = launch_line(&codex.path, &["go".to_owned()]);
+        let out = run(&remote_sh(&launch_script(), &["~", "", &line]));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "started go");
+    }
+
+    /// Inside an SSH chat the host's PATH order wins (its pyenv, nvm or asdf shims before a
+    /// python or node installed elsewhere): a PATH that has the agent's folder anywhere is kept
+    /// as it is; only a missing folder is added.
+    #[cfg(unix)]
+    #[test]
+    fn an_ssh_agent_keeps_the_hosts_path_order() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("root");
+        let shims = root.path().join("shims");
+        let bin = root.path().join("opt").join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let agent = bin.join("agent");
+        std::fs::write(&agent, "#!/bin/sh\nprintf '%s\\n' \"$PATH\"\n").expect("agent");
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let (shims, bin) = (shims.display(), bin.display());
+        let line = launch_line(&agent.to_string_lossy(), &[]);
+        let path_in_agent = |path: &str| {
+            let out = std::process::Command::new("sh")
+                .args(["-c", &line])
+                .env("PATH", path)
+                .output()
+                .expect("sh");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let on_path = format!("{shims}:{bin}:/usr/bin:/bin");
+        assert_eq!(path_in_agent(&on_path), on_path);
+        assert_eq!(
+            path_in_agent(&format!("{shims}:/usr/bin:/bin")),
+            format!("{bin}:{shims}:/usr/bin:/bin")
+        );
+    }
+
+    /// tmux takes about 16 KiB of command, so the agent line quotes each argument once: an
+    /// apostrophe in the first message costs four bytes (`'\''`), however the agent is found.
+    #[test]
+    fn the_agent_line_quotes_each_argument_once() {
+        let prompt = vec!["don't ".repeat(1000)];
+        let bare = launch_line("claude", &prompt).len();
+        let found = launch_line("/home/me/.local/bin/claude", &prompt).len();
+        assert!(bare < 10_000, "{bare}");
+        assert!(found < bare + 300, "{found} against {bare}");
+    }
+
+    /// A backslash costs what any other character costs unless fish would read it as an escape,
+    /// so a first message of Windows paths or LaTeX fits as much as plain text does.
+    #[test]
+    fn backslashes_do_not_use_up_the_command_budget() {
+        let longest = |unit: &str| {
+            let fits = |n: usize| {
+                let text = unit.repeat(n / unit.len() + 1)[..n].to_owned();
+                let line = launch_line("/usr/bin/claude", &[text]);
+                start_fits("/srv/app", None, &line, WINDOWS_COMMAND_MAX)
+            };
+            (0..20_000usize)
+                .collect::<Vec<_>>()
+                .partition_point(|&n| fits(n))
+        };
+        let paths = longest(r"C:\Users\me\src\app.rs:12 ");
+        let latex = longest(r"\a");
+        assert!(paths >= 16_000 && latex >= 16_000, "{paths} {latex}");
+    }
+
+    /// tmux refuses a command over 16 KiB ("command too long") and Windows a command line over
+    /// 32,767 characters, so a first message that would not fit is refused before the chat
+    /// starts. The real tmux, when this machine has one, takes the longest line that fits.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_too_long_for_tmux_or_windows_is_refused() {
+        let name = tmux_name("ssh-1765000000000000000");
+        let line =
+            |n: usize| launch_line("/bin/sh", &["-c".into(), "sleep 5".into(), "x".repeat(n)]);
+        let longest = (0..20_000usize)
+            .collect::<Vec<_>>()
+            .partition_point(|&n| start_fits("/srv/app", Some(&name), &line(n), UNIX_COMMAND_MAX))
+            - 1;
+        assert!(longest > 15_000, "{longest}");
+        for max in [WINDOWS_COMMAND_MAX, UNIX_COMMAND_MAX] {
+            assert!(start_fits("/srv/app", None, &line(20_000), max));
+        }
+        // Each quote counts about 7 times once quoted twice and escaped: Windows' limit is
+        // reached at about 4,200 of them, Linux's and macOS's far later.
+        let quotes = launch_line("/bin/sh", &["'".repeat(6_000)]);
+        assert!(!start_fits("/srv/app", None, &quotes, WINDOWS_COMMAND_MAX));
+        assert!(start_fits("/srv/app", None, &quotes, UNIX_COMMAND_MAX));
+
+        if std::process::Command::new("tmux")
+            .arg("-V")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let root = tempfile::tempdir().expect("root");
+        let tmux = |args: &[&str]| {
+            std::process::Command::new("tmux")
+                .args(args)
+                .env_remove("TMUX")
+                .env("TMUX_TMPDIR", root.path())
+                .env("SHELL", "/bin/sh")
+                .output()
+                .expect("tmux")
+        };
+        let start = |line: &str| {
+            let words = ["new-session", "-d", "-s", &name, line, ";"];
+            tmux(&[&words[..], &["set-option", "-t", &name, "status", "off"]].concat())
+        };
+        let fits = start(&line(longest));
+        tmux(&["kill-server"]);
+        let over = start(&line(longest + 1));
+        tmux(&["kill-server"]);
+        assert!(
+            fits.status.success(),
+            "{}",
+            String::from_utf8_lossy(&fits.stderr)
+        );
+        // "command too long", or "failed to send command" right at the edge.
+        assert!(!over.status.success(), "{over:?}");
+    }
+
+    /// The login shell runs the remote command line, and tmux runs the agent line with its
+    /// default-shell; either may be fish, which reads `\\` and `\'` inside '...' as escapes.
+    /// Every argument reaches the agent byte for byte, in a folder with a space and an
+    /// apostrophe, under sh and fish (a stand-in that follows fish's quoting rules, plus the
+    /// real bash, zsh and fish when this machine has them), with tmux and without.
+    #[cfg(unix)]
+    #[test]
+    fn agent_arguments_arrive_exactly_under_fish_and_posix_shells() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("root");
+        let executable = |path: &Path, body: &str| {
+            std::fs::write(path, body).expect("write");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        };
+        // fish's rules: '...' ends at a `'` and reads `\\` and `\'` as escapes; outside it,
+        // only plain words, spaces and `\\` or `\'` are taken. The words go on to sh.
+        let fishlike = root.path().join("fishlike");
+        executable(
+            &fishlike,
+            r#"#!/bin/sh
+cmd=$(S=$2 awk 'function sq(x) { gsub(/\047/, "\047\"\047\"\047", x); return "\047" x "\047" }
+BEGIN { s = ENVIRON["S"]; n = length(s)
+  for (i = 1; i <= n; i++) { c = substr(s, i, 1); d = substr(s, i + 1, 1)
+    if (q) { if (c == "\\" && (d == "\\" || d == "\047")) { w = w d; i++ } else if (c == "\047") q = 0; else w = w c; continue }
+    if (c == " ") { if (on) out = out " " sq(w); w = ""; on = 0; continue }
+    on = 1
+    if (c == "\047") q = 1
+    else if (c == "\\" && (d == "\\" || d == "\047")) { w = w d; i++ }
+    else if (c ~ /[A-Za-z0-9\/._=:@,+%-]/) w = w c
+    else exit 1 }
+  if (q) exit 1
+  if (on) out = out " " sq(w)
+  print out }') || { echo "fish would refuse: $2" >&2; exit 1; }
+exec /bin/sh -c "$cmd"
+"#,
+        );
+        let mut shells = vec![fishlike.to_string_lossy().into_owned()];
+        for name in ["bash", "zsh", "fish"] {
+            let found = std::process::Command::new("sh")
+                .args(["-c", &format!("command -v {name}")])
+                .output()
+                .expect("sh");
+            if found.status.success() {
+                shells.push(String::from_utf8_lossy(&found.stdout).trim().to_owned());
+            }
+        }
+        let folder = root.path().join("it's a folder");
+        let bin = root.path().join("opt's bin");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let out = root.path().join("out");
+        let agent = bin.join("agent");
+        executable(
+            &agent,
+            &format!(
+                "#!/bin/sh\n{{ pwd -P; printf '[%s]' \"$@\"; }} > '{}'\n",
+                out.display()
+            ),
+        );
+        let args: Vec<String> = [
+            "it's",
+            r"C:\Users\me",
+            r"\\d+ and \n",
+            r"\'",
+            r"\frac{a}{b} \\ \alpha",
+            r"a\'b\",
+            r"''\\''\",
+            "trailing\\",
+            "'",
+            "\\",
+            "two\nlines\n",
+            "$HOME `id` $(id) \"q\" ~ * #{session_name} ; |",
+            "naïve 日本語",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        // `pwd -P` against the real path: macOS's temp folder is a link to /private/var.
+        let expected = format!(
+            "{}\n{}",
+            std::fs::canonicalize(&folder).expect("real path").display(),
+            args.iter().map(|a| format!("[{a}]")).collect::<String>()
+        );
+        let line = launch_line(&agent.to_string_lossy(), &args);
+        let folder = folder.to_string_lossy();
+        // Empty when the agent did not run; the assertions name the shell.
+        let read = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !out.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let text = std::fs::read_to_string(&out).unwrap_or_default();
+            let _ = std::fs::remove_file(&out);
+            text
+        };
+        let has_tmux = std::process::Command::new("tmux")
+            .arg("-V")
+            .output()
+            .is_ok();
+        let script = launch_script().replace("new-session -A", "new-session -d");
+        for shell in &shells {
+            let run = |tmux: &str, script: &str| {
+                std::process::Command::new(shell)
+                    .args(["-c", &remote_sh(script, &[&folder, tmux, &line])])
+                    .env_remove("TMUX")
+                    .env("TMUX_TMPDIR", root.path())
+                    .env("HOME", root.path())
+                    .env("SHELL", shell)
+                    .env("PATH", "/usr/bin:/bin")
+                    .output()
+                    .expect("shell")
+            };
+            let ran = run("", &launch_script());
+            assert!(
+                ran.status.success(),
+                "{shell}: {}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            assert_eq!(read(), expected, "{shell}, no tmux");
+            if !has_tmux {
+                continue;
+            }
+            let ran = run("noyce-test", &script);
+            let text = read();
+            let _ = std::process::Command::new("tmux")
+                .arg("kill-server")
+                .env("TMUX_TMPDIR", root.path())
+                .output();
+            assert!(
+                ran.status.success(),
+                "{shell} in tmux: {}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            assert_eq!(text, expected, "{shell}, in tmux");
+        }
+    }
+
+    /// The machine check against a real host: `NOYCE_LIVE_SSH` (default `oracle-vm`) through
+    /// `NOYCE_LIVE_SSH_EXE` (default `ssh`). Run by hand (`--ignored`); prints paths and exit codes only.
+    #[test]
+    #[ignore = "needs a real SSH host"]
+    fn live_ssh_check() {
+        let host = std::env::var("NOYCE_LIVE_SSH").unwrap_or_else(|_| "oracle-vm".into());
+        let ssh = std::env::var("NOYCE_LIVE_SSH_EXE").unwrap_or_else(|_| "ssh".into());
+        let out = std::process::Command::new(ssh)
+            .args([
+                "-o",
+                "BatchMode=yes",
+                &host,
+                &remote_sh(&check_script(), &["~"]),
+            ])
+            .output()
+            .expect("ssh");
+        println!(
+            "{:?}",
+            parse_check(&String::from_utf8_lossy(&out.stdout), "now")
+        );
     }
 
     fn line_for(id: &str, model: Option<&str>, prompt: Option<&str>) -> String {
@@ -2976,11 +3700,10 @@ mod tests {
     fn sign_in_checks_send_back_exit_codes_only() {
         let script = check_script();
         for cli in ["claude", "codex", "agy"] {
-            let status = agent_setup(cli).status.expect("status");
             let line = script
                 .lines()
-                .find(|line| line.contains(status))
-                .expect(status);
+                .find(|line| line.contains(&format!("noyce_find {cli})")))
+                .expect(cli);
             assert!(line.contains("</dev/null >/dev/null 2>&1"), "{line}");
             assert!(line.contains("$t "), "{line}");
         }
@@ -3029,6 +3752,166 @@ mod tests {
             ..target()
         };
         assert_eq!(workspace_label(&plain, "srv"), "ssh://devbox/srv");
+    }
+
+    /// Issue #711: every folder on a saved SSH machine or VM that had a chat is a project a new chat
+    /// can start in, listed with its machine and folder, by the endpoint and by Remote alike.
+    #[tokio::test]
+    async fn projects_list_ssh_machine_and_vm_folders_with_their_place() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt as _;
+        let mut db = Database::open_in_memory().expect("db");
+        let devbox = target();
+        let vm = SshTarget {
+            id: "vm1".into(),
+            host: "10.0.0.135".into(),
+            user: Some("ubuntu".into()),
+            port: None,
+            cwd: "~".into(),
+            name: Some("oracle-vm".into()),
+        };
+        db.conn_execute_pref(
+            "ssh_targets",
+            &serde_json::to_string(&[&devbox, &vm]).expect("targets"),
+        )
+        .expect("targets saved");
+        let chat = |id: &str, target: &str, folder: &str, at: &str| RemoteSession {
+            session_id: id.into(),
+            target_id: target.into(),
+            agent: "codex".into(),
+            folder: folder.into(),
+            tmux: None,
+            worktree: None,
+            title: "t".into(),
+            started_at: at.into(),
+            attached_at: at.into(),
+            state: "ended".into(),
+            note: None,
+            attempts: 0,
+        };
+        let mut tree = chat(
+            "ssh-3",
+            "t1",
+            "/home/dev/app/.noyce-worktrees/ssh-3",
+            "2026-12-03T10:00:00Z",
+        );
+        tree.agent = "claude-code".into();
+        tree.worktree = Some(RemoteWorktree {
+            path: "/home/dev/app/.noyce-worktrees/ssh-3".into(),
+            branch: "noyce/ssh-3".into(),
+            base_commit: "abc".into(),
+            repo: "/home/dev/app".into(),
+            base_branch: "main".into(),
+        });
+        store_sessions(
+            &db,
+            &[
+                chat("ssh-1", "t1", "/home/dev/app", "2026-12-01T10:00:00Z"),
+                chat("ssh-2", "vm1", "/home/ubuntu/Shop", "2026-12-02T10:00:00Z"),
+                tree,
+                chat("ssh-4", "gone", "/srv/old", "2026-12-04T10:00:00Z"),
+            ],
+        )
+        .expect("sessions");
+        // The chat rows a launch writes land in the very project the list names.
+        save_chat_rows(
+            &mut db,
+            &vm,
+            "ssh-2",
+            "Codex on oracle-vm",
+            &workspace_label(&vm, "/home/ubuntu/Shop"),
+            "/home/ubuntu/Shop",
+            1,
+            chrono::Utc::now(),
+            true,
+        )
+        .expect("chat rows");
+        let session_project = db
+            .list_active_sessions(10)
+            .expect("sessions")
+            .into_iter()
+            .find(|s| s.id == "ssh-2")
+            .expect("session")
+            .project_id;
+
+        let rows = project_rows(&db);
+        assert_eq!(
+            rows.len(),
+            2,
+            "a removed machine's folder is not offered: {rows:?}"
+        );
+        // Newest first; the worktree chat counts for the folder it was cut from.
+        assert_eq!(
+            rows[0].place,
+            Some(noyce_core::place::Place::Ssh {
+                machine_id: "t1".into(),
+                machine: "devbox".into(),
+                folder: "/home/dev/app".into(),
+                workspace: "ssh://dev@devbox:2222/home/dev/app".into(),
+            })
+        );
+        assert_eq!(rows[0].agents, ["codex", "claude-code"]);
+        assert_eq!(rows[0].repo_root, "", "never a local folder");
+        assert_eq!(rows[0].cost_basis, noyce_core::TrustLevel::Unknown);
+        assert_eq!(
+            rows[1].place,
+            Some(noyce_core::place::Place::Ssh {
+                machine_id: "vm1".into(),
+                machine: "oracle-vm".into(),
+                folder: "/home/ubuntu/Shop".into(),
+                workspace: "ssh://ubuntu@10.0.0.135/home/ubuntu/Shop".into(),
+            })
+        );
+        assert_eq!(rows[1].id, session_project);
+
+        let db = Arc::new(AsyncMutex::new(db));
+        let app = crate::api::build_router(crate::api::AppState {
+            db: Arc::clone(&db),
+            bearer_token: "test-token".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let get = |path: &str| {
+            Request::builder()
+                .uri(path)
+                .header("Host", "127.0.0.1:41738")
+                .header("Authorization", "Bearer test-token")
+                .body(Body::empty())
+                .expect("request")
+        };
+        let response = app
+            .clone()
+            .oneshot(get("/api/v1/projects?range=all&ssh=true"))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 100_000)
+            .await
+            .expect("body");
+        let listed: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(listed.as_array().map(Vec::len), Some(2), "{listed}");
+        assert_eq!(
+            listed[1]["place"],
+            json!({"kind": "ssh", "machine_id": "vm1", "machine": "oracle-vm", "folder": "/home/ubuntu/Shop", "workspace": "ssh://ubuntu@10.0.0.135/home/ubuntu/Shop"})
+        );
+        assert_eq!(listed[1]["name"], "shop");
+        // The usage report (Insights) stays a report of measured usage.
+        let response = app
+            .oneshot(get("/api/v1/projects?range=all"))
+            .await
+            .expect("response");
+        let body = axum::body::to_bytes(response.into_body(), 100_000)
+            .await
+            .expect("body");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).expect("json"),
+            json!([])
+        );
+        // The phone reads the same list over Remote.
+        let reply = crate::remote::dispatch(&db, json!({"type": "projects"})).await;
+        assert_eq!(reply["type"], "projects", "{reply}");
+        assert_eq!(reply["projects"], listed);
     }
 
     #[test]

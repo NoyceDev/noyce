@@ -87,7 +87,7 @@ controls:
 
 **Creative North Star: "Datasheet, conversation first."** Redesign of 2026-11-25, with the Petrol & Copper palette applied afterwards. Owner brief: replace the visual world, cover the whole app including marketing. Owner pin: simple and functional like the Claude app on a phone. The world comes from a component datasheet, where every number is a specification with its condition stated. It lends type, palette, density and one signature move; navigation and controls stay platform-standard.
 
-Noyce keeps its lowercase wordmark and solid triangle-and-square mark. Interface chrome is calm: petrol-black (dark) and cream (light) grounds, hairline rules, one petrol-blue action colour, copper for the brand mark and for what needs the user, and Inter throughout (Geist for display type). The activity heat ramp runs from petrol into copper.
+Noyce keeps its lowercase wordmark; its mark is a letter N drawn as three parallel lanes. Interface chrome is calm: petrol-black (dark) and cream (light) grounds, hairline rules, one petrol-blue action colour, copper for the brand mark and for what needs the user, and Inter throughout (Geist for display type). The activity heat ramp runs from petrol into copper.
 
 **Signature: the spec row.** Metrics read as an 11px uppercase column head, a tabular value, a smaller unit and a stated trust condition (Exact, Est, API, Unknown). Used for Insights totals, status bar limits, the conversation header and the site's illustrative tour.
 
@@ -157,7 +157,7 @@ Flat surfaces and hairlines provide the default depth; cards declare a border, n
 
 Controls use the 6px control radius; cards and popovers 10px; dialogs 14px; composers 14-16px; user bubbles 16px with a 6px tail corner. Segmented controls (theme, conversation filters) use a raised track with a surface thumb. Grid cells, dividers and reporting rows keep straight edges. Borders remain 1px.
 
-The canonical logo stays an unframed solid triangle-and-square mark in `currentColor`, from `web/public/noyce-mark.svg`. Platform icon geometry is unchanged.
+The canonical logo is an unframed letter N drawn as three parallel lanes, from `web/public/noyce-mark.svg`: the lanes share concentric turns, the diagonal sits at 60 degrees, and on dark grounds they run from deep copper (`copper-fill`) on the outside of the first turn through brand copper to light copper (`#FFB38A`). On light grounds all three lanes are petrol. Below 56 px drawn (40 px for the inline console mark) the lanes blur, so favicons, tray icons, small app icons and small inline marks use the solid small-size cut, `web/public/noyce-mark-small.svg`. Platform icons are generated from both by `scripts/generate-brand-assets.mjs`.
 
 ## Components
 

@@ -29,13 +29,13 @@ export const TRUST_OPTIONS: TrustOption[] = [
   {
     level: 'full',
     title: 'Trust fully',
-    description: 'Agents edit files and run commands without asking.',
+    description: 'Agents edit files and run commands without asking. Codex and Antigravity keep their sandbox and still ask before a command that needs to leave it.',
     warning: 'Commands run without asking and can affect this computer, not just this project. Worktrees only protect your code from edits.',
   },
   {
     level: 'skip_all',
     title: 'Skip all permissions',
-    description: 'Bypass all permission prompts and sandboxes for this repository (Claude --dangerously-skip-permissions, Codex --dangerously-bypass-approvals-and-sandbox, Antigravity --yolo). OpenCode already runs without per-tool prompts.',
+    description: 'Bypass all permission prompts and sandboxes for this repository (Claude --dangerously-skip-permissions, Codex --dangerously-bypass-approvals-and-sandbox, Antigravity --dangerously-skip-permissions). OpenCode already runs without per-tool prompts.',
     warning: 'Dangerous: agents can run any command, modify any file, and access the network or system outside this repository without asking. Auto-resume and scheduled runs never escalate to this mode.',
   },
 ];
@@ -59,6 +59,8 @@ export interface TrustState {
   /** The saved level; null when nobody chose one yet (the first-open question shows). */
   level: TrustLevel | null;
   running: TrustRunning[];
+  /** Plain words when Antigravity cannot use its command sandbox where this folder is; empty otherwise. */
+  agySandbox: string;
 }
 
 function isLevel(value: unknown): value is TrustLevel {
@@ -79,7 +81,8 @@ export function parseTrust(reply: Record<string, unknown>): TrustState {
         launched: item.launched as TrustLevel,
       }))
     : [];
-  return { folder, projectFolder, level: isLevel(reply.level) ? reply.level : null, running };
+  const agySandbox = typeof reply.agy_sandbox === 'string' ? reply.agy_sandbox : '';
+  return { folder, projectFolder, level: isLevel(reply.level) ? reply.level : null, running, agySandbox };
 }
 
 /** The short label for the chat header. */

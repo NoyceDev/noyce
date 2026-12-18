@@ -58,7 +58,7 @@ fn panel_url(bearer: &str) -> impl Fn(&str, &str) -> String + '_ {
     }
 }
 
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() / 4 * 3);
     let mut acc = 0u32;
     let mut bits = 0u32;
@@ -217,6 +217,11 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
 /// Prompt snippets from plugins that are on, for the "/" menu: (plugin, name, description, prompt).
 pub(crate) fn slash_commands() -> Vec<(String, String, String, String)> {
     store::commands(&store::root())
+}
+
+/// True when a plugin that is on adds an agent installed on this computer.
+pub(crate) fn any_agent_installed() -> bool {
+    store::any_agent_installed(&store::root())
 }
 
 /// The terminal agent profile behind a `plugin:<plugin>:<agent>` id, while its plugin is on.

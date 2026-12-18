@@ -1,5 +1,8 @@
 import DocPage from "../../../components/DocPage";
 import { pageMetadata } from "../../../lib/seo";
+import platformFacts from "../../../platforms.json";
+
+const { facts } = platformFacts;
 
 export const metadata = pageMetadata(
   "/docs/install-unsigned",
@@ -10,7 +13,7 @@ export const metadata = pageMetadata(
 export default function Page() {
   return (
     <DocPage
-      path="/docs/install-unsigned"
+      path="/docs/install-unsigned" updated="2026-12-18"
       title="Open Noyce the first time"
       answer="Noyce is open source and its installers are not yet signed with an Apple Developer ID or a Microsoft code-signing certificate, so macOS and Windows warn the first time you open it. Check the download against the published SHA-256 checksum, then allow it once: on macOS with Open Anyway in Privacy & Security or one Terminal command, on Windows with More info and Run anyway. You only do this once per install; updates do not ask again on Windows."
     >
@@ -19,7 +22,7 @@ export default function Page() {
         <p>{"Each release publishes SHA-256 checksums (the SHA256SUMS file on the downloads page and on the GitHub release). Compare the file you downloaded with its line there before allowing it:"}</p>
         <ul>
           <li>{"macOS: shasum -a 256 ~/Downloads/Noyce-*.dmg"}</li>
-          <li>{"Windows (PowerShell): Get-FileHash $HOME\\Downloads\\Noyce-Setup.exe"}</li>
+          <li>{"Windows (PowerShell): Get-FileHash $HOME\\Downloads\\Noyce-Setup*.exe"}</li>
           <li>{"Linux: sha256sum ~/Downloads/noyce-desktop_*_amd64.deb"}</li>
         </ul>
         <p>{"If the value does not match, delete the file and download it again from noyce.dev/downloads or the GitHub release."}</p>
@@ -52,7 +55,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Why are the installers not signed?"}</h2>
-        <p>{"Noyce does not have an Apple Developer ID or a Windows code-signing certificate yet. Every release is built in public CI from the tagged source, its checksums are published with it, and the Windows updater accepts only installers signed with Noyce's own update key."}</p>
+        <p>{`Noyce does not have an Apple Developer ID yet. ${facts.signing} Every release is built in public CI from the tagged source, its checksums are published with it, and the Windows updater accepts only installers signed with Noyce's own update key.`}</p>
       </section>
     </DocPage>
   );

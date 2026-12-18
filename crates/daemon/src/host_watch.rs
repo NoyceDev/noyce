@@ -4,7 +4,7 @@
 //!
 //! Each host already judges its own screen (`/health` reports `setup`); this only asks every few
 //! seconds and remembers the answer. The only question answered here is folder trust, and only
-//! in a project the person trusted (Project trust).
+//! in a project the person trusted (Project trust) or remembered with "Trust this project".
 
 use noyce_pty::SetupBlocker;
 use noyce_store::Database;
@@ -60,7 +60,9 @@ pub(crate) async fn poll(db: &Arc<Mutex<Database>>) {
         }
         state.last = Some(Instant::now());
     }
-    let hosts = noyce_pty::list_active_sessions();
+    let hosts = tokio::task::spawn_blocking(noyce_pty::list_active_sessions)
+        .await
+        .unwrap_or_default();
     // Asked together, so a slow host never holds up queued delivery in the same tick.
     let answers = futures_util::future::join_all(
         hosts
@@ -81,9 +83,10 @@ pub(crate) async fn poll(db: &Arc<Mutex<Database>>) {
             Ok(blocker) => blocker,
             Err(_) => previous.get(&record.session_id).copied(),
         };
-        // A trusted project already answered the agent's folder question (Project trust).
+        // A trusted or remembered project already answered the agent's folder question, as when
+        // the chat is open (`session_setup::status`).
         if blocker == Some(SetupBlocker::TrustFolder)
-            && crate::project_trust::answers_folder_question(&record.repo_path)
+            && crate::session_setup::answers_trust(db, record).await
             && noyce_pty::confirm_trust(record).await.unwrap_or(false)
         {
             tracing::info!(agent = %record.agent, "folder trust answered for a trusted project");

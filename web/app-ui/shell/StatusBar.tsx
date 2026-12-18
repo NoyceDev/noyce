@@ -10,6 +10,7 @@ import { condenseUsage, leftWithWindow, windowTipLabel } from '../ui/status-usag
 import type { SpotifyController } from '../ui/useSpotify';
 import { MediaPlayer } from './MediaPlayer';
 import { usePref } from '../ui/prefs';
+import { usePopoverFocus } from '../ui/popover-focus';
 import { loadTargets, targetLabel, type SshCheck } from './RemoteSession';
 
 /** `reachable` is set for SSH hosts: true or false from the last Test, null when never tested. */
@@ -80,6 +81,7 @@ export function StatusBar({ source, spotify, limits, onOpenInsights, onReport, e
     window.addEventListener('pointerdown', close); window.addEventListener('keydown', close);
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, [open]);
+  usePopoverFocus(open, () => box.current?.querySelector<HTMLElement>('.status-host-menu'));
 
   // Every account with limits (or an expired/auth-required alert) gets a chip, like Insights:
   // an old reading shows dimmed, and a window with no current number shows a dash instead of hiding the account.
@@ -165,7 +167,7 @@ export function StatusBar({ source, spotify, limits, onOpenInsights, onReport, e
             {hosts ? `${hosts.length} ${hosts.length === 1 ? 'host' : 'hosts'}` : 'Hosts'}
           </button>
           {open && (
-            <div className="menu status-host-menu" role="dialog" aria-label="Where agents can run">
+            <div className="menu status-host-menu" role="dialog" aria-label="Where agents can run" tabIndex={-1}>
               <div className="label">Where agents can run</div>
               {(hosts || []).map((h) => (
                 <div key={h.key} className="status-host-row" title={h.checkedAt ? `Last tested ${ago(h.checkedAt) === 'now' ? 'just now' : `${ago(h.checkedAt)} ago`}` : undefined}>
@@ -175,7 +177,7 @@ export function StatusBar({ source, spotify, limits, onOpenInsights, onReport, e
                   <span className="sub">{h.detail}</span>
                 </div>
               ))}
-              <p className="status-host-note">Choose one under Runs on in the message box. Add SSH machines and press Test in Settings, Machines.</p>
+              <p className="status-host-note">Choose one under Runs on in the folder chip above the message box. Add SSH machines and press Test in Settings, Machines.</p>
             </div>
           )}
         </div>

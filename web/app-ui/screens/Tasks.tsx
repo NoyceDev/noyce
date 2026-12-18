@@ -7,8 +7,10 @@ import { Select, SelectOption } from '../ui/Select';
 import { SkRows } from '../ui/Skeleton';
 import { onRovingKey } from '../ui/roving';
 import { explainServiceError } from '../ui/service-error';
-import { loadMachines, type Machine } from '../data/machines';
-import { branchNameForIssue, buildJiraSearchParams, initialPromptForIssue, jiraStatusTone, jiraUpdated, type JiraIssue, type JiraSessionLink } from '../ui/jira';
+import type { Machine } from '../data/machines';
+import { RunsOnSelect, useSshMachines } from '../ui/RunsOn';
+import { isRemoteProject } from '../data/new-chat-place';
+import { branchNameForIssue, initialPromptForIssue, jiraLink, jiraStatusTone, jiraUpdated, searchJiraIssues, type JiraIssue } from '../ui/jira';
 
 /**
  * Tasks: one place to pick up work from GitHub issues, Linear and Jira. Each source keeps its own
@@ -81,13 +83,13 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
   onNotice: (message: string) => void;
 }) {
   const uid = useId();
-  const api = source.desktop;
   const [provider, setProvider] = useState<Provider>(() => {
     if (initialProvider) return initialProvider;
     const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(PROVIDER_KEY) : null;
     return saved === 'linear' || saved === 'jira' || saved === 'github' ? saved : 'github';
   });
-  const live = projects.filter((p) => !p.archived && p.folder);
+  // Folders on this computer and in WSL; a task on an SSH machine starts in that machine's folder.
+  const live = projects.filter((p) => !p.archived && p.folder && !isRemoteProject(p));
   const [folder, setFolder] = useState(() => live[0]?.folder || '');
   const [mine, setMine] = useState(true);
   const [stateFilter, setStateFilter] = useState<StateFilter>('open');
@@ -103,13 +105,8 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
   const [selected, setSelected] = useState<Item | null>(null);
   const [agent, setAgent] = useState(AGENTS[0][0]);
   // Where the chat runs: '' is this computer (or WSL, by the project folder), else an SSH machine.
-  const [machines, setMachines] = useState<Machine[]>([]);
+  const machines = useSshMachines(source);
   const [runOn, setRunOn] = useState('');
-  useEffect(() => {
-    let live = true;
-    loadMachines(source).then(({ machines: all }) => { if (live) setMachines(all.filter((m) => m.kind === 'ssh')); }).catch(() => {});
-    return () => { live = false; };
-  }, [source]);
   const machine = machines.find((m) => m.id === runOn) ?? null;
   const agentChoices = machine ? AGENTS.filter(([id]) => machine.agents.includes(id)) : AGENTS;
   useEffect(() => {
@@ -139,10 +136,9 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
     setLoading(true); setError(''); setUnavailable(''); setStale(''); setActionError('');
     try {
       if (provider === 'jira') {
-        if (!api) { setItems([]); setHasMore(false); setUnavailable('Jira issues open from Noyce on your computer.'); return; }
-        const res = await api.get<{ issues: JiraIssue[] }>(`jira/issues?${buildJiraSearchParams({ q: applied, mine })}`);
+        const issues = await searchJiraIssues(source, { q: applied, mine });
         if (ticket !== request.current) return;
-        setItems((res.issues || []).map(fromJira));
+        setItems(issues.map(fromJira));
         setHasMore(false);
         return;
       }
@@ -164,7 +160,7 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
     } finally {
       if (ticket === request.current) setLoading(false);
     }
-  }, [api, applied, folder, mine, page, provider, source, stateFilter]);
+  }, [applied, folder, mine, page, provider, source, stateFilter]);
 
   useEffect(() => { setItems(null); setSelected(null); }, [provider, folder]);
   useEffect(() => { void load(); }, [load]);
@@ -200,10 +196,9 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
   };
 
   const linkJira = async (chatId: string, item: Item) => {
-    if (!item.jira || !api) return;
+    if (!item.jira) return;
     const i = item.jira;
-    const link: JiraSessionLink = { key: i.key, summary: i.summary, status: i.status, url: i.url, project_key: i.project_key };
-    await api.put(`sessions/${encodeURIComponent(chatId)}/jira`, link);
+    await jiraLink(source, chatId, { key: i.key, summary: i.summary, status: i.status, url: i.url, project_key: i.project_key });
   };
 
   const startOnMachine = async (item: Item, worktree: boolean, on: Machine) => {
@@ -368,12 +363,7 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
                 <div className="tasks-actions">
                   <p className="ov-subhead">Start a chat for it</p>
                   <div className="tasks-pickers">
-                    {machines.length > 0 && (
-                      <Select aria-label="Runs on" value={runOn} onValueChange={setRunOn}>
-                        <SelectOption value="">This computer</SelectOption>
-                        {machines.map((m) => <SelectOption key={m.id} value={m.id} disabled={Boolean(m.blocked)}>{m.name}</SelectOption>)}
-                      </Select>
-                    )}
+                    {machines.length > 0 && <RunsOnSelect machines={machines} value={runOn} onChange={setRunOn} />}
                     {provider !== 'github' && !machine && (
                       <Select aria-label="Project folder" value={folder} disabled={live.length === 0} onValueChange={setFolder}>
                         {live.length === 0 ? <SelectOption value="">No projects yet</SelectOption> : live.map((p) => <SelectOption key={p.id} value={p.folder}>{p.name}</SelectOption>)}

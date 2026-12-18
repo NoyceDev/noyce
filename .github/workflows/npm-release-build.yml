@@ -22,28 +22,44 @@ jobs:
             target: aarch64-pc-windows-msvc
             platform: win32-arm64
             binary: noyce.exe
+            archive: windows-arm64-cli
+            asset: windows-arm64-cli.zip
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-musl
             platform: linux-x64-musl
             binary: noyce
+            archive: linux-x86-64-musl
+            asset: linux-x86_64-musl.tar.gz
     runs-on: ${{ matrix.os }}
+    # About 15 minutes without a cache; a hung step must not hold a runner for GitHub's 6 hours.
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Require release verification key
         shell: bash
         run: '[[ "$NOYCE_UPDATE_PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]'
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v7
+      # The toolchain rust-toolchain.toml pins, with the runner's own rustup.
+      - run: rustup toolchain install
+      - run: rustup target add ${{ matrix.target }}
+      # No cache of any kind (Rust, npm): these binaries ship, so they are always built from a clean tree.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      # Pinned like ci.yml's two cargo-about installs; move all three together.
+      - uses: taiki-e/install-action@40d213321337d7b6959c23dd0018c3c0580f1a96 # cargo-about 0.9.3
+        with:
+          fallback: none
       - name: Install musl toolchain
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build release binary
         run: cargo build --locked --release -p noyce --target ${{ matrix.target }}
+      - name: Check the binary embeds the update public key
+        run: node scripts/release/check-embedded-key.mjs target/${{ matrix.target }}/release/${{ matrix.binary }}
       - name: Check Windows ARM64 machine type
         if: runner.os == 'Windows'
         shell: python
@@ -76,8 +92,31 @@ jobs:
             echo 'Expected a static musl executable'; exit 1
           fi
           node scripts/smoke/run-packaged-smoke.mjs --binary target/${{ matrix.target }}/release/noyce
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-extra-${{ matrix.platform }}
+          # A re-run of this job replaces the copy its failed attempt uploaded.
+          overwrite: true
           path: target/${{ matrix.target }}/release/${{ matrix.binary }}
+          if-no-files-found: error
+      # The release's command-line archive (Noyce-vX.Y.Z-windows-arm64-cli.zip or
+      # noyce-vX.Y.Z-linux-x86_64-musl.tar.gz), built once here with fixed times so finish only downloads it.
+      - name: Package the command-line archive
+        shell: bash
+        run: |
+          node scripts/release/third-party-notices.mjs web/public/downloads/THIRD_PARTY_NOTICES.html
+          python scripts/package-artifacts.py --${{ matrix.archive }} target/${{ matrix.target }}/release/${{ matrix.binary }}
+          mkdir -p target/cli-archive
+          cp web/public/downloads/*-${{ matrix.asset }} target/cli-archive/
+          for file in target/cli-archive/*; do
+            case "$file" in
+              *.zip) python -m zipfile -t "$file" ;;
+              *) tar -tzf "$file" > /dev/null ;;
+            esac
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-archive-${{ matrix.platform }}
+          overwrite: true
+          path: target/cli-archive/*
           if-no-files-found: error

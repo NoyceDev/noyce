@@ -13,9 +13,10 @@ import { useRefreshOnReturn } from './live';
 import { ProjectTrustDialog, loadTrust } from './ProjectTrust';
 import { TRUST_AGENTS_NOTE, TRUST_CHANGED_EVENT, TRUST_OPTIONS, parseTrust, trustTitle, type TrustLevel } from './project-trust';
 import { FolderBrowser } from '../screens/ChatTools';
+import { isRemoteProject } from '../data/new-chat-place';
 import {
-  STEPS, afterInstallNote, checklistItems, composerAgent, decideGate, detectedSelection, distroOf, firstChatAgent, folderLabel, freshState,
-  listedTerminalAgents, locationLabel, nextStep, noAgentsNudge, NUDGE_EVERY_MS, phoneDone, previousStep, setupSteps, terminalVerdict, verdict, agentKeyOf,
+  STEPS, afterInstallNote, checklistItems, composerAgent, decideGate, detectedSelection, firstChatAgent, folderLabel, freshState,
+  listedTerminalAgents, locationLabel, nextStep, noAgentsNudge, phoneDone, previousStep, setupSteps, terminalVerdict, verdict, agentKeyOf,
   type ChecklistItem, type GateMode, type OnboardingState, type PhoneStatus, type ProviderStatus, type StepId, type TerminalAgent, type Verdict,
 } from './setup-flow';
 
@@ -37,8 +38,9 @@ export function focusWhenShown(id: string, tries = 40): void {
 }
 
 /**
- * Loads saved progress once and decides whether setup opens by itself: on a fresh install, or on
- * the agents step when no agent is installed anywhere chats would run (at most once a day).
+ * Loads saved progress once and decides whether setup opens by itself: on a fresh install, while
+ * it was never finished and no agent can start a chat, or on the agents step when no agent can
+ * start a chat anywhere chats would run (at most once a day after setup was finished).
  * Otherwise it never opens by itself; Home's checklist and Settings cover the rest.
  */
 export function useSetup(backend: OnboardingBackend | null) {
@@ -52,24 +54,13 @@ export function useSetup(backend: OnboardingBackend | null) {
     (async () => {
       const loaded = await backend.load();
       if (!live) return;
-      const gate = decideGate({ saved: loaded.state, noyceUsed: loaded.noyceUsed, legacy: loaded.legacy });
+      const gate = decideGate({ saved: loaded.state, noyceUsed: loaded.noyceUsed, legacy: loaded.legacy, usable: loaded.usable });
       setState(loaded.state);
       setMode(gate.mode);
       if (gate.open) { setOpen(true); return; }
-      if (gate.mode === 'unknown') return;
-      const nudgedAt = loaded.state?.nudgedAt ?? null;
-      if (nudgedAt !== null && Date.now() - nudgedAt < NUDGE_EVERY_MS) return;
-      // Check where chats would run: this computer, and every WSL distro that holds a project.
-      const places = await backend.projectPlaces().catch(() => null);
-      if (!live || places === null) return;
-      const distros = places.filter((d): d is string => Boolean(d));
-      const [lists, terminal] = await Promise.all([
-        Promise.all([null, ...distros].map((d) => backend.status(d).catch(() => null))),
-        backend.terminalAgents().catch(() => null),
-      ]);
       const now = Date.now();
-      if (!live || !noAgentsNudge({ lists, terminal, nudgedAt, now })) return;
-      const next: OnboardingState = { ...(loaded.state ?? freshState()), step: 'agents', closed: false, finished: false, nudgedAt: now };
+      if (gate.mode === 'unknown' || !noAgentsNudge({ usable: loaded.usable, nudgedAt: loaded.state?.nudgedAt ?? null, now })) return;
+      const next: OnboardingState = { ...(loaded.state ?? freshState()), step: 'agents', closed: false, nudgedAt: now };
       setState(next);
       backend.save(next).catch(() => undefined);
       setMode((m) => (m === 'new' ? m : 'returning'));
@@ -169,7 +160,8 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
   const [projectAt, setProjectAt] = useState<(string | null)[] | null>(null);
   const [results, setResults] = useState<Record<string, Loaded<ProviderStatus[]>>>({});
   const [viewing, setViewing] = useState<string | null | undefined>(undefined);
-  const [terminal, setTerminal] = useState<TerminalAgent[]>([]);
+  // Terminal agents found in each place (`''` for this computer, else the distro).
+  const [terminal, setTerminal] = useState<Record<string, TerminalAgent[]>>({});
   const [checking, setChecking] = useState(false);
   const step = state.step;
   const stateRef = useRef(state);
@@ -194,17 +186,31 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
     });
     return () => { stop(); window.clearTimeout(timer); };
   }, [backend, loadPlaces]);
-  const projectDistro = state.project ? distroOf(state.project.folder) : undefined;
+  // The chosen project's distro, as the desktop names it. Until it answers, nothing is checked
+  // for that project, so agents found somewhere else are never selected for it.
+  const projectFolder = state.project?.folder;
+  const [placed, setPlaced] = useState<{ folder: string; distro: string | null } | null>(null);
+  useEffect(() => {
+    if (!projectFolder) return;
+    let live = true;
+    void backend.distroOf(projectFolder).catch(() => null).then((distro) => { if (live) setPlaced({ folder: projectFolder, distro }); });
+    return () => { live = false; };
+  }, [backend, projectFolder]);
+  const resolving = Boolean(projectFolder) && placed?.folder !== projectFolder;
+  const projectDistro = projectFolder && placed?.folder === projectFolder ? placed.distro : undefined;
   const runAt = projectDistro !== undefined ? projectDistro : projectAt?.[0] ?? null;
+  const runAtRef = useRef(runAt);
+  runAtRef.current = runAt;
   const places = [...new Set([null, ...(projectAt || []), runAt])];
   const shownAt = viewing !== undefined && places.includes(viewing) ? viewing : runAt;
   const placesKey = places.map((d) => d ?? '').join('|');
 
   const check = useCallback(async () => {
-    if (projectAt === null) return;
+    if (projectAt === null || resolving) return;
     setChecking(true);
     const wanted = placesKey.split('|').map((d) => d || null);
-    const clis = await backend.terminalAgents().catch(() => [] as TerminalAgent[]);
+    const found = await Promise.all(wanted.map((where) => backend.terminalAgents(where).catch(() => [] as TerminalAgent[])));
+    const clis: Record<string, TerminalAgent[]> = Object.fromEntries(wanted.map((where, i) => [where ?? '', found[i]]));
     setTerminal(clis);
     await Promise.all(wanted.map(async (where) => {
       const key = where ?? '';
@@ -213,9 +219,9 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
         setResults((r) => ({ ...r, [key]: { value: list, error: '', at: Date.now() } }));
         const current = stateRef.current;
         // Installed agents start selected, until the person picks for themselves.
-        const runKey = (current.project ? distroOf(current.project.folder) : projectAt[0] ?? null) ?? '';
+        const runKey = runAtRef.current ?? '';
         if (key === runKey && !current.picked) {
-          const detected = detectedSelection(list, listedTerminalAgents(clis));
+          const detected = detectedSelection(list, listedTerminalAgents(clis[key] ?? []));
           if (detected.join() !== current.selected.join()) changeRef.current({ ...current, selected: detected });
         }
       } catch (e) {
@@ -224,7 +230,7 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
       }
     }));
     setChecking(false);
-  }, [backend, projectAt, placesKey]);
+  }, [backend, projectAt, placesKey, resolving]);
 
   useEffect(() => { void check(); }, [check]);
   const providers = results[shownAt ?? ''] ?? empty<ProviderStatus[]>();
@@ -238,7 +244,8 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
 
   useEffect(() => { heading.current?.focus(); }, [step]);
 
-  const close = useCallback(() => { changeRef.current({ ...stateRef.current, closed: true }); onClose(); }, [onClose]);
+  // Closing counts as today's reminder: the once-a-day nudge waits a day from now.
+  const close = useCallback(() => { changeRef.current({ ...stateRef.current, closed: true, nudgedAt: Date.now() }); onClose(); }, [onClose]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || !dialog.current?.contains(document.activeElement)) return;
@@ -262,8 +269,8 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
 
   const verdicts: Record<string, Verdict> = {};
   for (const p of providers.value || []) verdicts[p.provider] = verdict(p);
-  const listed = listedTerminalAgents(terminal);
-  // Terminal agents are found on this computer's PATH only.
+  // Terminal agents where the shown checks ran: this computer, or that WSL distro.
+  const listed = listedTerminalAgents(terminal[shownAt ?? ''] ?? []);
   for (const t of listed) verdicts[`cli:${t.binary}`] = terminalVerdict(t);
   // The first chat runs where the project is, so readiness comes from that place's checks.
   const runVerdicts: Record<string, Verdict> = {};
@@ -355,7 +362,7 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
                 </ul>
               )}
               <p className="set-desc setup-more">
-                {shownAt !== null ? `Terminal agents are found on this computer only. Noyce cannot check them in WSL: ${shownAt}. ` : listed.length === 0 && providers.value ? 'No other terminal agents were found on this computer. ' : ''}
+                {listed.length === 0 && providers.value ? `No other terminal agents were found ${shownAt !== null ? `in WSL: ${shownAt}` : 'on this computer'}. ` : ''}
                 Use another command-line agent? <button type="button" className="link-btn" onClick={() => onOpenSettings('Agents')}>Add it in Settings, Agents</button>.
               </p>
               <div className="setup-recheck">
@@ -412,7 +419,8 @@ function ProjectStep({ source, state, onChange, heading }: {
   const project = state.project;
 
   useEffect(() => {
-    source.projects().then((list) => setRecent(list.filter((p) => !p.archived && !isHiddenProject(p.name)).slice(0, 4))).catch(() => setRecent([]));
+    // Folders on this computer and in WSL: setup's first chat and its trust question are local.
+    source.projects().then((list) => setRecent(list.filter((p) => !p.archived && !isHiddenProject(p.name) && !isRemoteProject(p)).slice(0, 4))).catch(() => setRecent([]));
   }, [source]);
 
   const readTrust = useCallback(() => {
@@ -617,16 +625,17 @@ export function SetupChecklist({ backend, mode, state, chats, onUpdate, onOpen }
     const usedAgents = [...new Set(chats.map((c) => agentKeyOf(c.agent)).filter((k): k is string => Boolean(k)))];
     const existing = mode === 'existing';
     // Agents are checked where chats run: the chosen project's place, else where projects live.
-    const providers = backend.projectPlaces().catch(() => [] as (string | null)[])
-      .then((places) => backend.status((state?.project ? distroOf(state.project.folder) : places[0]) ?? null))
+    const providers = (state?.project ? backend.distroOf(state.project.folder) : backend.projectPlaces().then((places) => places[0] ?? null, () => null))
+      .then((distro) => backend.status(distro))
       .catch(() => null);
     Promise.all([
       providers,
+      backend.load().then((loaded) => loaded.usable).catch(() => null),
       existing ? Promise.resolve(null) : backend.trustChosen().catch(() => null),
       existing ? Promise.resolve(null) : backend.notifications().catch(() => null),
       existing ? Promise.resolve(null) : backend.phone().catch(() => null),
-    ]).then(([list, trustChosen, notificationsOn, phone]) => {
-      setItems(checklistItems({ mode, state, providers: list, trustChosen, usedAgents, notificationsOn, phone }));
+    ]).then(([list, usable, trustChosen, notificationsOn, phone]) => {
+      setItems(checklistItems({ mode, state, providers: list, trustChosen, usedAgents, notificationsOn, phone, usable }));
     });
   }, [backend, mode, state, chats]);
   useEffect(refresh, [refresh]);

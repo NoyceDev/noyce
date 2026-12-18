@@ -10,7 +10,7 @@ export const metadata = pageMetadata(
 const howto = buildHowToJsonLd("Add a second agent account in Noyce", "Create an account profile that points an agent at its own config folder, sign in once, then start chats with it.", [
   { name: "Create a config folder", text: "Make an empty folder for the second account, for example C:\\Users\\you\\.claude-work or /home/you/.claude-work." },
   { name: "Sign in to the agent with that folder", text: "Start the agent CLI once with its config variable set to the folder (CLAUDE_CONFIG_DIR for Claude Code, CODEX_HOME for Codex) and sign in." },
-  { name: "Add the profile", text: "On the new chat screen, select Profile in the message box, fill in Name and Config folder under Add a profile, then select Add profile." },
+  { name: "Add the profile", text: "On the new chat screen, open Options next to Send and select Account, fill in Name and Config folder under Add a profile, then select Add profile." },
   { name: "Start a chat with it", text: "Pick the profile under Profile for this chat, select Done, then send your first message." },
 ]);
 
@@ -19,7 +19,7 @@ export default function Page() {
     <DocPage
       path="/docs/account-profiles"
       title="Use Several Claude Code or Codex Accounts"
-      answer="An account profile tells Noyce to start an agent with a different config folder, so you can use multiple Claude Code accounts on one machine, such as work and personal, and the same for Codex. You add profiles from the Profile button in the message box on the new chat screen. Noyce stores only the label and the folder path, never your credentials."
+      answer="An account profile tells Noyce to start an agent with a different config folder, so you can use multiple Claude Code accounts on one machine, such as work and personal, and the same for Codex. You add profiles from Options, Account, next to Send on the new chat screen. Noyce stores only the label and the folder path, never your credentials."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
       <section>
@@ -39,10 +39,10 @@ export default function Page() {
           <li>{"Create an empty folder for the second account. The path must be absolute and the folder must already exist."}</li>
           <li>{"Sign in to the agent with that folder. For Claude Code in PowerShell run $env:CLAUDE_CONFIG_DIR=\"C:\\Users\\you\\.claude-work\"; claude and sign in. In bash or zsh run CLAUDE_CONFIG_DIR=/home/you/.claude-work claude. For Codex use CODEX_HOME the same way."}</li>
           <li>{"In Noyce, select New chat and choose the agent in the message box."}</li>
-          <li>{"Select Profile next to the agent picker. Under Add a profile, type a name such as Work in Name and the folder path in Config folder."}</li>
+          <li>{"Open Options next to Send and select Account. Under Add a profile, type a name such as Work in Name and the folder path in Config folder."}</li>
           <li>{"Select Add profile, then Done. The new profile is selected for this chat."}</li>
         </ol>
-        <p>{"The Profile button is on the new chat screen only, because a profile is picked when a chat starts. A chat keeps its profile for its whole life, also when it resumes or restarts, so to use another account start a new chat. The button is not shown for terminal agents. A profile belongs to one agent, so a Claude Code profile does not appear when Codex is selected."}</p>
+        <p>{"Account is in Options on the new chat screen only, because a profile is picked when a chat starts. A chat keeps its profile for its whole life, also when it resumes or restarts, so to use another account start a new chat. Account is not offered for terminal agents or SSH machines. A profile belongs to one agent, so a Claude Code profile does not appear when Codex is selected."}</p>
       </section>
       <section>
         <h2>{"How do I know a profile is signed in?"}</h2>

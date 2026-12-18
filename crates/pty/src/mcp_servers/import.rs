@@ -548,11 +548,7 @@ impl Locations {
     /// Locations for `home`, honouring `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
     #[must_use]
     pub fn for_home(home: &Path) -> Self {
-        let env_dir = |name: &str| {
-            std::env::var_os(name)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        };
+        let env_dir = noyce_core::env::user_dir;
         let claude_dir = env_dir("CLAUDE_CONFIG_DIR");
         let codex_home = env_dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
         let opencode_dir = env_dir("XDG_CONFIG_HOME")

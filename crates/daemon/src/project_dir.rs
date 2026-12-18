@@ -33,6 +33,7 @@ fn legacy_is_tracked(workspace: &Path) -> bool {
     }
     let mut command = std::process::Command::new("git");
     command
+        .args(noyce_platform::executables::GIT_NO_BACKGROUND)
         .arg("-C")
         .arg(workspace)
         .args(["ls-files", "-z", "--", LEGACY_DIR])

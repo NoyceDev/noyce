@@ -38,7 +38,7 @@ try {
     await new Promise(() => {});
   }
   code = await new Promise((resolve) => {
-    const child = spawn(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['playwright', 'test', '--config', 'playwright.remote.config.ts', ...rest], {
+    const child = spawn(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['playwright', 'test', '--config', 'playwright.remote.config.ts', ...rest.map((arg) => (process.platform === 'win32' && /\s/.test(arg) ? `"${arg}"` : arg))], {
       cwd: path.join(repoRoot, 'web'),
       stdio: 'inherit',
       shell: process.platform === 'win32',

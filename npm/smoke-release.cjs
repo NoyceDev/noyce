@@ -19,8 +19,10 @@ for (const dir of [shim, platform]) {
 }
 
 const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-npm-smoke-'));
+// On Windows npm and noyce.cmd start through cmd, which splits unquoted paths at spaces (a temp folder under a user name with one).
+const quote = (arg) => (process.platform === 'win32' && /\s/.test(arg) ? `"${arg}"` : arg);
 function run(command, args, cwd, env = process.env) {
-  const result = spawnSync(command, args, { cwd, env, encoding: 'utf8', shell: process.platform === 'win32' });
+  const result = spawnSync(quote(command), args.map(quote), { cwd, env, encoding: 'utf8', shell: process.platform === 'win32' });
   if (result.error || result.status !== 0) {
     throw new Error(`${command} ${args.join(' ')} failed: ${result.error?.message || result.stderr}`);
   }
@@ -42,9 +44,10 @@ try {
     CODEX_HOME: home, GEMINI_HOME: home };
   const actual = run(binary, ['--version'], install, env);
   if (actual !== `noyce ${version}`) throw new Error(`Unexpected version: ${actual}`);
-  run(binary, ['doctor'], install, env);
-  run(binary, ['report'], install, env);
+  // From the temp root, not the folder deleted below: a helper Noyce starts must not hold it.
+  run(binary, ['doctor'], os.tmpdir(), env);
+  run(binary, ['report'], os.tmpdir(), env);
   console.log(`PASS: ${suffix} npm tarballs install and run version, doctor and report offline`);
 } finally {
-  fs.rmSync(stage, { recursive: true, force: true });
+  fs.rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 }

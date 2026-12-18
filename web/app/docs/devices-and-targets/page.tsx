@@ -4,7 +4,7 @@ import { pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/devices-and-targets",
   "Test on Devices: Android, iOS Simulator and SSH | Noyce",
-  "Let agents read Android logs, launch an app in the iOS Simulator, and run on machines you reach over SSH."
+  "Watch and control an Android phone or iOS Simulator beside a chat, read its logs and launch your app, and run agents on machines you reach over SSH."
 );
 
 export default function Page() {
@@ -12,19 +12,21 @@ export default function Page() {
     <DocPage
       path="/docs/devices-and-targets"
       title="Test on Devices: Android, iOS and SSH"
-      answer="The Devices section in a chat's Overview connects Noyce to an Android phone or emulator and an iOS Simulator. Machines you reach over SSH are in Settings, under Machines."
+      answer="The Device pane, opened from the Device row in a chat's Overview, shows a live Android phone or emulator or an iOS Simulator beside the chat, with its logs, screen layout and setup. Machines you reach over SSH are in Settings, under Machines."
     >
       <section>
         <h2>{"Where is it?"}</h2>
-        <p>{"Open a chat, open Overview and expand Devices. Choose a tab: Android or iOS. The refresh button next to the tabs looks for devices again. These tools run on the desktop app."}</p>
+        <p>{"Open a chat, open Overview and select Device. The Device pane opens beside the chat. Choose Android or iOS at the top left and pick the device or simulator from the list next to it. Refresh devices looks for devices again, and Setup opens the setup checklist. You can also add the pane from the Add pane menu or the command palette."}</p>
+        <p>{"Type your app's package name (Android) or bundle ID (iOS) in the bar under the toolbar. The chat's agent then works on that app, and Launch app opens it on the device."}</p>
       </section>
       <section>
         <h2>{"Android"}</h2>
-        <p>{"Needs adb (Android platform tools) on your PATH and USB debugging turned on, or a running emulator. Pick the Device, then Show recent logs or Show screen layout to read its log lines and on-screen layout. When nothing is connected Noyce says No Android phone or emulator is connected. Plug in a phone with USB debugging on, or start an emulator, then press Refresh."}</p>
+        <p>{"Needs adb (Android platform tools) on your PATH or in your Android SDK folder, and a phone with USB debugging turned on, or a running emulator. The pane shows the screen live; click to tap, drag to swipe, and type to send keys. Back, Home and Recents are in the bar under the screen, with Screenshot, Logs (the recent log lines, with a note when the app crashed) and UI tree (the on-screen layout)."}</p>
+        <p>{"When nothing is connected the pane says No device connected. Select Open setup guide: it lists what is missing, such as adb or an authorized device, and shows how to connect a phone over USB or pair one over Wi-Fi."}</p>
       </section>
       <section>
         <h2>{"iOS"}</h2>
-        <p>{"Needs a Mac with Xcode. Pick the Simulator, type your App bundle ID (for example com.example.myapp), then select Launch app or Show recent logs. With no simulators, create one in Xcode and press Refresh."}</p>
+        <p>{"Needs a Mac with Xcode. Choose iOS, pick the simulator and type your app's bundle ID (for example com.example.myapp), then select Launch app; Logs shows its recent log lines. A simulator that is not running can be booted from Setup. Touch input and the UI tree also need idb (brew install facebook/fb/idb-companion and pip install fb-idb). With no simulators, create one in Xcode and select Refresh devices. On Windows and Linux the iOS side says iOS Simulator requires macOS."}</p>
       </section>
       <section>
         <h2>{"Can the agent use the phone itself?"}</h2>
@@ -32,7 +34,11 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Can the agent see or use other app windows?"}</h2>
-        <p>{"Not in this version. Noyce cannot capture another app's window or send it clicks and keys, so Devices has no Desktop tab. To show the agent a window, take a screenshot and attach it in the message box."}</p>
+        <p>{"Not in this version. Noyce cannot capture another app's window or send it clicks and keys, so the Device pane has no Desktop tab. To show the agent a window, take a screenshot and attach it in the message box."}</p>
+      </section>
+      <section>
+        <h2>{"From a phone or browser"}</h2>
+        <p>{"Over Remote the Device pane only shows the screen and takes screenshots. Touch, logs, the UI tree, the app package name or bundle ID, Launch app and setup stay on the computer, and the pane says so."}</p>
       </section>
       <section>
         <h2>{"SSH"}</h2>
@@ -46,7 +52,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Can agents run in a cloud sandbox?"}</h2>
-        <p>{"Not in this version. Noyce has no cloud sandboxes, so Devices has no Cloud tab. Agents run on this computer, or on a machine you reach over SSH, added in Settings, Machines."}</p>
+        <p>{"Not in this version. Noyce has no cloud sandboxes. Agents run on this computer, or on a machine you reach over SSH, added in Settings, Machines."}</p>
       </section>
       <section>
         <h2>{"Where are MCP servers?"}</h2>
@@ -54,7 +60,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Errors"}</h2>
-        <p>{"Each tab names what failed, such as Could not discover Android devices or Could not load SSH targets, with a Retry button. Most failures mean a tool is missing (adb, Xcode or ssh) or the desktop app is not running."}</p>
+        <p>{"A failure shows as a line at the top of the pane, such as Could not list Android devices, with Fix in Setup to open the checklist of what is missing. Most failures mean a tool is missing (adb or Xcode), the phone has not allowed USB debugging, or the desktop app is not running."}</p>
       </section>
       <section>
         <h2>Related reading</h2>

@@ -47,7 +47,10 @@ pub fn open_in_editor(workspace: &Path, file: &Path) -> std::io::Result<&'static
         // CREATE_NO_WINDOW: launcher scripts must not flash a console.
         command.creation_flags(0x0800_0000);
     }
-    command.spawn().map(|_| label)
+    command.spawn().map(|child| {
+        crate::reap_in_background(child);
+        label
+    })
 }
 
 #[cfg(windows)]
@@ -224,7 +227,7 @@ pub fn open_path(kind: OpenKind, file: &Path) -> std::io::Result<()> {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000);
         }
-        command.spawn().map(|_| ())
+        command.spawn().map(crate::reap_in_background)
     })
 }
 

@@ -93,15 +93,6 @@ export function windowChrome(platform: string, dark: boolean): Pick<Electron.Bro
     ...(platform === 'darwin' ? {} : {titleBarOverlay:{color:'#00000000',symbolColor:dark ? '#f5eee5' : '#07171d',height:52}})};
 }
 
-export function desktopNotification(args: string[]): {title:string;body:string} | null {
-  const index=args.indexOf('--noyce-notification');
-  if(index < 0)return null;
-  const body=args[index+1];
-  // eslint-disable-next-line no-control-regex -- intentionally rejects control characters in notification text
-  if(!body || body.length>512 || /[\x00-\x1f]/.test(body))return null;
-  return {title:'Noyce',body};
-}
-
 export function workspaceLaunchHash(args:string[]):string | null {
   const index=args.indexOf('--noyce-open-hash'),hash=index<0?'':args[index+1];
   if(!hash || hash.length>8192 || !hash.startsWith('#sessions?'))return null;

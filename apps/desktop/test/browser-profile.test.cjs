@@ -127,8 +127,11 @@ test('a burst of new cookies is saved as one atomic write, and quit flushes what
   assert.equal(Object.keys(saved).length, 50);
   assert.equal(fs.existsSync(`${file}.tmp`), false, 'the temporary file is renamed into place');
   clock.note('a.test|/|late', 2000);
-  await new Promise((resolve) => setTimeout(resolve, 900));
-  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))['a.test|/|late'], 2000, 'a later change is saved soon without a flush');
+  const late = () => JSON.parse(fs.readFileSync(file, 'utf8'))['a.test|/|late'];
+  assert.equal(late(), undefined, 'a later change waits for the burst to end');
+  // Polled, not one fixed sleep: a busy CI runner can take longer than the debounce to finish the write.
+  for (let waited = 0; late() === undefined && waited < 10_000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(late(), 2000, 'a later change is saved soon without a flush');
   assert.equal(store.lastError, null);
 });
 

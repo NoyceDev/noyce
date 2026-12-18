@@ -16,7 +16,7 @@ export default function DocPage({
   children: ReactNode;
   /** The page's own address, for breadcrumbs and the canonical entity. */
   path?: string;
-  /** ISO date of the notice itself, for legal pages; other pages show the site review date. */
+  /** ISO date of the notice itself (legal pages) or of a page checked since the site review; others show the site review date. */
   updated?: string;
 }) {
   const modified = updated ?? SITE_UPDATED;

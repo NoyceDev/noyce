@@ -6,6 +6,7 @@ import type { Chat, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { reason } from '../ui/format';
 import { kindLabel, recordSummary, type ChatMcpRecord } from '../ui/mcp-servers';
+import { conversationKey } from '../data/snapshot-chats';
 
 export function McpSection({ source, chat }: { source: Source; chat: Chat }) {
   const [open, setOpen] = useState(false);
@@ -18,8 +19,11 @@ export function McpSection({ source, chat }: { source: Source; chat: Chat }) {
       .then((r) => setRecord((r.record as ChatMcpRecord | null) ?? null))
       .catch((e: unknown) => { setError(`Could not read this chat's MCP servers: ${reason(e, 'the desktop did not answer')}.`); setRecord((v) => v ?? null); });
   }, [source, chat.id]);
-  // Read again when the chat starts or restarts, since each launch writes a new record.
-  useEffect(() => { setRecord(undefined); load(); }, [load, chat.state]);
+  // Read again when the chat starts or restarts, since each launch writes a new record; what
+  // it showed stays until the answer, so the row does not blank on every turn.
+  const conversation = conversationKey(chat);
+  useEffect(() => { setRecord(undefined); }, [conversation]);
+  useEffect(() => { load(); }, [load, chat.state]);
 
   const count = record?.attached.length ?? 0;
   const meta = record === undefined ? '' : record === null ? 'Not recorded' : count === 0 ? 'None' : String(count);

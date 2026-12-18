@@ -1,20 +1,15 @@
 //! Phase 2 PTY launcher, models, and process lifecycle / fail-open tests.
 
-use std::process::Command;
+mod common;
 use std::time::Duration;
 
 #[test]
 fn models_command_reports_missing_catalog_without_inventing_models() {
     let root = tempfile::tempdir().expect("root");
-    let binary = env!("CARGO_BIN_EXE_noyce");
-    let output = Command::new(binary)
+    let output = common::noyce(root.path())
         .arg("models")
         .env("NOYCE_HOME", root.path())
         .env("CODEX_HOME", root.path())
-        .env("HOME", root.path())
-        .env("USERPROFILE", root.path())
-        .env("APPDATA", root.path())
-        .env("LOCALAPPDATA", root.path())
         .env("PATH", root.path())
         .output()
         .expect("models command");
@@ -108,10 +103,9 @@ async fn fail_open_agent_process_survives_independent_lifecycle() {
 #[test]
 fn policy_command_gets_and_sets_routing_mode() {
     let root = tempfile::tempdir().expect("root");
-    let binary = env!("CARGO_BIN_EXE_noyce");
 
     // 1. Get default policy
-    let get_out = Command::new(binary)
+    let get_out = common::noyce(root.path())
         .arg("policy")
         .env("NOYCE_HOME", root.path())
         .output()
@@ -121,7 +115,7 @@ fn policy_command_gets_and_sets_routing_mode() {
     assert!(get_str.contains("ask_first"));
 
     // 2. Set policy to automatic
-    let set_out = Command::new(binary)
+    let set_out = common::noyce(root.path())
         .args(["policy", "--set", "automatic"])
         .env("NOYCE_HOME", root.path())
         .output()
@@ -131,7 +125,7 @@ fn policy_command_gets_and_sets_routing_mode() {
     assert!(set_str.contains("automatic"));
 
     // 3. Confirm policy persisted
-    let confirm_out = Command::new(binary)
+    let confirm_out = common::noyce(root.path())
         .arg("policy")
         .env("NOYCE_HOME", root.path())
         .output()
@@ -144,10 +138,9 @@ fn policy_command_gets_and_sets_routing_mode() {
 #[test]
 fn switch_and_resume_commands_execute() {
     let root = tempfile::tempdir().expect("root");
-    let binary = env!("CARGO_BIN_EXE_noyce");
 
     // 1. Switch
-    let switch_out = Command::new(binary)
+    let switch_out = common::noyce(root.path())
         .args(["switch", "sess-test", "--model", "o3"])
         .env("NOYCE_HOME", root.path())
         .output()
@@ -155,7 +148,7 @@ fn switch_and_resume_commands_execute() {
     assert!(!switch_out.status.success());
 
     // 2. Resume
-    let resume_out = Command::new(binary)
+    let resume_out = common::noyce(root.path())
         .args(["resume", "sess-test", "--prompt", "continue work"])
         .env("NOYCE_HOME", root.path())
         .output()
