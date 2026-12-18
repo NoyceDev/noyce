@@ -1,7 +1,7 @@
 // Settings > Machines > Sign-in sync: keeps each chosen agent's sign-in the same on your machines.
 // The desktop does the work (crates/daemon/src/credential_sync.rs); this shows it and changes it,
 // on the desktop or, for a VM, on the host picked over Remote.
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { CommandError, type Source } from '../data/source';
 import { loadMachines, machineName, type SshTarget } from '../data/machines';
 import { Group, Row, Switch } from './Settings';
@@ -38,18 +38,24 @@ const UNSUPPORTED = 'Unsupported remote command';
 const CODE_DIGITS = 20;
 const codeDigits = (text: string) => text.toLowerCase().replace(/[^0-9a-f]/g, '').slice(0, CODE_DIGITS);
 const grouped = (digits: string) => digits.replace(/(.{4})(?=.)/g, '$1 ');
+/** Where the caret goes in the grouped code after `digits` digits. */
+const caretAfter = (digits: number) => digits + Math.floor(Math.max(digits - 1, 0) / 4);
 
 function listed(since?: string) {
   const at = since ? new Date(since) : null;
   return at && !Number.isNaN(at.getTime()) ? `Added ${at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. ` : '';
 }
 
-/** Approving a host takes the code that host shows as its own, typed here; the desktop compares it. */
-function ApproveHost({ source, host, locked, onApproved }: { source: Source; host: Host; locked: boolean; onApproved: () => void }) {
+/** Approving a host takes the code that host shows as its own, typed here; the desktop compares it.
+ * `onApprove` sends it as a change and throws the desktop's refusal, shown beside the field. */
+function ApproveHost({ host, locked, onApprove }: { host: Host; locked: boolean; onApprove: (code: string) => Promise<void> }) {
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Reformatting the code would put the caret at the end: it goes back after as many digits.
+  const [caret, setCaret] = useState<{ at: number } | null>(null);
   const field = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => { if (caret) field.current?.setSelectionRange(caret.at, caret.at); }, [caret]);
   const id = `pair-code-${host.id}`;
   const complete = code.length === CODE_DIGITS;
   const submit = async (event: FormEvent) => {
@@ -58,8 +64,7 @@ function ApproveHost({ source, host, locked, onApproved }: { source: Source; hos
     setBusy(true);
     setError('');
     try {
-      await source.command({ type: 'credential_sync', action: 'approve', host_id: host.id, code }, 'credential_sync', 15000);
-      onApproved();
+      await onApprove(code);
     } catch (e) {
       setError(e instanceof Error && e.message ? e.message : 'Noyce did not answer. Try again.');
       field.current?.focus();
@@ -70,8 +75,22 @@ function ApproveHost({ source, host, locked, onApproved }: { source: Source; hos
   return (
     <form className="pair-form" noValidate onSubmit={(e) => void submit(e)}>
       <input
-        ref={field} id={id} className="pair-code" value={grouped(code)} readOnly={busy} disabled={locked}
-        onChange={(e) => { setCode(codeDigits(e.target.value)); setError(''); }}
+        ref={field} id={id} className="pair-code" value={grouped(code)} readOnly={busy} disabled={locked && !busy}
+        onChange={(e) => {
+          const { value, selectionStart } = e.target;
+          const next = codeDigits(value);
+          setCode(next);
+          setCaret({ at: caretAfter(Math.min(codeDigits(value.slice(0, selectionStart ?? value.length)).length, next.length)) });
+          setError('');
+        }}
+        onKeyDown={(e) => {
+          // A group space is not part of the code: Backspace or Delete beside one takes the digit past it.
+          const el = e.currentTarget;
+          const at = el.selectionStart ?? 0;
+          if (at !== el.selectionEnd) return;
+          if (e.key === 'Backspace' && el.value[at - 1] === ' ') el.setSelectionRange(at - 2, at);
+          if (e.key === 'Delete' && el.value[at] === ' ') el.setSelectionRange(at, at + 2);
+        }}
         aria-label={`Code shown on ${host.name}`} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-error` : undefined}
         placeholder="0000 0000 0000 0000 0000" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false}
       />
@@ -99,12 +118,15 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
   const changing = useRef(false);
   // A change's error stays until the next change: a background read replaces or clears only its own.
   const changeFailed = useRef(false);
-  const send = useCallback(async (change: Record<string, unknown> = {}) => {
+  // The host just approved: focus moves to its row and the approval is announced.
+  const [approved, setApproved] = useState<Host | null>(null);
+  /** `own`: the caller shows the error itself, so it is thrown instead. */
+  const send = useCallback(async (change: Record<string, unknown> = {}, own = false) => {
     // A background refresh leaves the switches usable.
     const acting = Object.keys(change).length > 0;
     if (!acting && changing.current) return;
     const mine = ++latest.current;
-    if (acting) { changing.current = true; setBusy(true); }
+    if (acting) { changing.current = true; setBusy(true); setApproved(null); }
     try {
       const next = await source.command({ type: 'credential_sync', ...change }, 'credential_sync', 15000) as unknown as View;
       if (mine !== latest.current) return;
@@ -116,6 +138,7 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
       }
     } catch (e) {
       if (mine !== latest.current) return;
+      if (own) throw e;
       if (e instanceof CommandError && e.message === UNSUPPORTED) { setUnsupported(true); return; }
       if (!acting && changeFailed.current) return;
       changeFailed.current = acting;
@@ -132,6 +155,16 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
     const timer = setInterval(() => void send(), POLL_MS);
     return () => { clearInterval(timer); followUps.current.forEach((t) => window.clearTimeout(t)); };
   }, [source, send, unsupported]);
+
+  // The approve form is gone: unless the person moved on, focus goes to that host's row.
+  useEffect(() => {
+    if (approved && (!document.activeElement || document.activeElement === document.body)) document.getElementById(`stop-${approved.id}`)?.focus();
+  }, [approved]);
+  const approve = async (h: Host, code: string) => {
+    // Its answer is the new view, so the row shows the approval with no second read in between.
+    await send({ action: 'approve', host_id: h.id, code }, true);
+    setApproved(h);
+  };
 
   const title = host ? `Sign-in sync on ${host}` : 'Sign-in sync';
   if (unsupported) {
@@ -182,16 +215,17 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
           {view.hosts.length === 0 && <p className="set-desc">Turn on sign-in sync in Settings &gt; Machines on your other computers and VMs; they appear here to approve.</p>}
           {view.hosts.map((h) => (h.approved ? (
             <Row key={h.id} title={h.name} desc={`Approved. Syncs ${names(h.items)}.`}>
-              <button type="button" className="btn outline sm" disabled={locked} onClick={() => void send({ action: 'forget', host_id: h.id })}>Stop syncing</button>
+              <button type="button" id={`stop-${h.id}`} className="btn outline sm" disabled={locked} onClick={() => void send({ action: 'forget', host_id: h.id })}>Stop syncing</button>
             </Row>
           ) : (
             <Row key={h.id} title={h.name} desc={<>
               {listed(h.since)}Wants {names(h.items)}. To approve it, type the code {h.name} shows as its own under Settings &gt; Machines &gt; Sign-in sync, or by running <code>noyce sign-in-code</code> on a machine without a screen.
               {h.same_name && <span className="pair-warn"> Another host on your account has this name. Only the code on the machine itself tells them apart.</span>}
             </>}>
-              <ApproveHost source={source} host={h} locked={locked} onApproved={() => void send()} />
+              <ApproveHost host={h} locked={locked} onApprove={(code) => approve(h, code)} />
             </Row>
           )))}
+          <p className="sr-only" role="status">{approved ? `Approved ${approved.name}.` : ''}</p>
         </Group>
       )}
       {view.enabled && targets.length > 0 && (
