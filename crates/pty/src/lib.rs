@@ -3771,8 +3771,7 @@ fn claude_user_settings(record: &SessionRecord) -> Vec<PathBuf> {
             .filter(|path| path.is_file())
             .collect();
     }
-    std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
+    noyce_core::env::user_dir("CLAUDE_CONFIG_DIR")
         .or_else(|| Some(noyce_platform::user_home_dir().join(".claude")))
         .map(|dir| dir.join("settings.json"))
         .filter(|path| path.is_file())

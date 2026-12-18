@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod common;
+
 fn working_dir(pid: u32) -> Option<PathBuf> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut system = System::new();
@@ -25,15 +27,8 @@ fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
     }
 }
 
-fn isolated<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
+fn isolated(command: &mut Command) -> &mut Command {
     command
-        .env_remove("NOYCE_HOME")
-        .env_remove("GNOMCODE_HOME")
-        .env_remove("SPAWNT_HOME")
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("APPDATA", home)
-        .env("LOCALAPPDATA", home)
         .env("NOYCE_AUTO_UPDATE", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -50,13 +45,11 @@ fn daemon_moves_the_old_data_folder_logs_there_and_leaves_its_start_folder() {
         .and_then(|listener| listener.local_addr())
         .expect("free port")
         .port();
-    let mut daemon = isolated(
-        Command::new(env!("CARGO_BIN_EXE_noyce")).args(["daemon", "--port", &port.to_string()]),
-        home.path(),
-    )
-    .current_dir(start.path())
-    .spawn()
-    .expect("daemon");
+    let mut daemon =
+        isolated(common::noyce(home.path()).args(["daemon", "--port", &port.to_string()]))
+            .current_dir(start.path())
+            .spawn()
+            .expect("daemon");
     let data = home.path().join(".noyce");
     wait_for("daemon.json", || data.join("daemon.json").is_file());
     let cwd = working_dir(daemon.id());
@@ -78,8 +71,8 @@ fn a_session_host_launched_with_a_relative_folder_leaves_the_terminal_folder() {
     let data = home.path().join("data");
     let repo = tempfile::tempdir().expect("repo");
     let noyce = |args: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_noyce"));
-        isolated(command.args(args), home.path())
+        let mut command = common::noyce(home.path());
+        isolated(command.args(args))
             .env("NOYCE_HOME", &data)
             .current_dir(repo.path())
             .stdout(Stdio::piped())

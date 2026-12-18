@@ -49,14 +49,9 @@ pub fn noyce_home() -> PathBuf {
 /// Explicit data folder from `NOYCE_HOME` (or the deprecated `GNOMCODE_HOME`, or `SPAWNT_HOME`).
 #[must_use]
 pub fn home_override() -> Option<PathBuf> {
-    [
-        noyce_core::env::var("HOME").ok(),
-        env::var("SPAWNT_HOME").ok(),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|value| !value.trim().is_empty())
-    .map(|value| PathBuf::from(value.trim()))
+    noyce_core::env::var_os("HOME")
+        .and_then(|value| noyce_core::env::user_path(value.into()))
+        .or_else(|| noyce_core::env::user_dir("SPAWNT_HOME"))
 }
 
 fn is_cargo_build_path(exe: &Path) -> bool {
@@ -463,17 +458,7 @@ mod unix_stop {
 /// Resolves the user's home directory across Windows, macOS, and Linux.
 #[must_use]
 pub fn user_home_dir() -> PathBuf {
-    if let Ok(home) = env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home);
-    }
-    if let Ok(profile) = env::var("USERPROFILE")
-        && !profile.trim().is_empty()
-    {
-        return PathBuf::from(profile);
-    }
-    PathBuf::from(".")
+    noyce_core::env::home_dir()
 }
 
 /// Provider-owned document output folders, never credential or configuration roots.
@@ -510,10 +495,8 @@ pub fn hostname() -> String {
 #[must_use]
 pub fn antigravity_brain_roots() -> Vec<PathBuf> {
     let home = user_home_dir();
-    let gemini_base = env::var("GEMINI_HOME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(|| home.join(".gemini"), PathBuf::from);
+    let gemini_base =
+        noyce_core::env::user_dir("GEMINI_HOME").unwrap_or_else(|| home.join(".gemini"));
     vec![
         gemini_base.join("antigravity").join("brain"),
         // Older Antigravity IDE builds kept history in a separate home.
@@ -527,26 +510,16 @@ pub fn antigravity_brain_roots() -> Vec<PathBuf> {
 #[must_use]
 pub fn discover_agent_roots() -> Vec<AgentRoot> {
     let home = user_home_dir();
-    let claude_root = env::var("CLAUDE_CONFIG_DIR")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(|| home.join(".claude"), PathBuf::from)
+    let claude_root = noyce_core::env::user_dir("CLAUDE_CONFIG_DIR")
+        .unwrap_or_else(|| home.join(".claude"))
         .join("projects");
 
-    let codex_home = env::var("CODEX_HOME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(|| home.join(".codex"), PathBuf::from);
+    let codex_home = noyce_core::env::user_dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
     let codex_root = codex_home.join("sessions");
     let codex_archive_root = codex_home.join("archived_sessions");
 
-    let opencode_root = env::var("OPENCODE_HOME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(
-            || home.join(".local").join("share").join("opencode"),
-            PathBuf::from,
-        );
+    let opencode_root = noyce_core::env::user_dir("OPENCODE_HOME")
+        .unwrap_or_else(|| home.join(".local").join("share").join("opencode"));
 
     let mut roots = vec![
         AgentRoot {
@@ -585,10 +558,8 @@ pub fn discover_agent_roots() -> Vec<AgentRoot> {
 /// Resolves user application configuration / roaming directory across operating systems.
 #[must_use]
 pub fn app_config_dir() -> PathBuf {
-    if let Ok(appdata) = env::var("APPDATA")
-        && !appdata.trim().is_empty()
-    {
-        return PathBuf::from(appdata);
+    if let Some(appdata) = noyce_core::env::user_dir("APPDATA") {
+        return appdata;
     }
     let home = user_home_dir();
     #[cfg(target_os = "macos")]
@@ -712,10 +683,8 @@ pub fn detect_local_subscriptions() -> DetectedSubscriptions {
     let home = user_home_dir();
     let anthropic = None;
 
-    let gemini_base = env::var("GEMINI_HOME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(|| home.join(".gemini"), PathBuf::from);
+    let gemini_base =
+        noyce_core::env::user_dir("GEMINI_HOME").unwrap_or_else(|| home.join(".gemini"));
     let google = if gemini_base
         .join("antigravity")
         .join("installation_id")
@@ -733,10 +702,8 @@ pub fn detect_local_subscriptions() -> DetectedSubscriptions {
 /// (`last_selected_agent_model: "..."`) if present (`SPEC §3.5`).
 #[must_use]
 pub fn read_antigravity_fallback_model() -> Option<String> {
-    let gemini_base = env::var("GEMINI_HOME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(|| user_home_dir().join(".gemini"), PathBuf::from);
+    let gemini_base =
+        noyce_core::env::user_dir("GEMINI_HOME").unwrap_or_else(|| user_home_dir().join(".gemini"));
     let pbtxt = gemini_base
         .join("antigravity")
         .join("antigravity_state.pbtxt");

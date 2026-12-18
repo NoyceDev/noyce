@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 /// The config file the Claude Code that this process starts reads: `$CLAUDE_CONFIG_DIR/.claude.json`
 /// (a Noyce account profile sets it), else `~/.claude.json`.
 pub(crate) fn config_path() -> PathBuf {
-    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
-        Some(dir) => PathBuf::from(dir).join(".claude.json"),
+    match noyce_core::env::user_dir("CLAUDE_CONFIG_DIR") {
+        Some(dir) => dir.join(".claude.json"),
         None => noyce_platform::user_home_dir().join(".claude.json"),
     }
 }

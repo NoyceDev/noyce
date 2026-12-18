@@ -371,12 +371,8 @@ fn run_hidden(mut command: std::process::Command, timeout: Duration) -> Result<(
 }
 
 pub(crate) fn claude_config_dir() -> PathBuf {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map_or_else(
-            || noyce_platform::user_home_dir().join(".claude"),
-            PathBuf::from,
-        )
+    noyce_core::env::user_dir("CLAUDE_CONFIG_DIR")
+        .unwrap_or_else(|| noyce_platform::user_home_dir().join(".claude"))
 }
 
 /// Host Claude failure from a poll that still stored WSL readings; reported by `record_outcome`.
@@ -830,12 +826,8 @@ async fn fetch_claude_with(
 }
 
 fn codex_home() -> PathBuf {
-    std::env::var_os("CODEX_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map_or_else(
-            || noyce_platform::user_home_dir().join(".codex"),
-            PathBuf::from,
-        )
+    noyce_core::env::user_dir("CODEX_HOME")
+        .unwrap_or_else(|| noyce_platform::user_home_dir().join(".codex"))
 }
 
 /// `(access token, account id)` from Codex's own ChatGPT sign-in. Noyce never refreshes it:
@@ -931,12 +923,8 @@ async fn fetch_codex(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, Str
 
 /// Asks a running Antigravity language server (loopback only) for per-model quota.
 async fn fetch_antigravity() -> Result<Vec<QuotaSnapshot>, String> {
-    let gemini = std::env::var_os("GEMINI_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map_or_else(
-            || noyce_platform::user_home_dir().join(".gemini"),
-            PathBuf::from,
-        );
+    let gemini = noyce_core::env::user_dir("GEMINI_HOME")
+        .unwrap_or_else(|| noyce_platform::user_home_dir().join(".gemini"));
     let mut hubs: Vec<_> = ["antigravity", "antigravity-cli"]
         .into_iter()
         .flat_map(|name| {

@@ -461,9 +461,7 @@ pub fn evaluate(inputs: &Inputs<'_>) -> ProviderStatus {
 }
 
 fn env_dir(var: &str, fallback: PathBuf) -> PathBuf {
-    std::env::var_os(var)
-        .filter(|v| !v.is_empty())
-        .map_or(fallback, PathBuf::from)
+    noyce_core::env::user_dir(var).unwrap_or(fallback)
 }
 
 fn current_os() -> &'static str {

@@ -261,11 +261,7 @@ pub fn locate_agent(name: &str) -> Option<std::path::PathBuf> {
 fn install_dirs_for(program: &str) -> Vec<std::path::PathBuf> {
     use noyce_core::agent_cli::Base;
     let home = crate::user_home_dir();
-    let env_dir = |key: &str| {
-        std::env::var_os(key)
-            .filter(|value| !value.is_empty())
-            .map(std::path::PathBuf::from)
-    };
+    let env_dir = noyce_core::env::user_dir;
     noyce_core::agent_cli::install_dirs(current_os())
         .iter()
         .filter_map(|entry| {
@@ -296,12 +292,8 @@ fn nvm_default_bin() -> Option<std::path::PathBuf> {
     if cfg!(windows) {
         return None;
     }
-    let root = std::env::var_os("NVM_DIR")
-        .filter(|value| !value.is_empty())
-        .map_or_else(
-            || crate::user_home_dir().join(".nvm"),
-            std::path::PathBuf::from,
-        );
+    let root =
+        noyce_core::env::user_dir("NVM_DIR").unwrap_or_else(|| crate::user_home_dir().join(".nvm"));
     let versions = root.join("versions").join("node");
     let installed: Vec<String> = std::fs::read_dir(&versions)
         .ok()?
@@ -401,8 +393,8 @@ pub fn executable_available(name: &str) -> bool {
 pub fn antigravity_ide_available() -> bool {
     #[cfg(windows)]
     {
-        if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") {
-            let programs = std::path::PathBuf::from(local_appdata).join("Programs");
+        if let Some(local_appdata) = noyce_core::env::user_dir("LOCALAPPDATA") {
+            let programs = local_appdata.join("Programs");
             // The 2.0 app installs as `Antigravity`, the IDE 1.x as `Antigravity IDE`.
             if ["Antigravity", "Antigravity IDE"]
                 .iter()
@@ -426,11 +418,10 @@ pub fn antigravity_ide_available() -> bool {
             if std::path::Path::new("/Applications").join(bundle).exists() {
                 return true;
             }
-            if let Some(home) = std::env::var_os("HOME")
-                && std::path::PathBuf::from(home)
-                    .join("Applications")
-                    .join(bundle)
-                    .exists()
+            if crate::user_home_dir()
+                .join("Applications")
+                .join(bundle)
+                .exists()
             {
                 return true;
             }
@@ -465,8 +456,8 @@ pub fn adb_executable() -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .collect();
     #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        sdks.push(std::path::PathBuf::from(local).join("Android").join("Sdk"));
+    if let Some(local) = noyce_core::env::user_dir("LOCALAPPDATA") {
+        sdks.push(local.join("Android").join("Sdk"));
     }
     #[cfg(target_os = "macos")]
     sdks.push(
@@ -499,7 +490,7 @@ fn claude_desktop_bundle(program: &str) -> Option<std::path::PathBuf> {
     if program != "claude" || !cfg!(windows) {
         return None;
     }
-    let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)?;
+    let local = noyce_core::env::user_dir("LOCALAPPDATA")?;
     let children = |dir: &Path| {
         std::fs::read_dir(dir)
             .into_iter()

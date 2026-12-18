@@ -126,11 +126,7 @@ const NOT_A_FILE_THERE: &str =
 impl Files {
     fn current() -> Self {
         let home = noyce_platform::user_home_dir();
-        let env = |var: &str, fallback: PathBuf| {
-            std::env::var_os(var)
-                .filter(|v| !v.is_empty())
-                .map_or(fallback, PathBuf::from)
-        };
+        let env = |var: &str, fallback: PathBuf| noyce_core::env::user_dir(var).unwrap_or(fallback);
         let claude = if cfg!(target_os = "macos") {
             Err(CLAUDE_KEYCHAIN)
         } else {
