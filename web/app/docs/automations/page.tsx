@@ -19,6 +19,8 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/automations"
+      updated="2026-12-19"
+      published="2026-12-05"
       title="Automations: Scheduled Tasks, Bots and Runs"
       answer="Automations lets agents work without you starting each chat. A scheduled task runs a prompt you wrote on a schedule, on its own, in its own worktree. A bot takes requests from other people on Slack, GitHub or Linear, and you approve each one. Runs shows every result, so you can open the chat and merge or discard the changes."
     >
@@ -92,7 +94,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/project-trust">Project trust</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/composer">The message box</a> · <a href="/docs/quota-and-cost">Quota and cost</a> · <a href="/docs/insights">Insights</a> · <a href="/docs/notifications">Notifications</a></p>
+        <p><a href="/docs/project-trust">Project trust</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/composer">The message box</a> · <a href="/docs/quota-and-cost">Quota and cost</a> · <a href="/docs/insights">Insights</a> · <a href="/docs/notifications">Notifications</a> · <a href="/docs/automate-multiple-agents">Run Claude Code and Codex sessions in parallel</a></p>
       </section>
     </DocPage>
   );

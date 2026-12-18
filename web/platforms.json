@@ -11,6 +11,6 @@
   "facts": {
     "arm64": "The Windows on ARM desktop app (Noyce-Setup-arm64.exe) is built natively for ARM64, so it runs without x64 emulation.",
     "updates": "Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself.",
-    "signing": "Windows installers are not Authenticode-signed yet, so SmartScreen may warn; SignPath signing is rolling out for upcoming releases."
+    "signing": "Windows installers are not Authenticode-signed, so SmartScreen may warn."
   }
 }

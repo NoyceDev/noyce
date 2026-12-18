@@ -11,6 +11,8 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/mcp-tools"
+      updated="2026-12-18"
+      published="2026-12-05"
       title="Noyce Tools for Agents (MCP Server)"
       answer="Noyce gives agents a small set of tools through a local MCP server, noyce mcp-server. With them an agent can read session state and limits, attach proof, drive the browser pane or a connected phone, and propose a handoff. The tools cannot approve anything, read chat text, start agents or change files. Agents started from Noyce get them automatically."
     >
@@ -69,7 +71,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/proof">Proof</a> · <a href="/docs/github-integration">GitHub integration</a> · <a href="/docs/browser-pane">Browser pane</a> · <a href="/docs/cli-reference">CLI reference</a> · <a href="/docs/remote-and-extensibility">Remote, MCP, plugins and bots</a></p>
+        <p><a href="/docs/proof">Proof</a> · <a href="/docs/github-integration">GitHub integration</a> · <a href="/docs/browser-pane">Browser pane</a> · <a href="/docs/cli-reference">CLI reference</a> · <a href="/docs/remote-and-extensibility">Remote, MCP, plugins and bots</a> · <a href="/docs/agent-habits">Agent habits</a> · <a href="/docs/mcp-servers">MCP servers</a></p>
       </section>
     </DocPage>
   );

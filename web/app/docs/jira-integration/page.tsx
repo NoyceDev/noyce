@@ -3,16 +3,16 @@ import DocPage from "../../../components/DocPage";
 import { buildHowToJsonLd, pageMetadata } from "../../../lib/seo";
 
 const path = "/docs/jira-integration";
-const title = "Jira integration: connect Jira to Claude Code";
+const title = "How to connect Jira to Claude Code and Codex";
 
 export const metadata = pageMetadata(
   path,
-  "Jira Integration for Claude Code and Codex | Noyce",
-  "Connect Jira Cloud to Noyce with an Atlassian API token, start agent chats from Jira issues, and move issues when a pull request opens or merges.",
+  "Claude Code Jira Integration: How to Connect | Noyce",
+  "How to connect Jira to Claude Code, Codex and Antigravity: sign in to Jira Cloud in Noyce, start a chat from an issue and update it from the agent.",
 );
 
 const howto = buildHowToJsonLd(
-  "Connect Jira Cloud to Noyce",
+  "Connect Jira to Claude Code and Codex",
   "Create an Atlassian API token, connect your Jira Cloud site in Noyce and start an agent chat from a Jira issue.",
   [
     { name: "Create an Atlassian API token", text: "Open id.atlassian.com/manage-profile/security/api-tokens, select Create API token, name it, pick an expiry date and copy the token." },
@@ -80,10 +80,23 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      updated="2026-12-19"
+      published="2026-12-05"
       title={title}
-      answer="Connect Jira Cloud to Noyce with Sign in with Jira, or with your site URL, your Atlassian account email and an API token. Then you can pick a Jira issue and start a Claude Code, Codex or Antigravity chat with the issue text as the first prompt, link issues to existing chats, and let Noyce comment on and move the issue when you open a pull request or merge the work."
+      answer="To connect Jira to Claude Code, Codex or Antigravity, run the agent in Noyce and open Settings, Jira: select Sign in with Jira, or enter your Jira Cloud site URL, Atlassian email and an API token. You can then start a chat from a Jira issue with its key, summary and description as the first prompt, let the agent search, comment on and move issues with your approval, and have Noyce comment on the issue when you open a pull request or merge the work. This is a setting in Noyce, not a plugin installed into Claude Code."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
+
+      <section>
+        <h2>Connect Jira in four steps</h2>
+        <ol>
+          <li>In Noyce, open Settings, then Jira.</li>
+          <li>Select Sign in with Jira and pick your site in the browser. Or enter your site URL, Atlassian account email and an API token, select Test connection, then Save.</li>
+          <li>Open Tasks, choose Jira and select an issue.</li>
+          <li>Choose the project folder and the agent (Claude Code, Codex or Antigravity), then select Start chat or Start in worktree.</li>
+        </ol>
+        <p>The rest of this page covers each step in detail, automatic comments and transitions, and the errors you may see. This guide is for Jira Cloud.</p>
+      </section>
 
       <section>
         <h2>What you need</h2>

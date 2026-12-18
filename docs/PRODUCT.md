@@ -65,4 +65,4 @@ Noyce-owned state is local by default, in `~/.noyce` (or `NOYCE_HOME`), includin
 
 ## License and release state
 
-Noyce 2.x is open source under the Apache License 2.0. It needs no account to start, and Remote is included. There is no Teams product. Windows ships as an Inno Setup wizard for x64 and for ARM64 (built natively), macOS as a disk image and zip, Linux x64 as a `.deb` and zip, plus an npm package and an Android APK. Builds are not yet OS code-signed or notarized (Windows signing through SignPath is rolling out); update authenticity is separate (see [release-signing.md](release-signing.md)).
+Noyce 2.x is open source under the Apache License 2.0. It needs no account to start, and Remote is included. There is no Teams product. Windows ships as an Inno Setup wizard for x64 and for ARM64 (built natively), macOS as a disk image and zip, Linux x64 as a `.deb` and zip, plus an npm package and an Android APK. Builds are not OS code-signed or notarized; update authenticity is separate (see [release-signing.md](release-signing.md)).

@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/uninstall"
+      published="2026-12-06"
       title="Uninstall Noyce"
       answer="Run noyce uninstall first. It removes what Noyce added outside its own folder: its Claude Code hooks, status line and MCP entry, and the noyce links on PATH. Then remove the app the way you installed it, the Antigravity entry and any saved bot tokens. Your chats, settings and projects stay in the Noyce data folder unless you run noyce uninstall --purge."
     >

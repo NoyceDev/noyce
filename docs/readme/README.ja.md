@@ -52,8 +52,6 @@ Noyce, the open-source Agentic Development Environment(オープンソースの�
 
 各ファイルの SHA-256 チェックサムは次のページに掲載しています: [noyce.dev/downloads](https://noyce.dev/downloads).
 
-Windows のコード署名は [SignPath.io](https://signpath.io) が提供し、証明書は [SignPath Foundation](https://signpath.org) が発行します(今後のリリースから順次適用)。
-
 <details>
 <summary>サイレントインストール、チェックサム、WSL</summary>
 
@@ -65,7 +63,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows のインストーラーにはまだ Authenticode 署名がないため、SmartScreen が警告を出すことがあります。SignPath による署名は今後のリリースから順次適用されます。macOS アプリは公証されていないため、Gatekeeper が確認を求めることがあります。デスクトップアプリが自分で更新をインストールするのは Windows (x64 と ARM64) だけです。Windows on ARM 版のデスクトップアプリ (Noyce-Setup-arm64.exe) は ARM64 向けにネイティブビルドされているため、x64 エミュレーションなしで動作します。Windows では、実行中の WSL ディストリビューションを読み取り、その中でエージェントを起動します。更新や再インストールをしてもデータは `~/.noyce` に残ります。 [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Windows のインストーラーにはAuthenticode 署名がないため、SmartScreen が警告を出すことがあります。macOS アプリは公証されていないため、Gatekeeper が確認を求めることがあります。デスクトップアプリが自分で更新をインストールするのは Windows (x64 と ARM64) だけです。Windows on ARM 版のデスクトップアプリ (Noyce-Setup-arm64.exe) は ARM64 向けにネイティブビルドされているため、x64 エミュレーションなしで動作します。Windows では、実行中の WSL ディストリビューションを読み取り、その中でエージェントを起動します。更新や再インストールをしてもデータは `~/.noyce` に残ります。 [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 
@@ -495,7 +493,7 @@ Noyce 自体にテレメトリはなく、状態は `~/.noyce` に保存され�
 <details>
 <summary><b>インストール時に Windows や macOS が警告を出します。</b></summary>
 
-Windows のインストーラーにはまだ Authenticode 署名がなく(SignPath による署名は今後のリリースから順次適用)、macOS アプリは公証されていません。各リリースで SHA-256 チェックサムを公開しているので、ファイルを検証できます。
+Windows のインストーラーにはAuthenticode 署名がなく、macOS アプリは公証されていません。各リリースで SHA-256 チェックサムを公開しているので、ファイルを検証できます。
 
 </details>
 

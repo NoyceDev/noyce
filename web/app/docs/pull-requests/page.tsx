@@ -18,6 +18,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/pull-requests"
+      published="2026-12-05"
       title="Open and Review Pull Requests from Noyce"
       answer="You can open a pull request for a chat's branch without leaving Noyce, read its review threads, checks and diff in a pull request tab, reply, resolve and review, and send threads or failing checks back to the agent. The Pull request row in the chat's Overview opens the tab, and the Git pane has the same controls. GitHub, GitLab and Bitbucket Cloud are supported."
     >

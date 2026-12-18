@@ -10,7 +10,9 @@ export const metadata = pageMetadata(
 export default function Page() {
   return (
     <DocPage
-      path="/docs/settings-reference" updated="2026-12-18"
+      path="/docs/settings-reference"
+      updated="2026-12-18"
+      published="2026-12-05"
       title="Noyce Settings Reference"
       answer="Settings opens from the sidebar. Its pages sit in six groups: General (General, Profiles, Appearance, Notifications), Agents (Agents, Machines, Agent habits, Quick actions, MCP servers, Plugins), Integrations (GitHub, GitLab, Bitbucket, Jira, Linear, Slack, Discord, Spotify), Phone and account (Devices and phone, Account, Security), Advanced (Advanced, Diagnostics) and Help (Report a problem, About). The search box at the top of the list finds a page by its name or by a setting on it, such as theme or token; Enter opens the first match and Escape clears the search. The website and phone show only Appearance, Notifications, Quick actions, Devices and phone, Account and Security, in the same groups; the rest is changed on the desktop."
     >
@@ -129,7 +131,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/switch-when-limit-reached">When a limit runs out</a> · <a href="/docs/notifications">Notifications</a> · <a href="/docs/diagnostics">Diagnostics</a> · <a href="/docs/updates">Updates</a> · <a href="/docs/supported-agents">Supported agents</a></p>
+        <p><a href="/docs/switch-when-limit-reached">When a limit runs out</a> · <a href="/docs/notifications">Notifications</a> · <a href="/docs/diagnostics">Diagnostics</a> · <a href="/docs/updates">Updates</a> · <a href="/docs/supported-agents">Supported agents</a> · <a href="/docs/media-player">Media player</a></p>
       </section>
     </DocPage>
   );

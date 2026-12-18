@@ -76,6 +76,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      published="2026-12-06"
       title={title}
       answer="The Noyce Discord bot lets people ask an agent for work from Discord. They mention the bot, message it directly or type /noyce run; the agent you chose (Claude Code, Codex, Antigravity, OpenCode or any CLI agent) works in its own branch, and the bot replies in a thread for each request. Requests can wait for approval with Approve and Deny buttons. Noyce connects out to Discord, so it needs no public address, and the bot token stays in your computer's credential store."
     >

@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/orchestration-and-qa"
+      published="2026-12-02"
       title="Tasks, DAG Orchestration & Embedded Browser"
       answer="Noyce connects issue backlogs to parallel agent execution and browser verification: browse GitHub, Linear and Jira tasks with worktree previews, run outside agents as workers from the lead chat, fan out DAG worker plans with quota stops and provenance, script workflows from the noyce CLI, and check running apps in the embedded Browser pane."
     >

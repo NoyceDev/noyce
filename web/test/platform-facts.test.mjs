@@ -43,7 +43,7 @@ test('every desktop installer is named and served', () => {
     const source = read(file);
     for (const { platform, installer } of facts.desktop) assert.ok(has(source, installer, file), `${file} does not name the ${platform} installer ${installer}`);
   }
-  for (const file of translations) assert.match(read(file), /SignPath/, `${file} does not mention SignPath signing`);
+  for (const file of translations) assert.doesNotMatch(read(file), /SignPath/, `${file} still promises SignPath signing, which was declined`);
 });
 
 test('platform table rows match: desktop rows name their installer, CLI-only rows name none', () => {

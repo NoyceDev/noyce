@@ -11,6 +11,8 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/terminals"
+      updated="2026-12-18"
+      published="2026-12-05"
       title="Agent Terminal and Workspace Terminals"
       answer="Each chat has two kinds of terminal. The agent terminal is the agent's own process, where you sign in, answer trust prompts and see raw output. A workspace terminal is a plain shell in the chat's folder for your own commands. Both open as panes and keep running when you hide them."
     >
@@ -68,7 +70,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/workspace-layout">Workspace layout</a> · <a href="/docs/supported-agents">Supported agents</a> · <a href="/docs/remote-access">Remote access</a> · <a href="/docs/worktrees">Worktrees</a></p>
+        <p><a href="/docs/workspace-layout">Workspace layout</a> · <a href="/docs/supported-agents">Supported agents</a> · <a href="/docs/remote-access">Remote access</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/running">Running tasks, processes and ports</a></p>
       </section>
     </DocPage>
   );

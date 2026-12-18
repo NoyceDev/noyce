@@ -18,6 +18,8 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/workers"
+      updated="2026-12-18"
+      published="2026-12-05"
       title="Run Agent Workers from a Lead Chat"
       answer="A worker is a second agent that a lead chat starts on its own branch and Git worktree, so it cannot touch your checkout. Select Workers in the chat's Overview to open the Workers pane: it says what workers are in one sentence, has one main button, New plan, and lists every worker with its status. Select a worker to open its chat. One task starts a one-task worker; two or more make a plan. When a one-task worker finishes, Noyce runs your project checks, then can open a pull request and merge it."
     >
@@ -90,7 +92,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/orchestration-and-qa">Orchestration and QA</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/pull-requests">Pull requests</a> · <a href="/docs/quota-limits-explained">Quota limits explained</a></p>
+        <p><a href="/docs/orchestration-and-qa">Orchestration and QA</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/pull-requests">Pull requests</a> · <a href="/docs/quota-limits-explained">Quota limits explained</a> · <a href="/docs/agent-graph">Agent graph</a> · <a href="/docs/automate-multiple-agents">Run Claude Code and Codex sessions in parallel</a></p>
       </section>
     </DocPage>
   );

@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/devices-and-targets"
+      published="2026-12-05"
       title="Test on Devices: Android, iOS and SSH"
       answer="The Device pane, opened from the Device row in a chat's Overview, shows a live Android phone or emulator or an iOS Simulator beside the chat, with its logs, screen layout and setup. Machines you reach over SSH are in Settings, under Machines."
     >

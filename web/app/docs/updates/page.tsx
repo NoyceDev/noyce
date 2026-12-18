@@ -13,7 +13,9 @@ export const metadata = pageMetadata(
 export default function Page() {
   return (
     <DocPage
-      path="/docs/updates" updated="2026-12-18"
+      path="/docs/updates"
+      updated="2026-12-18"
+      published="2026-12-05"
       title="Update Noyce"
       answer="Noyce checks noyce.dev for a new version when it starts and every 6 hours. On the Windows desktop app it downloads the installer in the background, verifies it, and installs it when you choose Restart to update or quit the app. Setup then runs without questions, shows its progress and opens Noyce again. On macOS and Linux, and for the CLI from npm or Homebrew, it tells you a new version is out and how to get it. Settings > About has Check now and the switch for automatic checks."
     >

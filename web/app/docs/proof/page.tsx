@@ -18,6 +18,8 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/proof"
+      updated="2026-12-18"
+      published="2026-12-05"
       title="Attach Proof: Screenshots, Test Output and Logs"
       answer="Proof is evidence attached to a chat that shows a change works: a screenshot, test output, a log or a trace. You or the agent add it, and you mark each item Looks good or Needs work before you open a pull request. Proof is stored in Noyce's own folder, never in your repository."
     >
@@ -57,7 +59,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/pull-requests">Pull requests</a> · <a href="/docs/mcp-tools">Noyce tools for agents</a> · <a href="/docs/cli-reference">CLI reference</a> · <a href="/docs/browser-pane">Browser pane</a></p>
+        <p><a href="/docs/pull-requests">Pull requests</a> · <a href="/docs/mcp-tools">Noyce tools for agents</a> · <a href="/docs/cli-reference">CLI reference</a> · <a href="/docs/browser-pane">Browser pane</a> · <a href="/docs/agent-habits">Agent habits</a></p>
       </section>
     </DocPage>
   );

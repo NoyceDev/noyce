@@ -3,16 +3,16 @@ import DocPage from "../../../components/DocPage";
 import { buildHowToJsonLd, pageMetadata } from "../../../lib/seo";
 
 const path = "/docs/slack-integration";
-const title = "Slack integration: agent notifications in Slack";
+const title = "How to connect Slack to Claude Code and Codex";
 
 export const metadata = pageMetadata(
   path,
-  "Slack Integration for Claude Code and Codex Alerts | Noyce",
-  "Connect Slack to Noyce with a bot token or webhook and get a message when Claude Code, Codex or Antigravity finishes, fails or needs your approval.",
+  "Claude Code Slack Integration: Alerts and Posts | Noyce",
+  "How to connect Slack to Claude Code, Codex and Antigravity: add a bot token in Noyce for agent alerts in a channel and agent posts you approve.",
 );
 
 const howto = buildHowToJsonLd(
-  "Connect Slack to Noyce",
+  "Connect Slack to Claude Code and Codex",
   "Create a Slack app with a bot token, connect it in Noyce settings and choose a channel for agent notifications.",
   [
     { name: "Create a Slack app", text: "Open api.slack.com/apps, select Create New App and pick your workspace." },
@@ -91,10 +91,23 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      updated="2026-12-18"
+      published="2026-12-05"
       title={title}
-      answer="The Noyce Slack integration posts a short message to a Slack channel when an agent finishes, needs your input or approval, hits an error, or opens a pull request. You connect it in Settings, Slack with a Slack bot token (xoxb-...) or an incoming webhook URL. Messages carry only metadata, never chat text, prompts or file contents."
+      answer="To connect Slack to Claude Code, Codex or Antigravity, run the agent in Noyce and add a Slack bot token (xoxb-...) or an incoming webhook URL in Settings, Slack. Noyce then posts to a channel when an agent finishes, needs your input or approval, hits an error, or opens a pull request, and with a bot token agents can post a message after you approve it. This is a setting in Noyce, not a plugin installed into Claude Code, and alerts carry only metadata, never chat text."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
+
+      <section>
+        <h2>Connect Slack in four steps</h2>
+        <ol>
+          <li>At <a href="https://api.slack.com/apps">api.slack.com/apps</a>, create an app with the <code>chat:write</code> and <code>channels:read</code> bot token scopes, install it to your workspace and copy the Bot User OAuth Token.</li>
+          <li>In Slack, run <code>/invite @your-app-name</code> in the channel you want to use.</li>
+          <li>In Noyce, open Settings, Slack, choose Bot token (xoxb), paste the token, select Test connection, then Save.</li>
+          <li>Pick a Default channel and select Send test message.</li>
+        </ol>
+        <p>The rest of this page covers each step in detail, the webhook method, which events are sent and the errors you may see.</p>
+      </section>
 
       <section>
         <h2>What you need</h2>

@@ -13,9 +13,11 @@ export const metadata = pageMetadata(
 export default function Page() {
   return (
     <DocPage
-      path="/docs/install-unsigned" updated="2026-12-18"
+      path="/docs/install-unsigned"
+      updated="2026-12-19"
+      published="2026-12-17"
       title="Open Noyce the first time"
-      answer="Noyce is open source and its installers are not yet signed with an Apple Developer ID or a Microsoft code-signing certificate, so macOS and Windows warn the first time you open it. Check the download against the published SHA-256 checksum, then allow it once: on macOS with Open Anyway in Privacy & Security or one Terminal command, on Windows with More info and Run anyway. You only do this once per install; updates do not ask again on Windows."
+      answer="Noyce is open source and its installers are not signed with an Apple Developer ID or a Microsoft code-signing certificate, so macOS and Windows warn the first time you open it. Check the download against the published SHA-256 checksum, then allow it once: on macOS with Open Anyway in Privacy & Security or one Terminal command, on Windows with More info and Run anyway. You only do this once per install; updates do not ask again on Windows."
     >
       <section>
         <h2>{"1. Check the download"}</h2>

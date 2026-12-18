@@ -3,16 +3,16 @@ import DocPage from "../../../components/DocPage";
 import { buildHowToJsonLd, pageMetadata } from "../../../lib/seo";
 
 const path = "/docs/gitlab-integration";
-const title = "GitLab integration: merge requests from agent work";
+const title = "How to connect GitLab to Claude Code and Codex";
 
 export const metadata = pageMetadata(
   path,
-  "GitLab Merge Requests with Codex and Claude Code | Noyce",
-  "Connect GitLab.com or self-hosted GitLab to Noyce with a personal access token, then open and review merge requests from Codex and Claude Code work.",
+  "Connect GitLab to Claude Code and Codex | Noyce",
+  "How to connect GitLab to Claude Code, Codex and Antigravity: sign in or add a token in Noyce, then open and review merge requests from agent work.",
 );
 
 const howto = buildHowToJsonLd(
-  "Connect GitLab to Noyce",
+  "Connect GitLab to Claude Code and Codex",
   "Create a GitLab personal access token with the api scope, connect it in Noyce and open a merge request from an agent branch.",
   [
     { name: "Create a personal access token", text: "In GitLab, open your avatar, Edit profile, Access tokens, create a token with the api scope and copy it." },
@@ -90,10 +90,23 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      updated="2026-12-18"
+      published="2026-12-05"
       title={title}
-      answer="Connect GitLab to Noyce with Sign in with GitLab on GitLab.com, or with a personal access token that has the api scope. Noyce then opens merge requests from agent branches, shows pipelines, approvals and comments in the Git pane, and lets you send failures and review comments back to Claude Code, Codex or Antigravity. It works with GitLab.com and self-hosted GitLab."
+      answer="To connect GitLab to Claude Code, Codex or Antigravity, run the agent in Noyce and open Settings, GitLab: select Sign in with GitLab on GitLab.com, or paste a personal access token with the api scope for self-hosted GitLab. Noyce then opens merge requests from the agent's branch, shows pipelines, approvals and comments in the Git pane, and lets you send failed pipelines and review comments back to the agent."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
+
+      <section>
+        <h2>Connect GitLab in four steps</h2>
+        <ol>
+          <li>In Noyce, open Settings, then GitLab.</li>
+          <li>On GitLab.com, select Sign in with GitLab and approve in your browser. On self-hosted GitLab, enter the host, paste a personal access token with the <code>api</code> scope, select Test connection, then Save token.</li>
+          <li>Start a Claude Code, Codex or Antigravity chat in a project whose <code>origin</code> remote is on that GitLab host.</li>
+          <li>When the agent&apos;s changes are committed, open the Git pane, select Pull request... and then Create merge request.</li>
+        </ol>
+        <p>The rest of this page covers each step in detail, the review loop and the errors you may see.</p>
+      </section>
 
       <section>
         <h2>What you need</h2>

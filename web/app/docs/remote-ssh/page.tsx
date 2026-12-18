@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/remote-ssh"
+      published="2026-12-05"
       title="Run Agents on a Remote Machine over SSH"
       answer="Noyce can start an agent on another machine you reach over SSH. The agent runs in the project folder on that machine, inside tmux when the machine has it, so closing Noyce or losing the network does not stop it. You talk to it in its terminal in the chat, and Changes, Git, Files and the workspace terminal all work on that machine."
     >

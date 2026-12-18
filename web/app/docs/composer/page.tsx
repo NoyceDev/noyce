@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/composer"
+      published="2026-12-05"
       title="The Message Box: Models, Effort, Attachments and Send Later"
       answer="The message box at the bottom of every chat is where you choose the agent and model, set thinking effort, attach files, mention project files with @, insert quick actions with /, and schedule a message for later. On the new chat screen it also picks the folder, where the chat runs and the account profile."
     >

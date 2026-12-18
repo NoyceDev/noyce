@@ -16,7 +16,7 @@ export default function Page() {
   return (
     <DocPage
       path="/privacy"
-      updated="2026-12-18"
+      updated="2026-12-19"
       title="Privacy"
       answer="Noyce runs on your computer and keeps your chats, code and history there. Nothing leaves it unless you sign in, use Remote from a phone or browser, turn on notifications, connect an integration or send a problem report. Each of those is described below, with what is sent and where."
     >

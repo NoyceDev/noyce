@@ -12,6 +12,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/export-chat"
+      published="2026-12-05"
       title="Export a Chat as Markdown for a Manual Handoff"
       answer="Every chat in Noyce has an Export chat button. It copies or saves the whole conversation as one Markdown file: a short handoff brief on top, then every message in order. Paste it into any agent, in Noyce or anywhere else, and it can pick up where the chat left off. You can also keep the file as a record of the work."
     >

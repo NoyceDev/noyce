@@ -18,6 +18,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/quick-actions"
+      published="2026-12-05"
       title="Quick Actions and Agent Commands in the Slash Menu"
       answer="A quick action is a saved message you insert by typing / in the message box, such as Review the last change for bugs. You manage them in Settings > Quick actions, on the desktop, the website or the phone. The same / menu also lists the selected agent's own skills and commands."
     >

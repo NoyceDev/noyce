@@ -52,8 +52,6 @@ Noyce, the open-source Agentic Development Environment (entorno de desarrollo co
 
 Cada archivo aparece con su suma SHA-256 en [noyce.dev/downloads](https://noyce.dev/downloads).
 
-La firma de código de Windows la proporciona [SignPath.io](https://signpath.io), con un certificado de la [SignPath Foundation](https://signpath.org) (se aplicará en las próximas versiones).
-
 <details>
 <summary>Instalación silenciosa, sumas de comprobación y WSL</summary>
 
@@ -65,7 +63,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Los instaladores de Windows aún no tienen firma Authenticode, así que SmartScreen puede mostrar un aviso; la firma con SignPath llegará en las próximas versiones. Las apps de macOS no están notarizadas, así que Gatekeeper puede pedirte confirmación. Windows (x64 y ARM64) es la única plataforma cuya app de escritorio instala las actualizaciones por sí sola. La app de escritorio para Windows on ARM (Noyce-Setup-arm64.exe) está compilada de forma nativa para ARM64, así que funciona sin emulación x64. En Windows, Noyce lee las distribuciones WSL en ejecución y lanza los agentes dentro de ellas. Tus datos permanecen en `~/.noyce` al actualizar o reinstalar. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Los instaladores de Windows no tienen firma Authenticode, así que SmartScreen puede mostrar un aviso. Las apps de macOS no están notarizadas, así que Gatekeeper puede pedirte confirmación. Windows (x64 y ARM64) es la única plataforma cuya app de escritorio instala las actualizaciones por sí sola. La app de escritorio para Windows on ARM (Noyce-Setup-arm64.exe) está compilada de forma nativa para ARM64, así que funciona sin emulación x64. En Windows, Noyce lee las distribuciones WSL en ejecución y lanza los agentes dentro de ellas. Tus datos permanecen en `~/.noyce` al actualizar o reinstalar. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 
@@ -495,7 +493,7 @@ Cada agente tiene su propio worktree, rama y terminal, y obtienes revisión de d
 <details>
 <summary><b>Windows o macOS me muestra una advertencia al instalar.</b></summary>
 
-Los instaladores de Windows aún no tienen firma Authenticode (la firma con SignPath llegará en las próximas versiones) y la app de macOS no está notarizada. Cada versión publica sumas SHA-256 para que puedas verificar los archivos.
+Los instaladores de Windows no tienen firma Authenticode y la app de macOS no está notarizada. Cada versión publica sumas SHA-256 para que puedas verificar los archivos.
 
 </details>
 

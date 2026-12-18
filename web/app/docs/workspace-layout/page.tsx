@@ -11,6 +11,8 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/workspace-layout"
+      updated="2026-12-18"
+      published="2026-12-05"
       title="Arrange the Workspace: Panes, Overview and Activity"
       answer="A chat in Noyce is a workspace: the conversation plus panes for the Overview, files, diffs, terminals, Git and a browser. Panes sit in a grid of up to nine. You can dock, move, group and resize them, save the arrangement as a preset, and open anything with Quick open. On a phone one pane shows at a time."
     >
@@ -89,7 +91,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/editor-and-diff">Editor and diff review</a> · <a href="/docs/terminals">Terminals</a> · <a href="/docs/git-pane">Git pane</a> · <a href="/docs/search-ai-coding-history">Search your chats</a> · <a href="/docs/workspace-ide">Workspace overview</a></p>
+        <p><a href="/docs/editor-and-diff">Editor and diff review</a> · <a href="/docs/terminals">Terminals</a> · <a href="/docs/git-pane">Git pane</a> · <a href="/docs/search-ai-coding-history">Search your chats</a> · <a href="/docs/workspace-ide">Workspace overview</a> · <a href="/docs/media-player">Media player</a></p>
       </section>
     </DocPage>
   );

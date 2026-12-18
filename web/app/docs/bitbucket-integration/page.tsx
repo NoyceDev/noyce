@@ -3,16 +3,16 @@ import DocPage from "../../../components/DocPage";
 import { buildHowToJsonLd, pageMetadata } from "../../../lib/seo";
 
 const path = "/docs/bitbucket-integration";
-const title = "Bitbucket integration: pull requests from agent work";
+const title = "How to connect Bitbucket to Claude Code and Codex";
 
 export const metadata = pageMetadata(
   path,
-  "Bitbucket Cloud Pull Requests with AI Coding Agents | Noyce",
-  "Connect Bitbucket Cloud to Noyce with an Atlassian API token to open, approve and merge pull requests and read Pipelines results from agent work.",
+  "Connect Bitbucket to Claude Code and Codex | Noyce",
+  "How to connect Bitbucket Cloud to Claude Code, Codex and Antigravity: sign in from Noyce, then open, review and merge pull requests from agent work.",
 );
 
 const howto = buildHowToJsonLd(
-  "Connect Bitbucket Cloud to Noyce",
+  "Connect Bitbucket to Claude Code and Codex",
   "Create a Bitbucket API token with scopes, connect it in Noyce and open a pull request from an agent branch.",
   [
     { name: "Create a Bitbucket API token", text: "In your Atlassian account, open Security, Create and manage API tokens, select Create API token with scopes, choose Bitbucket and add the repository, pull request, pipeline and user read scopes plus pull request write." },
@@ -80,10 +80,23 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      updated="2026-12-18"
+      published="2026-12-05"
       title={title}
-      answer="Connect Bitbucket Cloud to Noyce with Sign in with Bitbucket, or with your Atlassian account email and a Bitbucket API token. Noyce then opens pull requests from agent branches, shows Bitbucket Pipelines results, approvals and comments, and lets you approve, mark as draft and merge pull requests without leaving the app."
+      answer="To connect Bitbucket to Claude Code, Codex or Antigravity, run the agent in Noyce and open Settings, Bitbucket: select Sign in with Bitbucket, or enter your Atlassian account email and a Bitbucket API token. Noyce then opens pull requests from the agent's branch, shows Bitbucket Pipelines results, approvals and comments, and lets you send failed builds and comments back to the agent, approve and merge. It works with Bitbucket Cloud, not Bitbucket Data Center."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
+
+      <section>
+        <h2>Connect Bitbucket in four steps</h2>
+        <ol>
+          <li>In Noyce, open Settings, then Bitbucket.</li>
+          <li>Select Sign in with Bitbucket and approve in your browser. Or enter your Atlassian account email and a Bitbucket API token, select Save credentials, then Test connection.</li>
+          <li>Start a Claude Code, Codex or Antigravity chat in a project whose <code>origin</code> remote is on bitbucket.org.</li>
+          <li>When the agent&apos;s changes are committed, open the Git pane, select Pull request... and then Create pull request.</li>
+        </ol>
+        <p>The rest of this page covers each step in detail, review and merge, and the errors you may see.</p>
+      </section>
 
       <section>
         <h2>What you need</h2>

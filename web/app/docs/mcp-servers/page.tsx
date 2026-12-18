@@ -66,6 +66,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      published="2026-12-05"
       title={title}
       answer="Noyce keeps one list of MCP servers and adds the enabled ones to the agent of each chat it starts, for that chat only, without changing the agents' own settings files. You can limit a server to some agents or project folders, import servers your agents already have, and test a server to see its tools before you rely on it."
     >

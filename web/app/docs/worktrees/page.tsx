@@ -18,6 +18,8 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/worktrees"
+      updated="2026-12-18"
+      published="2026-12-05"
       title="Git Worktrees for Each Agent"
       answer="A worktree is a second checkout of your repository on its own branch. When a chat runs in a worktree, the agent edits that copy and never touches your main checkout until you merge. Tick Isolate in worktree under Options on the new chat screen, then use Overview > Actions to merge, open a pull request or discard the branch."
     >
@@ -87,7 +89,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/compare-ai-coding-agents">Compare two agents</a> · <a href="/docs/project-trust">Project trust</a> · <a href="/docs/git-pane">Git pane</a> · <a href="/docs/pull-requests">Pull requests</a> · <a href="/docs/browser-pane">Browser pane and preview ports</a></p>
+        <p><a href="/docs/compare-ai-coding-agents">Compare two agents</a> · <a href="/docs/project-trust">Project trust</a> · <a href="/docs/git-pane">Git pane</a> · <a href="/docs/pull-requests">Pull requests</a> · <a href="/docs/browser-pane">Browser pane and preview ports</a> · <a href="/docs/running">Running tasks, processes and ports</a></p>
       </section>
     </DocPage>
   );

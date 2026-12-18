@@ -24,13 +24,15 @@ Capabilities change often; check each project directly before relying on a row.
 | Remote access from phone/browser (E2EE) | Yes | No | No | Yes | Partial |
 | Guardrails, alerts, resume queue | Yes | No | No | No | Partial |
 | Windows and Linux | Yes | Yes | macOS-focused | Varies | Yes |
-| Local-first, no account, no telemetry | Yes | Yes | Yes | Varies | Varies |
+| Local-first, no account, no telemetry | Yes (Remote needs a free account) | Yes | Yes | Varies | Varies |
 
 ## Where Noyce is different
 
 Noyce is a workspace as well as a monitor. Each agent can run in its own Git worktree with an editor, diff review with line comments, a Git pane and pull request review, so parallel agents do not edit the same checkout, and the usage, limits and Remote features sit in the same app.
 
-The distinguishing capability is **cross-vendor handoff**: when one agent runs out of quota or context, Noyce compiles a bounded briefing (objective, changed files, recent activity) and starts the task on another agent, in any direction. It can suggest the switch or make it for you using a fallback order you set.
+**Cross-vendor handoff** is part of that: when one agent runs out of quota or context, Noyce compiles a bounded briefing (objective, changed files, recent activity) and starts the task on another agent, in any direction. It can suggest the switch or make it for you using a fallback order you set. Handoff is not particular to Noyce: among tools not in the matrix above, Paradev, T3 Code and Paseo each document a way to pass a task to another agent.
+
+T3 Code, one of those, also runs on Windows, has mobile apps and can move a Claude Code task to Codex. Where Noyce differs is that switching is driven by limits: it watches each agent's usage limits, warns before one runs out and can switch for you when it does. It also sends no telemetry. Phone and browser Remote is free but needs a free Noyce account; everything else works without one.
 
 Supporting differences: a trust label (`exact`, `estimated`, `api`, `unknown`) on every reported number so an estimate is never shown as exact; several agents in one place instead of one tool per vendor; project trust levels; and first-class Windows and Linux rather than macOS-first.
 
