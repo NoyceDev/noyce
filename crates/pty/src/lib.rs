@@ -2370,9 +2370,9 @@ fn permission_marks(agent: &str) -> &'static [&'static str] {
 
 /// A terminal host (`generic-cli`) that was not told which agent it shows. An SSH agent chat names
 /// its agent (`GenericLaunch::screen_agent`) and is read by that agent's own rules; this covers a
-/// terminal with no named agent. It knows the folder questions of Claude Code, Codex and
-/// Antigravity, in words no other screen uses (Gemini's "Do you trust this folder?" menu is left
-/// alone).
+/// terminal with no named agent. The folder questions of Claude Code, Codex and Antigravity there
+/// are reported as a screen to answer in the terminal, never answered by Noyce: any program can
+/// print those words with "Yes" highlighted, so a typed Enter could confirm something else.
 const TERMINAL_TRUST_MARKS: &[&str] = &[
     "yes, i trust this folder",
     "do you trust the contents of this directory",
@@ -2383,7 +2383,8 @@ const TERMINAL_TRUST_MARKS: &[&str] = &[
 /// The question each agent asks before first working in a folder (lower-cased screen text).
 fn trust_marks(agent: &str) -> &'static [&'static str] {
     match agent {
-        "generic-cli" => TERMINAL_TRUST_MARKS,
+        // Answered only for an agent Noyce knows by name, never from screen text alone.
+        "generic-cli" => &[],
         "claude" | "claude-code" => &["yes, i trust this folder"],
         // Codex 0.172 and later: "Folder access ... Trust this folder? ... 1. Trust and continue".
         "codex" => &[
@@ -5272,12 +5273,18 @@ mod tests {
             blocker("codex", codex.as_bytes()),
             Some(SetupBlocker::TrustFolder)
         );
-        // Over SSH every agent runs in a terminal host, which knows each of these questions.
-        assert_eq!(trust("generic-cli", CLAUDE_TRUST), Some(false));
-        assert_eq!(trust("generic-cli", moved), Some(true));
-        assert_eq!(trust("generic-cli", folder_access.as_bytes()), Some(true));
-        assert_eq!(trust("generic-cli", codex.as_bytes()), Some(true));
-        assert_eq!(trust("generic-cli", agy), Some(true));
+        // A terminal with no named agent may be any program printing these words: the question
+        // is shown as a screen to answer in the terminal, and Noyce never types Enter for it.
+        for screen in [
+            CLAUDE_TRUST,
+            moved,
+            folder_access.as_bytes(),
+            codex.as_bytes(),
+            agy,
+        ] {
+            assert_eq!(trust("generic-cli", screen), None);
+            assert_eq!(blocker("generic-cli", screen), Some(SetupBlocker::Setup));
+        }
         assert_eq!(blocker("generic-cli", CLAUDE_READY), None);
         let gemini = b"Do you trust this folder?\r\n> 1. Trust folder\r\n  2. Trust parent folder\r\n  3. Don't trust";
         assert_eq!(
