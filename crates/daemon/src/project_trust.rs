@@ -260,23 +260,41 @@ pub(crate) fn note_unattended(host: &str, agent: &str, env: &[(String, String)])
 }
 
 tokio::task_local! {
-    static UNWATCHED: ();
+    static UNWATCHED: Option<Vec<(String, String)>>;
 }
 
 /// Runs `work` as a start nobody asked for just now: auto-resume, resume on reset, a scheduled
 /// or queued message, a worker's or a run's message to a chat. A chat it starts or wakes never
 /// gets Skip all permissions ([`unwatched_env`]).
 pub(crate) async fn unwatched<F: std::future::Future>(work: F) -> F::Output {
-    UNWATCHED.scope((), work).await
+    UNWATCHED.scope(None, work).await
 }
 
-/// The trust entry for a host started inside [`unwatched`]: the project's level with Skip all
-/// capped at Trust fully, noted as what the host started with. `None` outside it (and at Ask),
-/// so the launch asks [`launch_level`] and a Resume the person clicks keeps the project's level.
-pub(crate) fn unwatched_env(host: &str, agent: &str, repo: &Path) -> Option<(String, String)> {
-    UNWATCHED.try_with(|()| ()).ok()?;
+/// [`unwatched`] for a chat a scheduled task or bot run started: what it starts gets the run's
+/// own unattended `env` (see `noyce_pty::unattended_args`), not the project's level, so an
+/// edits-only run never comes back able to run commands.
+pub(crate) async fn unwatched_run<F: std::future::Future>(
+    env: Vec<(String, String)>,
+    work: F,
+) -> F::Output {
+    UNWATCHED.scope(Some(env), work).await
+}
+
+/// The trust entries for a host started inside [`unwatched`]: the project's level with Skip all
+/// capped at Trust fully, noted as what the host started with, or inside [`unwatched_run`] the
+/// run's own entries. Empty outside both (and at Ask), so the launch asks [`launch_level`] and a
+/// Resume the person clicks keeps the project's level.
+pub(crate) fn unwatched_env(host: &str, agent: &str, repo: &Path) -> Vec<(String, String)> {
+    let Ok(run) = UNWATCHED.try_with(Clone::clone) else {
+        return Vec::new();
+    };
+    if let Some(env) = run.filter(|env| env.iter().any(|(key, _)| key == noyce_pty::UNATTENDED_ENV))
+    {
+        note_unattended(host, agent, &env);
+        return env;
+    }
     if !has_permission_flags(agent) {
-        return None;
+        return Vec::new();
     }
     let level = match level_for(repo) {
         Level::SkipAll => Level::Full,
@@ -285,12 +303,14 @@ pub(crate) fn unwatched_env(host: &str, agent: &str, repo: &Path) -> Option<(Str
     if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
         tracing::debug!(%error, "could not note the trust a host started with");
     }
-    level.trusted().then(|| {
-        (
+    if level.trusted() {
+        vec![(
             noyce_pty::PROJECT_TRUST_ENV.to_owned(),
             level.as_str().to_owned(),
-        )
-    })
+        )]
+    } else {
+        Vec::new()
+    }
 }
 
 /// The level the running host behind `session_id` (its own id, or the agent's session id)
@@ -1056,10 +1076,36 @@ mod tests {
     /// What `noyce_pty` passes the agent: the launch's own trust entry, else [`launch_level`].
     fn launch_args(host: &str, agent: &str, repo: &str) -> Vec<String> {
         let level = unwatched_env(host, agent, Path::new(repo))
+            .pop()
             .map(|(_, level)| level)
             .or_else(|| launch_level(host, agent, Path::new(repo)))
             .unwrap_or_default();
         noyce_pty::project_trust_args(agent, &level)
+    }
+
+    #[tokio::test]
+    async fn a_run_agent_restarted_on_its_own_keeps_the_run_access() {
+        let _turn = SHARED.lock().await;
+        *cache().write().unwrap() = vec![entry("/p/skip-run", Level::SkipAll)];
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        let edits = vec![(noyce_pty::UNATTENDED_ENV.to_owned(), "edits".to_owned())];
+        let env = unwatched_run(edits.clone(), async {
+            unwatched_env("run-restart", "claude-code", Path::new("/p/skip-run"))
+        })
+        .await;
+        assert_eq!(env, edits);
+        assert_eq!(launched_level("run-restart"), Some(Level::Edits));
+        // A run with no access of its own falls back to the capped project level.
+        let env = unwatched_run(Vec::new(), async {
+            unwatched_env("run-restart", "claude-code", Path::new("/p/skip-run"))
+        })
+        .await;
+        assert_eq!(
+            env,
+            vec![(noyce_pty::PROJECT_TRUST_ENV.to_owned(), "full".to_owned())]
+        );
+        let _ = std::fs::remove_file(launch_record("run-restart"));
+        cache().write().unwrap().clear();
     }
 
     #[tokio::test]

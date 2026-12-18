@@ -1018,8 +1018,10 @@ async fn record_interrupted_headless_host(
 }
 
 /// Restarts the conversation whose host vanished (app or daemon restart, host crash) through the
-/// same path as Resume, so no permission flag is ever added. Only the conversation's latest host
-/// is restarted; a deliberate stop, Ctrl+C or the agent's own exit never reaches here.
+/// same path as Resume. Nobody asked for it, so it runs [`crate::project_trust::unwatched`]: a
+/// Skip all chat comes back at Trust fully, without the skip flag, and Project trust lists it
+/// for a Restart by hand. The agent of a scheduled task or bot run comes back with that run's
+/// own access instead. Only the conversation's latest host is restarted; a deliberate stop, Ctrl+C or the agent's own exit never reaches here.
 /// `NOYCE_AUTO_RESUME=0` turns it off. The outcome is recorded so the chat can say what
 /// happened.
 async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) {
@@ -1041,11 +1043,15 @@ async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) 
         let latest = db
             .conversation_target(&conversation)?
             .map(|(host, _, _)| host);
-        Ok((latest.is_none() || latest.as_deref() == Some(lost.as_str())).then_some(conversation))
+        let run_env = crate::automation_runs::env_for_host(db, &lost);
+        Ok(
+            (latest.is_none() || latest.as_deref() == Some(lost.as_str()))
+                .then_some((conversation, run_env)),
+        )
     })
     .await;
-    let conversation = match conversation {
-        Ok(Some(conversation)) => conversation,
+    let (conversation, run_env) = match conversation {
+        Ok(Some(found)) => found,
         // A newer host already runs this chat: nothing to restart or explain.
         Ok(None) => return,
         Err(error) => {
@@ -1070,9 +1076,12 @@ async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) 
         // Counted before trying, so a restart that fails also waits out the cooldown.
         note_auto_resume(&log, &conversation, now);
         let _control = crate::CONVERSATION_CONTROL.lock().await;
-        match crate::project_trust::unwatched(crate::ensure_conversation_running(db, &conversation))
-            .await
-        {
+        let restart = crate::ensure_conversation_running(db, &conversation);
+        let restarted = match run_env {
+            Some(env) => crate::project_trust::unwatched_run(env, restart).await,
+            None => crate::project_trust::unwatched(restart).await,
+        };
+        match restarted {
             Ok(_) => info.resumed = true,
             Err(error) => {
                 info.resume_error = Some(format!(
@@ -3068,7 +3077,7 @@ mod tests {
                 crate::project_trust::unwatched_env("probe-host", "codex", repo.path())
             })
             .await,
-            Some((noyce_pty::PROJECT_TRUST_ENV.to_owned(), "full".to_owned()))
+            vec![(noyce_pty::PROJECT_TRUST_ENV.to_owned(), "full".to_owned())]
         );
         set_state(SessionState::Error).await;
         resume_due(&db).await;

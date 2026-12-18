@@ -270,6 +270,17 @@ fn settle(run: &mut AutomationRun) {
     }
 }
 
+/// The unattended environment of the scheduled task or bot run whose agent ran in `host`, so
+/// a restart of that agent gets the same access and no more.
+pub(crate) fn env_for_host(db: &Database, host: &str) -> Option<Vec<(String, String)>> {
+    load(db)
+        .ok()?
+        .into_iter()
+        .rev()
+        .find(|run| matches!(run.request.source.as_str(), "job" | "bot") && run.session_id == host)
+        .map(|run| unattended_env(&run))
+}
+
 /// Environment for an agent started by a scheduled task or a bot: what it may do without
 /// asking (see `noyce_pty::unattended_args`).
 fn unattended_env(run: &AutomationRun) -> Vec<(String, String)> {
@@ -1501,6 +1512,9 @@ mod tests {
         let listed = enqueue(&db, listed, None).expect("listed");
         let env = unattended_env(&listed);
         assert!(env.iter().any(|(key, _)| key == noyce_pty::UNATTENDED_ENV));
+        // A restart of the run's agent after a crash gets the same access.
+        assert_eq!(env_for_host(&db, &listed.session_id), Some(env.clone()));
+        assert_eq!(env_for_host(&db, "someone-else"), None);
         assert!(
             !env.iter().any(|(key, _)| key == "NOYCE_WEB_ACCESS"),
             "a listed person's request keeps web access"
