@@ -622,10 +622,14 @@ fn add_known(known: &mut Vec<String>, folder: &str) {
     if folder.trim().is_empty() {
         return;
     }
-    known.push(crate::project_trust::normalize(folder));
-    if let Some(real) = real_spelling(folder) {
-        known.push(real);
-    }
+    let spelled = crate::project_trust::normalize(folder);
+    // A home folder or one above it is known by itself only (see [`folder_known`]), so its real
+    // path (`/System/Volumes/Data/home/bob` for `/home/bob` on macOS, or where a linked home
+    // leads) is not added: that spelling is no home folder and would open every folder below.
+    let real = real_spelling(folder)
+        .filter(|real| *real == spelled || !holds_everything(&spelled, &home_spellings()));
+    known.push(spelled);
+    known.extend(real);
 }
 
 /// Every folder Noyce knows as a project, in [`crate::project_trust::normalize`] spelling (WSL
@@ -707,12 +711,12 @@ fn holds_everything(folder: &str, home: &[String]) -> bool {
 
 /// This computer's home folder as written and by its real path.
 fn home_spellings() -> Vec<String> {
-    let mut home = Vec::new();
-    add_known(
-        &mut home,
-        &noyce_platform::user_home_dir().to_string_lossy(),
-    );
-    home
+    let home = noyce_platform::user_home_dir()
+        .to_string_lossy()
+        .into_owned();
+    let mut spellings = vec![crate::project_trust::normalize(&home)];
+    spellings.extend(real_spelling(&home));
+    spellings
 }
 
 /// Whether the part of a `wsl://` or `ssh://` label after the distro or machine is the root or
@@ -746,11 +750,16 @@ pub(crate) fn folder_known(known: &[String], path: &str) -> bool {
     if path.split(['/', '\\']).any(|step| step == "..") {
         return false;
     }
-    let folder = real_spelling(path).unwrap_or_else(|| crate::project_trust::normalize(path));
+    let spelled = crate::project_trust::normalize(path);
+    let folder = real_spelling(path).unwrap_or_else(|| spelled.clone());
     let home = home_spellings();
     known.iter().any(|root| {
-        folder == *root
-            || (!holds_everything(root, &home) && crate::project_trust::within(&folder, root))
+        if holds_everything(root, &home) {
+            // Known by itself only, as written or by its real path.
+            folder == *root || spelled == *root
+        } else {
+            folder == *root || crate::project_trust::within(&folder, root)
+        }
     })
 }
 

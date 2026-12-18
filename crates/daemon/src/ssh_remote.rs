@@ -733,7 +733,7 @@ fn launch_line(path: &str, args: &[String]) -> String {
         Some((dir, _)) if !dir.is_empty() => {
             let dir = sh_quote(dir);
             format!(
-                r#"env PATH="$(case ":$PATH:" in *:{dir}:*) printf %s "$PATH";; *) printf %s {dir}"${{PATH:+:$PATH}}";; esac)" {line}"#
+                r#"env PATH="$(case ":$PATH:" in (*:{dir}:*) printf %s "$PATH";; (*) printf %s {dir}"${{PATH:+:$PATH}}";; esac)" {line}"#
             )
         }
         _ => line,
