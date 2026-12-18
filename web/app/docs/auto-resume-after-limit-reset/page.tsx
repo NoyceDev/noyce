@@ -6,13 +6,13 @@ const path = "/docs/auto-resume-after-limit-reset";
 export const metadata = pageMetadata(
   path,
   "Auto-Resume Claude Code After the Limit Resets | Noyce",
-  "Queue a Claude Code or Codex chat in Noyce so its session reopens when the usage limit resets. What it does, what it leaves to you, and its limits.",
+  "Queue a Claude Code or Codex chat so it reopens and continues when the usage limit resets. What Noyce sends, what it leaves to you, and its limits.",
 );
 
 const faq = [
   {
     question: "Does Noyce send \"continue\" for me?",
-    answer: "No. It reopens the session and stops there. The queue stores which session to reopen and its folder, never chat text, so nothing you typed is kept or replayed. Send later is how you choose the message that goes next.",
+    answer: "Yes, once. For a chat you queued with Resume when it resets or noyce resume, Noyce reopens the session and, when the agent is ready for a message, sends: \u201cThe usage limit has reset. Continue the task from where you stopped.\u201d It never sends it while the agent is working or waiting for an approval, and if the chat is not ready within a few seconds it sends nothing, says so in the chat and does not try again. The queue stores which session to reopen and its folder, never chat text, so your earlier message is not replayed; the agent picks up from its own history. A chat that Noyce queued on its own, because no other agent could take over when the limit ran out, is only reopened and waits for your next message.",
   },
   {
     question: "Which chats can be queued?",
@@ -24,11 +24,11 @@ const faq = [
   },
   {
     question: "Does it resume more than once?",
-    answer: "No. Each press queues one resume. Noyce removes the entry before it reopens the session, so a crash cannot repeat it.",
+    answer: "No. Each press queues one resume. Noyce removes the entry before it reopens the session, so a crash cannot repeat it or send the message a second time.",
   },
   {
     question: "Does resuming change the agent's permissions?",
-    answer: "Noyce reopens the session with the Project trust setting that project already has, and resuming never raises it. In a project left on Ask, the agent follows its own permission settings and waits for your answer when it asks, which you can give from your phone.",
+    answer: "Noyce reopens the session with the Project trust setting that project already has, except that a project set to Skip all permissions reopens at Trust fully, without the agent's skip flag. A chat still open at Skip all permissions is restarted at Trust fully before Noyce sends anything. In a project left on Ask, the agent follows its own permission settings and waits for your answer when it asks, which you can give from your phone.",
   },
   {
     question: "What can it not do?",
@@ -43,7 +43,7 @@ export default function Page() {
       updated="2026-12-19"
       published="2026-12-18"
       title="Auto-resume Claude Code after the usage limit resets"
-      answer="In a Noyce chat that has hit its limit, press Resume when it resets. Once Noyce reads that the limit has reset, it gets the Claude Code or Codex session running again and tells you it is ready. It does not type a prompt for you: to have the work carry on unattended, also schedule your next message with Send later for a time after the reset."
+      answer="In a Noyce chat that has hit its limit, press Resume when it resets. Once Noyce reads that the limit has reset, it gets the Claude Code or Codex session running again and sends one message asking the agent to continue the task from where it stopped, so the work carries on without you."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(buildFaqJsonLd(faq)).replace(/</g, "\\u003c") }} />
 
@@ -53,8 +53,8 @@ export default function Page() {
           <li>Run Claude Code or Codex in a Noyce chat.</li>
           <li>When the agent reports its limit, the chat shows a limit reached notice. Press Resume when it resets.</li>
           <li>Noyce waits for the reset time, then for a fresh limit reading below 100 percent.</li>
-          <li>It makes sure the session is running, reopening it with the agent&apos;s own resume command if it had ended, and posts: Quota reset confirmed. Conversation reconnected and ready for your next message.</li>
-          <li>To continue without you, write the next message before you leave and choose Send later with a time after the reset. The status bar shows when each limit resets.</li>
+          <li>It makes sure the session is running, reopening it with the agent&apos;s own resume command if it had ended.</li>
+          <li>When the agent is ready for a message, Noyce sends one: The usage limit has reset. Continue the task from where you stopped. The chat then shows: Quota reset confirmed. Noyce asked the agent to continue where it stopped. The status bar shows when each limit resets.</li>
         </ol>
         <p>From a terminal, <code>noyce resume SESSION</code> queues a session. The daemon does the resuming, so it must be running.</p>
       </section>

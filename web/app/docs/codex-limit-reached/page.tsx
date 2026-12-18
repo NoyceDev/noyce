@@ -28,11 +28,11 @@ const faq = [
   },
   {
     question: "Can Noyce switch for me?",
-    answer: "Yes, if you choose that. In Settings, General, under When a limit runs out, pick Ask me, Automatically or Never, and set the order of agents and the model for each. Automatic switching only picks an agent that is signed in and has headroom Noyce could read in the last few minutes, and it starts the new agent with the Project trust setting that project already has, never a higher one. If no agent qualifies, Noyce says so and does nothing.",
+    answer: "Yes, if you choose that. In Settings, General, under When a limit runs out, pick Ask me, Automatically or Never, and set the order of agents and the model for each. Automatic switching only picks an agent that is signed in and has headroom Noyce could read in the last few minutes, and it starts the new agent with the Project trust setting that project already has, except that in a project set to Skip all permissions it starts at Trust fully, without the skip flag. If no agent qualifies, Noyce says so and does nothing.",
   },
   {
     question: "Can I go back to Codex after the reset?",
-    answer: "Yes. The Codex chat is kept. Press Resume when it resets in that chat and Noyce gets the Codex session running again once it reads that the limit has reset. It does not send a prompt for you.",
+    answer: "Yes. The Codex chat is kept. Press Resume when it resets in that chat and Noyce gets the Codex session running again once it reads that the limit has reset, then sends one message asking Codex to continue where it stopped.",
   },
 ];
 

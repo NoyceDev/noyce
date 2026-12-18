@@ -11,12 +11,13 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/project-trust"
+      updated="2026-12-19"
       title={"Project trust: choose when agents ask"}
       answer={"Each project folder has one trust setting. It decides whether agents ask before they edit files or run commands. There are three levels: Ask, Trust edits and Trust fully. The setting covers the folder, its subfolders and its worktrees."}
     >
       <section>
         <h2>{"What is project trust?"}</h2>
-        <p>{"Project trust is one setting for each project folder. It applies to the folder, its subfolders and its worktrees. You no longer choose per feature. Chats (new, resumed, after a model switch or a handoff), scheduled tasks, workers, bot runs, Compare and SSH remote chats all start with the project's trust."}</p>
+        <p>{"Project trust is one setting for each project folder. It applies to the folder, its subfolders and its worktrees. You no longer choose per feature. Chats (new, resumed, after a model switch or a handoff), scheduled tasks, workers, bot runs, Compare and SSH remote chats all start with the project's trust. A chat reopened by auto-resume or started by an automatic switch in a project set to Skip all permissions starts at Trust fully instead, without the agent's skip flag."}</p>
       </section>
       <section>
         <h2>{"What are the three levels?"}</h2>
