@@ -123,43 +123,62 @@ pub(crate) trait Cloud {
     async fn put(&self, row: &ItemRow, expected: i64) -> Result<bool, CloudError>;
 }
 
-/// Where each agent keeps its sign-in on this computer, or why Noyce cannot sync it here.
-pub(crate) struct Files(BTreeMap<&'static str, Result<PathBuf, &'static str>>);
+/// Where each agent keeps its sign-in on this computer, or why Noyce cannot sync it here, and
+/// Claude Code's `.claude.json` ([`Files::profile`]).
+pub(crate) struct Files(
+    BTreeMap<&'static str, Result<PathBuf, &'static str>>,
+    PathBuf,
+);
 
 const CLAUDE_KEYCHAIN: &str = "Not available on a Mac: Claude Code keeps its sign-in in the macOS Keychain, which Noyce does not read.";
 const ANTIGRAVITY_KEYRING: &str = "Not available: Antigravity keeps its sign-in in the system keyring, which Noyce does not read. Sign in on each machine with agy login (agy login --no-browser over SSH).";
 const CODEX_KEYRING: &str = "Not available here: Codex is set to keep its sign-in in the system keyring (cli_auth_credentials_store in its config.toml), which Noyce does not read.";
+const CODEX_CONFIG_UNREAD: &str = "Could not read Codex's config.toml, so Noyce cannot tell where Codex keeps its sign-in; trying again next round.";
 /// An SSH machine where the agent keeps its sign-in somewhere Noyce does not read (script exit 4).
 const NOT_A_FILE_THERE: &str =
     "not available there: that machine keeps this sign-in in its system keychain.";
 const REPOINTED: &str = "Its address changed after you turned it on, so Noyce stopped syncing sign-ins with it. Turn it on again on this computer to sync with the machine it points to now.";
+/// Which account Claude Code's `.claude.json` names could not be read, here or there.
+const ACCOUNT_UNREAD: &str =
+    "could not read which account the sign-in there is for; trying again next round.";
 const DISTRO_STOPPED: &str =
     "Not running. Noyce syncs it while it runs and never starts it for this.";
 
 impl Files {
     fn current() -> Self {
-        let home = noyce_platform::user_home_dir();
-        let env = |var: &str, fallback: PathBuf| noyce_core::env::user_dir(var).unwrap_or(fallback);
+        Self::with_home(&noyce_platform::user_home_dir(), noyce_core::env::user_dir)
+    }
+
+    /// Each agent's sign-in under `home`, with `var` reading a folder variable.
+    fn with_home(home: &Path, var: impl Fn(&str) -> Option<PathBuf>) -> Self {
+        let env = |name: &str, fallback: PathBuf| var(name).unwrap_or(fallback);
+        let profile = noyce_core::integration::claude_user_config_path(
+            var("CLAUDE_CONFIG_DIR").as_deref(),
+            home,
+        );
         let claude = if cfg!(target_os = "macos") {
             Err(CLAUDE_KEYCHAIN)
         } else {
-            Ok(crate::vendor_limits::claude_config_dir().join(".credentials.json"))
+            Ok(env("CLAUDE_CONFIG_DIR", home.join(".claude")).join(".credentials.json"))
         };
         let codex_home = env("CODEX_HOME", home.join(".codex"));
-        let codex = if codex_uses_file(&codex_home) {
-            Ok(codex_home.join("auth.json"))
-        } else {
-            Err(CODEX_KEYRING)
+        let codex = match codex_uses_file(&codex_home) {
+            Some(true) => Ok(codex_home.join("auth.json")),
+            Some(false) => Err(CODEX_KEYRING),
+            None => Err(CODEX_CONFIG_UNREAD),
         };
         let opencode = env("XDG_DATA_HOME", home.join(".local").join("share"))
             .join("opencode")
             .join("auth.json");
-        Self(BTreeMap::from([
-            ("claude-code", claude),
-            ("codex", codex),
-            ("antigravity", Err(ANTIGRAVITY_KEYRING)),
-            ("opencode", Ok(opencode)),
-        ]))
+        Self(
+            BTreeMap::from([
+                ("claude-code", claude),
+                ("codex", codex),
+                ("antigravity", Err(ANTIGRAVITY_KEYRING)),
+                ("opencode", Ok(opencode)),
+            ]),
+            profile,
+        )
     }
 
     fn path(&self, item: &str) -> Result<&PathBuf, &'static str> {
@@ -177,19 +196,21 @@ impl Files {
             Ok(chunk) => valid(&chunk.bytes)
                 .then_some(Some(chunk.bytes))
                 .ok_or("The sign-in file is not complete; trying again next round."),
-            Err(_) if !path.exists() => Ok(None),
+            // Not `!exists()`: that is also true when the folder cannot be read.
+            Err(_) if matches!(path.try_exists(), Ok(false)) => Ok(None),
             Err(_) => Err("Could not read the sign-in file."),
         }
     }
 
-    /// Claude Code's `.claude.json`, which names the account its sign-in is for: beside the
-    /// sign-in when `CLAUDE_CONFIG_DIR` is set, else in the home folder (`~/.claude/..`).
-    fn profile(&self, item: &str) -> Option<Vec<u8>> {
-        let dir = self.path(item).ok()?.parent()?;
-        [Some(dir), dir.parent()]
-            .into_iter()
-            .flatten()
-            .find_map(|dir| std::fs::read(dir.join(".claude.json")).ok())
+    /// Claude Code's `.claude.json`, which names the account its sign-in is for: in
+    /// `CLAUDE_CONFIG_DIR` when set, else in the home folder, as Claude Code keeps it.
+    /// `None`: there is none. Err: it could not be read, which is not the same.
+    fn profile(&self) -> Result<Option<Vec<u8>>, ()> {
+        match noyce_platform::read_from_offset(&self.1, 0) {
+            Ok(chunk) => Ok(Some(chunk.bytes)),
+            Err(_) if matches!(self.1.try_exists(), Ok(false)) => Ok(None),
+            Err(_) => Err(()),
+        }
     }
 
     /// Replaces the sign-in. The first file it replaces is kept as `<name>.noyce-backup`.
@@ -213,12 +234,15 @@ impl Files {
 }
 
 /// Codex keeps `auth.json` unless its config.toml sets `cli_auth_credentials_store` to another
-/// store (`keyring`, `auto`).
-fn codex_uses_file(codex_home: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(codex_home.join("config.toml")) else {
-        return true;
+/// store (`keyring`, `auto`). `None`: config.toml is there but could not be read.
+fn codex_uses_file(codex_home: &Path) -> Option<bool> {
+    let text = match std::fs::read_to_string(codex_home.join("config.toml")) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(true),
+        Err(_) => return None,
     };
-    text.lines()
+    let file = text
+        .lines()
         .map(str::trim)
         .take_while(|line| !line.starts_with('['))
         .filter_map(|line| line.strip_prefix("cli_auth_credentials_store"))
@@ -231,7 +255,8 @@ fn codex_uses_file(codex_home: &Path) -> bool {
                 .trim()
                 .trim_matches(['"', '\''])
         })
-        .all(|value| value == "file")
+        .all(|value| value == "file");
+    Some(file)
 }
 
 /// A sign-in file is a JSON object no larger than the sync limit.
@@ -582,8 +607,8 @@ pub(crate) trait Machine {
     async fn read(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError>;
     async fn write(&self, item: &str, bytes: &[u8]) -> Result<(), MachineError>;
     /// The file that names the account `item` is signed in to there, when it is not the sign-in
-    /// file itself (Claude Code's `.claude.json`).
-    async fn profile(&self, item: &str) -> Option<Vec<u8>>;
+    /// file itself (Claude Code's `.claude.json`). `None`: there is none.
+    async fn profile(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError>;
 }
 
 /// Keeps one SSH machine or WSL distro in step with this computer. `written`: item -> hash of
@@ -648,7 +673,13 @@ pub(crate) async fn machine_round<M: Machine>(
                 // A renewal there reaches every host from here, so only the same account's comes
                 // back. Neither side is written otherwise, until this computer's renews.
                 let (here, there) = if item == "claude-code" {
-                    (files.profile(&item), machine.profile(&item).await)
+                    match (files.profile(), machine.profile(&item).await) {
+                        (Ok(here), Ok(there)) => (here, there),
+                        _ => {
+                            notes.push(format!("{name}: {ACCOUNT_UNREAD}"));
+                            continue;
+                        }
+                    }
                 } else {
                     (None, None)
                 };
@@ -675,18 +706,16 @@ pub(crate) async fn machine_round<M: Machine>(
                 }
             }
             (Some(local), _, _) if local_hash != remote_hash => {
+                // Read first: a machine whose account cannot be read gets nothing this round.
+                let Ok(named) = profile_record(&item, local, files, machine).await else {
+                    notes.push(format!("{name}: {ACCOUNT_UNREAD}"));
+                    continue;
+                };
                 match machine.write(&item, local).await {
-                    Ok(()) if item == "claude-code" => {
+                    Ok(()) => {
                         wrote = local_hash.clone();
-                        let there = machine.profile(&item).await;
-                        let named = account_of(&item, local, there.as_deref());
-                        if named == account_of(&item, local, files.profile(&item).as_deref()) {
-                            written.remove(&record);
-                        } else {
-                            written.insert(record, named.unwrap_or_default());
-                        }
+                        keep_record(written, record, named);
                     }
-                    Ok(()) => wrote = local_hash.clone(),
                     Err(MachineError::Item(note)) => notes.push(format!("{name}: {note}")),
                     Err(MachineError::Unreachable(note)) => {
                         notes.push(note);
@@ -694,8 +723,18 @@ pub(crate) async fn machine_round<M: Machine>(
                     }
                 }
             }
-            (Some(_), _, _) => wrote = local_hash.clone(),
-            (None, _, _) => {}
+            // Newly in step (a round whose results were dropped, or the same file there already):
+            // recorded as if written now.
+            (Some(local), _, _) if last != local_hash => {
+                let Ok(named) = profile_record(&item, local, files, machine).await else {
+                    notes.push(format!("{name}: {ACCOUNT_UNREAD}"));
+                    continue;
+                };
+                wrote = local_hash.clone();
+                keep_record(written, record, named);
+            }
+            // In step, or signed out here and nothing written there yet.
+            _ => {}
         }
         if let Some(hash) = wrote {
             written.insert(item, hash);
@@ -706,6 +745,31 @@ pub(crate) async fn machine_round<M: Machine>(
     } else {
         notes.join(" ")
     }
+}
+
+/// What `written` keeps as `<item> profile` once `local` is there: for Claude Code, the account
+/// its `.claude.json` there names (empty: none) when it is not the one this computer's names;
+/// `None` otherwise. Err: either `.claude.json` could not be read.
+async fn profile_record<M: Machine>(
+    item: &str,
+    local: &[u8],
+    files: &Files,
+    machine: &M,
+) -> Result<Option<String>, ()> {
+    if item != "claude-code" {
+        return Ok(None);
+    }
+    let here = files.profile()?;
+    let there = machine.profile(item).await.map_err(drop)?;
+    let named = account_of(item, local, there.as_deref());
+    Ok((named != account_of(item, local, here.as_deref())).then(|| named.unwrap_or_default()))
+}
+
+fn keep_record(written: &mut BTreeMap<String, String>, record: String, named: Option<String>) {
+    match named {
+        Some(named) => written.insert(record, named),
+        None => written.remove(&record),
+    };
 }
 
 /// The account a sign-in is for, when the agent names it: Codex names the ChatGPT account
@@ -742,14 +806,15 @@ fn account_of(item: &str, bytes: &[u8], profile: Option<&[u8]>) -> Option<String
     Some(format!("{account} {user}"))
 }
 
-/// The sign-in file of `item` on a POSIX machine, as `$f`. Exit 4: not kept in a file there.
+/// The sign-in file of `item` on a POSIX machine, as `$f`. Exit 4: not kept in a file there; 5:
+/// Codex's config.toml, which says where, could not be read.
 fn remote_file(item: &str) -> &'static str {
     match item {
         "claude-code" => {
             r#"[ "$(uname -s)" = Darwin ] && exit 4; f=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"#
         }
         "codex" => {
-            r#"c=${CODEX_HOME:-$HOME/.codex}; s=$(sed -n '/^[[:space:]]*\[/q;s/^[[:space:]]*cli_auth_credentials_store[[:space:]]*=[^a-z]*\([a-z]*\).*/\1/p' "$c/config.toml" 2>/dev/null); [ -z "$s" ] || [ "$s" = file ] || exit 4; f=$c/auth.json"#
+            r#"c=${CODEX_HOME:-$HOME/.codex}; t=$c/config.toml; if [ -e "$t" ] && ! { [ -f "$t" ] && [ -r "$t" ]; }; then exit 5; fi; s=$(sed -n '/^[[:space:]]*\[/q;s/^[[:space:]]*cli_auth_credentials_store[[:space:]]*=[^a-z]*\([a-z]*\).*/\1/p' "$t" 2>/dev/null); [ -z "$s" ] || [ "$s" = file ] || exit 4; f=$c/auth.json"#
         }
         "antigravity" => "exit 4",
         _ => r#"f=${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json"#,
@@ -759,15 +824,17 @@ fn remote_file(item: &str) -> &'static str {
 /// Prints, between the read script's marks, only the account and organization ids in the
 /// `oauthAccount` of Claude Code's `.claude.json` (in `CLAUDE_CONFIG_DIR` when set, else the home
 /// folder), as `{"oauthAccount":{"accountUuid":..,"organizationUuid":..}}`, each `null` unless
-/// shaped like an id: the rest of that file stays there. Exit 3: no such file; 4: `item` names
-/// its account in its sign-in file, or names none.
+/// shaped like an id: the rest of that file stays there. Braces inside strings (escapes dropped
+/// first) are taken out, so a name like `Acme {Labs}` does not end the object. Exit 3: no such
+/// file; 4: `item` names its account in its sign-in file, or names none; 5: not readable.
 fn profile_script(item: &str) -> String {
     if item != "claude-code" {
         return "exit 4".to_owned();
     }
     r#"f=${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json
-[ -f "$f" ] || exit 3
-o=$(tr -d '\n' < "$f" | grep -o '"oauthAccount"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n 1)
+[ -e "$f" ] || exit 3
+[ -f "$f" ] && [ -r "$f" ] || exit 5
+o=$(tr -d '\n' < "$f" | sed 's/\\.//g' | awk -F'"' -v OFS='"' '{for(i=2;i<=NF;i+=2)gsub(/[{}]/,"",$i)}1' | grep -o '"oauthAccount"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n 1)
 v() { printf '%s' "$o" | grep -o "\"$1\"[[:space:]]*:[[:space:]]*\"[0-9A-Fa-f-]*\"" | head -n 1 | sed 's/.*:[[:space:]]*//'; }
 a=$(v accountUuid); g=$(v organizationUuid)
 printf '\036NOYCE-SIGN-IN\036{"oauthAccount":{"accountUuid":%s,"organizationUuid":%s}}\036NOYCE-END\036' "${a:-null}" "${g:-null}""#
@@ -837,12 +904,13 @@ fn write_answer(code: i32) -> Result<(), MachineError> {
 }
 
 impl Machine for Ssh {
-    async fn profile(&self, item: &str) -> Option<Vec<u8>> {
-        let ran =
-            crate::ssh_remote::run_raw(&self.0, &profile_script(item), &[], None, SSH_TIMEOUT)
-                .await
-                .ok()?;
-        read_answer(ran.code, &ran.stdout).ok().flatten()
+    async fn profile(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {
+        match crate::ssh_remote::run_raw(&self.0, &profile_script(item), &[], None, SSH_TIMEOUT)
+            .await
+        {
+            Ok(ran) => read_answer(ran.code, &ran.stdout),
+            Err(error) => Err(unreachable(&error)),
+        }
     }
 
     async fn read(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {
@@ -933,9 +1001,9 @@ impl Wsl {
 }
 
 impl Machine for Wsl {
-    async fn profile(&self, item: &str) -> Option<Vec<u8>> {
-        let (code, stdout) = self.run(&profile_script(item), &[], None).await.ok()?;
-        read_answer(code, &stdout).ok().flatten()
+    async fn profile(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {
+        let (code, stdout) = self.run(&profile_script(item), &[], None).await?;
+        read_answer(code, &stdout)
     }
 
     async fn read(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {

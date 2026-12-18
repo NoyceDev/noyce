@@ -105,6 +105,8 @@ impl Host {
                 .iter()
                 .map(|item| (*item, Ok(home.path().join(item).join("auth.json"))))
                 .collect(),
+            // Beside Claude Code's sign-in, as with `CLAUDE_CONFIG_DIR` set.
+            home.path().join("claude-code").join(".claude.json"),
         );
         let mut state = State {
             owner: USER.into(),
@@ -381,7 +383,7 @@ fn every_agent_has_a_sign_in_file_or_a_reason_and_a_bad_file_is_never_sent_or_wr
     }
     // Codex in keyring mode keeps no auth.json: nothing to sync.
     let codex = tempfile::tempdir().expect("codex home");
-    assert!(codex_uses_file(codex.path()));
+    assert_eq!(codex_uses_file(codex.path()), Some(true));
     for (config, file) in [
         ("model = \"x\"\n", true),
         ("cli_auth_credentials_store = \"file\"\n", true),
@@ -393,7 +395,7 @@ fn every_agent_has_a_sign_in_file_or_a_reason_and_a_bad_file_is_never_sent_or_wr
         ),
     ] {
         std::fs::write(codex.path().join("config.toml"), config).expect("config");
-        assert_eq!(codex_uses_file(codex.path()), file, "{config}");
+        assert_eq!(codex_uses_file(codex.path()), Some(file), "{config}");
     }
 }
 
@@ -405,6 +407,8 @@ struct FakeMachine {
     profiles: Shared<BTreeMap<String, Vec<u8>>>,
     backups: Shared<BTreeMap<String, Vec<u8>>>,
     offline: bool,
+    /// Reading the profile fails (a dropped connection, a timeout), unlike a missing file.
+    profile_fails: std::sync::atomic::AtomicBool,
     reads: std::sync::atomic::AtomicU64,
 }
 
@@ -432,8 +436,14 @@ impl Machine for FakeMachine {
         }
         Ok(())
     }
-    async fn profile(&self, item: &str) -> Option<Vec<u8>> {
-        self.profiles.lock().unwrap().get(item).cloned()
+    async fn profile(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {
+        if self
+            .profile_fails
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(MachineError::Unreachable("not reachable.".into()));
+        }
+        Ok(self.profiles.lock().unwrap().get(item).cloned())
     }
 }
 
@@ -845,6 +855,165 @@ async fn a_claude_sign_in_noyce_wrote_comes_back_while_the_profile_there_is_out_
     assert_eq!(a.sign_in_text("claude-code"), kept);
 }
 
+/// Not reading which account Claude Code's `.claude.json` names (the machine dropped the
+/// connection, WSL timed out, this computer's file could not be opened) is not the same as having
+/// none: nothing is taken back or written that round, and nothing is recorded.
+#[tokio::test]
+async fn a_claude_account_that_could_not_be_read_is_never_taken_as_none() {
+    let mut a = Host::new(A);
+    apply_settings(&mut a.state, None, Some(&[json!("claude-code")])).expect("items");
+    let mine = r#"{"claudeAiOauth":{"refreshToken":"rt-a"}}"#;
+    a.sign_in("claude-code", mine);
+    let dir = a.path("claude-code").parent().expect("dir").to_owned();
+    std::fs::write(dir.join(".claude.json"), claude_profile("acct-a", None)).expect("profile");
+    let fails = |machine: &FakeMachine, on: bool| {
+        machine
+            .profile_fails
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    };
+    // A fresh machine with no `.claude.json`: this computer's sign-in goes there.
+    let machine = FakeMachine::default();
+    assert_eq!(ssh_round(&mut a, "vm", &machine).await, "In step.");
+    // Someone signs in there to another account; the next round cannot read which one.
+    let theirs = r#"{"claudeAiOauth":{"refreshToken":"rt-b"}}"#;
+    machine
+        .files
+        .lock()
+        .unwrap()
+        .insert("claude-code".into(), theirs.as_bytes().to_vec());
+    machine.profiles.lock().unwrap().insert(
+        "claude-code".into(),
+        claude_profile("acct-b", None).into_bytes(),
+    );
+    fails(&machine, true);
+    let note = ssh_round(&mut a, "vm", &machine).await;
+    assert!(note.contains("could not read which account"), "{note}");
+    assert_eq!(
+        a.sign_in_text("claude-code").as_deref(),
+        Some(mine),
+        "not taken"
+    );
+    // Read again: another account, so still not taken.
+    fails(&machine, false);
+    let note = ssh_round(&mut a, "vm", &machine).await;
+    assert!(note.contains("another account"), "{note}");
+    assert_eq!(a.sign_in_text("claude-code").as_deref(), Some(mine));
+    // A machine whose account cannot be read gets nothing written, and no record of "none".
+    let unread = FakeMachine::default();
+    fails(&unread, true);
+    let note = ssh_round(&mut a, "unread", &unread).await;
+    assert!(note.contains("could not read which account"), "{note}");
+    assert!(unread.files.lock().unwrap().is_empty(), "not written");
+    assert!(a.state.ssh["unread"].is_empty(), "nothing recorded");
+    // The same when this computer's own `.claude.json` cannot be read.
+    fails(&unread, false);
+    std::fs::remove_file(dir.join(".claude.json")).expect("remove");
+    std::fs::create_dir(dir.join(".claude.json")).expect("unreadable");
+    let note = ssh_round(&mut a, "unread", &unread).await;
+    assert!(note.contains("could not read which account"), "{note}");
+    assert!(unread.files.lock().unwrap().is_empty(), "not written");
+}
+
+/// A round whose results are dropped (a setting changed meanwhile, or Noyce quit before saving)
+/// loses what it recorded about Claude Code's `.claude.json` there. The next round finds the files
+/// already the same and records it again, so a renewal there of this computer's sign-in still
+/// comes back while that file names the account it named before.
+#[tokio::test]
+async fn a_dropped_round_still_keeps_the_claude_account_noyce_wrote_there() {
+    let mut a = Host::new(A);
+    apply_settings(&mut a.state, None, Some(&[json!("claude-code")])).expect("items");
+    let mine = r#"{"claudeAiOauth":{"refreshToken":"rt-a"}}"#;
+    a.sign_in("claude-code", mine);
+    let dir = a.path("claude-code").parent().expect("dir").to_owned();
+    std::fs::write(dir.join(".claude.json"), claude_profile("acct-a", None)).expect("profile");
+    let machine = FakeMachine::default();
+    machine.files.lock().unwrap().insert(
+        "claude-code".into(),
+        br#"{"claudeAiOauth":{"refreshToken":"rt-b"}}"#.to_vec(),
+    );
+    machine.profiles.lock().unwrap().insert(
+        "claude-code".into(),
+        claude_profile("acct-b", None).into_bytes(),
+    );
+    let before = a.state.clone();
+    ssh_round(&mut a, "vm", &machine).await;
+    assert_eq!(
+        machine.files.lock().unwrap()["claude-code"],
+        mine.as_bytes()
+    );
+    a.state = before;
+    assert_eq!(ssh_round(&mut a, "vm", &machine).await, "In step.");
+    let renewed = r#"{"claudeAiOauth":{"refreshToken":"rt-a2"}}"#;
+    machine
+        .files
+        .lock()
+        .unwrap()
+        .insert("claude-code".into(), renewed.as_bytes().to_vec());
+    let note = ssh_round(&mut a, "vm", &machine).await;
+    assert_eq!(note, "In step.");
+    assert_eq!(a.sign_in_text("claude-code").as_deref(), Some(renewed));
+}
+
+/// Claude Code keeps `.claude.json` in `CLAUDE_CONFIG_DIR` when that is set, else in the home
+/// folder, never in `~/.claude`; the account script reads the same file on other machines.
+#[test]
+fn claude_codes_account_is_read_where_claude_code_keeps_it() {
+    let home = tempfile::tempdir().expect("home");
+    let h = home.path();
+    let write = |path: PathBuf, account: &str| {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(path, claude_profile(account, None)).expect("profile");
+    };
+    write(h.join(".claude.json"), "acct-home");
+    write(h.join(".claude").join(".claude.json"), "acct-stray");
+    let named = |files: &Files| {
+        account_of(
+            "claude-code",
+            b"{}",
+            files.profile().expect("read").as_deref(),
+        )
+    };
+    assert_eq!(
+        named(&Files::with_home(h, |_| None)),
+        Some("acct-home ".into())
+    );
+    let work = h.join(".claude-work");
+    let files = Files::with_home(h, |var| (var == "CLAUDE_CONFIG_DIR").then(|| work.clone()));
+    assert_eq!(named(&files), None, "not the home folder's");
+    write(work.join(".claude.json"), "acct-work");
+    assert_eq!(named(&files), Some("acct-work ".into()));
+}
+
+/// A sign-in or a Codex `config.toml` that could not be read is not a missing one: it is never
+/// taken as signed out, or as Codex keeping its sign-in in a file, here or on another machine.
+#[test]
+fn an_unreadable_sign_in_or_codex_config_is_not_a_missing_one() {
+    let codex = tempfile::tempdir().expect("codex home");
+    std::fs::create_dir(codex.path().join("config.toml")).expect("unreadable");
+    assert_eq!(codex_uses_file(codex.path()), None, "unreadable config");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let host = Host::new(A);
+        host.sign_in("opencode", SECRET);
+        let dir = host.path("opencode").parent().expect("dir").to_owned();
+        let mode = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        mode(0o000);
+        // Root reads it anyway: nothing to check then.
+        let locked = std::fs::read(host.path("opencode")).is_err();
+        let read = host.files.read("opencode");
+        mode(0o755);
+        assert!(!locked || read.is_err(), "unreadable sign-in: {read:?}");
+        let home = tempfile::tempdir().expect("home");
+        std::fs::create_dir_all(home.path().join(".codex").join("config.toml")).expect("dir");
+        for script in [read_script("codex"), write_script("codex")] {
+            assert_eq!(run_script(home.path(), &script, &["2"], b"{}").0, 5);
+        }
+    }
+}
+
 /// The state file of the previous version (machines hold only hashes) loads as it was.
 #[test]
 fn a_state_file_from_the_previous_version_loads_its_machines() {
@@ -900,6 +1069,19 @@ fn the_profile_script_names_only_claude_codes_account() {
         Some(format!("{account} "))
     );
     assert_eq!(run(file(json!({"accountUuid": "secret\"x"}))), None);
+    // Braces and escaped quotes inside a string, before the organization, are not the object's end.
+    assert_eq!(
+        run(file(
+            json!({"accountUuid": account, "displayName": "Dev {home} \"}\" \\", "organizationName": "Acme {Labs}", "organizationUuid": org})
+        )),
+        Some(format!("{account} {org}"))
+    );
+    // One it cannot read is not "none" (exit 3), so it is never taken as no account.
+    std::fs::remove_file(home.path().join(".claude.json")).expect("remove");
+    std::fs::create_dir(home.path().join(".claude.json")).expect("unreadable");
+    let (code, _) = run_script(home.path(), &profile_script("claude-code"), &[], b"");
+    assert_eq!(code, 5, "unreadable");
+    assert!(read_answer(code, b"").is_err());
     for item in ["codex", "opencode", "antigravity"] {
         assert_eq!(
             run_script(home.path(), &profile_script(item), &[], b"").0,
@@ -977,12 +1159,10 @@ fn run_script(home: &Path, script: &str, args: &[&str], stdin: &[u8]) -> (i32, V
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("sh");
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(stdin)
-        .expect("write");
+    // A script that exits without reading its input (exit 3, 4 or 5) may close the pipe first.
+    if let Err(error) = child.stdin.take().expect("stdin").write_all(stdin) {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "write");
+    }
     let out = child.wait_with_output().expect("wait");
     (out.status.code().unwrap_or(-1), out.stdout)
 }
