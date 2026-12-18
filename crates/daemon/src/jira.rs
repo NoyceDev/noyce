@@ -1461,17 +1461,23 @@ pub(crate) async fn search_issues_handler(
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
+    match search(&state.db, query).await {
+        Ok(found) => Json(found).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// Searches issues for the Tasks page and the issue picker: custom JQL, or the person's open
+/// issues and a summary or key search.
+async fn search(
+    db: &std::sync::Arc<Mutex<Database>>,
+    query: SearchIssuesQuery,
+) -> Result<Value, JiraError> {
     let client = {
-        let db = state.db.lock().await;
+        let db = db.lock().await;
         let (profile_id, profile_name) =
-            match resolve_requested_profile(&db, query.profile_id.as_deref()) {
-                Ok(p) => p,
-                Err(err) => return err.into_response(),
-            };
-        match JiraClient::from_saved_for_profile(&db, &profile_id, &profile_name) {
-            Ok((c, _)) => c,
-            Err(err) => return err.into_response(),
-        }
+            resolve_requested_profile(&db, query.profile_id.as_deref())?;
+        JiraClient::from_saved_for_profile(&db, &profile_id, &profile_name)?.0
     };
 
     let jql = if let Some(custom) = query
@@ -1497,13 +1503,10 @@ pub(crate) async fn search_issues_handler(
         }
     };
 
-    match client
+    let issues = client
         .search_issues(&jql, query.max_results.unwrap_or(25))
-        .await
-    {
-        Ok(issues) => Json(json!({ "issues": issues, "jql": jql })).into_response(),
-        Err(err) => err.into_response(),
-    }
+        .await?;
+    Ok(json!({ "issues": issues, "jql": jql }))
 }
 
 /// `GET /api/v1/jira/issues/{key}/transitions`
@@ -1543,42 +1546,7 @@ pub(crate) async fn get_session_link_handler(
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
-    let (profile_id, link, client) = {
-        let db = state.db.lock().await;
-        let (profile_id, profile_name) = resolve_profile_for_session(&db, &id);
-        let links = match load_session_links_for_profile(&db, &profile_id) {
-            Ok(l) => l,
-            Err(err) => return err.into_response(),
-        };
-        let link = links.get(&id).cloned();
-        let client = link
-            .as_ref()
-            .and_then(|_| JiraClient::from_saved_for_profile(&db, &profile_id, &profile_name).ok())
-            .map(|(client, _)| client);
-        (profile_id, link, client)
-    };
-    let Some(mut link) = link else {
-        return Json(json!({ "issue": null })).into_response();
-    };
-    let Some(client) = client else {
-        return Json(json!({ "issue": link })).into_response();
-    };
-    let jql = format!("key = \"{}\"", link.key);
-    let lookup = client.search_issues(&jql, 1);
-    if let Ok(Ok(found)) = tokio::time::timeout(std::time::Duration::from_secs(4), lookup).await
-        && let Some(issue) = found.into_iter().next()
-        && issue.status != link.status
-    {
-        link.status = issue.status;
-        let db = state.db.lock().await;
-        if let Ok(mut links) = load_session_links_for_profile(&db, &profile_id)
-            && let Some(slot) = links.get_mut(&id)
-        {
-            slot.status.clone_from(&link.status);
-            let _ = save_session_links_for_profile(&db, &profile_id, &links);
-        }
-    }
-    Json(json!({ "issue": link })).into_response()
+    reply(session_link(&state.db, &id).await)
 }
 
 /// `PUT /api/v1/sessions/{id}/jira`
@@ -1586,41 +1554,12 @@ pub(crate) async fn put_session_link_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(mut link): Json<JiraSessionLink>,
+    Json(link): Json<JiraSessionLink>,
 ) -> impl IntoResponse {
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
-    link.key = match sanitize_issue_key(&link.key) {
-        Ok(k) => k,
-        Err(err) => return err.into_response(),
-    };
-    let db = state.db.lock().await;
-    let (profile_id, profile_name) = resolve_profile_for_session(&db, &id);
-    let signed_in_site =
-        crate::connections::connection(&db, &profile_id, crate::connections::Provider::Jira)
-            .and_then(|connection| connection.site)
-            .map(|site| site.url);
-    let site_url = match signed_in_site {
-        Some(url) => url,
-        None => match load_config_for_profile(&db, &profile_id) {
-            Ok(cfg) if !cfg.site_url.is_empty() => cfg.site_url,
-            Ok(_) => {
-                return JiraError::not_configured_for(&profile_id, &profile_name).into_response();
-            }
-            Err(err) => return err.into_response(),
-        },
-    };
-    let link = trusted_link(&site_url, link);
-    let mut links = match load_session_links_for_profile(&db, &profile_id) {
-        Ok(l) => l,
-        Err(err) => return err.into_response(),
-    };
-    links.insert(id, link.clone());
-    if let Err(err) = save_session_links_for_profile(&db, &profile_id, &links) {
-        return err.into_response();
-    }
-    Json(json!({ "issue": link })).into_response()
+    reply(set_session_link(&*state.db.lock().await, id, link))
 }
 
 /// `DELETE /api/v1/sessions/{id}/jira`
@@ -1632,17 +1571,134 @@ pub(crate) async fn delete_session_link_handler(
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
-    let db = state.db.lock().await;
-    let (profile_id, _) = resolve_profile_for_session(&db, &id);
-    let mut links = match load_session_links_for_profile(&db, &profile_id) {
-        Ok(l) => l,
-        Err(err) => return err.into_response(),
-    };
-    links.remove(&id);
-    if let Err(err) = save_session_links_for_profile(&db, &profile_id, &links) {
-        return err.into_response();
+    reply(clear_session_link(&*state.db.lock().await, &id))
+}
+
+fn reply(result: Result<Value, JiraError>) -> axum::response::Response {
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(err) => err.into_response(),
     }
-    Json(json!({ "issue": null })).into_response()
+}
+
+/// The issue linked to a chat, with its status refreshed from Jira when it answers quickly.
+async fn session_link(db: &std::sync::Arc<Mutex<Database>>, id: &str) -> Result<Value, JiraError> {
+    let (profile_id, link, client) = {
+        let db = db.lock().await;
+        let (profile_id, profile_name) = resolve_profile_for_session(&db, id);
+        let links = load_session_links_for_profile(&db, &profile_id)?;
+        let link = links.get(id).cloned();
+        let client = link
+            .as_ref()
+            .and_then(|_| JiraClient::from_saved_for_profile(&db, &profile_id, &profile_name).ok())
+            .map(|(client, _)| client);
+        (profile_id, link, client)
+    };
+    let Some(mut link) = link else {
+        return Ok(json!({ "issue": null }));
+    };
+    let Some(client) = client else {
+        return Ok(json!({ "issue": link }));
+    };
+    let jql = format!("key = \"{}\"", link.key);
+    let lookup = client.search_issues(&jql, 1);
+    if let Ok(Ok(found)) = tokio::time::timeout(std::time::Duration::from_secs(4), lookup).await
+        && let Some(issue) = found.into_iter().next()
+        && issue.status != link.status
+    {
+        link.status = issue.status;
+        let db = db.lock().await;
+        if let Ok(mut links) = load_session_links_for_profile(&db, &profile_id)
+            && let Some(slot) = links.get_mut(id)
+        {
+            slot.status.clone_from(&link.status);
+            let _ = save_session_links_for_profile(&db, &profile_id, &links);
+        }
+    }
+    Ok(json!({ "issue": link }))
+}
+
+/// Links an issue to a chat; the link always points at the signed-in Jira site.
+fn set_session_link(
+    db: &Database,
+    id: String,
+    mut link: JiraSessionLink,
+) -> Result<Value, JiraError> {
+    link.key = sanitize_issue_key(&link.key)?;
+    let (profile_id, profile_name) = resolve_profile_for_session(db, &id);
+    let signed_in_site =
+        crate::connections::connection(db, &profile_id, crate::connections::Provider::Jira)
+            .and_then(|connection| connection.site)
+            .map(|site| site.url);
+    let site_url = match signed_in_site {
+        Some(url) => url,
+        None => {
+            let cfg = load_config_for_profile(db, &profile_id)?;
+            if cfg.site_url.is_empty() {
+                return Err(JiraError::not_configured_for(&profile_id, &profile_name));
+            }
+            cfg.site_url
+        }
+    };
+    let link = trusted_link(&site_url, link);
+    let mut links = load_session_links_for_profile(db, &profile_id)?;
+    links.insert(id, link.clone());
+    save_session_links_for_profile(db, &profile_id, &links)?;
+    Ok(json!({ "issue": link }))
+}
+
+fn clear_session_link(db: &Database, id: &str) -> Result<Value, JiraError> {
+    let (profile_id, _) = resolve_profile_for_session(db, id);
+    let mut links = load_session_links_for_profile(db, &profile_id)?;
+    links.remove(id);
+    save_session_links_for_profile(db, &profile_id, &links)?;
+    Ok(json!({ "issue": null }))
+}
+
+/// Jira over the command channel, so the console reaches it the same way on the computer and
+/// on a paired phone (through Remote): `jira_issues` searches (the `GET /jira/issues` query
+/// fields), and `jira_link` reads a chat's linked issue, links `issue`, or with `clear` unlinks.
+/// Signing in and settings stay on the computer.
+pub(crate) async fn command(db: &std::sync::Arc<Mutex<Database>>, request: &Value) -> Value {
+    let kind = request.get("type").and_then(Value::as_str).unwrap_or("");
+    let result = match kind {
+        "jira_issues" => match serde_json::from_value::<SearchIssuesQuery>(request.clone()) {
+            Ok(query) => search(db, query).await,
+            Err(_) => Err(JiraError::invalid_request(
+                "the search fields are not valid",
+            )),
+        },
+        "jira_link" => {
+            let Some(id) = request
+                .get("session_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            else {
+                return json!({"type": "error", "request_type": kind, "message": "Choose a chat first."});
+            };
+            if request.get("clear").and_then(Value::as_bool) == Some(true) {
+                clear_session_link(&*db.lock().await, id)
+            } else if let Some(issue) = request.get("issue").filter(|issue| !issue.is_null()) {
+                match serde_json::from_value::<JiraSessionLink>(issue.clone()) {
+                    Ok(link) => set_session_link(&*db.lock().await, id.to_owned(), link),
+                    Err(_) => Err(JiraError::invalid_request("the issue to link is not valid")),
+                }
+            } else {
+                session_link(db, id).await
+            }
+        }
+        _ => return json!({"type": "error", "message": "Unsupported Jira command"}),
+    };
+    match result {
+        Ok(mut body) => {
+            body["type"] = json!(kind);
+            body
+        }
+        Err(err) => {
+            json!({"type": "error", "request_type": kind, "code": err.code, "message": err.message})
+        }
+    }
 }
 
 /// `POST /api/v1/sessions/{id}/jira/comment`

@@ -2391,6 +2391,7 @@ async fn dispatch_request(
         Some("tasks" | "task_preview" | "task_start_worktree") => {
             crate::tasks::remote_command(db, &request).await
         }
+        Some("jira_issues" | "jira_link") => crate::jira::command(db, &request).await,
         Some(
             "orchestration_list"
             | "orchestration_create"
@@ -7170,6 +7171,30 @@ mod remote_sharing_tests {
         )
         .await;
         assert!(refused(&unshare, NOT_SHARED), "{unshare}");
+    }
+
+    #[tokio::test]
+    async fn jira_reaches_a_phone_for_shared_chats_only() {
+        let db = fixture();
+        let private = remote(
+            &db,
+            json!({"type":"jira_link","session_id":"codex:private"}),
+        )
+        .await;
+        assert!(refused(&private, NOT_SHARED), "{private}");
+        let read = remote(&db, json!({"type":"jira_link","session_id":"codex:shared"})).await;
+        assert_eq!(read, json!({"type":"jira_link","issue":null}));
+        // Not signed in to Jira here: the phone hears Jira's own answer, not a refusal.
+        let issue = json!({"key":"ENG-1","summary":"Fix","status":"To Do","url":"https://acme.atlassian.net/browse/ENG-1","project_key":"ENG"});
+        let link = remote(
+            &db,
+            json!({"type":"jira_link","session_id":"codex:shared","issue":issue}),
+        )
+        .await;
+        assert_eq!(link["code"], "jira_not_configured", "{link}");
+        let search = remote(&db, json!({"type":"jira_issues","q":"login","mine":true})).await;
+        assert_eq!(search["code"], "jira_not_configured", "{search}");
+        assert_eq!(search["request_type"], "jira_issues");
     }
 
     #[tokio::test]
