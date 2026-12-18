@@ -515,6 +515,10 @@ export function commandReply(cause: unknown): Reply | null {
   return cause instanceof CommandError ? cause.reply : null;
 }
 
+/** True when the desktop refused because the agent is mid-turn (code `busy`), which the turn's end settles. */
+export function isBusyRefusal(cause: unknown): boolean {
+  return (commandReply(cause)?.code ?? (cause as { code?: unknown }
+
 export interface MessageSearchFilters {
   project?: string;
   agent?: string;

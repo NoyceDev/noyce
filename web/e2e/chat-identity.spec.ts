@@ -190,7 +190,7 @@ test('a refused model change floats over the chat without moving it and clears w
   await page.route(/\/api\/v1\/model-catalog$/, (route) => route.fulfill({ json: catalog('claude-code') }));
   await page.route(/\/handoff\/prepare$/, (route) => route.fulfill({ json: { needs_question: false } }));
   // What handoff_error_response sends for HandoffError::Busy.
-  await page.route(/\/api\/v1\/sessions\/[^/]+\/switch$/, (route) => route.fulfill({ status: 409, json: { message: 'Wait for the current response or approval to finish before sending or changing models.' } }));
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/switch$/, (route) => route.fulfill({ status: 409, json: { message: 'Wait for the current response or approval to finish before sending or changing models.', code: 'busy' } }));
   await openApp(`#/chat/${encodeURIComponent(chat.id)}`);
   const scroll = page.locator('section[data-pane="chat"] .chat-scroll');
   await expect(page.locator('section[data-pane="chat"] [data-event-id]').first()).toBeVisible({ timeout: 30_000 });
@@ -203,6 +203,28 @@ test('a refused model change floats over the chat without moving it and clears w
   expect(await scroll.evaluate((el) => el.getBoundingClientRect().height)).toBe(before);
   working = false;
   await expect(notice).toBeHidden({ timeout: 20_000 });
+});
+
+test('a problem that is not a busy refusal stays when the turn ends (#719)', async ({ page, openApp, daemon }) => {
+  const chat = await seededChat(daemon, /claude/);
+  let working = true;
+  await editList(page, (row) => { if (row.id === chat.id) Object.assign(row, { managed: true, hosted_id: 'host-502', status: working ? 'working' : 'idle' }); });
+  await page.route(/\/api\/v1\/model-catalog$/, (route) => route.fulfill({ json: catalog('claude-code') }));
+  await page.route(/\/handoff\/prepare$/, (route) => route.fulfill({ json: { needs_question: false } }));
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/switch$/, (route) => route.fulfill({ status: 502, json: { message: 'Claude Code did not start with Model B. Check that it is signed in, then try again.' } }));
+  await openApp(`#/chat/${encodeURIComponent(chat.id)}`);
+  await expect(page.locator('section[data-pane="chat"] [data-event-id]').first()).toBeVisible({ timeout: 30_000 });
+  await page.locator('section[data-pane="chat"] .model-btn').first().click();
+  await page.getByRole('menu', { name: 'Agent' }).getByRole('menuitemradio', { name: /Model B/ }).click();
+  const notice = page.locator('section[data-pane="chat"] [role="alert"]').filter({ hasText: 'did not start with Model B' });
+  await expect(notice).toBeVisible();
+  const runningNote = page.getByText('Resume and other actions appear when the agent is idle.');
+  await expect(runningNote).toBeVisible();
+  working = false;
+  // The turn ends (the Overview offers its idle actions); the problem stays until dismissed.
+  await expect(runningNote).toHaveCount(0, { timeout: 20_000 });
+  await page.waitForTimeout(1000);
+  await expect(notice).toBeVisible();
 });
 
 test('a problem shown over an idle chat can be dismissed and goes once the person types', async ({ page, openApp, daemon }) => {
