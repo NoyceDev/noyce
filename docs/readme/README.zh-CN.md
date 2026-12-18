@@ -40,13 +40,15 @@ Noyce, the open-source Agentic Development Environment(开源的智能体开发�
 
 | 平台 | 获取 Noyce |
 | :--- | :--- |
+| **macOS、Linux** (无警告提示) | `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`,然后运行 `noyce console` 在浏览器中打开 Noyce |
+| **任意平台** (无警告提示) | `npm install -g @noycedev/cli`,然后运行 `noyce console` |
 | **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`,然后运行 `noyce console` |
 | **Scoop** (Windows 桌面应用) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`,然后运行 `scoop install noyce` |
 | **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM,为 ARM64 原生构建);按用户安装,无需管理员权限,可自动更新 |
-| **macOS** | `Noyce-<version>-arm64.dmg` (Apple 芯片), `Noyce-<version>-x64.dmg` (Intel), 见 [最新发布版本](https://noyce.dev/downloads) |
-| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 见 [最新发布版本](https://noyce.dev/downloads) |
+| **macOS 桌面应用** | `Noyce-<version>-arm64.dmg` (Apple 芯片), `Noyce-<version>-x64.dmg` (Intel), 见 [最新发布版本](https://noyce.dev/downloads) |
+| **Linux 桌面应用** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 见 [最新发布版本](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (需要 Android 8 或更高版本,浏览器提示时请允许安装) |
-| **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, 或发布页上的 CLI 压缩包和 `SHA256SUMS` |
+| **CLI 压缩包** | 发布页上的 CLI 压缩包和 `SHA256SUMS` |
 
 每个文件及其 SHA-256 校验值都列在 [noyce.dev/downloads](https://noyce.dev/downloads).
 
