@@ -169,8 +169,24 @@ fn the_daemons_own_lines_come_first_and_chromium_noise_is_left_out() {
     std::fs::write(dir.path().join("daemon.log"), &daemon).expect("write");
     // A newer, large file of another kind must not push the daemon's lines out.
     std::fs::write(dir.path().join("discord.log"), "x\n".repeat(400 * 1024)).expect("write");
+    // The desktop app's own log sits in the same folder and is sent too.
+    std::fs::write(
+        dir.path().join("desktop.log"),
+        "2026-12-17T21:48:40Z renderer stopped responding; reloading\n",
+    )
+    .expect("write");
     let (text, files) = collect_logs(dir.path(), None);
-    assert_eq!(files, 2);
+    assert_eq!(files, 3);
+    let desktop_at = text
+        .find("===== desktop.log =====")
+        .expect("desktop section");
+    assert!(
+        desktop_at
+            < text
+                .find("===== discord.log =====")
+                .expect("discord section")
+    );
+    assert!(text.contains("renderer stopped responding"), "{text}");
     let daemon_at = text.find("===== daemon.log =====").expect("daemon section");
     assert!(
         daemon_at

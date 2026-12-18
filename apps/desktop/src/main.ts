@@ -108,9 +108,9 @@ function spawnDaemonBinary(): { child: ChildProcess; exitedEarly: () => boolean 
 
 let daemonSlowLogged = false;
 
-/** One line in the desktop app's own log (desktop.log in its data folder). */
+/** One line in the desktop app's own log: desktop.log in the Noyce logs folder, so Report a problem sends it. */
 function desktopLog(line: string): void {
-  createFileLogger(path.join(app.getPath('userData'), 'logs'))(line);
+  createFileLogger(path.join(dataHome(), 'logs'))(line);
 }
 
 async function connectDaemon(): Promise<string> {

@@ -415,7 +415,7 @@ fn is_chromium_line(line: &str) -> bool {
 }
 
 /// The newest log text from the Noyce logs folder, redacted: the daemon's own logs first, then the
-/// other files, newest first. Chromium noise is left out and counted. Only the end of each file is
+/// desktop app's, then the other files, newest first. Chromium noise is left out and counted. Only the end of each file is
 /// read. Empty files and other file types are skipped. Returns the text and how many files it
 /// came from.
 #[must_use]
@@ -431,11 +431,21 @@ pub(crate) fn collect_logs(logs_dir: &Path, keep_email: Option<&str>) -> (String
         })
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
-    let is_daemon = |path: &Path| {
-        path.file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("daemon"))
+    // The daemon's logs, then the desktop app's, then the rest.
+    let rank = |path: &Path| {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if name.starts_with("daemon") {
+            0
+        } else if name.starts_with("desktop") {
+            1
+        } else {
+            2
+        }
     };
-    files.sort_by_key(|(modified, path)| (!is_daemon(path), std::cmp::Reverse(*modified)));
+    files.sort_by_key(|(modified, path)| (rank(path), std::cmp::Reverse(*modified)));
     let mut budget = LOG_TAIL_BYTES;
     let mut sections = Vec::new();
     for (_, path) in files {

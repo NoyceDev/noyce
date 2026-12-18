@@ -107,3 +107,10 @@ test('the daemon is started holding nothing in the data folder', () => {
   assert.match(spawnCall, /cwd: app\.getPath\('home'\)/);
   assert.doesNotMatch(main, /daemon\.log/);
 });
+
+test('the desktop log goes where Report a problem reads it', () => {
+  const main = require('node:fs').readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');
+  const start = main.indexOf('function desktopLog(');
+  const logger = main.slice(start, main.indexOf('\n}', start));
+  assert.match(logger, /createFileLogger\(path\.join\(dataHome\(\), 'logs'\)\)/);
+});
