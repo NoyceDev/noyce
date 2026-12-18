@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, assertRunsBuilt, RUN_WORKFLOWS, cmdArgs, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, tempDir, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, releaseState } from './release-runs.mjs';
+import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, assertRunsBuilt, RUN_WORKFLOWS, cmdArgs, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, tempDir, uncommittedChanges, updatePublicKey, waitForReleaseRuns, waitForRun, releaseState } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 // GitHub names a job of a called workflow "<calling job> / <job>".
@@ -44,28 +44,60 @@ test('releaseRunState fails on any failed gating job or a run without the packag
   assert.equal(releaseRunState({ status: 'completed', jobs: [...packaged, job('rustfmt', 'completed', 'skipped')] }), 'failed');
 });
 
-test('waitForReleaseRun says a package=false run built no packages instead of suggesting a rerun', () => {
+const runs = { '--package-run': '11', '--ci-run': '33', '--npm-run': '22' };
+const built = {
+  11: { status: 'completed', jobs: [job('native archive (x86_64-unknown-linux-gnu)'), job('desktop package (windows-latest / x64)')] },
+  33: { status: 'completed', jobs: packaged },
+  22: { status: 'completed', jobs: [job('npm binary (win32-arm64)')] },
+};
+// Runs 11, 33 and 22 as `views` says, each list of views read one per poll; the last view repeats.
+const viewer = (views) => (id) => (views[id].length > 1 ? views[id].shift() : views[id][0]);
+
+test('waitForReleaseRuns says a package=false run built no packages instead of suggesting a rerun', () => {
   // GitHub lists a skipped reusable workflow call as the calling job alone.
-  const run = { status: 'completed', conclusion: 'success', jobs: [job('rustfmt'), job('release build', 'completed', 'skipped'), job('desktop smoke (macOS ${{ matrix.arch }})', 'completed', 'skipped')] };
-  assert.throws(() => waitForReleaseRun(7, 1, () => {}, () => run), (error) => !(error instanceof RunFailedError) && /not a package=true run/.test(error.message));
+  const ci = { status: 'completed', conclusion: 'success', jobs: [job('rustfmt'), job('release build', 'completed', 'skipped'), job('desktop smoke (macOS ${{ matrix.arch }})', 'completed', 'skipped')] };
+  const cancelled = [];
+  assert.throws(() => waitForReleaseRuns(runs, 1, () => {}, viewer({ ...Object.fromEntries(Object.entries(built).map(([id, run]) => [id, [run]])), 33: [ci] }), (id) => cancelled.push(id)),
+    (error) => !(error instanceof RunFailedError) && /Run 33 is not a package=true run/.test(error.message));
+  assert.deepEqual(cancelled, []);
 });
 
-test('waitForReleaseRun polls until done and names the failed job', () => {
-  const views = [{ status: 'in_progress', jobs: packaged.slice(0, 4) }, { status: 'completed', jobs: packaged }];
+test('waitForReleaseRuns polls the three runs together until all pass', () => {
   let waits = 0;
-  waitForReleaseRun(1, 5, () => waits++, () => views.shift());
-  assert.equal(waits, 1);
-  // A failed job does not end the wait: GitHub re-runs failed jobs only once the run has finished.
-  const failing = [
-    { status: 'in_progress', conclusion: '', jobs: [job('web lint, typecheck and tests', 'completed', 'failure'), job('release build / native archive (x86_64-apple-darwin)', 'in_progress', '')] },
-    { status: 'completed', conclusion: 'failure', jobs: [job('web lint, typecheck and tests', 'completed', 'failure'), job('release build / native archive (x86_64-apple-darwin)', 'completed', 'failure')] },
-  ];
-  let failingWaits = 0;
-  assert.throws(() => waitForReleaseRun(2, 5, () => failingWaits++, () => failing.shift()), (error) => error instanceof RunFailedError && error.runId === '2'
-    && /Run 2 did not pass: web lint, typecheck and tests \(failure\), release build \/ native archive \(x86_64-apple-darwin\) \(failure\)$/.test(error.message));
-  assert.equal(failingWaits, 1);
-  assert.throws(() => waitForReleaseRun(3, 5, () => {}, () => ({ status: 'completed', conclusion: 'success', jobs: [job('rustfmt')] })), (error) => !(error instanceof RunFailedError) && /ended as success without the package jobs/.test(error.message));
-  assert.throws(() => waitForReleaseRun(4, 2, () => {}, () => ({ status: 'in_progress', jobs: packaged.slice(0, 4) })), /had not finished after 2 hours; check it with: gh run view 4/);
+  waitForReleaseRuns(runs, 5, () => waits++, viewer({
+    11: [{ status: 'in_progress', jobs: [job('native archive (x86_64-unknown-linux-gnu)', 'in_progress', '')] }, built[11]],
+    33: [{ status: 'in_progress', jobs: packaged.slice(0, 4) }, { status: 'in_progress', jobs: packaged.slice(0, 4) }, built[33]],
+    22: [built[22]],
+  }), () => assert.fail('nothing to cancel'));
+  assert.equal(waits, 2);
+  assert.throws(() => waitForReleaseRuns(runs, 2, () => {}, viewer({ 11: [built[11]], 33: [{ status: 'in_progress', jobs: packaged.slice(0, 4) }], 22: [built[22]] })),
+    /had not finished after 2 hours; check them with: gh run view 11, gh run view 33, gh run view 22/);
+});
+
+test('waitForReleaseRuns stops at the first failed job and cancels every run not yet passed', () => {
+  // A ci.yml test fails within minutes while the release build has most of an hour to go.
+  const cancelled = [];
+  let waits = 0;
+  assert.throws(() => waitForReleaseRuns(runs, 5, () => waits++, viewer({
+    11: [{ status: 'in_progress', jobs: [job('desktop package (macos-15 / arm64)', 'in_progress', '')] }],
+    33: [{ status: 'in_progress', jobs: [job('web lint, typecheck and tests', 'completed', 'failure'), job('release build / native archive (x86_64-apple-darwin)', 'in_progress', '')] }],
+    22: [built[22]],
+  }), (id) => cancelled.push(id)), (error) => error instanceof RunFailedError && error.runIds.join() === '11,33'
+    && error.message === 'Did not pass: ci.yml run 33: web lint, typecheck and tests (failure). Cancelled run 11. Cancelled run 33.');
+  assert.equal(waits, 0);
+  assert.deepEqual(cancelled, ['11', '33']);
+  // A finished failed run needs no cancel, and one that cannot be cancelled says how.
+  assert.throws(() => waitForReleaseRuns(runs, 5, () => {}, viewer({
+    11: [{ status: 'completed', jobs: [job('native archive (aarch64-apple-darwin)', 'completed', 'failure')] }],
+    33: [{ status: 'in_progress', jobs: packaged.slice(0, 4) }],
+    22: [{ status: 'in_progress', jobs: [] }],
+  }), () => { throw new Error('gh failed'); }), (error) => error.runIds.join() === '11,33,22'
+    && /^Did not pass: release-build\.yml run 11: native archive \(aarch64-apple-darwin\) \(failure\)\. Could not cancel run 33; run: gh run cancel 33 Could not cancel run 22/.test(error.message));
+  // A run that finished without the jobs it must run is not retried.
+  assert.throws(() => waitForReleaseRuns(runs, 5, () => {}, viewer({ 11: [{ status: 'completed', conclusion: 'failure', jobs: [] }], 33: [built[33]], 22: [built[22]] }), () => {}),
+    (error) => !(error instanceof RunFailedError) && /release-build\.yml run 11 ended as failure without the jobs it must run; start a new one\.$/.test(error.message));
+  assert.throws(() => waitForReleaseRuns(runs, 5, () => {}, viewer({ 11: [built[11]], 33: [{ status: 'completed', conclusion: 'success', jobs: [job('rustfmt')] }], 22: [built[22]] }), () => {}),
+    /ci\.yml run 33 ended as success without the jobs it must run; start a new one with package=true\./);
 });
 
 test('assertBuiltCommit accepts only a run that built the release commit', () => {
@@ -341,13 +373,13 @@ test('cmdArgs quotes what cmd would split and refuses what it would expand', () 
 });
 
 test('prepareFailureHint offers to reuse the runs only while they may still be running', () => {
-  const runs = { '--package-run': '11', '--ci-run': '33', '--npm-run': '22' };
   const all = '--package-run 11 --ci-run 33 --npm-run 22';
   assert.deepEqual(prepareFailureHint(new Error('x'), { runs, started: false, passed: false }), []);
   assert.deepEqual(prepareFailureHint(Object.assign(new Error('x'), { moved: true }), { runs, started: true, passed: false }), []);
-  const rerun = prepareFailureHint(new RunFailedError('33', 'x'), { runs, started: true, passed: false });
-  assert.match(rerun[0], /gh run rerun 33 --failed/);
+  const rerun = prepareFailureHint(new RunFailedError(['33', '11'], 'x'), { runs, started: true, passed: false });
+  assert.match(rerun[0], /finished, re-run the failed and cancelled jobs with: gh run rerun 33 --failed && gh run rerun 11 --failed$/);
   assert.ok(rerun[1].endsWith(`reuse the runs with ${all}.`));
+  assert.match(prepareFailureHint(new RunFailedError('33', 'x'), { runs, started: true, passed: false })[0], /shows it finished, re-run the failed and cancelled jobs with: gh run rerun 33 --failed$/);
   assert.equal(prepareFailureHint(new Error('x'), { runs, started: true, passed: false })[0],
     `release-build.yml run 11, ci.yml run 33, npm-release-build.yml run 22 may still be running; reuse them with ${all}.`);
   // Stopped after starting only the release build: say how to start the other two by hand.

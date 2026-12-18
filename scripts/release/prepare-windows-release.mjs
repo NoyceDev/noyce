@@ -5,7 +5,8 @@
 // NOYCE_UPDATE_PUBLIC_KEY set. It starts release-build.yml (the files that ship), ci.yml (package=true:
 // every test, and the smoke and e2e tests of the same packages) and npm-release-build.yml on main and
 // checks each run builds HEAD, so origin/main must still be at HEAD; or it reuses the runs given with
-// --package-run, --ci-run and --npm-run that built HEAD, which must be on origin/main. It waits for all three to pass,
+// --package-run, --ci-run and --npm-run that built HEAD, which must be on origin/main. It waits for all three to pass
+// (the first failed job stops it and cancels the runs that have not passed),
 // checks the Windows x64 and arm64 noyce.exe embed the update public key, and copies the Windows
 // files from the release-build.yml run into web/public/downloads: Noyce-Setup.exe, Noyce-Setup-arm64.exe,
 // noyce.exe, Noyce-vX.Y.Z-windows-x64.zip, THIRD_PARTY_NOTICES.html and SHA256SUMS-vX.Y.Z.txt.
@@ -21,7 +22,7 @@ import { execFileSync } from 'node:child_process';
 import { cpSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunsBuilt, prepareFailureHint, RUN_WORKFLOWS, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, npmState, releaseState } from './release-runs.mjs';
+import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunsBuilt, prepareFailureHint, RUN_WORKFLOWS, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRuns, npmState, releaseState } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const downloads = path.join(root, 'web/public/downloads');
@@ -85,11 +86,9 @@ try {
       }
     }
     log(`${named()} build ${commit}; waiting for all three to pass (about an hour)`);
-    // Every test on the release commit, and the smoke and e2e tests of the packages ci.yml builds the same way.
-    waitForReleaseRun(runs['--ci-run']);
-    // The files that ship, and the npm binaries: their key checks and builds must pass before the tag, since finish runs after it.
-    waitForRun(runs['--package-run']);
-    waitForRun(runs['--npm-run']);
+    // The files that ship, every test on the release commit, and the npm binaries: all must pass before the tag,
+    // since finish runs after it. The first failed job cancels the runs still going.
+    waitForReleaseRuns(runs);
     passed = true;
 
     // The Windows artifacts land here; a run killed before its finally left it, so clear it now.

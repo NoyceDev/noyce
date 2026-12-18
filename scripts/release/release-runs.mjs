@@ -9,8 +9,13 @@ import { fileURLToPath } from 'node:url';
 
 // Every ci.yml job gates a release except those with continue-on-error, which cannot fail the run.
 const NON_GATING_JOB = /^handoff evals/;
-// A package=true ci.yml run has all of these; the jobs that test the packages are listed only once they are built.
-const PACKAGE_JOBS = ['release build / native archive', 'release build / desktop package', 'desktop smoke', 'console e2e (Windows release binary)'];
+// The jobs each run (by RUN_WORKFLOWS flag) must list before it counts as passed, by name prefix. A package=true ci.yml
+// run has all of its own; the jobs that test the packages are listed only once they are built.
+const REQUIRED_JOBS = {
+  '--package-run': ['native archive', 'desktop package'],
+  '--ci-run': ['release build / native archive', 'release build / desktop package', 'desktop smoke', 'console e2e (Windows release binary)'],
+  '--npm-run': ['npm binary'],
+};
 // gh finds the repository from its working folder, so it runs there wherever the script was started.
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -141,11 +146,11 @@ export function assertEmbedsKey(file, key) {
   }
 }
 
-/** A run that finished with a failed job; `gh run rerun <runId> --failed` can retry it in place. */
+/** Runs with a failed or cancelled job; `gh run rerun <id> --failed` can retry each in place once it has finished. */
 export class RunFailedError extends Error {
-  constructor(runId, message) {
+  constructor(runIds, message) {
     super(message);
-    this.runId = String(runId);
+    this.runIds = [runIds].flat().map(String);
   }
 }
 
@@ -159,8 +164,8 @@ export function prepareFailureHint(error, { runs, started, passed }) {
   const reuse = flags.map((flag) => `${flag} ${runs[flag] || '<id>'}`).join(' ');
   if (error instanceof RunFailedError) {
     return [
-      `Re-run its failed jobs with: gh run rerun ${error.runId} --failed`,
-      `Once gh run view ${error.runId} shows it in progress again, reuse the runs with ${reuse}.`,
+      `Once gh run view shows ${error.runIds.length > 1 ? 'them' : 'it'} finished, re-run the failed and cancelled jobs with: ${error.runIds.map((id) => `gh run rerun ${id} --failed`).join(' && ')}`,
+      `Once ${error.runIds.length > 1 ? 'they are' : 'it is'} in progress again, reuse the runs with ${reuse}.`,
     ];
   }
   if (!started || error.moved) return [];
@@ -182,13 +187,13 @@ export function failedJobs(jobs) {
 }
 
 /**
- * 'done', 'failed' or 'pending' for a package=true ci.yml run, from `gh run view --json status,conclusion,jobs`.
- * Fails as soon as a gating job fails; done only once the whole run has finished with every package job listed.
+ * 'done', 'failed' or 'pending' for a run, from `gh run view --json status,jobs`. Fails as soon as a gating job fails;
+ * done only once the whole run has finished with every `required` job (by name prefix) listed.
  */
-export function releaseRunState({ status, jobs }) {
+export function releaseRunState({ status, jobs }, required = REQUIRED_JOBS['--ci-run']) {
   if (failedJobs(jobs).length) return 'failed';
   if (status !== 'completed') return 'pending';
-  return PACKAGE_JOBS.every((prefix) => jobs.some((job) => job.name.startsWith(prefix))) ? 'done' : 'failed';
+  return required.every((prefix) => jobs.some((job) => job.name.startsWith(prefix))) ? 'done' : 'failed';
 }
 
 /** Throws unless the run built `commit`. */
@@ -267,33 +272,38 @@ export function assertRunsBuilt(runs, commit) {
 }
 
 /**
- * Polls a package=true ci.yml run every 30 s, for up to 2 hours, until every job but the report-only
- * ones has passed. When one fails it keeps waiting for the run to finish, since GitHub re-runs failed
- * jobs only in a finished run, then throws with every failed job. gh run view lists all of a run's jobs.
+ * Polls the runs (RUN_WORKFLOWS flag to run id) together every 30 s, for up to 2 hours, until each has passed every
+ * gating job (all but the report-only ones). On the first failed job it cancels every run that has not passed, so none
+ * builds on for an hour, and throws a RunFailedError naming them. gh run view lists all of a run's jobs.
  */
-export function waitForReleaseRun(runId, attempts = 240, wait = sleep, view = () => JSON.parse(gh(['run', 'view', String(runId), '--json', 'status,conclusion,jobs']))) {
-  let reported = '';
+export function waitForReleaseRuns(runs, attempts = 240, wait = sleep,
+  view = (id) => JSON.parse(gh(['run', 'view', id, '--json', 'status,conclusion,jobs'])), cancel = (id) => gh(['run', 'cancel', id])) {
+  const named = ([flag, id]) => `${RUN_WORKFLOWS[flag]} run ${id}`;
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const run = view();
-    const state = releaseRunState(run);
-    if (state === 'done') return;
-    const failed = failedJobs(run.jobs).map((job) => `${job.name} (${job.conclusion})`).join(', ');
-    if (state === 'failed' && run.status === 'completed') {
-      // The release build jobs run only with package=true (they need no other job), and GitHub lists a skipped
-      // reusable workflow call as the calling job alone. Re-running such a run never builds them.
+    const states = Object.entries(runs).map(([flag, id]) => {
+      const run = view(String(id));
+      return { flag, id: String(id), run, state: releaseRunState(run, REQUIRED_JOBS[flag]) };
+    });
+    if (states.every(({ state }) => state === 'done')) return;
+    const failed = states.filter(({ state }) => state === 'failed');
+    for (const { flag, id, run } of failed) {
+      // GitHub lists a skipped reusable workflow call as the calling job alone. Re-running such a run never builds them.
       if (run.jobs.some((job) => /^release build\b/.test(job.name) && job.conclusion === 'skipped')) {
-        throw new Error(`Run ${runId} is not a package=true run, so it built no packages. Start ci.yml with package=true.`);
+        throw new Error(`Run ${id} is not a package=true run, so it built no packages. Start ci.yml with package=true.`);
       }
-      if (!failed) throw new Error(`Run ${runId} ended as ${run.conclusion || run.status} without the package jobs; start it with package=true.`);
-      throw new RunFailedError(runId, `Run ${runId} did not pass: ${failed}`);
+      if (!failedJobs(run.jobs).length) throw new Error(`${named([flag, id])} ended as ${run.conclusion || run.status} without the jobs it must run; start a new one${flag === '--ci-run' ? ' with package=true' : ''}.`);
     }
-    if (state === 'failed' && failed !== reported) {
-      console.log(`Run ${runId}: ${failed} failed; waiting for the run to finish so its failed jobs can be re-run.`);
-      reported = failed;
+    if (failed.length) {
+      const open = states.filter(({ state }) => state !== 'done');
+      const notes = open.filter(({ run }) => run.status !== 'completed').map(({ id }) => {
+        try { cancel(id); return `Cancelled run ${id}.`; } catch { return `Could not cancel run ${id}; run: gh run cancel ${id}`; }
+      });
+      const why = failed.map(({ flag, id, run }) => `${named([flag, id])}: ${failedJobs(run.jobs).map((job) => `${job.name} (${job.conclusion})`).join(', ')}`);
+      throw new RunFailedError(open.map(({ id }) => id), `Did not pass: ${why.join('; ')}. ${notes.join(' ')}`.trim());
     }
     wait(30_000);
   }
-  throw new Error(`Run ${runId} had not finished after 2 hours; check it with: gh run view ${runId}`);
+  throw new Error(`The runs had not finished after 2 hours; check them with: ${Object.values(runs).map((id) => `gh run view ${id}`).join(', ')}`);
 }
 
 /** Waits up to `timeoutMs` (3 hours) for a run and throws unless it succeeded. */
