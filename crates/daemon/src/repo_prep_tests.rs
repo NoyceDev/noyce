@@ -76,6 +76,8 @@ struct FakeHost {
     gate: tokio::sync::Notify,
     /// The person has not chosen a trust level for any project yet.
     no_trust: AtomicBool,
+    /// Clones noted for project trust.
+    cloned: std::sync::Mutex<Vec<PathBuf>>,
 }
 
 impl PrepHost for FakeHost {
@@ -122,6 +124,11 @@ impl PrepHost for FakeHost {
 
     fn trust_chosen(&self, _path: &Path) -> bool {
         !self.no_trust.load(Ordering::SeqCst)
+    }
+
+    fn note_clone<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, ()> {
+        self.cloned.lock().expect("lock").push(path.to_path_buf());
+        Box::pin(async {})
     }
 }
 
@@ -260,6 +267,11 @@ async fn prepares_clone_fetch_worktree_and_launch_without_leaking_the_token() {
         "worktree has the branch"
     );
     assert_eq!(done.to_json()["session_id"], json!(done.session_id));
+    // The clone the person picked is noted for project trust (its folder question).
+    assert_eq!(
+        *host.cloned.lock().expect("lock"),
+        std::slice::from_ref(&clone)
+    );
 
     // The token went nowhere on disk: not .git/config, not the remote URL, not the records.
     let origin = git(&clone, &["config", "--get", "remote.origin.url"]);
@@ -408,6 +420,11 @@ async fn reuses_a_matching_clone_and_keeps_dirty_work_and_branches() {
     assert!(clone.join("scratch.txt").is_file());
     assert_eq!(git(&clone, &["rev-parse", "HEAD"]), head_before);
     assert_eq!(git(&clone, &["rev-parse", "mine"]), mine_before);
+    // A reused clone is noted too (one made before Noyce kept the list).
+    assert_eq!(
+        *host.cloned.lock().expect("lock"),
+        [clone.clone(), clone.clone()]
+    );
     let launched = host.launched.lock().expect("lock").clone();
     assert!(
         Path::new(&launched[1].cwd).join("second.txt").is_file(),

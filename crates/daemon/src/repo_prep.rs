@@ -283,6 +283,8 @@ pub(crate) trait PrepHost: Send + Sync {
     fn trust_chosen(&self, path: &Path) -> bool {
         crate::project_trust::chosen(path)
     }
+    /// Notes the clone the person picked, so its agents need not ask to trust the folder.
+    fn note_clone<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, ()>;
 }
 
 /// Where a preparation keeps things, and who answers for the rest.
@@ -423,6 +425,12 @@ impl PrepHost for LiveHost {
             }
             crate::changes::notify(&["chats", "projects", "activity", "worktrees"], Vec::new());
             Ok(body)
+        })
+    }
+
+    fn note_clone<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            crate::project_trust::note_clone(&*self.db.lock().await, &path.to_string_lossy());
         })
     }
 }
@@ -1111,7 +1119,13 @@ async fn run_step(prep: &Arc<Prep>, step: StepId, ctx: &mut Ctx) -> Result<Strin
             Ok(prep.env.host.agent_ready(&spec, &root).await?)
         }
         StepId::Checks => step_checks(prep, &spec, ctx).await,
-        StepId::Clone => step_clone(prep, &spec, ctx).await,
+        StepId::Clone => {
+            let done = step_clone(prep, &spec, ctx).await;
+            if let (Ok(_), Some(clone)) = (&done, &ctx.clone) {
+                prep.env.host.note_clone(clone).await;
+            }
+            done
+        }
         StepId::Fetch => step_fetch(prep, &spec, ctx).await,
         StepId::Worktree => step_worktree(prep, ctx).await,
         StepId::Launch => step_launch(prep, &spec, ctx).await,

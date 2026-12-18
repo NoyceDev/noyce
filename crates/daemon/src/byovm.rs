@@ -215,6 +215,7 @@ pub(crate) fn resolve_or_clone_repo(
     }
     map.insert(norm_id, dest.to_string_lossy().into_owned());
     save_repo_map(db, &map)?;
+    crate::project_trust::note_clone(db, &dest.to_string_lossy());
     Ok(dest)
 }
 

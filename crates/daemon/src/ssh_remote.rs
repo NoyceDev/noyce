@@ -1096,6 +1096,20 @@ pub(crate) struct RemoteSession {
     pub attempts: u32,
 }
 
+/// The folder whose project trust covers a hosted SSH chat: for a chat in a worktree Noyce cut
+/// (under `~/.noyce/worktrees`, outside the repository), the repository's; else its own.
+pub(crate) fn trust_folder(db: &Database, session_id: &str, workspace: &str) -> String {
+    load_sessions(db)
+        .into_iter()
+        .find(|session| session.session_id == session_id)
+        .and_then(|session| {
+            let repo = session.worktree?.repo;
+            let machine = workspace.strip_suffix(&session.folder)?;
+            Some(format!("{machine}{repo}"))
+        })
+        .unwrap_or_else(|| workspace.to_owned())
+}
+
 fn load_sessions(db: &Database) -> Vec<RemoteSession> {
     db.conn_query_pref(SESSIONS_KEY)
         .ok()
@@ -1509,6 +1523,8 @@ async fn clone_repo(db: &Db, request: &Value) -> Value {
     match ran {
         Ok(ran) if ran.code == 0 => {
             let folder = String::from_utf8_lossy(&ran.stdout).trim().to_owned();
+            // The person picked this repository: its agents need not ask to trust the folder.
+            crate::project_trust::note_clone(&*db.lock().await, &workspace_label(&target, &folder));
             json!({"type": "ssh_cloned", "target_id": target.id, "folder": folder})
         }
         Ok(ran) => {

@@ -83,7 +83,7 @@ pub(crate) async fn poll(db: &Arc<Mutex<Database>>) {
         };
         // A trusted project already answered the agent's folder question (Project trust).
         if blocker == Some(SetupBlocker::TrustFolder)
-            && crate::project_trust::answers_folder_question(&record.repo_path)
+            && crate::project_trust::answers_folder_question(db, record).await
             && noyce_pty::confirm_trust(record).await.unwrap_or(false)
         {
             tracing::info!(agent = %record.agent, "folder trust answered for a trusted project");
