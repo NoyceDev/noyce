@@ -207,6 +207,45 @@ for (const width of [1200, 390]) {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
   });
 
+  test(`Running names each chat and dates a machine read from another day at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    const yesterday = new Date(Date.now() - 26 * 3600 * 1000);
+    await page.route(`${origin}/**`, route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/') return route.fulfill({ path: path.join(assets, 'app-ui.html') });
+      if (url.pathname === '/app/app.js') return route.fulfill({ path: path.join(assets, 'app-ui.js') });
+      if (url.pathname === '/app/app.css') return route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css') });
+      if (url.pathname === '/api/v1/sessions') return route.fulfill({ json: { sessions: [] } });
+      if (url.pathname === '/api/v1/command') {
+        const request = route.request().postDataJSON();
+        const chat = (id: string, title: string | null) => ({ session_id: id, agent: 'codex', title, tasks_notice: null, process_notice: null, processes: [], ports: [],
+          tasks: [{ id: `${id}-job`, label: 'npm run dev', state: 'running', elapsed_seconds: 180, trust: 'estimated' }] });
+        if (request.type === 'running') return route.fulfill({ json: {
+          type: 'running', observed_at: new Date().toISOString(),
+          chats: [chat('a', 'Fix the login page'), chat('b', 'Upgrade the build'), chat('c', null)],
+          docker: { available: true, trust: 'exact', containers: [] }, kubernetes: { available: true, trust: 'exact', pods: [] },
+          machines: [{ id: 'vm', name: 'Lab VM', checked_at: yesterday.toISOString(), docker: { available: true, trust: 'exact', containers: [] }, kubernetes: { available: true, trust: 'exact', pods: [] } }],
+        } });
+        return route.fulfill({ json: { type: request.type } });
+      }
+      return route.fulfill({ status: 404 });
+    });
+    await page.goto(`${origin}/#/running`);
+    const chats = page.getByRole('region', { name: 'Chats' });
+    // Two chats with one agent read apart by their titles; the agent is named, never its id.
+    await expect(chats.getByText('Fix the login page')).toBeVisible();
+    await expect(chats.getByText('Upgrade the build')).toBeVisible();
+    await expect(chats.getByText('Codex', { exact: true })).toHaveCount(3);
+    await expect(chats.getByText('codex', { exact: true })).toHaveCount(0);
+    // An estimate leads with "about".
+    await expect(chats.getByText('running, about 3m').first()).toBeVisible();
+    // A read from yesterday carries its date, so it never passes for today's.
+    const checked = page.getByRole('region', { name: 'On Lab VM' }).locator('time');
+    await expect(checked).toHaveText(await page.evaluate((iso) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }), yesterday.toISOString()));
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  });
+
   test(`Running page says Docker and kubectl are missing instead of showing zero at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 840 });
     await page.route(`${origin}/**`, route => {

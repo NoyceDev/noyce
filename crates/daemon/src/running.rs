@@ -54,6 +54,7 @@ fn job_logs(paths: Vec<String>) -> Vec<String> {
 struct ChatInput {
     id: String,
     agent: String,
+    title: Option<String>,
     host: Option<noyce_pty::SessionRecord>,
     sources: Vec<String>,
 }
@@ -119,6 +120,7 @@ fn inputs(
             vec![]
         };
         out.push(ChatInput {
+            title: crate::conversation_title(db, &root),
             id: root,
             agent,
             host,
@@ -502,7 +504,7 @@ fn inspect_with_containers(
         if all && processes.is_empty() && tasks.is_empty() {
             continue;
         }
-        chats.push(json!({"session_id":input.id,"agent":input.agent,"tasks":tasks,"tasks_notice":tasks_notice,
+        chats.push(json!({"session_id":input.id,"agent":input.agent,"title":input.title,"tasks":tasks,"tasks_notice":tasks_notice,
             "processes":processes,"ports":ports,"process_notice":process_notice,"attribution_trust":"estimated","observed_at":now}));
     }
     let mut out = json!({"type":"running","chats":chats,"observed_at":now});
@@ -703,6 +705,7 @@ mod tests {
         let input = ChatInput {
             id: "owned-fixture".into(),
             agent: "codex".into(),
+            title: None,
             sources: vec![],
             host: Some(noyce_pty::SessionRecord {
                 session_id: "owned-fixture".into(),
@@ -782,6 +785,7 @@ mod tests {
         let input = || ChatInput {
             id: "antigravity-fixture".into(),
             agent: "antigravity".into(),
+            title: None,
             sources: vec![transcript.to_string_lossy().into_owned()],
             host: Some(noyce_pty::SessionRecord {
                 session_id: "antigravity-fixture".into(),
@@ -866,6 +870,7 @@ mod tests {
         let chat = |agent: &str, path: &Path| ChatInput {
             id: format!("{agent}-chat"),
             agent: agent.into(),
+            title: Some(format!("{agent} dev server")),
             host: None,
             sources: vec![path.to_string_lossy().into_owned()],
         };
@@ -874,6 +879,8 @@ mod tests {
             false,
         );
         let codex = &reply["chats"][0];
+        // Named by its title, so two chats with one agent tell apart.
+        assert_eq!(codex["title"], "codex dev server");
         assert_eq!(codex["tasks"][0]["label"], "npm run dev");
         assert_eq!(codex["tasks"][0]["state"], "running");
         assert!(codex["tasks_notice"].is_null());
@@ -1091,6 +1098,7 @@ mod push_tests {
         let input = ChatInput {
             id: "fixture".into(),
             agent: "claude-code".into(),
+            title: None,
             host: None,
             sources: vec![],
         };
