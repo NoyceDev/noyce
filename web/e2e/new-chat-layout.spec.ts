@@ -1,0 +1,199 @@
+// Issue #709: the new chat screen opens on the message box. The last folder and agent are already
+// picked, so a returning person types and sends; every other choice is one click away.
+import path from 'node:path';
+import type { Locator, Page, Route } from '@playwright/test';
+import { expect, test } from './fixtures';
+
+const APP_JS = process.env.NOYCE_E2E_APP_JS || path.resolve(__dirname, '../../crates/daemon/src/app-ui.js');
+const SITE = process.platform === 'win32' ? 'C:\\work\\site' : '/work/site';
+const REPOS = Array.from({ length: 9 }, (_, i) => ({
+  provider: 'github', full_name: `acme/repo-${i + 1}`, owner: 'acme', name: `repo-${i + 1}`, clone_url: `https://github.com/acme/repo-${i + 1}.git`,
+  default_branch: 'main', private: false, updated_at: `2026-12-${String(10 - i).padStart(2, '0')}T00:00:00Z`,
+}));
+
+interface World {
+  /** Whether the agent CLIs are installed on this computer, as the model catalog says. */
+  installed?: boolean;
+  /** Patches each listed chat, e.g. to make it one Noyce cannot continue. */
+  chat?: Record<string, unknown> | null;
+}
+
+/** Answers projects, repositories and launches here; the real daemon answers the rest. */
+async function world(page: Page, setup: World = {}) {
+  const seen = { launches: [] as Record<string, unknown>[] };
+  const installed = setup.installed ?? true;
+  await page.addInitScript(() => localStorage.setItem('noyce-new-chat-agent', JSON.stringify('codex')));
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: APP_JS, contentType: 'text/javascript' }));
+  await page.route('**/api/v1/projects?**', (route) => route.fulfill({ json: [{ id: 'site', name: 'site', repo_root: SITE, last_active: new Date().toISOString(), archived: false, place: { kind: 'local' } }] }));
+  await page.route('**/api/v1/model-catalog**', async (route) => {
+    const response = await route.fetch();
+    const json = await response.json() as { providers?: Record<string, unknown>[] };
+    for (const p of json.providers ?? []) p.installed = installed;
+    return route.fulfill({ response, json });
+  });
+  if (setup.chat !== undefined) {
+    await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json() as { sessions?: Record<string, unknown>[] };
+      json.sessions = setup.chat === null ? [] : (json.sessions ?? []).map((s) => ({ ...s, ...setup.chat }));
+      return route.fulfill({ response, json });
+    });
+    if (setup.chat === null) await page.route('**/api/v1/sessions/hosted', (route) => route.fulfill({ json: { sessions: [] } }));
+  }
+  await page.route('**/api/v1/command', (route: Route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    const type = String(body.type || '');
+    if (type === 'generic_clis' && !installed) return route.fulfill({ json: { type, clis: [] } });
+    if (type === 'project_trust_get' || type === 'project_trust') return route.fulfill({ json: { type: 'project_trust', level: 'ask', projects: [] } });
+    if (type === 'repo_sources') return route.fulfill({ json: { type, providers: [{ provider: 'github', name: 'GitHub', via: 'connection' }] } });
+    if (type === 'repo_list') {
+      const query = String(body.query || '');
+      return route.fulfill({ json: { type, provider: 'github', items: REPOS.filter((r) => r.full_name.includes(query)), page: 1, has_more: false, owners: ['acme', 'me'] } });
+    }
+    if (type === 'repo_branches') return route.fulfill({ json: { type, branches: ['main', 'develop'], default_branch: 'main' } });
+    return route.fallback();
+  });
+  await page.route('**/api/v1/sessions/launch', (route) => {
+    seen.launches.push(route.request().postDataJSON());
+    return route.fulfill({ status: 422, json: { ok: false, message: 'The agent stopped before it started' } });
+  });
+  return seen;
+}
+
+const folderChip = (page: Page) => page.getByRole('button', { name: /^Folder: / });
+const optionsButton = (page: Page) => page.locator('.home .composer .bar').getByRole('button', { name: /^Options/ });
+
+async function box(locator: Locator) {
+  const b = await locator.boundingBox();
+  if (!b) throw new Error('not on screen');
+  return b;
+}
+
+for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+  test.describe(`at ${width} px`, () => {
+    test.beforeEach(async ({ page }) => { await page.setViewportSize({ width, height }); });
+
+    test('a returning person sends in one step, in the last folder with the last agent', async ({ page, openApp }) => {
+      const seen = await world(page);
+      await openApp('#/');
+      await expect(folderChip(page)).toHaveAccessibleName('Folder: site on This computer');
+      await expect(page.locator('.home .composer .bar .model-btn').first()).toContainText('Codex');
+      // Nothing else stands between the greeting and the box.
+      for (const gone of [page.getByRole('radiogroup', { name: 'Start from' }), page.getByRole('combobox', { name: 'Compare with another agent' }), page.getByRole('checkbox', { name: 'Isolate in worktree' }), page.getByRole('listbox', { name: /repositories/ })]) {
+        await expect(gone).toHaveCount(0);
+      }
+      await page.locator('#composer-input').fill('Fix the flaky test');
+      await page.keyboard.press('Enter');
+      await expect.poll(() => seen.launches.length).toBe(1);
+      expect(seen.launches[0]).toMatchObject({ agent: 'codex', repo_path: SITE, worktree: false });
+
+      // A launch that fails says so right by the box, and keeps the message.
+      const alert = page.locator('.home .composer-wrap > [role="alert"]');
+      await expect(alert).toContainText('The agent stopped before it started');
+      const [a, c] = [await box(alert), await box(page.locator('.home .composer'))];
+      expect(c.y - (a.y + a.height)).toBeGreaterThanOrEqual(0);
+      expect(c.y - (a.y + a.height)).toBeLessThanOrEqual(16);
+      await expect(page.locator('#composer-input')).toHaveValue('Fix the flaky test');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      if (width < 900) for (const control of [folderChip(page), optionsButton(page), page.getByRole('button', { name: 'Send' })]) expect((await box(control)).height).toBeGreaterThanOrEqual(44);
+    });
+
+    test('Options next to Send holds Compare with and Isolate in worktree', async ({ page, openApp }) => {
+      const seen = await world(page);
+      await openApp('#/');
+      const options = optionsButton(page);
+      const [o, s] = [await box(options), await box(page.getByRole('button', { name: 'Send' }))];
+      expect(s.x - (o.x + o.width)).toBeLessThanOrEqual(56);
+      expect(Math.abs((o.y + o.height / 2) - (s.y + s.height / 2))).toBeLessThanOrEqual(4);
+      await expect(options).toHaveAttribute('aria-expanded', 'false');
+      await options.click();
+      const menu = page.getByRole('dialog', { name: 'Options' });
+      await expect(menu.getByRole('combobox', { name: 'Compare with another agent' })).toBeVisible();
+      const isolate = menu.getByRole('checkbox', { name: 'Isolate in worktree' });
+      await isolate.check();
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveCount(0);
+      await expect(options).toBeFocused();
+      await expect(options).toHaveAccessibleName(/Isolate in worktree/);
+      await page.locator('#composer-input').fill('Try it in a worktree');
+      await page.keyboard.press('Enter');
+      await expect.poll(() => seen.launches.length).toBe(1);
+      expect(seen.launches[0]).toMatchObject({ worktree: true });
+    });
+
+    test('Repository opens a picker with at most five recent repositories and a search', async ({ page, openApp }) => {
+      await world(page);
+      await openApp('#/');
+      const chip = folderChip(page);
+      await chip.click();
+      await page.getByRole('menuitem', { name: 'Start from a repository...' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Start from a repository' });
+      await expect(dialog).toBeVisible();
+      // Where the repository is, the account and Refresh sit in the picker's header.
+      await expect(dialog.getByRole('radiogroup', { name: 'Where the repository is' }).getByRole('radio', { name: 'Clone URL' })).toBeVisible();
+      await expect(dialog.getByRole('combobox', { name: 'Account or organization' })).toBeVisible();
+      await expect(dialog.getByRole('button', { name: 'Refresh' })).toBeVisible();
+      const list = dialog.getByRole('listbox', { name: 'Recent GitHub repositories' });
+      await expect(list.getByRole('option')).toHaveCount(5);
+      await expect(list.getByRole('option').first()).toContainText('acme/repo-1');
+      await dialog.getByRole('searchbox', { name: 'Search GitHub repositories' }).fill('repo-9');
+      const found = dialog.getByRole('listbox', { name: 'GitHub repositories' });
+      await expect(found.getByRole('option')).toHaveCount(1);
+      await found.getByRole('option', { name: /acme\/repo-9/ }).click();
+      await expect(dialog.getByRole('combobox', { name: 'Branch' })).toContainText('Default branch (main)');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await dialog.getByRole('button', { name: 'Use repository' }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^Repository: acme\/repo-9/ })).toBeFocused();
+
+      // Escape closes the picker without a choice and puts focus back where it was.
+      await page.getByRole('button', { name: /^Repository: / }).click();
+      await page.getByRole('menuitemradio', { name: 'site' }).click();
+      await expect(folderChip(page)).toHaveAccessibleName('Folder: site on This computer');
+      await folderChip(page).click();
+      await page.getByRole('menuitem', { name: 'Start from a repository...' }).click();
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(folderChip(page)).toBeFocused();
+    });
+  });
+}
+
+test('Continue shows a chat Noyce can continue, on one line', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await world(page);
+  await openApp('#/');
+  const resume = page.getByRole('button', { name: /^Continue "/ });
+  await expect(resume).toBeVisible();
+  const line = await resume.evaluate((el) => parseFloat(getComputedStyle(el.querySelector('.t') ?? el).lineHeight) || 20);
+  expect((await box(resume)).height).toBeLessThanOrEqual(Math.max(44, line * 1.5 + 16));
+});
+
+for (const [what, chat] of [['only chats Noyce cannot continue', { can_continue_here: false }], ['no chats', null]] as const) {
+  test(`Continue is not shown with ${what}`, async ({ page, openApp }) => {
+    await world(page, { chat });
+    await openApp('#/');
+    await expect(page.locator('.home .composer')).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(page.getByRole('button', { name: /^Continue "/ })).toHaveCount(0);
+  });
+}
+
+for (const width of [1440, 390]) {
+  test(`with no agent CLI one setup card replaces the controls at ${width} px`, async ({ page, openApp }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await world(page, { installed: false });
+    await openApp('#/');
+    const card = page.getByRole('region', { name: 'Set up an agent' });
+    await expect(card).toBeVisible({ timeout: 30000 });
+    await expect(card).toContainText('No agent CLI found. Install Claude Code, Codex, Antigravity or OpenCode, then refresh.');
+    await expect(card.getByText('npm install -g @openai/codex')).toBeVisible();
+    await expect(page.locator('#composer-input')).toHaveCount(0);
+    await expect(optionsButton(page)).toHaveCount(0);
+    const refreshed = page.waitForResponse((r) => r.url().includes('/api/v1/model-catalog') && r.url().includes('refresh=true'));
+    await card.getByRole('button', { name: 'Refresh' }).click();
+    await refreshed;
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}

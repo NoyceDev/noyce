@@ -16,6 +16,18 @@ export const test = base.extend<Fixtures, { daemon: Daemon }>({
     },
     { scope: 'worker' },
   ],
+  // CI machines have no agent CLIs, and a new chat with none shows a setup card instead of the
+  // message box (issue #709). Unless a test answers the catalog itself, the test daemon's console
+  // runs as on a developer's computer with Claude Code installed.
+  page: async ({ page, daemon }, use) => {
+    await page.route(`${daemon.base}/api/v1/model-catalog**`, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json() as { providers?: { agent?: string; installed?: boolean | null }[] };
+      for (const p of json.providers ?? []) if (p.agent === 'claude' && p.installed === false) p.installed = true;
+      await route.fulfill({ response, json });
+    });
+    await use(page);
+  },
   openApp: async ({ page, daemon }, use) => {
     await use(async (hash = '') => {
       await page.goto(`${daemon.consoleUrl}${hash}`);

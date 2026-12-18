@@ -95,7 +95,7 @@ for (const agent of ['codex', 'claude-code'] as const) {
     await record(page);
     await openApp('#/');
     // The new chat starts in the seeded project once the project list has loaded.
-    await expect(page.getByRole('main').getByRole('button', { name: 'sample-project', exact: true })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('button', { name: 'Folder: sample-project on This computer', exact: true })).toBeVisible();
     await page.getByPlaceholder(/Ask/i).fill('hi');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     const trust = page.getByRole('dialog', { name: /^How should agents work in / });
