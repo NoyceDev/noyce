@@ -3,7 +3,7 @@
 import { foldersFor, pickFolder, pickTarget, placeBlock, projectsChanged, seedPlace, settlePlace, stoppedDistro, type Distro, type NewChatPlace, type Place } from '../data/new-chat-place';
 import { loadMachines, type Machine } from '../data/machines';
 import { Select, SelectOption } from '../ui/Select';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { dotState } from '../data/activity';
 import type { Chat, Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
@@ -394,6 +394,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
 
   const stopped = stoppedDistro(target, distros);
   const blocked = placeBlock(target, distros, machines);
+  const blockedId = useId();
   // Compare with and Isolate in worktree, in the Options menu by Send. Compare offers the agents
   // the agent menu can start where the chat runs: installed ones, terminal and plugin agents too.
   const options = (startable: { agent: string; name: string }[]) => (
@@ -470,7 +471,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           onCancel={() => { void source.command({ type: 'repo_prep_cancel', id: prep.id }, 'repo_prep', 15000).then((r) => setPrep(r.prep as RepoPrep)).catch((e) => setError(reason(e, 'Cancel did not reach your desktop'))); }}
           onRetry={() => { const pending = repoSend.current; if (pending) void startRepo(pending.text, pending.options); }}
           onClose={() => { setPrep(null); repoSend.current = null; }} />}
-        {blocked ? <p className="notice small" role="status">{blocked}</p>
+        {blocked ? <p id={blockedId} className="notice small" role="status">{blocked}</p>
           : startFrom === 'folder' && stopped && <p className="small faint" role="status">{stopped} is not running. Noyce starts it when you send.</p>}
         {error && <p className="error" role="alert">{error}</p>}
         <Composer
@@ -499,6 +500,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           }}
           busy={busy}
           sendBlocked={Boolean(blocked)}
+          sendBlockedBy={blockedId}
           placeholder={busy ? (startFrom === 'repo' ? 'Preparing the repository...' : 'Starting the agent...') : 'Ask anything, / for commands'}
           onPreviewFile={(file) => {
             void previewLocalFile(file)

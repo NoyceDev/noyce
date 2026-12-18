@@ -908,6 +908,10 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   const offlineStamp = offlineAt ? stamp(offlineAt) : '';
   const offlineCopy = cachedChatBanner(linkState, offlineStamp);
   const offlineSaveProblem = source.offlineSaveProblem?.(chat.id);
+  // A card above answers the agent here, so a banner sending you to its terminal would ask twice.
+  const setupShown = Boolean(setup) && !(approvals.length > 0 && (setup?.blocker === 'permission' || setup?.blocker === 'setup'));
+  // What says why Send is off: the offline banner, or the setup step.
+  const blockedId = useId();
   // Images open in a lightbox over the chat; Open in pane hands the same picture to a pane.
   const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
   const openPreview = (p: Preview) => {
@@ -1061,8 +1065,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         {error && !(toast && noteNewer) ? <p className="chat-toast notice" role="alert"><span className="grow">{error}</span><button type="button" className="icon-btn chat-toast-close" aria-label="Dismiss" onClick={() => setError('')}><Icon name="close" size={14} /></button></p>
           : toast && <p className={`transient-notice chat-toast${toastIsProblem(toast) ? ' notice' : ''}`} data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
         <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
-        {/* A card above answers the agent here, so a banner sending you to its terminal would ask twice. */}
-        {setup && !(approvals.length > 0 && (setup.blocker === 'permission' || setup.blocker === 'setup')) && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
+        {setup && setupShown && <div id={isOffline ? undefined : blockedId} className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
         {chat.hibernated && (
           <div className="hibernated-banner" role="status">
             <span className="hibernated-badge" title="Hibernated"><Icon name="moon" size={12} /><span className="sr-only">Hibernated</span></span>
@@ -1085,7 +1088,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           </div>
         )}
         {isOffline && (
-          <div className="offline-chat-banner" role="status">
+          <div id={blockedId} className="offline-chat-banner" role="status">
             <span className="offline-badge">{offlineCopy.badge}</span>
             <span className="grow">{offlineCopy.text}</span>
           </div>
@@ -1148,6 +1151,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           running={((chat.state === 'running' && !settled) || Boolean(setup?.busy)) && !setup?.blocker && !setup?.limitMessage}
           hasQueued={Boolean(chat.queuedCount) && !setup?.blocker && !setup?.limitMessage}
           sendBlocked={Boolean(setup?.blocker) || isOffline}
+          sendBlockedBy={isOffline || (setup?.blocker && setupShown) ? blockedId : undefined}
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt').finally(reloadSetup)}
           stopping={busy.busy('interrupt')}
           onPreviewFile={(file) => { void previewLocalFile(file).then(openPreview).catch((e: Error) => setError(e.message)); }}

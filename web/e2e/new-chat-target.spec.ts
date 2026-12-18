@@ -209,6 +209,8 @@ test('a new chat asked for in a project on a machine that cannot take one stays 
   await expect(page.locator('.home .notice[role="status"]')).toContainText('New chats cannot start on devbox now. Offline at the last Test.');
   await send(page);
   await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled();
+  // The disabled Send says why, for a screen reader too.
+  await expect(page.getByRole('button', { name: 'Send' })).toHaveAccessibleDescription(/^New chats cannot start on devbox now\. Offline at the last Test\./);
   await page.waitForTimeout(500);
   expect(seen.sshLaunches).toEqual([]);
   expect(seen.launches).toEqual([]);
@@ -222,6 +224,7 @@ test('an old link to a folder in a distro that is not registered keeps it and sa
   await expect(folderChip(page)).toContainText('shop');
   await expect(page.locator('.home .notice[role="status"]')).toContainText('New chats cannot start in WSL: Ubuntu-22.04: that distribution is not installed on this computer, or WSL is off.');
   await send(page);
+  await expect(page.getByRole('button', { name: 'Send' })).toHaveAccessibleDescription(/^New chats cannot start in WSL: Ubuntu-22.04/);
   await page.waitForTimeout(500);
   expect(seen.launches).toEqual([]);
 });
