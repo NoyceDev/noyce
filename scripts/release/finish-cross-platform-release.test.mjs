@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertSignedManifest, closeUnlessMerged, publishRelease, releaseNotes, sha256Lines, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
+const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertSignedManifest, checksumsPr, closeUnlessMerged, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
 const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
 
 test('assertSignedManifest requires this version and at least one platform', () => {
@@ -281,5 +281,106 @@ exit 0
     process.env.PATH = PATH;
     delete process.env.PR_STATE;
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Step 5 against a clone of a local bare origin, with a stand-in gh on PATH: PR CI passes unless ci-fails exists,
+// and `pr merge` pushes the branch onto main as GitHub's squash merge would.
+function checksumsFixture() {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-checksums-'));
+  const clone = path.join(dir, 'clone');
+  const git = (...args) => execFileSync('git', args, { cwd: clone, encoding: 'utf8' }).trim();
+  execFileSync('git', ['init', '-q', '--bare', path.join(dir, 'origin.git')]);
+  execFileSync('git', ['init', '-q', clone]);
+  for (const [key, value] of [['user.name', 't'], ['user.email', 't@example.com'], ['commit.gpgsign', 'false']]) git('config', key, value);
+  git('checkout', '-q', '-b', 'main');
+  git('remote', 'add', 'origin', path.join(dir, 'origin.git'));
+  writeFileSync(path.join(clone, 'README'), 'noyce');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'release');
+  git('push', '-q', 'origin', 'main');
+  writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+echo "$*" >> "${dir}/calls"
+case "$1 $2" in
+  "pr list") cat "${dir}/open.json" 2>/dev/null || echo '[]' ;;
+  "pr create") echo 'https://github.com/NoyceDev/noyce/pull/9' ;;
+  "run list") echo "[{\\"databaseId\\":1,\\"headSha\\":\\"$(git -C "${clone}" rev-parse HEAD)\\"}]" ;;
+  "run watch") [ -e "${dir}/ci-fails" ] && exit 1 ;;
+  "run view") echo '{"conclusion":"failure"}' ;;
+  "pr view") echo '{"state":"OPEN"}' ;;
+  "pr merge") git -C "${clone}" push -q origin HEAD:main ;;
+esac
+exit 0
+`);
+  chmodSync(path.join(dir, 'gh'), 0o755);
+  const PATH = process.env.PATH;
+  process.env.PATH = `${dir}${path.delimiter}${PATH}`;
+  const recorded = ['web/public/downloads/SHA256SUMS', 'web/public/downloads/SHA256SUMS-v2.3.3.txt', 'web/public/downloads/THIRD_PARTY_NOTICES.html',
+    'web/public/downloads/noyce-android-console-v2.3.3.json', 'npm/noyce/THIRD_PARTY_NOTICES.html'];
+  return {
+    dir, clone, git,
+    // What step 4 writes before step 5.
+    write: (text) => { for (const file of recorded) { mkdirSync(path.dirname(path.join(clone, file)), { recursive: true }); writeFileSync(path.join(clone, file), text); } },
+    // A run stopped during step 5 left its commit on a checksums branch, pushed.
+    stopped: (branch, text) => { git('checkout', '-q', '-b', branch); for (const file of recorded) { mkdirSync(path.dirname(path.join(clone, file)), { recursive: true }); writeFileSync(path.join(clone, file), text); } git('add', '-A'); git('commit', '-q', '-m', 'checksums'); git('push', '-q', 'origin', branch); },
+    calls: () => { try { return readFileSync(path.join(dir, 'calls'), 'utf8'); } catch { return ''; } },
+    branches: () => [git('branch', '--list', 'chore/*'), git('ls-remote', '--heads', 'origin', 'refs/heads/chore/*')],
+    done: () => { process.env.PATH = PATH; rmSync(dir, { recursive: true, force: true }); },
+  };
+}
+
+const prList = 'pr list --state open --base main --search "chore(release): v2.3.3 checksums" in:title --limit 100 --json number,title,headRefName,url';
+
+test('a run stopped during the checksums PR CI is re-run onto the same PR', { skip: process.platform === 'win32' }, () => {
+  const f = checksumsFixture();
+  try {
+    const branch = 'chore/v2.3.3-checksums-old';
+    f.stopped(branch, 'stopped run');
+    writeFileSync(path.join(f.dir, 'open.json'), JSON.stringify([{ number: 7, title: 'chore(release): v2.3.3 checksums', headRefName: branch, url: 'https://github.com/NoyceDev/noyce/pull/7' }]));
+    leaveChecksumsBranch('2.3.3', f.clone);
+    assert.equal(f.git('branch', '--show-current'), 'main');
+    f.write('re-run');
+    checksumsPr('2.3.3', f.clone);
+    const merged = f.git('rev-parse', 'origin/main');
+    assert.equal(f.calls(), [prList, `run list --workflow ci.yml --branch ${branch} --limit 20 --json databaseId,headSha`, 'run watch 1 --exit-status',
+      `pr merge 7 --squash --delete-branch=false --match-head-commit ${merged}`, ''].join('\n'));
+    assert.equal(f.git('rev-parse', 'HEAD'), merged);
+    assert.equal(f.git('show', 'HEAD:web/public/downloads/SHA256SUMS'), 're-run');
+    assert.deepEqual(f.branches(), ['', '']);
+  } finally {
+    f.done();
+  }
+});
+
+test('a run stopped after the checksums PR merged skips the step and deletes its branches', { skip: process.platform === 'win32' }, () => {
+  const f = checksumsFixture();
+  try {
+    f.stopped('chore/v2.3.3-checksums-old', 'merged');
+    f.git('push', '-q', 'origin', 'HEAD:main');
+    leaveChecksumsBranch('2.3.3', f.clone);
+    assert.equal(f.git('branch', '--show-current'), 'main');
+    // The setup then fast-forwards main to origin/main.
+    f.git('fetch', '-q', 'origin', 'main');
+    f.git('merge', '-q', '--ff-only', 'origin/main');
+    f.write('merged');
+    checksumsPr('2.3.3', f.clone);
+    assert.equal(f.calls(), '');
+    assert.deepEqual(f.branches(), ['', '']);
+  } finally {
+    f.done();
+  }
+});
+
+test('a checksums PR whose CI fails is closed, and the checkout goes back to main', { skip: process.platform === 'win32' }, () => {
+  const f = checksumsFixture();
+  try {
+    f.write('new');
+    writeFileSync(path.join(f.dir, 'ci-fails'), '');
+    assert.throws(() => checksumsPr('2.3.3', f.clone), /Run 1 ended as failure/);
+    assert.equal(f.git('branch', '--show-current'), 'main');
+    assert.match(f.calls(), /^pr list .*\npr create --base main --head chore\/v2\.3\.3-checksums-\w+ /);
+    assert.match(f.calls(), /\nrun watch 1 --exit-status\nrun view 1 --json conclusion\npr view 9 --json state\npr close 9 --delete-branch\n$/);
+  } finally {
+    f.done();
   }
 });

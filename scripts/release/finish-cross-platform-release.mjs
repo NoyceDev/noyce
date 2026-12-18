@@ -174,6 +174,78 @@ export function closeUnlessMerged(prNumber) {
   try { run('gh', ['pr', 'close', prNumber, '--delete-branch']); } catch { log('release', `could not close checksums PR #${prNumber}; close it by hand`); }
 }
 
+/** Leaves the checksums branch a run stopped during step 5 left checked out. */
+export function leaveChecksumsBranch(version, cwd = root) {
+  // Back on main, this run reaches step 5 again and pushes onto that PR instead of stopping at the main check.
+  // Stopped after the merge, the setup's fast-forward brings in the merged checksums, and step 5 finds them on main.
+  if (run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd }).trim().startsWith(`chore/v${version}-checksums-`)) {
+    run('git', ['checkout', '-f', 'main'], { cwd });
+    log('setup', 'was on a checksums branch from a stopped run; checked out main');
+  }
+}
+
+/**
+ * Step 5: commits the files the release records on a checksums branch, opens (or reuses) its PR and merges it
+ * once its CI passes, then deletes the branch. Skipped when they are already on main.
+ */
+export function checksumsPr(version, cwd = root) {
+  const git = (args) => run('git', args, { cwd });
+  // The notices and the Android console bundle come from the Windows preparation (prepare-windows-release.mjs);
+  // the npm shim's tracked notices copy is written in step 2. Leaving any of them out would stop the next run's clean-tree check.
+  const recorded = ['web/public/downloads/SHA256SUMS', `web/public/downloads/SHA256SUMS-v${version}.txt`,
+    'web/public/downloads/THIRD_PARTY_NOTICES.html', `web/public/downloads/noyce-android-console-v${version}.json`,
+    'npm/noyce/THIRD_PARTY_NOTICES.html'];
+  // Merged checksums branches, locally and on origin; a re-run finds none left.
+  const deleteChecksumsBranches = () => {
+    const pattern = `chore/v${version}-checksums-*`;
+    for (const branch of git(['branch', '--list', '--format=%(refname:short)', pattern]).split('\n').filter(Boolean)) git(['branch', '-D', branch]);
+    for (const line of git(['ls-remote', '--heads', 'origin', `refs/heads/${pattern}`]).split('\n').filter(Boolean)) {
+      // GitHub deletes a merged PR's branch itself, so it can be gone by now.
+      try { git(['push', 'origin', '--delete', line.split('\t')[1].replace('refs/heads/', '')]); } catch {}
+    }
+  };
+  if (!git(['status', '--porcelain', '--', ...recorded]).trim()) {
+    log('release', 'checksums, notices and console bundle already on main (re-run)');
+    deleteChecksumsBranches();
+  } else {
+    const title = `chore(release): v${version} checksums`;
+    // A run that was stopped mid-way can leave its PR open: push onto that branch instead of opening a second one.
+    const open = JSON.parse(run('gh', ['pr', 'list', '--state', 'open', '--base', 'main', '--search', `"${title}" in:title`, '--limit', '100', '--json', 'number,title,headRefName,url'], { cwd }))
+      .find((pr) => pr.title === title);
+    // A fresh branch otherwise, named uniquely so it never collides with a closed PR's branch.
+    const branch = open?.headRefName ?? `chore/v${version}-checksums-${Date.now().toString(36)}`;
+    let prNumber = open ? String(open.number) : '';
+    try {
+      git(['checkout', '-B', branch]);
+      git(['add', ...recorded]);
+      git(['commit', '-s', '-m', `${title}\n\nRecord SHA-256 checksums for all release assets, the third-party notices and the Android console bundle.`]);
+      git(['push', '--force', 'origin', branch]);
+      if (open) {
+        log('release', `checksums PR (reused): ${open.url}`);
+      } else {
+        const prUrl = run('gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', title,
+          '--body', 'Record SHA-256 checksums for all release assets.'], { cwd }).trim();
+        log('release', `checksums PR: ${prUrl}`);
+        prNumber = prUrl.split('/').pop();
+      }
+      // Never merge without a watched, green CI run of this exact commit, and merge only that commit.
+      const checkedHead = git(['rev-parse', 'HEAD']).trim();
+      waitForBranchCi(branch, checkedHead);
+      run('gh', ['pr', 'merge', prNumber, '--squash', '--delete-branch=false', '--match-head-commit', checkedHead], { cwd });
+    } catch (error) {
+      // Back to main, with the PR closed, so a re-run starts from the same place instead of stopping on this branch.
+      git(['checkout', '-f', 'main']);
+      try { git(['pull', '--ff-only', 'origin', 'main']); } catch { /* the next run fast-forwards */ }
+      if (prNumber) closeUnlessMerged(prNumber);
+      throw error;
+    }
+    git(['checkout', 'main']);
+    git(['pull', '--ff-only', 'origin', 'main']);
+    deleteChecksumsBranches();
+    log('release', 'checksums PR merged and its branch deleted');
+  }
+}
+
 /** The body of CHANGELOG.md's `## <version>` section, its `###` subsections included; '' when there is none. */
 export function releaseNotes(changelog, version) {
   const lines = changelog.split(/\r?\n/);
@@ -282,13 +354,7 @@ if (!existsSync(path.join(downloads, 'latest.json'))) {
 const manifest = JSON.parse(readFileSync(path.join(downloads, 'latest.json'), 'utf8'));
 assertSignedManifest(manifest, version);
 assertManifestSignatures(manifest, key);
-// A run stopped during step 5 can leave the checkout on its checksums branch: go back to main, so this
-// run reaches step 5 again and pushes onto that PR instead of stopping here. Stopped after the merge, the
-// fast-forward below brings in the merged checksums, and step 5 finds them on main.
-if (!dryRun && run('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim().startsWith(`chore/v${version}-checksums-`)) {
-  run('git', ['checkout', '-f', 'main']);
-  log('setup', 'was on a checksums branch from a stopped run; checked out main');
-}
+if (!dryRun) leaveChecksumsBranch(version);
 // The release files prepare-windows-release.mjs brought down are ignored or skipped by uncommittedChanges; the checksums PR commits them.
 // Step 2 rewrites the npm shim's tracked notices copy, so a re-run after a later gate failed finds it changed.
 if (uncommittedChanges(root)) {
@@ -468,60 +534,7 @@ try {
   log('verify', 'all release gates passed');
 
   // --- Step 5: checksums PR ---
-  // The notices and the Android console bundle come from the Windows preparation (prepare-windows-release.mjs);
-  // the npm shim's tracked notices copy is written in step 2. Leaving any of them out would stop the next run's clean-tree check.
-  const recorded = ['web/public/downloads/SHA256SUMS', `web/public/downloads/SHA256SUMS-v${version}.txt`,
-    'web/public/downloads/THIRD_PARTY_NOTICES.html', `web/public/downloads/noyce-android-console-v${version}.json`,
-    'npm/noyce/THIRD_PARTY_NOTICES.html'];
-  // Merged checksums branches, locally and on origin; a re-run finds none left.
-  const deleteChecksumsBranches = () => {
-    const pattern = `chore/v${version}-checksums-*`;
-    for (const branch of run('git', ['branch', '--list', '--format=%(refname:short)', pattern]).split('\n').filter(Boolean)) run('git', ['branch', '-D', branch]);
-    for (const line of run('git', ['ls-remote', '--heads', 'origin', `refs/heads/${pattern}`]).split('\n').filter(Boolean)) {
-      // GitHub deletes a merged PR's branch itself, so it can be gone by now.
-      try { run('git', ['push', 'origin', '--delete', line.split('\t')[1].replace('refs/heads/', '')]); } catch {}
-    }
-  };
-  if (!run('git', ['status', '--porcelain', '--', ...recorded]).trim()) {
-    log('release', 'checksums, notices and console bundle already on main (re-run)');
-    deleteChecksumsBranches();
-  } else {
-    const title = `chore(release): v${version} checksums`;
-    // A run that was stopped mid-way can leave its PR open: push onto that branch instead of opening a second one.
-    const open = JSON.parse(run('gh', ['pr', 'list', '--state', 'open', '--base', 'main', '--search', `"${title}" in:title`, '--limit', '100', '--json', 'number,title,headRefName,url']))
-      .find((pr) => pr.title === title);
-    // A fresh branch otherwise, named uniquely so it never collides with a closed PR's branch.
-    const branch = open?.headRefName ?? `chore/v${version}-checksums-${Date.now().toString(36)}`;
-    let prNumber = open ? String(open.number) : '';
-    try {
-      run('git', ['checkout', '-B', branch]);
-      run('git', ['add', ...recorded]);
-      run('git', ['commit', '-s', '-m', `${title}\n\nRecord SHA-256 checksums for all release assets, the third-party notices and the Android console bundle.`]);
-      run('git', ['push', '--force', 'origin', branch]);
-      if (open) {
-        log('release', `checksums PR (reused): ${open.url}`);
-      } else {
-        const prUrl = run('gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', title,
-          '--body', 'Record SHA-256 checksums for all release assets.']).trim();
-        log('release', `checksums PR: ${prUrl}`);
-        prNumber = prUrl.split('/').pop();
-      }
-      // Never merge without a watched, green CI run of this exact commit, and merge only that commit.
-      const checkedHead = run('git', ['rev-parse', 'HEAD']).trim();
-      waitForBranchCi(branch, checkedHead);
-      run('gh', ['pr', 'merge', prNumber, '--squash', '--delete-branch=false', '--match-head-commit', checkedHead]);
-    } catch (error) {
-      // Back to main, with the PR closed, so a re-run starts from the same place instead of stopping on this branch.
-      run('git', ['checkout', '-f', 'main']);
-      try { run('git', ['pull', '--ff-only', 'origin', 'main']); } catch { /* the next run fast-forwards */ }
-      if (prNumber) closeUnlessMerged(prNumber);
-      throw error;
-    }
-    run('git', ['checkout', 'main']);
-    run('git', ['pull', '--ff-only', 'origin', 'main']);
-    deleteChecksumsBranches();
-    log('release', 'checksums PR merged and its branch deleted');
-  }
+  checksumsPr(version);
 
   // --- Step 6: GitHub release ---
   // --target is the commit the tag points to (tagCommit, above): an annotated tag's own object id makes the
