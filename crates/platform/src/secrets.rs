@@ -145,7 +145,11 @@ fn secret_service_available() -> bool {
     {
         return false;
     }
+    static SECRET_TOOL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty())
+        // A session bus without secret-tool (WSL, minimal desktops) made every read search PATH
+        // for it, ~50 ms each on WSL; look once per run. Installing it later needs a restart.
+        && *SECRET_TOOL.get_or_init(|| crate::executables::on_path("secret-tool"))
 }
 
 /// Returns the active OS/headless secret storage backend description for diagnostics.
@@ -464,6 +468,12 @@ mod tests {
 
         delete_secret_at(&path).expect("delete");
         assert_eq!(load_secret_at(&path).expect("after delete"), None);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn secret_service_is_only_used_when_secret_tool_is_installed() {
+        assert!(!secret_service_available() || crate::executables::on_path("secret-tool"));
     }
 
     #[test]
