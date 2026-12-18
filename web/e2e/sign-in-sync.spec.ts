@@ -7,7 +7,8 @@ let fixture: Awaited<ReturnType<typeof componentFixture>>;
 test.beforeAll(async () => { fixture = await componentFixture('fixtures/sign-in-sync.tsx'); });
 test.afterAll(async () => { await fixture?.dispose(); });
 
-test('an older answer landing last does not flip the switch back', async ({ page }) => {
+type Page = import('@playwright/test').Page;
+async function open(page: Page) {
   await page.clock.install();
   await page.route('https://sign-in-sync.test/**', (route) => {
     const pathname = new URL(route.request().url()).pathname;
@@ -16,8 +17,15 @@ test('an older answer landing last does not flip the switch back', async ({ page
     return route.fulfill({ contentType: 'text/html', body: '<script>window.process={env:{}};</script><link rel="stylesheet" href="/app.css"><div id="root"></div><script src="/fixture.js"></script>' });
   });
   await page.goto('https://sign-in-sync.test/');
-  const answer = (i: number, enabled: boolean) => page.evaluate(([n, on]) => (window as unknown as { __held: { answer: (on: boolean) => void }[] }).__held[n as number].answer(on as boolean), [i, enabled]);
+  type Held = { answer: (on: boolean) => void; fail: (message: string) => void }[];
+  const answer = (i: number, enabled: boolean) => page.evaluate(([n, on]) => (window as unknown as { __held: Held }).__held[n as number].answer(on as boolean), [i, enabled]);
+  const fail = (i: number, message: string) => page.evaluate(([n, m]) => (window as unknown as { __held: Held }).__held[n as number].fail(m as string), [i, message]);
   const count = () => page.evaluate(() => (window as unknown as { __held: unknown[] }).__held.length);
+  return { answer, fail, count };
+}
+
+test('an older answer landing last does not flip the switch back', async ({ page }) => {
+  const { answer, count } = await open(page);
   await expect.poll(count).toBe(1);
   await answer(0, false);
   const toggle = page.getByRole('switch', { name: 'Keep agent sign-ins the same on my machines' });
@@ -33,3 +41,28 @@ test('an older answer landing last does not flip the switch back', async ({ page
   await page.clock.runFor(500);
   await expect(toggle).toHaveAttribute('aria-checked', 'true');
 });
+
+// A change can take up to 15 s (an SSH machine or a distro); the 20 s background read must not
+// drop its answer or its error when it lands after the read.
+for (const outcome of ['answer', 'error'] as const) {
+  test(`a slow change keeps its ${outcome} when a background read lands first`, async ({ page }) => {
+    const { answer, fail, count } = await open(page);
+    await expect.poll(count).toBe(1);
+    await answer(0, false);
+    const toggle = page.getByRole('switch', { name: 'Keep agent sign-ins the same on my machines' });
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await toggle.click();
+    await expect.poll(count).toBe(2);
+    // The background read comes due while the change is out, and (if it is sent) answers first.
+    await page.clock.runFor(20_000);
+    if (await count() === 3) await answer(2, false);
+    if (outcome === 'answer') {
+      await answer(1, true);
+      await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    } else {
+      await fail(1, 'The SSH machine did not answer.');
+      await expect(page.getByRole('alert')).toHaveText('The SSH machine did not answer.');
+      await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    }
+  });
+}

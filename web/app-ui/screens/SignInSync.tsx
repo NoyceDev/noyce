@@ -37,11 +37,15 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
   // A background read and a change can both be in flight: only the newest answer shows, so an
   // older one landing last never flips a switch back.
   const latest = useRef(0);
+  // A change in flight (up to 15 s for a machine or distro): the background read skips its turn,
+  // or its answer would make the change's own answer, or its error, look stale and be dropped.
+  const changing = useRef(false);
   const send = useCallback(async (change: Record<string, unknown> = {}) => {
     // A background refresh leaves the switches usable.
     const acting = Object.keys(change).length > 0;
+    if (!acting && changing.current) return;
     const mine = ++latest.current;
-    if (acting) setBusy(true);
+    if (acting) { changing.current = true; setBusy(true); }
     try {
       const next = await source.command({ type: 'credential_sync', ...change }, 'credential_sync', 15000) as unknown as View;
       if (mine !== latest.current) return;
@@ -51,7 +55,7 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
       if (mine !== latest.current) return;
       setError(e instanceof Error && e.message ? e.message : 'Noyce did not answer. Try again.');
     } finally {
-      if (acting) setBusy(false);
+      if (acting) { changing.current = false; setBusy(false); }
     }
   }, [source]);
 
