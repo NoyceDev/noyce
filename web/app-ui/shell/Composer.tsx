@@ -289,10 +289,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // Only agents whose CLI is where the chat runs; an existing chat keeps its own, disabled with the reason.
   const rowOf = (key: string) => pickerRow(target?.ssh ? target.ssh.agents.includes(key) : catalogAgents?.[key]?.installed, key === agent, Boolean(sessionId));
   const shownCards = agentCards.filter((card) => rowOf(card.provider) !== 'hidden');
-  // Terminal agents run on this computer only; in a WSL distro only OpenCode, when it is there.
-  const terminalRows = target?.ssh ? [] : runOrigin.startsWith('wsl:')
-    ? (catalogAgents?.opencode?.installed ? [{ id: 'opencode', label: 'OpenCode', binary: 'opencode', installed: true }] : [])
-    : genericClis;
+  // Terminal agents installed where the chat runs (this computer or its WSL distro).
+  const terminalRows = target?.ssh ? [] : genericClis;
   // Agent presets from plugins that are on (Settings > Plugins); each starts its approved command.
   const pluginAgents = usePluginContributions(source).agents;
   const noAgentFound = target?.ssh
@@ -427,7 +425,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   useEffect(() => {
     if (!connected) return;
     let active = true;
-    source.command({ type: 'generic_clis' }, 'generic_clis', 5000)
+    setGenericClis([]);
+    source.command({ type: 'generic_clis', ...(runOrigin.startsWith('wsl:') ? { origin: runOrigin } : {}) }, 'generic_clis', 5000)
       .then((reply) => {
         // The daemon answers with `clis` of { id, name, binary, installed } (older builds: `specs` with `label`).
         const raw = Array.isArray(reply.clis) ? reply.clis : Array.isArray(reply.specs) ? reply.specs : null;
@@ -439,7 +438,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [source, connectionRevision, agentsRevision]);
+  }, [source, connectionRevision, runOrigin, agentsRevision]);
   useEffect(() => {
     if (!connected || !chips) return;
     let active = true;

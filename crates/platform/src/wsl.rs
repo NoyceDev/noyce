@@ -336,7 +336,7 @@ pub fn agent_scan_args(distro: &str) -> Option<Vec<String>> {
         .map(str::to_owned)
         .to_vec();
     args.push(noyce_core::agent_cli::unix_scan_script());
-    args.extend(noyce_core::agent_cli::binaries().map(str::to_owned));
+    args.extend(noyce_core::agent_cli::scan_programs().map(str::to_owned));
     Some(args)
 }
 
@@ -542,7 +542,12 @@ mod tests {
         assert_eq!(args[..5], ["-d", "Ubuntu-22.04", "--exec", "sh", "-c"]);
         assert!(args[5].contains("getent passwd") && args[5].contains("-lc"));
         assert_eq!(args[6], noyce_core::agent_cli::unix_scan_script());
-        assert_eq!(args[7..], ["claude", "codex", "agy", "opencode"]);
+        assert_eq!(
+            args[7..],
+            [
+                "claude", "codex", "agy", "opencode", "aider", "goose", "cline", "gemini"
+            ]
+        );
         assert!(agent_scan_args("-d").is_none());
         assert!(agent_scan_args("Ub untu").is_none());
     }
