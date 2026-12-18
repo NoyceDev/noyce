@@ -105,7 +105,7 @@ fn test_home() -> Option<PathBuf> {
             return None;
         }
         let exe = std::env::current_exe().ok()?;
-        let profile = exe.parent()?.parent()?;
+        let profile = cargo_test_profile(&exe)?;
         for entry in std::fs::read_dir(profile).into_iter().flatten().flatten() {
             let stale = entry
                 .metadata()
@@ -135,24 +135,37 @@ const TEST_HOME: &str = "noyce-test-home-";
 #[must_use]
 pub fn in_test_binary() -> bool {
     static TEST: OnceLock<bool> = OnceLock::new();
-    *TEST.get_or_init(|| std::env::current_exe().is_ok_and(|exe| cargo_test_binary(&exe)))
+    *TEST
+        .get_or_init(|| std::env::current_exe().is_ok_and(|exe| cargo_test_profile(&exe).is_some()))
 }
 
-/// `<anything>/deps/<name>-<16 hex digits>[.exe]`: cargo's test binary layout. A program merely
-/// installed in a folder named `deps` has no such hash.
-fn cargo_test_binary(exe: &Path) -> bool {
-    let hashed = exe
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .and_then(|stem| stem.rsplit_once('-'))
-        .is_some_and(|(name, hash)| {
-            !name.is_empty()
-                && hash.len() == 16
-                && hash
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        });
-    hashed && exe.parent().and_then(Path::file_name) == Some("deps".as_ref())
+/// `target/<profile>` when `exe` is in one of cargo's test binary layouts, named
+/// `<name>-<16 hex digits>[.exe]`:
+/// - `<profile>/deps/<name>-<hash>`;
+/// - `<profile>/build/<package>/<hash>/out/<name>-<hash>`, the build-dir layout newer cargo uses,
+///   where the folder above `out` carries the same hash.
+///
+/// A program merely installed in a folder named `deps` or `out` has no such hash.
+fn cargo_test_profile(exe: &Path) -> Option<&Path> {
+    let (name, hash) = exe.file_stem()?.to_str()?.rsplit_once('-')?;
+    let hashed = !name.is_empty()
+        && hash.len() == 16
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !hashed {
+        return None;
+    }
+    let parent = exe.parent()?;
+    if parent.file_name()? == "deps" {
+        return parent.parent();
+    }
+    let hashed_dir = parent.parent()?;
+    let build = hashed_dir.parent()?.parent()?;
+    (parent.file_name()? == "out"
+        && hashed_dir.file_name()? == hash
+        && build.file_name()? == "build")
+        .then(|| build.parent())?
 }
 
 fn warn_legacy_once(name: &str) {
@@ -199,14 +212,24 @@ mod tests {
             "/w/target/debug/deps/noyce_core-71144725b8a8a44d",
             "/w/target/release/deps/approval_hook-0123456789abcdef",
         ] {
-            assert!(cargo_test_binary(Path::new(test)), "{test}");
+            assert_eq!(
+                cargo_test_profile(Path::new(test)),
+                Path::new(test).parent().and_then(Path::parent),
+                "{test}"
+            );
         }
-        assert!(cargo_test_binary(
-            &Path::new("C:")
-                .join("w")
-                .join("deps")
-                .join("noyce_daemon-0123456789abcdef.exe")
-        ));
+        // Newer cargo's build-dir layout: the folder above `out` carries the binary's own hash.
+        assert_eq!(
+            cargo_test_profile(Path::new(
+                "/w/target/debug/build/noyce-core/bc0b02e2ccbbc117/out/noyce_core-bc0b02e2ccbbc117"
+            )),
+            Some(Path::new("/w/target/debug"))
+        );
+        let windows = Path::new("C:").join("w").join("deps");
+        assert_eq!(
+            cargo_test_profile(&windows.join("noyce_daemon-0123456789abcdef.exe")),
+            windows.parent()
+        );
         for real in [
             "/opt/vendor/deps/noyce",
             "/opt/vendor/deps/noyce-hook",
@@ -215,8 +238,11 @@ mod tests {
             "/opt/vendor/deps/noyce-0123456789ABCDEF",
             "/opt/vendor/deps/-0123456789abcdef",
             "/w/target/debug/noyce-0123456789abcdef",
+            "/opt/vendor/out/noyce-0123456789abcdef",
+            "/w/target/debug/build/noyce/0000000000000000/out/noyce-0123456789abcdef",
+            "/w/target/debug/elsewhere/noyce/0123456789abcdef/out/noyce-0123456789abcdef",
         ] {
-            assert!(!cargo_test_binary(Path::new(real)), "{real}");
+            assert_eq!(cargo_test_profile(Path::new(real)), None, "{real}");
         }
     }
 
@@ -226,7 +252,7 @@ mod tests {
     fn each_test_process_gets_its_own_home() {
         if user_dir("HOME").is_none() && user_dir("USERPROFILE").is_none() {
             let exe = std::env::current_exe().expect("exe");
-            let profile = exe.parent().and_then(Path::parent).expect("profile");
+            let profile = cargo_test_profile(&exe).expect("profile");
             assert_eq!(
                 home_dir(),
                 profile.join(format!("noyce-test-home-{}", std::process::id()))
