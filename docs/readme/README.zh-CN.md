@@ -21,7 +21,7 @@
 
 ## Noyce 是什么
 
-Noyce, the open-source Agentic Development Environment(开源的智能体开发环境),是一款桌面应用,用来运行你已经在用的 AI 编码智能体:Claude Code、Codex、Antigravity、OpenCode 以及任何其他命令行智能体。每个智能体都有自己的 Git 工作树、分支和终端。你可以审查差异、创建拉取请求,还能在手机上继续操作。它运行在你自己的电脑上,智能体也可以通过 SSH 在你自己的其他机器上运行。无需账号即可开始,也没有遥测。编码由智能体及其服务商完成,Noyce 不会保存或替换你的服务商登录信息。
+Noyce, the open-source Agentic Development Environment(开源的智能体开发环境),是一款桌面应用,用来运行你已经在用的 AI 编码智能体:Claude Code、Codex、Antigravity、OpenCode 以及任何其他命令行智能体。每个智能体都有自己的 Git 工作树、分支和终端。你可以审查差异、创建拉取请求,还能在手机上继续操作。它运行在你自己的电脑上,智能体也可以通过 SSH 在你自己的其他机器上运行。无需账号即可开始,也没有遥测。编码由智能体及其服务商使用你自己的服务商登录完成;只有在你保存 Claude 长期令牌或开启登录同步时,Noyce 才会保存或替换这些登录信息。
 
 **状态：** Noyce 还很新，变化很快。如果遇到问题，请[提交 issue](https://github.com/NoyceDev/noyce/issues/new/choose) 或在 [Discord](https://discord.gg/PbGx9hz766) 告诉我们。
 
@@ -401,7 +401,8 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 - **Shell 选择。** 在 PowerShell、命令提示符、Git Bash、某个 WSL 发行版或 `/etc/shells` 中的任意 shell 里打开工作区终端。
 - **Discord 机器人。** 通过 `/noyce` 命令以及 Approve 和 Deny 按钮接收来自 Discord 的请求。两台电脑共用一个机器人令牌时,只有一台会回应。提及机器人的角色同样有效,它未回应的消息会连同原因一起记录。
 - **所有机器人的默认设置。** 为所有保持 Default 的机器人统一设置智能体、模型和思考强度。
-- **按环境区分的登录。** 本机和每个 WSL 发行版各自保存 Claude 登录和长期令牌。机器人和计划任务在开始前会检查智能体是否已登录,未登录时会说明如何解决。
+- **按环境区分的登录。** 本机和每个 WSL 发行版各自保存 Claude 登录(除非你为该发行版开启了登录同步)和长期令牌。机器人和计划任务在开始前会检查智能体是否已登录,未登录时会说明如何解决。
+- **登录同步。** 在 Settings > Machines 中开启前一直关闭。让你选择的 Claude Code、Codex 和 OpenCode 登录在你的 SSH 机器、WSL 发行版,以及你输入 20 位代码批准的其他运行 Noyce 的电脑上保持一致。电脑之间通过你的账号端到端加密传输。在 SSH 机器或 WSL 中续期的 Codex 登录只有属于同一账号时才会同步回来;在那里续期的 Claude Code 和 OpenCode 登录从不取回。
 - **Codex 的 MCP 工具审批。** 在 Codex 协议对话中,Codex 运行 MCP 工具的请求会以审批卡片的形式显示在桌面和手机上。
 - **手机上的离线对话。** 手机会加密保存你最近的 30 个对话,桌面关机时也能阅读。
 - **媒体播放器。** 在状态栏查看正在播放的内容并进行控制。

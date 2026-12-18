@@ -19,7 +19,7 @@
 
 ## What Noyce is
 
-Noyce, the open-source Agentic Development Environment, is a desktop app that runs the AI coding agents you already use: Claude Code, Codex, Antigravity, OpenCode and any other CLI agent. Each agent gets its own Git worktree, branch and terminal. You review the diffs, open the pull request and carry on from your phone. It runs on your own computer, and agents can also run on your own machines over SSH. It needs no account to start and has no telemetry. The agent and its provider do the coding; Noyce never stores or replaces your vendor sign-in.
+Noyce, the open-source Agentic Development Environment, is a desktop app that runs the AI coding agents you already use: Claude Code, Codex, Antigravity, OpenCode and any other CLI agent. Each agent gets its own Git worktree, branch and terminal. You review the diffs, open the pull request and carry on from your phone. It runs on your own computer, and agents can also run on your own machines over SSH. It needs no account to start and has no telemetry. The agent and its provider do the coding with your own vendor sign-in; Noyce stores or replaces it only if you save a long-lived Claude token or turn on sign-in sync.
 
 **Status:** Noyce is new and changing quickly. If something breaks, [open an issue](https://github.com/NoyceDev/noyce/issues/new/choose) or tell us on [Discord](https://discord.gg/PbGx9hz766).
 
@@ -403,7 +403,8 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Shell picker.** Open a workspace terminal in PowerShell, Command Prompt, Git Bash, a WSL distro or any shell in `/etc/shells`.
 - **Discord bot.** Take requests from Discord with `/noyce` commands and Approve and Deny buttons. When two computers share a bot token, only one answers. Mentioning the bot's role works too, and messages it did not answer are logged with the reason.
 - **Default for all bots.** Set one agent, model and thinking effort for every bot left on Default.
-- **Sign-ins per environment.** This computer and each WSL distro keep their own Claude sign-in and their own long-lived token. Bots and schedules check the agent is signed in before they start and say how to fix it if not.
+- **Sign-ins per environment.** This computer and each WSL distro keep their own Claude sign-in (unless you turn on sign-in sync for that distro) and their own long-lived token. Bots and schedules check the agent is signed in before they start and say how to fix it if not.
+- **Sign-in sync.** Off until you turn it on under Settings > Machines. Keeps the Claude Code, Codex and OpenCode sign-ins you pick the same on your SSH machines, your WSL distros and the other computers running Noyce that you approve by typing their 20-digit code. Between computers they travel end-to-end encrypted through your account. A Codex sign-in renewed on an SSH machine or in WSL comes back only for the same account; Claude Code and OpenCode renewals there are never taken back.
 - **MCP tool approvals for Codex.** In Codex protocol chats, Codex's request to run an MCP tool shows as an approval card on the desktop and phone.
 - **Offline chats on the phone.** The phone keeps an encrypted copy of your 30 most recent chats, readable while the desktop is off.
 - **Media player.** See what is playing and control it from the status bar.
