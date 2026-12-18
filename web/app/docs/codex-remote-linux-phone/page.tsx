@@ -52,14 +52,14 @@ export default function Page() {
       </section>
 
       <section>
-        <h2>Set up a Linux server with no desktop</h2>
-        <p>Install the CLI, run the daemon in one terminal or as a service, and enroll the host from another:</p>
+        <h2>Use the command line on a Linux machine</h2>
+        <p>Once the machine is signed in to a Noyce account, phone access can be turned on from a terminal. Install the CLI, run the daemon in one terminal or as a service, and enroll the host from another:</p>
         <pre><code>{`npm install -g @noycedev/cli
 noyce daemon
 noyce host enroll --confirm
 noyce host status
 noyce remote pair`}</code></pre>
-        <p><code>noyce daemon</code> listens on 127.0.0.1 only. <code>noyce host enroll --confirm</code> turns on phone access for the account and is refused until a Noyce account is signed in on that machine, under Settings, Account. <code>noyce host status</code> shows the host and its paired devices, <code>noyce remote pair</code> prints a link and a QR code to open on the phone, and <code>noyce host revoke</code> removes every device and turns phone access off.</p>
+        <p><code>noyce daemon</code> listens on 127.0.0.1 only. <code>noyce host enroll --confirm</code> turns on phone access for the account and is refused until a Noyce account is signed in on that machine. Noyce has no command-line sign-in yet: the account is signed in from the Noyce app, under Settings, Account, so a server with no desktop cannot do this step yet. <code>noyce host status</code> shows the host and its paired devices, <code>noyce remote pair</code> prints a link and a QR code to open on the phone, and <code>noyce host revoke</code> removes every device and turns phone access off.</p>
       </section>
 
       <section>
