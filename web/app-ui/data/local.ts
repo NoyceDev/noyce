@@ -491,8 +491,8 @@ export class LocalSource implements Source {
     if (origin?.startsWith('wsl:')) params.set('origin', origin);
     if (refresh) params.set('refresh', 'true');
     const query = params.size ? `?${params}` : '';
-    const data = await get<{ providers?: ProviderModels[] }>(`/api/v1/model-catalog${query}`, 25000);
-    return modelCatalogOf(data.providers);
+    const data = await get<{ providers?: ProviderModels[]; agent_found?: boolean | null }>(`/api/v1/model-catalog${query}`, 25000);
+    return modelCatalogOf(data.providers, data.agent_found);
   }
 
   async changes(chatId: string): Promise<Change[]> {

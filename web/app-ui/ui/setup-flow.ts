@@ -87,12 +87,13 @@ export type GateMode = 'new' | 'returning' | 'existing' | 'unknown';
  * - Never saved and Noyce never used: a fresh install, so setup opens. History in the agents' own
  *   logs does not count as using Noyce.
  * - The desktop did not answer: never force setup on someone who may have data.
- * Whatever came before, setup opens while it was never finished and the desktop says no agent can
- * start a chat (`usable` false). Separately, `noAgentsNudge` opens it at most once a day after that.
+ * Whatever came before, setup opens while it was never saved and the desktop says no agent can
+ * start a chat (`usable` false). Setup the person closed or finished stays shut on launch;
+ * `noAgentsNudge` reopens it at most once a day while no agent can start a chat.
  */
 export function decideGate(input: { saved: OnboardingState | null; noyceUsed: boolean | null; legacy: boolean; usable?: boolean | null }): { open: boolean; mode: GateMode } {
   const { saved, noyceUsed, legacy } = input;
-  if (input.usable === false && !saved?.finished) return { open: true, mode: saved ? 'returning' : 'new' };
+  if (input.usable === false && !saved) return { open: true, mode: 'new' };
   if (saved) return { open: !saved.finished && !saved.closed, mode: 'returning' };
   if (legacy || noyceUsed === true) return { open: false, mode: 'existing' };
   if (noyceUsed === false) return { open: true, mode: 'new' };
@@ -110,22 +111,6 @@ export const NUDGE_EVERY_MS = 24 * 60 * 60 * 1000;
 export function noAgentsNudge(input: { usable: boolean | null; nudgedAt: number | null; now: number }): boolean {
   const { usable, nudgedAt, now } = input;
   return usable === false && (nudgedAt === null || now - nudgedAt >= NUDGE_EVERY_MS);
-}
-
-/** The WSL distro a folder lives in (`\\wsl.localhost\<distro>\...` or `\\wsl$\...`), or null for this computer. */
-export function distroOf(folder: string | null | undefined): string | null {
-  const m = /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(folder || '');
-  return m ? m[1] : null;
-}
-
-/** Distros that hold the given project folders, most recent first, each once. */
-export function projectDistros(folders: string[]): string[] {
-  return [...new Set(folders.map(distroOf).filter((d): d is string => Boolean(d)))];
-}
-
-/** Where projects live, most recent first, each once: a distro name, or null for this computer. */
-export function projectPlaces(folders: string[]): (string | null)[] {
-  return [...new Set(folders.map(distroOf))];
 }
 
 /** Where agents are checked, in words. */

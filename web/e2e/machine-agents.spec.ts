@@ -24,6 +24,7 @@ async function machines(page: import('@playwright/test').Page, openApp: (hash: s
       targets: [{ id: 't1', name: 'devbox', host: 'devbox.example', user: 'dev', cwd: '~/app' }],
       tunnels: [], sessions: [],
       checks: { t1: { reachable: true, checked_at: new Date().toISOString(), agents: [], git: true, folder: '/home/dev/app', folder_exists: true, git_repo: true, tmux: '/usr/bin/tmux', setup: rows } },
+      launch: { t1: { agents: [], blocked: 'No supported agent was found there. Install one, then press Test.' } },
     } });
   });
   await openApp('#/');
@@ -90,7 +91,7 @@ test('a machine opens a full shell, and Run in terminal types a command into it'
 test('a machine offers its terminal before any check', async ({ page, openApp }) => {
   await page.route('**/api/v1/command', (route) => {
     if (route.request().postDataJSON().type !== 'ssh_targets') return route.fallback();
-    return route.fulfill({ json: { type: 'ssh_targets', targets: [{ id: 't1', name: 'devbox', host: 'devbox.example', user: 'dev', cwd: '~/app' }], tunnels: [], sessions: [], checks: {} } });
+    return route.fulfill({ json: { type: 'ssh_targets', targets: [{ id: 't1', name: 'devbox', host: 'devbox.example', user: 'dev', cwd: '~/app' }], tunnels: [], sessions: [], checks: {}, launch: { t1: { agents: [], blocked: 'Not tested yet. Press Test in Settings, Machines.' } } } });
   });
   await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
   await openApp('#/');

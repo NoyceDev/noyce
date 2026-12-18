@@ -41,6 +41,20 @@ impl Place {
             distro: distro.to_owned(),
         })
     }
+
+    /// A folder the person browsed to or typed, and its place: with a WSL distro chosen, an
+    /// absolute Linux path is that distro's folder, spelled as its share path the agent launcher
+    /// routes there; anything else is read as [`Place::of_folder`] reads it.
+    #[must_use]
+    pub fn of_picked(folder: &str, distro: Option<&str>) -> (String, Self) {
+        let folder = folder.trim();
+        let folder = distro
+            .filter(|d| crate::wsl::valid_origin(&format!("wsl:{d}")))
+            .and_then(|d| crate::wsl::linux_to_unc(d, folder))
+            .unwrap_or_else(|| folder.to_owned());
+        let place = Self::of_folder(&folder);
+        (folder, place)
+    }
 }
 
 #[cfg(test)]
@@ -72,6 +86,31 @@ mod tests {
             (r"  \\WSL.LOCALHOST\Ubuntu\home\a  ", wsl("Ubuntu")),
         ] {
             assert_eq!(Place::of_folder(folder), place, "{folder}");
+        }
+    }
+
+    #[test]
+    fn a_picked_folder_names_its_place_and_a_linux_path_belongs_to_the_chosen_distro() {
+        let unc = r"\\wsl.localhost\Ubuntu\home\a\shop";
+        for (folder, distro, spelled, place) in [
+            ("/home/a/shop/", Some("Ubuntu"), unc, wsl("Ubuntu")),
+            (unc, None, unc, wsl("Ubuntu")),
+            (unc, Some("Debian"), unc, wsl("Ubuntu")),
+            (
+                r" C:\work\site ",
+                Some("Ubuntu"),
+                r"C:\work\site",
+                Place::Local,
+            ),
+            ("/home/a/shop", None, "/home/a/shop", Place::Local),
+            // A distro name that is not one is ignored rather than spliced into a path.
+            ("/home/a", Some(r"..\x"), "/home/a", Place::Local),
+        ] {
+            assert_eq!(
+                Place::of_picked(folder, distro),
+                (spelled.to_owned(), place),
+                "{folder} {distro:?}"
+            );
         }
     }
 

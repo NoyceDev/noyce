@@ -620,6 +620,44 @@ pub async fn discover_for(origin: Option<&str>) -> Vec<ProviderCatalog> {
     merged
 }
 
+/// Whether any agent can be started where a chat runs (`origin` as for [`discover_for`]): one of
+/// `providers` (every one, before a profile filters them) installed there, a terminal agent CLI
+/// there, or on this computer an agent from a plugin that is on. `Some(false)` only when every
+/// check answered; `None` when one could not (a distro that did not answer), so the console
+/// never says "no agent" on a guess.
+pub async fn agent_found(origin: Option<&str>, providers: &[ProviderCatalog]) -> Option<bool> {
+    let installed: Vec<Option<bool>> = providers.iter().map(|p| p.installed).collect();
+    if installed.contains(&Some(true)) {
+        return Some(true);
+    }
+    let host = Host::parse(origin);
+    let terminal = tokio::task::spawn_blocking(move || match host {
+        Host::Wsl(distro) => noyce_platform::wsl::agent_clis(&distro, false).map(|scan| {
+            noyce_pty::discover_generic_clis_in(&scan)
+                .iter()
+                .any(|cli| cli.installed)
+        }),
+        Host::Local => Some(
+            noyce_pty::discover_generic_clis()
+                .iter()
+                .any(|cli| cli.installed)
+                || crate::plugins::any_agent_installed(),
+        ),
+    })
+    .await
+    .ok()
+    .flatten();
+    found(&installed, terminal)
+}
+
+/// The answer of [`agent_found`] from what each check said.
+fn found(installed: &[Option<bool>], terminal: Option<bool>) -> Option<bool> {
+    if installed.contains(&Some(true)) || terminal == Some(true) {
+        return Some(true);
+    }
+    (terminal.is_some() && !installed.contains(&None)).then_some(false)
+}
+
 /// Drops the cached catalog (and, for a distro, the cached agent scan) of `origin`, so the next
 /// read looks again: the picker's Refresh after installing an agent.
 pub fn forget(origin: Option<&str>) {
@@ -644,6 +682,18 @@ pub fn warm() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_agent_is_said_only_when_every_check_answered_no() {
+        let no = Some(false);
+        assert_eq!(found(&[no, Some(true)], Some(false)), Some(true));
+        assert_eq!(found(&[no, no], Some(true)), Some(true));
+        assert_eq!(found(&[no, no], Some(false)), Some(false));
+        assert_eq!(found(&[], Some(false)), Some(false));
+        // A CLI that could not be checked, or a distro that did not answer: not known.
+        assert_eq!(found(&[no, None], Some(false)), None);
+        assert_eq!(found(&[no, no], None), None);
+    }
 
     /// Issue: no thinking-effort control for a Claude chat. The chat records `claude-opus-5-5`,
     /// the CLI lists that model as the alias `opus` ("Opus 5.5"), and nothing matched the two.

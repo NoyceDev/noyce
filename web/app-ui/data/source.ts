@@ -373,9 +373,16 @@ export function catalogAgents(providers: ProviderModels[] = []): Record<string, 
   return agents;
 }
 
-/** The catalog's reply in the console's terms. */
-export function modelCatalogOf(providers: ProviderModels[] = []): ModelCatalog {
-  return { models: catalogModels(providers), notes: catalogNotes(providers), agents: catalogAgents(providers) };
+/**
+ * The catalog's reply in the console's terms. `agentFound` is the desktop's answer to whether any
+ * agent can start where the chat runs (Rust: model_catalog::agent_found); an older desktop sends
+ * none, which counts as not known, so "no agent" is never said on a guess.
+ */
+export function modelCatalogOf(providers: ProviderModels[] = [], agentFound?: unknown): ModelCatalog {
+  const agents = catalogAgents(providers);
+  // A list that names an installed agent has found one, whatever else the reply says.
+  const found = Object.values(agents).some((a) => a.installed === true) || (typeof agentFound === 'boolean' ? agentFound : null);
+  return { models: catalogModels(providers), notes: catalogNotes(providers), agents, agentFound: found };
 }
 
 /**
@@ -388,7 +395,7 @@ export function pickerRow(installed: boolean | null | undefined, own: boolean, e
 }
 
 /** Models plus the reason an agent lists none, and which CLIs are there, for where a chat runs. */
-export type ModelCatalog = { models: Model[]; notes: Record<string, string>; agents?: Record<string, CatalogAgent> };
+export type ModelCatalog = { models: Model[]; notes: Record<string, string>; agents?: Record<string, CatalogAgent>; agentFound?: boolean | null };
 
 export interface Change {
   file: string;
@@ -515,6 +522,11 @@ export class CommandError extends Error {
 /** The structured reply behind a failed command, when the desktop sent one. */
 export function commandReply(cause: unknown): Reply | null {
   return cause instanceof CommandError ? cause.reply : null;
+}
+
+/** True when the desktop refused because the agent is mid-turn (code `busy`), which the turn's end settles. */
+export function isBusyRefusal(cause: unknown): boolean {
+  return (commandReply(cause)?.code ?? (cause as { code?: unknown } | null)?.code) === 'busy';
 }
 
 export interface MessageSearchFilters {

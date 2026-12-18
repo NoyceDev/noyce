@@ -21,6 +21,8 @@ interface World {
   /** The terminal agents found on this computer, and how long that answer takes in ms. */
   terminals?: { id: string; name: string; binary: string }[];
   terminalsDelay?: number;
+  /** The desktop's own answer to "can any agent start here", when it differs from the list. */
+  agentFound?: boolean;
 }
 
 /** Answers projects, repositories and launches here; the real daemon answers the rest. */
@@ -32,8 +34,10 @@ async function world(page: Page, setup: World = {}) {
   await page.route('**/api/v1/projects?**', (route) => route.fulfill({ json: [{ id: 'site', name: 'site', repo_root: SITE, last_active: new Date().toISOString(), archived: false, place: { kind: 'local' } }] }));
   await page.route('**/api/v1/model-catalog**', async (route) => {
     const response = await route.fetch();
-    const json = await response.json() as { providers?: Record<string, unknown>[] };
+    const json = await response.json() as { providers?: Record<string, unknown>[]; agent_found?: boolean };
     for (const p of json.providers ?? []) p.installed = setup.only ? setup.only.includes(String(p.agent)) : installed;
+    // The desktop's own answer to "can any agent start here", terminal agents included.
+    json.agent_found = setup.agentFound ?? (Boolean(setup.terminals?.length) || (setup.only ? setup.only.length > 0 : installed));
     return route.fulfill({ response, json });
   });
   if (setup.chat !== undefined) {
@@ -201,6 +205,30 @@ for (const [what, chat] of [
   });
 }
 
+test('a catalog that lists only agents not installed is not read as no agent when the desktop found one (#719)', async ({ page, openApp }) => {
+  // A profile that turns off the installed agents leaves only missing ones in the list; the
+  // desktop still found an agent here, so the box stays and no setup card shows.
+  await world(page, { installed: false, agentFound: true });
+  await openApp('#/');
+  await expect(page.locator('#composer-input')).toBeVisible();
+  await page.waitForTimeout(1500);
+  await expect(page.getByRole('region', { name: 'Set up an agent' })).toHaveCount(0);
+});
+
+test('the agent menu names the agents not installed here, with their install commands', async ({ page, openApp }) => {
+  await world(page, { only: ['claude'] });
+  await openApp('#/');
+  await expect(page.locator('.home .composer .bar .model-btn').first()).toContainText('Claude Code');
+  await page.locator('.home .composer .bar > button[aria-haspopup="menu"]').first().click();
+  const menu = page.getByRole('menu', { name: 'Agent' });
+  const more = menu.getByRole('menuitem', { name: /^More agents: install .*Codex/ });
+  await expect(more).toHaveAttribute('aria-expanded', 'false');
+  await more.click();
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  await expect(menu.getByText('npm install -g @openai/codex')).toBeVisible();
+  await expect(menu.getByRole('button', { name: /^Copy the .*Codex install command$/ })).toBeVisible();
+});
+
 test('Compare with offers only the agents that can start here, terminal agents included', async ({ page, openApp }) => {
   await world(page, { only: ['claude'], terminals: [{ id: 'opencode', name: 'OpenCode', binary: 'opencode' }] });
   await openApp('#/');
@@ -231,7 +259,7 @@ for (const width of [1440, 390]) {
     await openApp('#/');
     const card = page.getByRole('region', { name: 'Set up an agent' });
     await expect(card).toBeVisible({ timeout: 30000 });
-    await expect(card).toContainText('No agent CLI found. Install Claude Code, Codex, Antigravity or OpenCode, then refresh.');
+    await expect(card).toContainText('No agent CLI found on this computer. Install Claude Code, Codex, Antigravity or OpenCode, then refresh.');
     await expect(card.getByText('npm install -g @openai/codex')).toBeVisible();
     await expect(page.locator('#composer-input')).toHaveCount(0);
     await expect(optionsButton(page)).toHaveCount(0);

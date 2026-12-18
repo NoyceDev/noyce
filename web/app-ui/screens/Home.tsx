@@ -1,6 +1,6 @@
 // Home: a greeting, at most two ways to pick up where you left off, and the message box. The folder
 // and agent come preselected; every other choice is one click away in the box (issue #709).
-import { foldersFor, pickFolder, pickTarget, projectsChanged, seedPlace, settlePlace, stoppedDistro, type Distro, type NewChatPlace } from '../data/new-chat-place';
+import { foldersFor, pickFolder, pickTarget, placeBlock, projectsChanged, seedPlace, settlePlace, stoppedDistro, type Distro, type NewChatPlace, type Place } from '../data/new-chat-place';
 import { loadMachines, type Machine } from '../data/machines';
 import { Select, SelectOption } from '../ui/Select';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -18,15 +18,9 @@ import { REMOTE_AGENTS } from '../shell/RemoteSession';
 import { ProjectTrustDialog, loadTrust } from '../ui/ProjectTrust';
 import type { TrustState } from '../ui/project-trust';
 
-/** A Linux path inside a WSL distribution, as the Windows share path the agent launcher takes. */
-function wslFolder(distro: string, path: string): string {
-  const clean = path.trim().replace(/\/+$/, '');
-  return clean.startsWith('/') ? `${wslRoot(distro)}${clean.slice(1).replace(/\//g, '\\')}` : clean;
-}
-
 const AGENT_NAMES: Record<string, string> = Object.fromEntries(REMOTE_AGENTS.map((a) => [a.agent, a.name]));
 
-/** The Windows share root of a WSL distribution. */
+/** The Windows share root of a WSL distribution, where Browse starts while that distro is chosen. */
 function wslRoot(distro: string): string {
   return `\\\\wsl.localhost\\${distro}\\`;
 }
@@ -51,7 +45,8 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const [projects, setProjects] = useState<Project[]>([]);
   // Where the chat runs and the folder it starts in move together: a folder brings its place
   // (this computer, a WSL distro or an SSH machine) and a new place brings its own folder.
-  const [place, setPlace] = useState<NewChatPlace>(() => seedPlace(startIn));
+  // A chat asked for in a project is the person's choice: it stays even if its place cannot take one.
+  const [place, setPlace] = useState<NewChatPlace>(() => ({ ...seedPlace(startIn), touched: Boolean(startIn) }));
   const { folder, target } = place;
   const [distros, setDistros] = useState<Distro[] | null>(null);
   const [machines, setMachines] = useState<Machine[] | null>(null);
@@ -62,21 +57,29 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const [browsing, setBrowsing] = useState(false);
   const nativePicker = source.kind === 'local' && typeof window !== 'undefined' && Boolean((window as unknown as { noyceDesktop?: { chooseWorkspace?: unknown } }).noyceDesktop?.chooseWorkspace);
   const chooseFolder = (next: Project) => { launched.current = null; setStartFrom('folder'); setPlace((p) => pickFolder(p, next, lists.current.distros, lists.current.machines)); };
-  const useFolder = (picked: string) => {
-    // A Linux path typed while a distro is chosen means that distro's folder.
-    const path = target.distro && picked.trim().startsWith('/') ? wslFolder(target.distro, picked) : picked;
-    chooseFolder({ id: path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path, archived: false });
-  };
+  // The desktop names where a browsed, typed or linked folder lives (noyce_core::place); a Linux
+  // path typed while a distro is chosen is that distro's. An older desktop: the folder as given.
+  const placed = (picked: string, distro?: string | null): Promise<Project> =>
+    source.command({ type: 'folder_place', folder: picked, ...(distro ? { distro } : {}) }, 'folder_place')
+      .then((r) => ({ folder: typeof r.folder === 'string' && r.folder ? r.folder : picked, place: r.place as Place | undefined }), () => ({ folder: picked, place: undefined }))
+      .then(({ folder: path, place: where }) => ({ id: path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path, archived: false, ...(where ? { place: where } : {}) }));
+  const useFolder = (picked: string) => { void placed(picked, target.distro).then(chooseFolder); };
+  // A chat asked for in a folder the list did not name (an old link, a folder set up in setup).
+  useEffect(() => {
+    if (!startIn || startIn.place) return;
+    void placed(startIn.folder).then((named) => setPlace((p) => (p.folder === startIn ? pickFolder(p, { ...startIn, ...named }, lists.current.distros, lists.current.machines) : p)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for the project Home opened with
+  }, []);
 
-  // Which distros and machines can take a chat: a folder whose distro is gone, or whose machine
-  // was removed or cannot start a chat now, gives way to this computer.
+  // Which distros and machines can take a chat: the newest project, picked for the person, gives
+  // way to this computer when its distro is gone or its machine cannot start a chat now.
   useEffect(() => {
     let live = true;
     source.command({ type: 'wsl_distros' }, 'wsl_distros')
       .then((r) => { if (live) setDistros(Array.isArray(r.distros) ? r.distros as Distro[] : []); })
       .catch(() => undefined);
-    // Without the machine list no SSH machine can be started, so a failed read counts as none.
-    loadMachines(source).then(({ machines: list }) => { if (live) setMachines(list); }).catch(() => { if (live) setMachines([]); });
+    // A failed read stays unknown: the machine itself answers when the chat starts.
+    loadMachines(source).then(({ machines: list }) => { if (live) setMachines(list); }).catch(() => undefined);
     return () => { live = false; };
   }, [source]);
   useEffect(() => { setPlace((p) => settlePlace(p, distros, machines, projects)); }, [distros, machines, projects]);
@@ -312,6 +315,8 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   };
 
   const start = async (text: string, sendOptions: SendOptions) => {
+    // The reason shows above the box; nothing starts in the wrong place instead.
+    if (blocked) return false;
     if (startFrom === 'repo') return startRepo(text, sendOptions);
     const { files, effort, profileId } = sendOptions;
     if (target.ssh) {
@@ -328,7 +333,8 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       setError('Choose a folder for the new chat first.');
       return false;
     }
-    const where = target.distro ? wslFolder(target.distro, folder.folder) : folder.folder;
+    // The folder lives where the target runs (its place moves the target), spelled as the launcher routes it.
+    const where = folder.folder;
     // The first chat in a folder asks once how much its agents may do without asking.
     if (!launched.current && !(await trustChosen(where, folder.name))) return false;
     setBusy(true);
@@ -387,6 +393,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   };
 
   const stopped = stoppedDistro(target, distros);
+  const blocked = placeBlock(target, distros, machines);
   // Compare with and Isolate in worktree, in the Options menu by Send. Compare offers the agents
   // the agent menu can start where the chat runs: installed ones, terminal and plugin agents too.
   const options = (startable: { agent: string; name: string }[]) => (
@@ -463,7 +470,8 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           onCancel={() => { void source.command({ type: 'repo_prep_cancel', id: prep.id }, 'repo_prep', 15000).then((r) => setPrep(r.prep as RepoPrep)).catch((e) => setError(reason(e, 'Cancel did not reach your desktop'))); }}
           onRetry={() => { const pending = repoSend.current; if (pending) void startRepo(pending.text, pending.options); }}
           onClose={() => { setPrep(null); repoSend.current = null; }} />}
-        {startFrom === 'folder' && stopped && <p className="small faint" role="status">{stopped} is not running. Noyce starts it when you send.</p>}
+        {blocked ? <p className="notice small" role="status">{blocked}</p>
+          : startFrom === 'folder' && stopped && <p className="small faint" role="status">{stopped} is not running. Noyce starts it when you send.</p>}
         {error && <p className="error" role="alert">{error}</p>}
         <Composer
           source={source}
@@ -490,6 +498,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
             else setBrowsing(true);
           }}
           busy={busy}
+          sendBlocked={Boolean(blocked)}
           placeholder={busy ? (startFrom === 'repo' ? 'Preparing the repository...' : 'Starting the agent...') : 'Ask anything, / for commands'}
           onPreviewFile={(file) => {
             void previewLocalFile(file)
