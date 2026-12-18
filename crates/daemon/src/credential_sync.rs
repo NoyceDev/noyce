@@ -44,13 +44,14 @@ pub(crate) struct State {
     peers: BTreeMap<String, String>,
     /// Item -> (version, sha256 of the sign-in) last sent or received.
     synced: BTreeMap<String, (i64, String)>,
-    /// SSH machine id -> item -> sha256 of the sign-in last written there.
+    /// SSH machine id -> item -> sha256 of the sign-in last written there (and the record
+    /// [`machine_round`] keeps beside Claude Code's).
     ssh: BTreeMap<String, BTreeMap<String, String>>,
     /// SSH machine id -> its address when it was turned on ([`destination`]).
     ssh_to: BTreeMap<String, String>,
     /// SSH machines turned off because their address changed after they were turned on.
     repointed: BTreeSet<String>,
-    /// WSL distro -> item -> sha256 of the sign-in last written there.
+    /// WSL distro -> item -> sha256 of the sign-in last written there, as for `ssh`.
     wsl: BTreeMap<String, BTreeMap<String, String>>,
     /// This host's key is listed in the account.
     published: bool,
@@ -592,6 +593,8 @@ pub(crate) trait Machine {
 /// taking it back keeps this computer signed in. A changed file for another or an unnamed
 /// account is left there until this computer's sign-in renews; a renewal here always wins and
 /// is written there. Signed out on either side after a sync: neither is signed back in.
+/// `written` also keeps `claude-code profile`: the account Claude Code's `.claude.json` there
+/// named (empty: none) when Noyce last wrote this computer's sign-in there, if not this one's.
 pub(crate) async fn machine_round<M: Machine>(
     items: &BTreeSet<String>,
     written: &mut BTreeMap<String, String>,
@@ -626,6 +629,7 @@ pub(crate) async fn machine_round<M: Machine>(
             continue;
         }
         let last = written.get(&item).cloned();
+        let record = format!("{item} profile");
         let local_hash = local.as_deref().map(digest);
         let remote_hash = remote.as_deref().map(digest);
         let mut wrote = None;
@@ -649,7 +653,14 @@ pub(crate) async fn machine_round<M: Machine>(
                     (None, None)
                 };
                 let here = account_of(&item, local, here.as_deref());
-                let there = account_of(&item, remote, there.as_deref());
+                let mut there = account_of(&item, remote, there.as_deref());
+                // Claude Code rewrites `.claude.json` when it signs in, not when it renews: one
+                // still as it was when Noyce wrote this computer's sign-in there is out of date.
+                // shortcut: signing in there again to the account it named then looks the same;
+                // upgrade if Claude Code names the account in its sign-in file.
+                if written.get(&record) == Some(&there.clone().unwrap_or_default()) {
+                    there = here.clone();
+                }
                 match (here, there) {
                     (Some(here), Some(there)) if here == there => match files.write(&item, remote) {
                         Ok(()) => wrote = remote_hash.clone(),
@@ -665,6 +676,16 @@ pub(crate) async fn machine_round<M: Machine>(
             }
             (Some(local), _, _) if local_hash != remote_hash => {
                 match machine.write(&item, local).await {
+                    Ok(()) if item == "claude-code" => {
+                        wrote = local_hash.clone();
+                        let there = machine.profile(&item).await;
+                        let named = account_of(&item, local, there.as_deref());
+                        if named == account_of(&item, local, files.profile(&item).as_deref()) {
+                            written.remove(&record);
+                        } else {
+                            written.insert(record, named.unwrap_or_default());
+                        }
+                    }
                     Ok(()) => wrote = local_hash.clone(),
                     Err(MachineError::Item(note)) => notes.push(format!("{name}: {note}")),
                     Err(MachineError::Unreachable(note)) => {
