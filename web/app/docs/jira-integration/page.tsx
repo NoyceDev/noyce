@@ -81,7 +81,7 @@ export default function Page() {
     <DocPage
       path={path}
       title={title}
-      answer="To connect Jira to Claude Code, Codex or Antigravity, run the agent in Noyce and open Settings, Jira: select Sign in with Jira, or enter your Jira Cloud site URL, Atlassian email and an API token. You can then start a chat from a Jira issue with its key, summary and description as the first prompt, let the agent search, comment on and move issues with your approval, and have Noyce comment on the issue when you open a pull request or merge the work."
+      answer="To connect Jira to Claude Code, Codex or Antigravity, run the agent in Noyce and open Settings, Jira: select Sign in with Jira, or enter your Jira Cloud site URL, Atlassian email and an API token. You can then start a chat from a Jira issue with its key, summary and description as the first prompt, let the agent search, comment on and move issues with your approval, and have Noyce comment on the issue when you open a pull request or merge the work. This is a setting in Noyce, not a plugin installed into Claude Code."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
 
