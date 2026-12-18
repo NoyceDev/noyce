@@ -35,7 +35,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"What about the start-up trust screen?"}</h2>
-        <p>{"Some agents ask \"Do you trust this folder?\" when they start. When the project is trusted at any level, Noyce answers that screen for you. At Ask you answer it yourself, as before."}</p>
+        <p>{"Some agents ask \"Do you trust this folder?\" when they start. When the project is trusted at any level, Noyce answers that screen for you. It also answers it in a repository Noyce cloned because you picked it, on this computer, in WSL, on an SSH machine or on a VM; that changes nothing else, and at Ask the agent still asks before edits and commands. In any other folder at Ask you answer it yourself, as before."}</p>
       </section>
       <section>
         <h2>{"Do bot runs follow trust?"}</h2>

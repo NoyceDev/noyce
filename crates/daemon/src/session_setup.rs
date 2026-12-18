@@ -49,7 +49,7 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
     let mut blocker = noyce_pty::setup_blocker(&record).await;
     // A project trusted at any level (Project trust) answers the folder question itself.
     if blocker == Some(SetupBlocker::TrustFolder)
-        && (crate::project_trust::answers_folder_question(&record.repo_path)
+        && (crate::project_trust::answers_folder_question(db, &record).await
             || crate::approvals::project_trusted(db, id, &record.agent, "TrustFolder").await)
         && noyce_pty::confirm_trust(&record).await.unwrap_or(false)
     {
