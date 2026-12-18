@@ -36,6 +36,10 @@ pub(crate) const WRITE_HOLD_SECS: u64 = 300;
 /// The profile pref holding each provider's policy (`{"github": "ask", ...}`).
 pub(crate) const POLICY_PREF: &str = "agent_tool_policy";
 
+/// The profile pref holding the write actions each `allow` was chosen for
+/// (`{"linear": ["comment"], ...}`): an `allow` covers only those.
+const ALLOWED_PREF: &str = "agent_tool_allowed_writes";
+
 /// Longest text an agent may write in one call, in characters (Discord and Slack are lower).
 const MAX_WRITE_CHARS: usize = 10_000;
 /// Longest body, description or comment returned, in characters.
@@ -146,6 +150,17 @@ impl Tool {
         }
     }
 
+    /// The write actions each tool had before Noyce noted what an `allow` covers: an `allow`
+    /// saved without that note was chosen for these.
+    const fn first_writes(self) -> &'static [&'static str] {
+        match self {
+            Self::Github => &["comment", "create_issue"],
+            Self::Gitlab | Self::Bitbucket | Self::Linear => &["comment"],
+            Self::Jira => &["comment", "transition"],
+            Self::Slack | Self::Discord => &["post_message"],
+        }
+    }
+
     /// What the person adds in Settings so the tool has an account to use.
     const fn missing_hint(self) -> &'static str {
         match self {
@@ -186,26 +201,59 @@ impl Policy {
     }
 }
 
-/// Every tool's policy in `profile`. An unreadable pref keeps the default, `ask`.
-pub(crate) fn policies(db: &Database, profile: &str) -> BTreeMap<String, Policy> {
-    let saved: BTreeMap<String, Policy> = db
-        .get_profile_pref(profile, POLICY_PREF)
+fn read_pref<T: serde::de::DeserializeOwned + Default>(
+    db: &Database,
+    profile: &str,
+    key: &str,
+) -> T {
+    db.get_profile_pref(profile, key)
         .ok()
         .flatten()
-        .and_then(|raw| serde_json::from_str::<BTreeMap<String, Value>>(&raw).ok())
-        .map(|map| {
-            map.into_iter()
-                .filter_map(|(key, value)| Some((key, Policy::parse(value.as_str()?)?)))
-                .collect()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Every tool's saved policy in `profile`, before an `allow` is checked against its writes.
+fn saved_policies(db: &Database, profile: &str) -> BTreeMap<String, Policy> {
+    let saved: BTreeMap<String, Value> = read_pref(db, profile, POLICY_PREF);
+    saved
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, Policy::parse(value.as_str()?)?)))
+        .collect()
+}
+
+/// Tools whose saved `allow` in `profile` was chosen before they could do some of the writes
+/// they can do now. Such an `allow` counts as `ask` until the person chooses it again.
+pub(crate) fn lapsed_allows(db: &Database, profile: &str) -> Vec<&'static str> {
+    let saved = saved_policies(db, profile);
+    let covered: BTreeMap<String, Vec<String>> = read_pref(db, profile, ALLOWED_PREF);
+    Tool::ALL
+        .into_iter()
+        .filter(|tool| saved.get(tool.id()) == Some(&Policy::Allow))
+        .filter(|tool| {
+            let chosen_for = |write: &&str| match covered.get(tool.id()) {
+                Some(writes) => writes.iter().any(|w| w == write),
+                None => tool.first_writes().contains(write),
+            };
+            !tool.writes().iter().all(|write| chosen_for(&write))
         })
-        .unwrap_or_default();
+        .map(Tool::id)
+        .collect()
+}
+
+/// Every tool's policy in `profile`. An unreadable pref keeps the default, `ask`, and an
+/// `allow` chosen for fewer writes than the tool has now counts as `ask` ([`lapsed_allows`]).
+pub(crate) fn policies(db: &Database, profile: &str) -> BTreeMap<String, Policy> {
+    let saved = saved_policies(db, profile);
+    let lapsed = lapsed_allows(db, profile);
     Tool::ALL
         .into_iter()
         .map(|tool| {
-            (
-                tool.id().to_owned(),
-                saved.get(tool.id()).copied().unwrap_or_default(),
-            )
+            let policy = match saved.get(tool.id()).copied().unwrap_or_default() {
+                Policy::Allow if lapsed.contains(&tool.id()) => Policy::Ask,
+                policy => policy,
+            };
+            (tool.id().to_owned(), policy)
         })
         .collect()
 }
@@ -220,12 +268,25 @@ pub(crate) fn set_policy(
     tool: Tool,
     policy: Policy,
 ) -> Result<(), String> {
-    let mut all = policies(db, profile);
+    let failed = |e: &dyn std::fmt::Display| {
+        format!(
+            "Noyce could not save the Agent tools setting ({e}). Check disk space and try again."
+        )
+    };
+    // An `allow` covers the writes the tool has now, and no write added later.
+    let mut covered: BTreeMap<String, Vec<String>> = read_pref(db, profile, ALLOWED_PREF);
+    covered.insert(
+        tool.id().to_owned(),
+        tool.writes().iter().map(|w| (*w).to_owned()).collect(),
+    );
+    let raw = serde_json::to_string(&covered).map_err(|e| failed(&e))?;
+    db.set_profile_pref(profile, ALLOWED_PREF, &raw)
+        .map_err(|e| failed(&e))?;
+    let mut all = saved_policies(db, profile);
     all.insert(tool.id().to_owned(), policy);
-    let raw = serde_json::to_string(&all).map_err(|e| e.to_string())?;
-    db.set_profile_pref(profile, POLICY_PREF, &raw).map_err(|e| {
-        format!("Noyce could not save the Agent tools setting ({e}). Check disk space and try again.")
-    })
+    let raw = serde_json::to_string(&all).map_err(|e| failed(&e))?;
+    db.set_profile_pref(profile, POLICY_PREF, &raw)
+        .map_err(|e| failed(&e))
 }
 
 /// The profile of the chat `host`: the one chosen for it, else the default profile.
@@ -1200,15 +1261,25 @@ async fn github(ctx: &Ctx<'_>, args: &Value) -> Out {
             state,
         } => {
             let repo = check_repo(&repo, "owner/name")?;
-            let (state, text) = open_or_closed(&state, "open")?;
+            let (state, verb) = open_or_closed(&state, "open")?;
             let account = gh.account().await;
             let target = format!("{repo}#{number}");
+            // The approval names the issue by its title, as Linear's does.
+            let issue = send(
+                Tool::Github,
+                gh.request(
+                    reqwest::Method::GET,
+                    &format!("/repos/{repo}/issues/{number}"),
+                ),
+            )
+            .await?;
+            let text = format!("{verb}: {}", clip(s(&issue["title"]), MAX_TITLE_CHARS));
             let outcome = ctx
                 .approve(&Write {
                     action: "set_issue_state",
                     account: &account,
                     target: &target,
-                    text,
+                    text: &text,
                 })
                 .await?;
             let updated = send(
@@ -1510,18 +1581,28 @@ async fn gitlab(ctx: &Ctx<'_>, args: &Value) -> Out {
             state,
         } => {
             let project = check_project(&project)?;
-            let (state, text) = open_or_closed(&state, "opened")?;
+            let (state, verb) = open_or_closed(&state, "opened")?;
             let event = if state == "closed" { "close" } else { "reopen" };
             let target = format!("{project}#{iid}");
+            let encoded = crate::forge::encode_project_path(&project);
+            // The approval names the issue by its title, as Linear's does.
+            let issue = send(
+                Tool::Gitlab,
+                gl.request(
+                    reqwest::Method::GET,
+                    &format!("/projects/{encoded}/issues/{iid}"),
+                ),
+            )
+            .await?;
+            let text = format!("{verb}: {}", clip(s(&issue["title"]), MAX_TITLE_CHARS));
             let outcome = ctx
                 .approve(&Write {
                     action: "set_issue_state",
                     account: &gl.account,
                     target: &target,
-                    text,
+                    text: &text,
                 })
                 .await?;
-            let encoded = crate::forge::encode_project_path(&project);
             let updated = send(
                 Tool::Gitlab,
                 gl.request(
@@ -2638,6 +2719,8 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         "type": "agent_tool_policy",
         "profile_id": profile,
         "policies": policies(&guard, &profile),
+        // Allow chosen before the tool could do some of its writes: it asks first again.
+        "allow_lapsed": lapsed_allows(&guard, &profile),
     })
 }
 

@@ -44,7 +44,7 @@ export default function Page() {
           <li>{"Slack: post a message to a channel, by ID (C0123456789) or name (#builds). It needs a bot token (xoxb-...); a Slack connected with an incoming webhook cannot be used by agents. The bot must be in the channel."}</li>
           <li>{"Discord: post a message to a channel by its channel ID, as your Noyce bot. In Discord, turn on Developer Mode, right-click the channel and choose Copy Channel ID."}</li>
         </ul>
-        <p>{"Every write asks you first. The approval shows the service, the account that will write, the target and the exact text, on the desktop or your phone. Agent tools in each service's Settings page changes this: Ask first (the default), Allow to write without asking, or Off so agents can read but not write. Slack and Discord tools only post, so Off removes them."}</p>
+        <p>{"Every write asks you first. The approval shows the service, the account that will write, the target and the exact text, on the desktop or your phone. Agent tools in each service's Settings page changes this: Ask first (the default), Allow to write without asking, or Off so agents can read but not write. Allow covers the kinds of write the tool had when you chose it: when a later version lets the tool do more (for example create or close issues where it could only comment), it asks first again, and Settings says so, until you choose Allow again. Slack and Discord tools only post, so Off removes them."}</p>
       </section>
       <section>
         <h2>{"What can agents never do through it?"}</h2>

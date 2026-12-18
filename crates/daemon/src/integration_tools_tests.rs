@@ -169,7 +169,10 @@ async fn fake() -> (Apis, Writes) {
         )
         .route(
             "/gitlab/projects/{p}/issues/{iid}",
-            axum::routing::put({
+            get(|Path((_, iid)): Path<(String, u64)>| async move {
+                AxJson(json!({"iid": iid, "title": "Flaky test", "state": "opened"}))
+            })
+            .put({
                 let w = Arc::clone(&writes);
                 move |Path((p, iid)): Path<(String, u64)>, AxJson(body): AxJson<Value>| {
                     let w = Arc::clone(&w);
@@ -631,6 +634,70 @@ async fn policy_off_hides_writes_and_allow_skips_the_question() {
         .expect_err("refused");
     assert!(secret.contains("password, token or key"), "{secret}");
     assert_eq!(writes.lock().unwrap().len(), 1);
+}
+
+/// An Allow chosen when a tool could do fewer writes (Linear and GitLab could only comment,
+/// Jira could not create issues) does not cover the writes added since: it asks first again
+/// until the person chooses Allow again, and Settings hears which tools that is.
+#[tokio::test]
+async fn an_allow_covers_only_the_writes_it_was_chosen_for() {
+    let (db, _host, profile) = setup("allow-lapse");
+    {
+        let guard = db.lock().await;
+        // Saved before Noyce noted what an Allow covers.
+        let old = json!({"github": "allow", "gitlab": "allow", "bitbucket": "allow",
+            "jira": "allow", "linear": "allow", "slack": "allow", "discord": "off"});
+        guard
+            .set_profile_pref(&profile, POLICY_PREF, &old.to_string())
+            .expect("old policy");
+        let now = policies(&guard, &profile);
+        for (tool, policy) in [
+            ("github", Policy::Ask),
+            ("gitlab", Policy::Ask),
+            ("jira", Policy::Ask),
+            ("linear", Policy::Ask),
+            ("bitbucket", Policy::Allow),
+            ("slack", Policy::Allow),
+            ("discord", Policy::Off),
+        ] {
+            assert_eq!(now[tool], policy, "{tool}");
+        }
+        assert_eq!(
+            lapsed_allows(&guard, &profile),
+            ["github", "gitlab", "jira", "linear"]
+        );
+        // A write list noted with an Allow that lacks a write the tool has now.
+        guard
+            .set_profile_pref(
+                &profile,
+                ALLOWED_PREF,
+                &json!({"linear": ["comment", "create_issue"]}).to_string(),
+            )
+            .expect("covered");
+        assert_eq!(policies(&guard, &profile)["linear"], Policy::Ask);
+    }
+    let reply = remote_command(
+        &db,
+        &json!({"type": "agent_tool_policy", "profile_id": profile}),
+    )
+    .await;
+    assert_eq!(reply["policies"]["linear"], "ask", "{reply}");
+    assert_eq!(
+        reply["allow_lapsed"],
+        json!(["github", "gitlab", "jira", "linear"])
+    );
+    // Choosing Allow again covers every write the tool has now.
+    let reply = remote_command(
+        &db,
+        &json!({"type": "agent_tool_policy_set", "profile_id": profile, "provider": "linear", "policy": "allow"}),
+    )
+    .await;
+    assert_eq!(reply["policies"]["linear"], "allow", "{reply}");
+    assert_eq!(
+        reply["policies"]["github"], "ask",
+        "the others are unchanged"
+    );
+    assert_eq!(reply["allow_lapsed"], json!(["github", "gitlab", "jira"]));
 }
 
 #[tokio::test]
@@ -1162,12 +1229,23 @@ fn tracker_writes() -> Vec<(&'static str, Value, &'static str)> {
 async fn tracker_state_and_create_writes_ask_first_and_send_nothing_until_allowed() {
     let (apis, writes, db, host) = trackers("tw-ask", Policy::Ask).await;
     for (tool, args, request) in tracker_writes() {
+        let state_change = args["action"] == "set_issue_state";
         let task = tokio::spawn({
             let (db, apis, host) = (Arc::clone(&db), apis.clone(), host.clone());
             async move { call(&db, &apis, &host, tool, args).await }
         });
         let approval = pending_for(&host).await;
         assert_eq!(approval.tool, tool);
+        // A state change names the issue by its title, on every tracker.
+        if state_change {
+            let detail = approval.detail.clone().expect("detail");
+            let title = match tool {
+                "noyce_github" => "Close: Crash on save",
+                "noyce_gitlab" => "Close: Flaky test",
+                _ => "Move from Todo to Done: Polish the editor",
+            };
+            assert!(detail.contains(title), "{tool}: {detail}");
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(
             writes.lock().unwrap().is_empty(),
