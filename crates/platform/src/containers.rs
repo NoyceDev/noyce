@@ -6,8 +6,9 @@
 
 use crate::executables::background_command;
 use noyce_core::containers::{
-    DockerSnapshot, K8sSnapshot, docker_failure_notice, kubectl_failure_notice,
-    parse_docker_ps_json, parse_kubectl_pods_json,
+    DockerSnapshot, K8sSnapshot, MACHINE_SNAPSHOT_SCRIPT, MACHINE_STOP_SCRIPT,
+    docker_failure_notice, kubectl_failure_notice, parse_docker_ps_json, parse_kubectl_pods_json,
+    parse_machine_snapshot,
 };
 use noyce_core::redact::redact_summary;
 use std::io::{self, Read};
@@ -131,61 +132,122 @@ fn first_redacted_line(bytes: &[u8]) -> Option<String> {
     }
 }
 
-/// `docker` for an engine: this computer's (`""`) or a WSL distro's (`wsl:<distro>`).
-fn docker_command(engine: &str) -> Command {
-    if let Some(distro) = engine.strip_prefix("wsl:") {
-        let mut cmd = background_command("wsl.exe");
-        cmd.args(["-d", distro, "--exec", "docker"]);
-        cmd
-    } else {
-        background_command("docker")
+/// This computer's container tools, in order: `docker`, then `podman` when there is no `docker`,
+/// as on SSH machines.
+const LOCAL_TOOLS: [&str; 2] = ["docker", "podman"];
+
+/// Runs the first of [`LOCAL_TOOLS`] this computer has, with `args`.
+fn run_local(args: &[&str], timeout: Duration, max: usize) -> Result<BoundedOutput, BoundedError> {
+    let mut result = Err(BoundedError::NotFound);
+    for tool in LOCAL_TOOLS {
+        result = run_bounded_command(background_command(tool).args(args), timeout, max);
+        if result != Err(BoundedError::NotFound) {
+            break;
+        }
+    }
+    result
+}
+
+/// `script` with `args` in the user's login shell in a WSL distro, so a rootless engine's
+/// `DOCKER_HOST` from their profile applies. `None` for an unsafe distro name.
+fn wsl_command(distro: &str, script: &str, args: &[&str]) -> Option<Command> {
+    let mut cmd = background_command("wsl.exe");
+    cmd.args(crate::wsl::login_shell_args(
+        distro,
+        script,
+        args.iter().copied(),
+    )?);
+    Some(cmd)
+}
+
+/// One distro's containers, read with the script SSH machines use (`docker`, or `podman`).
+/// The login shell gets its own time on top of the tool's.
+fn wsl_docker_snapshot(distro: &str, timeout: Duration) -> DockerSnapshot {
+    let Some(mut cmd) = wsl_command(distro, MACHINE_SNAPSHOT_SCRIPT, &["docker-only"]) else {
+        return DockerSnapshot::unavailable("That is not a WSL distribution name.");
+    };
+    match run_bounded_command(&mut cmd, timeout * 2, MAX_STDOUT_BYTES) {
+        Ok(out) => parse_machine_snapshot(&String::from_utf8_lossy(&out.stdout)).map_or_else(
+            || DockerSnapshot::unavailable("WSL did not run the container check."),
+            |(docker, _)| docker,
+        ),
+        Err(_) => DockerSnapshot::unavailable("WSL did not answer in time."),
     }
 }
 
-/// Collects running Docker containers via `docker ps --no-trunc --format json`, bounded by `timeout`.
+/// Collects running containers via `docker ps --no-trunc --format json` (or `podman ps` when this
+/// computer has no `docker`), bounded by `timeout`.
 ///
-/// Fails open with `DockerSnapshot::unavailable(...)` when `docker` is missing, the daemon is stopped,
-/// or inspection times out. On Windows, when this computer's `docker` does not answer, running WSL
-/// distros with their own `docker` are asked instead (Docker Desktop already serves its WSL
-/// integration through the Windows CLI).
+/// Fails open with `DockerSnapshot::unavailable(...)` when neither is installed, the engine is
+/// stopped, or inspection times out. On Windows every running WSL distro is asked too, through the
+/// user's login shell, since a distro can run its own engine beside Docker Desktop; a container
+/// Docker Desktop's WSL integration also shows in a distro is listed once, as this computer's. A
+/// distro is never started for this.
 #[must_use]
 pub fn collect_docker_snapshot(timeout: Duration) -> DockerSnapshot {
-    let mut cmd = docker_command("");
-    cmd.args(["ps", "--no-trunc", "--format", "json"]);
-    let host = collect_docker_with_cmd(&mut cmd, timeout);
     #[cfg(windows)]
-    if !host.available
-        && let Some(found) = wsl_docker_snapshot(timeout)
-    {
+    let distros = crate::wsl::running_distros_recent();
+    #[cfg(not(windows))]
+    let distros: Vec<String> = Vec::new();
+    with_distros(
+        || collect_docker_with(|| run_local(&PS_ARGS, timeout, MAX_STDOUT_BYTES)),
+        &distros,
+        |engine| wsl_docker_snapshot(engine.trim_start_matches("wsl:"), timeout),
+    )
+}
+
+const PS_ARGS: [&str; 4] = ["ps", "--no-trunc", "--format", "json"];
+
+/// This computer's containers with those of every running distro, all read at the same time.
+fn with_distros(
+    host: impl FnOnce() -> DockerSnapshot + Send,
+    distros: &[String],
+    collect: impl Fn(&str) -> DockerSnapshot + Sync,
+) -> DockerSnapshot {
+    let (mut host, found) = std::thread::scope(|scope| {
+        let host = scope.spawn(host);
+        let found = merge_engines(distros, collect);
+        let host = host
+            .join()
+            .unwrap_or_else(|_| DockerSnapshot::unavailable("Docker collector failed."));
+        (host, found)
+    });
+    let Some(mut found) = found else {
+        return host;
+    };
+    if !host.available {
         return found;
     }
+    found
+        .containers
+        .retain(|c| !host.containers.iter().any(|h| h.id == c.id));
+    host.containers.append(&mut found.containers);
     host
 }
 
-#[cfg(windows)]
-fn wsl_docker_snapshot(timeout: Duration) -> Option<DockerSnapshot> {
-    // Each running distro is asked directly: the shared agent scan looks only for agent CLIs.
-    merge_engines(&crate::wsl::running_distros_recent(), |engine| {
-        let mut cmd = docker_command(engine);
-        cmd.args(["ps", "--no-trunc", "--format", "json"]);
-        collect_docker_with_cmd(&mut cmd, timeout)
-    })
-}
-
-/// The containers of every distro whose `docker` answered, each tagged `wsl:<distro>`; `None`
-/// when none did. Docker Desktop's own distros are skipped: the Windows CLI already serves them.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// The containers of every distro whose `docker` answered, asked at the same time, each tagged
+/// `wsl:<distro>`; `None` when none did. Docker Desktop's own distros are skipped: the Windows CLI already serves them.
 fn merge_engines(
     distros: &[String],
-    collect: impl Fn(&str) -> DockerSnapshot,
+    collect: impl Fn(&str) -> DockerSnapshot + Sync,
 ) -> Option<DockerSnapshot> {
+    let collect = &collect;
+    let read: Vec<(String, DockerSnapshot)> = std::thread::scope(|scope| {
+        let jobs: Vec<_> = distros
+            .iter()
+            .filter(|distro| !distro.starts_with("docker-desktop"))
+            .map(|distro| {
+                let engine = format!("wsl:{distro}");
+                scope.spawn(move || {
+                    let snapshot = collect(&engine);
+                    (engine, snapshot)
+                })
+            })
+            .collect();
+        jobs.into_iter().filter_map(|job| job.join().ok()).collect()
+    });
     let mut merged: Option<DockerSnapshot> = None;
-    for distro in distros {
-        if distro.starts_with("docker-desktop") {
-            continue;
-        }
-        let engine = format!("wsl:{distro}");
-        let mut snapshot = collect(&engine);
+    for (engine, mut snapshot) in read {
         if !snapshot.available {
             continue;
         }
@@ -200,7 +262,7 @@ fn merge_engines(
     merged
 }
 
-/// Runs `docker stop` for one container of `engine`, bounded by `timeout`.
+/// Runs `docker stop` (or `podman stop`) for one container of `engine`, bounded by `timeout`.
 ///
 /// # Errors
 /// Returns plain words when the id or engine is malformed, or Docker refuses or does not answer.
@@ -211,9 +273,14 @@ pub fn stop_docker_container(engine: &str, id: &str, timeout: Duration) -> Resul
     if !engine.is_empty() && !noyce_core::wsl::valid_origin(engine) {
         return Err("That is not a Docker engine Noyce knows.".to_owned());
     }
-    let mut cmd = docker_command(engine);
-    cmd.args(["stop", "--time", "10", id]);
-    match run_bounded_command(&mut cmd, timeout, MAX_STDERR_BYTES) {
+    let ran = match engine.strip_prefix("wsl:") {
+        Some(distro) => match wsl_command(distro, MACHINE_STOP_SCRIPT, &[id]) {
+            Some(mut cmd) => run_bounded_command(&mut cmd, timeout, MAX_STDERR_BYTES),
+            None => Err(BoundedError::NotFound),
+        },
+        None => run_local(&["stop", "--time", "10", id], timeout, MAX_STDERR_BYTES),
+    };
+    match ran {
         Ok(out) if out.status_ok => Ok(()),
         Ok(out) => Err(docker_failure_notice(
             &first_redacted_line(&out.stderr).unwrap_or_default(),
@@ -227,11 +294,17 @@ pub fn stop_docker_container(engine: &str, id: &str, timeout: Duration) -> Resul
     }
 }
 
-const DOCKER_MISSING: &str =
-    "Docker is not installed on this computer, or Noyce cannot find it on the PATH.";
+const DOCKER_MISSING: &str = "Neither Docker nor Podman is installed on this computer, or Noyce cannot find them on the PATH.";
 
+#[cfg(test)]
 fn collect_docker_with_cmd(cmd: &mut Command, timeout: Duration) -> DockerSnapshot {
-    let output = match run_bounded_command(cmd, timeout, MAX_STDOUT_BYTES) {
+    collect_docker_with(|| run_bounded_command(cmd, timeout, MAX_STDOUT_BYTES))
+}
+
+fn collect_docker_with(
+    run: impl FnOnce() -> Result<BoundedOutput, BoundedError>,
+) -> DockerSnapshot {
+    let output = match run() {
         Ok(out) => out,
         Err(BoundedError::NotFound) => {
             return DockerSnapshot::unavailable(DOCKER_MISSING);
@@ -389,10 +462,10 @@ mod tests {
             snap
         })
         .expect("containers");
-        assert_eq!(
-            *asked.lock().unwrap(),
-            ["wsl:Ubuntu", "wsl:Debian", "wsl:Alpine"]
-        );
+        // Asked at the same time, so in any order.
+        let mut asked = asked.into_inner().unwrap();
+        asked.sort();
+        assert_eq!(asked, ["wsl:Alpine", "wsl:Debian", "wsl:Ubuntu"]);
         let engines: Vec<_> = merged
             .containers
             .iter()
@@ -400,6 +473,110 @@ mod tests {
             .collect();
         assert_eq!(engines, ["wsl:Ubuntu", "wsl:Alpine"]);
         assert!(merge_engines(&[], |_| unreachable!()).is_none());
+    }
+
+    fn running(ids: &[&str]) -> DockerSnapshot {
+        let rows: Vec<String> = ids
+            .iter()
+            .map(|id| format!(r#"{{"ID":"{id}","Names":"c{id}","Image":"nginx","State":"running","Status":"Up"}}"#))
+            .collect();
+        DockerSnapshot {
+            available: true,
+            containers: parse_docker_ps_json(&rows.join("\n")).unwrap(),
+            notice: None,
+            trust: "exact",
+        }
+    }
+
+    /// Every running distro is asked even when this computer's Docker answers (a distro can run
+    /// its own engine beside Docker Desktop); a container Docker Desktop's WSL integration shows
+    /// in a distro too is listed once, as this computer's.
+    #[test]
+    fn distros_are_asked_beside_docker_desktop_and_shared_containers_listed_once() {
+        let distros = ["Ubuntu", "docker-desktop"].map(str::to_owned);
+        let both = with_distros(
+            || running(&["aaaaaaaaaaaa"]),
+            &distros,
+            |engine| {
+                assert_eq!(engine, "wsl:Ubuntu");
+                running(&["aaaaaaaaaaaa", "bbbbbbbbbbbb"])
+            },
+        );
+        let seen: Vec<_> = both
+            .containers
+            .iter()
+            .map(|c| (c.id.as_str(), c.engine.as_str()))
+            .collect();
+        assert_eq!(seen, [("aaaaaaaaaaaa", ""), ("bbbbbbbbbbbb", "wsl:Ubuntu")]);
+        // Without Docker on this computer, the distros' engines are what there is.
+        let only = with_distros(
+            || DockerSnapshot::unavailable(DOCKER_MISSING),
+            &distros,
+            |_| running(&["bbbbbbbbbbbb"]),
+        );
+        assert!(only.available && only.containers[0].engine == "wsl:Ubuntu");
+        let none = with_distros(
+            || DockerSnapshot::unavailable(DOCKER_MISSING),
+            &[],
+            |_| unreachable!(),
+        );
+        assert_eq!(none.notice.as_deref(), Some(DOCKER_MISSING));
+    }
+
+    /// Docker inside a distro runs in the user's login shell (so a rootless engine's DOCKER_HOST
+    /// from their profile applies) through the same script SSH machines use, which falls back to
+    /// Podman; stop goes the same way.
+    #[test]
+    fn wsl_docker_runs_in_a_login_shell_with_podman_fallback() {
+        let args = |cmd: Command| -> Vec<String> {
+            cmd.get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let read = args(wsl_command("Ubuntu", MACHINE_SNAPSHOT_SCRIPT, &["docker-only"]).unwrap());
+        assert_eq!(read[..5], ["-d", "Ubuntu", "--exec", "sh", "-c"]);
+        assert!(read[5].contains("-lc"), "{read:?}");
+        assert_eq!(read[6..], [MACHINE_SNAPSHOT_SCRIPT, "docker-only"]);
+        assert!(MACHINE_SNAPSHOT_SCRIPT.contains("docker podman"));
+        assert!(wsl_command("-x", MACHINE_SNAPSHOT_SCRIPT, &[]).is_none());
+    }
+
+    /// With no `docker` on this computer, Podman is read and stopped, as on SSH machines.
+    #[cfg(unix)]
+    #[test]
+    fn this_computer_falls_back_to_podman() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const CHILD: &str = "NOYCE_PODMAN_FALLBACK_TEST";
+        let Some(bin) = std::env::var_os(CHILD) else {
+            let dir = tempfile::tempdir().unwrap();
+            let podman = dir.path().join("podman");
+            std::fs::write(
+                &podman,
+                r#"#!/bin/sh
+if [ "$1" = stop ]; then echo "$@" > "$0.stopped"; exit 0; fi
+echo '[{"Id":"5e6f7a8b9c0d1e2f","Names":["site_web_1"],"Image":"node:22","State":"running","Status":"Up 2 minutes"}]'
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&podman, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "containers::tests::this_computer_falls_back_to_podman",
+                ])
+                .env(CHILD, dir.path())
+                .env("PATH", dir.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        };
+        let snap = collect_docker_snapshot(Duration::from_secs(2));
+        assert!(snap.available, "{:?}", snap.notice);
+        assert_eq!(snap.containers[0].name, "site_web_1");
+        stop_docker_container("", "5e6f7a8b9c0d", Duration::from_secs(2)).unwrap();
+        let args = std::fs::read_to_string(std::path::Path::new(&bin).join("podman.stopped"));
+        assert_eq!(args.unwrap().trim(), "stop --time 10 5e6f7a8b9c0d");
     }
 
     #[test]
