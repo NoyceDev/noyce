@@ -754,6 +754,56 @@ fn launch_line(path: &str, args: &[String]) -> String {
 /// `$0` the agent by its path, `$@` its arguments.
 const AGENT_PATH_SCRIPT: &str = r#"case ":$PATH:" in (*:"${0%/*}":*) ;; (*) PATH=${0%/*}${PATH:+:$PATH}; export PATH;; esac; exec "$0" "$@""#;
 
+const PROMPT_TOO_LONG: &str = "The first message is too long to start a remote agent with. Shorten it, then send the rest in the agent terminal.";
+
+/// Removes the files copied to the host for a chat that did not start.
+async fn remove_attachments(target: &SshTarget, id: &str, paths: &[String]) {
+    if !paths.is_empty() {
+        let script = r#"rm -rf "$HOME/.noyce/attachments/$1""#;
+        let _ = run(target, script, &[id], CHECK_TIMEOUT).await;
+    }
+}
+
+/// tmux sends a command to its server as one message of at most 16 KiB, which leaves 16,364
+/// bytes for the command's words with a NUL after each (measured with tmux 3.2a and 3.4).
+const TMUX_COMMAND_MAX: usize = 16_364;
+
+/// The ssh command goes JSON-escaped into the pty host's launch variable, and on Windows into a
+/// command line; both hold at most 32,767 characters. The rest is left for the ssh program, its
+/// options and a worktree folder in place of the project folder.
+const SSH_COMMAND_MAX: usize = 30_000;
+
+/// Whether a chat started by `line` in `folder` fits what tmux and Windows take.
+fn start_fits(folder: &str, tmux: Option<&str>, line: &str) -> bool {
+    let tmux_fits = tmux.is_none_or(|name| {
+        // The launch script's tmux words.
+        let words = [
+            "new-session",
+            "-A",
+            "-s",
+            name,
+            line,
+            ";",
+            "set-option",
+            "-t",
+            name,
+            "status",
+            "off",
+        ];
+        words.iter().map(|word| word.len() + 1).sum::<usize>() <= TMUX_COMMAND_MAX
+    });
+    let remote = remote_sh(&launch_script(), &[folder, tmux.unwrap_or(""), line]);
+    let escaped: usize = remote
+        .bytes()
+        .map(|b| match b {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+            0..=0x1f => 6,
+            _ => 1,
+        })
+        .sum();
+    tmux_fits && escaped <= SSH_COMMAND_MAX
+}
+
 /// The agent's command line on the host, as shell words.
 pub(crate) fn agent_command_line(path: &str, args: &[String]) -> String {
     std::iter::once(path)
@@ -1767,10 +1817,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         .map(str::trim)
         .filter(|p| !p.is_empty());
     if prompt.is_some_and(|p| p.len() > 16_000 || p.contains('\0')) {
-        return refuse(
-            "bad_prompt",
-            "The first message is too long to start a remote agent with. Shorten it, then send the rest in the agent terminal.",
-        );
+        return refuse("bad_prompt", PROMPT_TOO_LONG);
     }
 
     // Always look again right before starting: the agent, tmux and the folder must be there.
@@ -1829,18 +1876,6 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     };
     let prompt_text = crate::ssh_host::with_attachments(prompt, &paths);
     let prompt = prompt_text.as_deref();
-    let worktree = if isolate {
-        match create_worktree(&target, &folder, &id).await {
-            Ok(tree) => Some(tree),
-            Err(reply) => return reply,
-        }
-    } else {
-        None
-    };
-    let run_in = worktree
-        .as_ref()
-        .map_or_else(|| folder.clone(), |(_, cwd)| cwd.clone());
-    let worktree = worktree.map(|(tree, _)| tree);
     let tmux = persistent.then(|| tmux_name(&id));
     // The project's trust (Project trust) goes first, before the first message.
     let mut words = trust_words(agent.id, &workspace_label(&target, &folder), unattended);
@@ -1854,6 +1889,26 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     }
     words.extend(launch_words(agent, model, prompt));
     let line = launch_line(&agent_path, &words);
+    // Checked with the attached files listed, before a worktree is made.
+    if !start_fits(&folder, tmux.as_deref(), &line) {
+        remove_attachments(&target, &id, &paths).await;
+        return refuse("bad_prompt", PROMPT_TOO_LONG);
+    }
+    let worktree = if isolate {
+        match create_worktree(&target, &folder, &id).await {
+            Ok(tree) => Some(tree),
+            Err(reply) => {
+                remove_attachments(&target, &id, &paths).await;
+                return reply;
+            }
+        }
+    } else {
+        None
+    };
+    let run_in = worktree
+        .as_ref()
+        .map_or_else(|| folder.clone(), |(_, cwd)| cwd.clone());
+    let worktree = worktree.map(|(tree, _)| tree);
     let remote = remote_sh(
         &launch_script(),
         &[&run_in, tmux.as_deref().unwrap_or(""), &line],
@@ -1871,6 +1926,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
                 )
                 .await;
             }
+            remove_attachments(&target, &id, &paths).await;
             return refuse("launch_failed", message);
         }
     };
@@ -3200,6 +3256,61 @@ mod tests {
         let found = launch_line("/home/me/.local/bin/claude", &prompt).len();
         assert!(bare < 10_000, "{bare}");
         assert!(found < bare + 300, "{found} against {bare}");
+    }
+
+    /// tmux refuses a command over 16 KiB ("command too long") and Windows a command line over
+    /// 32,767 characters, so a first message that would not fit is refused before the chat
+    /// starts. The real tmux, when this machine has one, takes the longest line that fits.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_too_long_for_tmux_or_windows_is_refused() {
+        let name = tmux_name("ssh-1765000000000000000");
+        let line =
+            |n: usize| launch_line("/bin/sh", &["-c".into(), "sleep 5".into(), "x".repeat(n)]);
+        let longest = (0..20_000usize)
+            .collect::<Vec<_>>()
+            .partition_point(|&n| start_fits("/srv/app", Some(&name), &line(n)))
+            - 1;
+        assert!(longest > 15_000, "{longest}");
+        assert!(start_fits("/srv/app", None, &line(20_000)));
+        let quotes = launch_line("/bin/sh", &["'".repeat(2_000)]);
+        assert!(
+            !start_fits("/srv/app", None, &quotes),
+            "over Windows' limit"
+        );
+
+        if std::process::Command::new("tmux")
+            .arg("-V")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let root = tempfile::tempdir().expect("root");
+        let tmux = |args: &[&str]| {
+            std::process::Command::new("tmux")
+                .args(args)
+                .env_remove("TMUX")
+                .env("TMUX_TMPDIR", root.path())
+                .env("SHELL", "/bin/sh")
+                .output()
+                .expect("tmux")
+        };
+        let start = |line: &str| {
+            let words = ["new-session", "-d", "-s", &name, line, ";"];
+            tmux(&[&words[..], &["set-option", "-t", &name, "status", "off"]].concat())
+        };
+        let fits = start(&line(longest));
+        tmux(&["kill-server"]);
+        let over = start(&line(longest + 1));
+        tmux(&["kill-server"]);
+        assert!(
+            fits.status.success(),
+            "{}",
+            String::from_utf8_lossy(&fits.stderr)
+        );
+        // "command too long", or "failed to send command" right at the edge.
+        assert!(!over.status.success(), "{over:?}");
     }
 
     /// The login shell runs the remote command line, and tmux runs the agent line with its
