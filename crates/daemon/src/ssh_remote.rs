@@ -3411,7 +3411,7 @@ exec /bin/sh -c "$cmd"
         executable(
             &agent,
             &format!(
-                "#!/bin/sh\n{{ pwd; printf '[%s]' \"$@\"; }} > '{}'\n",
+                "#!/bin/sh\n{{ pwd -P; printf '[%s]' \"$@\"; }} > '{}'\n",
                 out.display()
             ),
         );
@@ -3432,9 +3432,10 @@ exec /bin/sh -c "$cmd"
         ]
         .map(str::to_owned)
         .to_vec();
+        // `pwd -P` against the real path: macOS's temp folder is a link to /private/var.
         let expected = format!(
             "{}\n{}",
-            folder.display(),
+            std::fs::canonicalize(&folder).expect("real path").display(),
             args.iter().map(|a| format!("[{a}]")).collect::<String>()
         );
         let line = launch_line(&agent.to_string_lossy(), &args);
