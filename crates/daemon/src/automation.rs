@@ -1463,8 +1463,9 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
         )
         .await;
         // A chat still open at Skip all permissions restarts below it before Noyce writes to it
-        // (invariant 7).
+        // (invariant 7). One that only needs reconnecting gets no message, so it keeps running.
         if let Ok(record) = &result
+            && entry.resume_prompt == "message"
             && crate::project_trust::started_skipping_all(&record.session_id)
         {
             result = match noyce_pty::stop_session(&record.session_id).await {
@@ -3159,6 +3160,33 @@ mod tests {
         assert_eq!(sent().await, once, "a chat routing armed gets no message");
         assert!(latest().await.contains("reconnected"));
         assert!(latest().await.contains(HELD_BACK));
+        // Reconnecting writes nothing, so a chat still open at Skip all is left running.
+        let mut reconnect = quota.clone();
+        reconnect.resets_at = quota.resets_at.map(|at| at - chrono::Duration::minutes(2));
+        for used in [100.0, 10.0] {
+            reconnect.used_pct = used;
+            reconnect.observed_at = chrono::Utc::now();
+            db.lock()
+                .await
+                .commit_batch(&[], &[], &[], &[], &[reconnect.clone()], &checkpoint)
+                .expect("reconnect limit");
+            if used == 100.0 {
+                let by_routing = json!({"type":"resume_on_reset","session_id":session.id,"enabled":true,"by":"routing"});
+                assert_eq!(
+                    command(&db, by_routing).await["type"],
+                    "resume_on_reset_ack"
+                );
+                std::fs::write(
+                    noyce_pty::sessions_dir().join("test-host.trust"),
+                    "skip_all",
+                )
+                .expect("launched at skip all");
+            }
+        }
+        resume_due(&db).await;
+        assert!(latest().await.contains("reconnected"), "{}", latest().await);
+        assert!(!latest().await.contains(HELD_BACK));
+        assert_eq!(sent().await, once, "reconnecting sends nothing");
 
         // A chat still open at Skip all permissions is never written to: it must restart at
         // the unattended level first, and this host cannot be restarted.
