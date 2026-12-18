@@ -1326,19 +1326,18 @@ mod tests {
         if let Some(log) = std::env::var_os(CHILD) {
             super::silence_stderr();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                match std::fs::OpenOptions::new()
+            let opened = loop {
+                let opened = std::fs::OpenOptions::new()
                     .read(true)
                     .share_mode(0)
-                    .open(&log)
-                {
-                    Ok(_) => return,
-                    Err(error) if std::time::Instant::now() > deadline => {
-                        panic!("the startup log is still open: {error}")
-                    }
-                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                    .open(&log);
+                if opened.is_ok() || std::time::Instant::now() > deadline {
+                    break opened;
                 }
-            }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            };
+            assert!(opened.is_ok(), "the startup log is still open: {opened:?}");
+            return;
         }
         let dir = tempfile::tempdir().expect("dir");
         let log = dir.path().join("start.log");

@@ -122,9 +122,15 @@ mod tests {
     #[tokio::test]
     async fn a_distro_that_cannot_run_git_is_not_called_not_a_repository() {
         let folder = Path::new(r"\\wsl.localhost\NoyceNoSuchDistro\tmp");
-        let Err(Refusal::Worktree(message)) = preflight("terminal", folder, true).await else {
-            panic!("refused as a worktree folder");
+        let refusal = preflight("terminal", folder, true).await;
+        let message = match &refusal {
+            Err(Refusal::Worktree(message)) => message.as_str(),
+            _ => "",
         };
+        assert!(
+            matches!(refusal, Err(Refusal::Worktree(_))),
+            "refused as a worktree folder"
+        );
         assert!(message.contains("NoyceNoSuchDistro"), "{message}");
         assert!(
             !message.contains("not inside a git repository"),
