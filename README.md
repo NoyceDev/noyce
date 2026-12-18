@@ -34,7 +34,7 @@ Noyce, the open-source Agentic Development Environment, is a desktop app that ru
 
 ## Download
 
-Last verified: 2026-12-18 (v2.3.2)
+Last verified: 2026-12-18 (main after v2.3.2)
 
 | Platform | Get Noyce |
 | :--- | :--- |

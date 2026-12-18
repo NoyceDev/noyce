@@ -36,7 +36,7 @@ Noyce, the open-source Agentic Development Environment(开源的智能体开发�
 
 ## 下载
 
-最后核实: 2026-12-18 (v2.3.2)
+最后核实: 2026-12-18 (v2.3.2 之后的 main)
 
 | 平台 | 获取 Noyce |
 | :--- | :--- |

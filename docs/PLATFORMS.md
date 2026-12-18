@@ -1,6 +1,6 @@
 # Platform support
 
-Last verified: 2026-12-18 (v2.3.2)
+Last verified: 2026-12-18 (main after v2.3.2)
 
 What Noyce 2.x verifies per operating system and architecture. Marketing pages, download links and release notes may only claim capabilities marked **Verified** here. "Verified" means a CI job in `.github/workflows` or a documented release check covers it.
 

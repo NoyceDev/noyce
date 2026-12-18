@@ -36,7 +36,7 @@ Noyce, the open-source Agentic Development Environment(オープンソースの�
 
 ## ダウンロード
 
-最終確認: 2026-12-18 (v2.3.2)
+最終確認: 2026-12-18 (v2.3.2 以降の main)
 
 | プラットフォーム | Noyce を入手 |
 | :--- | :--- |
