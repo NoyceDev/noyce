@@ -1,5 +1,5 @@
 import { Select, SelectOption } from '../ui/Select';
-import { useCallback, useEffect, useId, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import type { Source } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { LoadingState, SkRows } from '../ui/Skeleton';
@@ -42,7 +42,11 @@ export function DeviceSection({ source, onOpenDevice, deviceOpen = false }: { so
   const [output, setOutput] = useState('');
   const [loading, setLoading] = useState(false);
 
+  // Only the newest read lands: an older answer (the other tab's, or a slow refresh) is dropped.
+  const generation = useRef(0);
   const loadDevices = useCallback(() => {
+    const mine = ++generation.current;
+    const latest = () => mine === generation.current;
     setLoading(true);
     setError('');
     setUnavailable('');
@@ -50,6 +54,7 @@ export function DeviceSection({ source, onOpenDevice, deviceOpen = false }: { so
     if (platform === 'android') {
       source.command({ type: 'android_devices' }, 'android_devices', 10000)
         .then((reply) => {
+          if (!latest()) return;
           if (typeof reply.unavailable === 'string' && reply.unavailable) {
             setUnavailable(reply.unavailable);
             setDevices([]);
@@ -64,13 +69,15 @@ export function DeviceSection({ source, onOpenDevice, deviceOpen = false }: { so
           }
         })
         .catch((cause) => {
+          if (!latest()) return;
           setError(cause instanceof Error ? cause.message : 'Could not discover Android devices');
           setDevices((prev) => prev ?? []);
         })
-        .finally(() => setLoading(false));
+        .finally(() => { if (latest()) setLoading(false); });
     } else {
       source.command({ type: 'ios_simulators' }, 'ios_simulators', 10000)
         .then((reply) => {
+          if (!latest()) return;
           if (reply.supported === false && typeof reply.unavailable === 'string') {
             setIosUnsupported(reply.unavailable);
             setSims([]);
@@ -85,10 +92,11 @@ export function DeviceSection({ source, onOpenDevice, deviceOpen = false }: { so
           }
         })
         .catch((cause) => {
+          if (!latest()) return;
           setError(cause instanceof Error ? cause.message : 'Could not discover iOS simulators');
           setSims((prev) => prev ?? []);
         })
-        .finally(() => setLoading(false));
+        .finally(() => { if (latest()) setLoading(false); });
     }
   }, [source, platform]);
 
@@ -196,8 +204,9 @@ export function DeviceSection({ source, onOpenDevice, deviceOpen = false }: { so
           </div>
           <div className="dev-panel" role="tabpanel" id={`${uid}-panel`} aria-labelledby={`${uid}-tab-${platform}`}>
             <p className="dev-tab-help">{current.help}</p>
+            {/* A skeleton only before the first list; a refresh keeps the list on screen. */}
             <LoadingState
-              loading={loading}
+              loading={loading && (platform === 'android' ? devices : sims) === null}
               error={error}
               what={current.what}
               onRetry={loadDevices}

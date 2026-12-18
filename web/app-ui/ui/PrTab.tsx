@@ -148,17 +148,21 @@ function PrDetail({
   // Set again on mount: React's development double mount runs the cleanup once in between.
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
+  // Reads overlap (the watch timer, Retry, a write's re-read): only the newest one lands.
+  const generation = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++generation.current;
+    const latest = () => alive.current && mine === generation.current;
     setLoading(true);
     setLoadError('');
     try {
       const reply = await source.command({ type: 'pr_review_view', session_id: session, number }, 'pr_review_view', 45000);
-      if (!alive.current) return;
+      if (!latest()) return;
       setView(reply.pr as PrView);
     } catch (cause) {
-      if (alive.current) setLoadError(reason(cause, 'Noyce did not answer. Check that it is running, then select Retry.'));
+      if (latest()) setLoadError(reason(cause, 'Noyce did not answer. Check that it is running, then select Retry.'));
     } finally {
-      if (alive.current) setLoading(false);
+      if (latest()) setLoading(false);
     }
   }, [source, session, number]);
 

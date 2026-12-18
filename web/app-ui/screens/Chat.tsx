@@ -563,6 +563,12 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   const [endingApprovalSession, setEndingApprovalSession] = useState(false);
   const visibleScope = approveScope && approvals.some((approval) => approval.id === approveScope.id) ? approveScope : null;
   const [error, setError] = useState('');
+  // A refusal while the agent worked ("wait for the current response") is stale once the turn ends.
+  const wasRunning = useRef(chat.state === 'running');
+  useEffect(() => {
+    if (wasRunning.current && chat.state !== 'running') setError('');
+    wasRunning.current = chat.state === 'running';
+  }, [chat.state]);
   const scroller = useRef<HTMLDivElement>(null);
 
   const [hostSetup, reloadSetup] = useSetup(source, chat);
@@ -1040,7 +1046,9 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
       {lightbox && <Lightbox image={lightbox} onClose={() => setLightbox(null)}
         onOpenInPane={(shown) => onOpenPreview({ path: shown.name, name: shown.name, kind: 'image', language: '', dataUrl: shown.dataUrl, truncated: false, gallery: shown.gallery, chatGallery: lightbox.chatGallery })} />}
       <div className="chat-composer">
-        {toast && <p className={`transient-notice chat-toast${toastIsProblem(toast) ? ' notice' : ''}`} data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
+        {/* Both float above the box, so neither moves the transcript; a problem takes the place of a routine note. */}
+        {error ? <p className="chat-toast notice" role="alert"><span className="grow">{error}</span></p>
+          : toast && <p className={`transient-notice chat-toast${toastIsProblem(toast) ? ' notice' : ''}`} data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
         <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
         {/* A card above answers the agent here, so a banner sending you to its terminal would ask twice. */}
         {setup && !(approvals.length > 0 && (setup.blocker === 'permission' || setup.blocker === 'setup')) && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
@@ -1076,7 +1084,6 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             <span className="grow">{offlineSaveProblem}</span>
           </div>
         )}
-        {error && <div className="composer-notice"><p className="error" role="alert">{error}</p></div>}
         {isRemoteChat(chat) ? (
           <RemoteChatBar source={source} sessionId={chat.hostedId || chat.id} onOpenTerminal={() => openTerminal()} onChanged={() => { load(); onChanged?.(); }} />
         ) : chat.agent === 'generic-cli' ? (
