@@ -93,7 +93,7 @@ pub struct Setup {
     pub desktop_summary: bool,
     /// Back up usage history is on.
     pub usage_backup: bool,
-    /// Sign-in sync is on.
+    /// Sign-in sync is on, or still withdrawing this computer's key after it was turned off.
     pub sign_in_sync: bool,
     /// Exact Claude limits are enabled.
     pub claude_limits: bool,
@@ -271,7 +271,7 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "Sign-in sync",
             &[&supabase],
-            "The agent sign-ins you chose, sealed on this computer for the hosts you approved, every two minutes. Your account stores only ciphertext it cannot open.",
+            "The agent sign-ins you chose, sealed on this computer for the hosts you approved, every two minutes. Your account stores only ciphertext it cannot open. After you turn it off, on until this computer's key is withdrawn from your account.",
             Use::from(setup.sign_in_sync),
         ),
         entry(
@@ -584,6 +584,19 @@ mod tests {
         assert!(setup.claude_limits && setup.bitbucket && setup.sign_in_sync);
         assert!(!setup.desktop_summary && !setup.update_check && !setup.gitlab && !setup.spotify);
 
+        // Turned off but still withdrawing this computer's key from the account: still on.
+        std::fs::write(
+            home.path().join("credential-sync.json"),
+            r#"{"enabled":false,"published":true}"#,
+        )
+        .expect("withdrawing");
+        assert!(read_setup(home.path(), Some(&db)).sign_in_sync);
+        std::fs::write(
+            home.path().join("credential-sync.json"),
+            r#"{"enabled":false,"published":false}"#,
+        )
+        .expect("off");
+        assert!(!read_setup(home.path(), Some(&db)).sign_in_sync);
         std::fs::write(home.path().join("spotify-credentials.json"), "{}").expect("spotify");
         let setup_with_spotify = read_setup(home.path(), Some(&db));
         assert!(setup_with_spotify.spotify);

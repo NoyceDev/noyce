@@ -312,9 +312,11 @@ fn save(path: &std::path::Path, state: &State) -> Result<(), String> {
         .map_err(|_| "Could not save sign-in sync.".to_owned())
 }
 
-/// Whether sign-in sync is on in `home` (for `noyce doctor --network`).
+/// Whether sign-in sync contacts the account from `home` (for `noyce doctor --network`): on, or
+/// turned off and still withdrawing this computer's key.
 pub(crate) fn enabled_in(home: &std::path::Path) -> bool {
-    load(&home.join(STATE_FILE)).enabled
+    let state = load(&home.join(STATE_FILE));
+    state.enabled || state.published
 }
 
 fn private_key(state: &State) -> Option<[u8; 32]> {
