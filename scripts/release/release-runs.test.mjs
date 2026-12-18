@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { assertBuiltCommit, assertEmbedsKey, failedPackagingJobs, newRun, pollForRun, updatePublicKey } from './release-runs.mjs';
+import { assertBuiltCommit, assertEmbedsKey, failedPackagingJobs, newRun, pollForRun, tagCommitFromLsRemote, updatePublicKey } from './release-runs.mjs';
 
 test('failedPackagingJobs gates only on packaging jobs', () => {
   const passed = { conclusion: 'success' };
@@ -63,4 +63,12 @@ test('pollForRun throws when no run appears, so nothing merges unwatched', () =>
   assert.ok(waits.every((ms) => ms === 2000));
   let calls = 0;
   assert.deepEqual(pollForRun(() => (++calls === 3 ? { databaseId: 5 } : undefined), 'x', 30, () => {}), { databaseId: 5 });
+});
+
+test('tagCommitFromLsRemote returns the commit for lightweight, annotated and absent tags', () => {
+  const tagObject = '9077ae889f4f8f1678c643f60690f6cc2ac621ef';
+  const commit = '613d45b4bd99522e0b72b19f609d99c8a803d230';
+  assert.equal(tagCommitFromLsRemote(`${commit}\trefs/tags/v1.0.1\n`), commit);
+  assert.equal(tagCommitFromLsRemote(`${tagObject}\trefs/tags/v1.0.1\n${commit}\trefs/tags/v1.0.1^{}\n`), commit);
+  assert.equal(tagCommitFromLsRemote(''), '');
 });

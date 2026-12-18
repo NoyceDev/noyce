@@ -377,9 +377,8 @@ if (!dryRun) {
   log('release', 'checksums PR merged');
 
   // --- Step 6: GitHub release ---
-  // The commit the tag points to: an annotated tag's own object id makes the GitHub releases API fail
-  // with HTTP 500 (seen on 1.3.4, 1.3.5 and 1.3.6).
-  const tagCommit = run('git', ['rev-parse', `v${version}^{commit}`]).trim();
+  // --target is the commit the tag points to (tagCommit, above): an annotated tag's own object id makes the
+  // GitHub releases API fail with HTTP 500 (seen on 1.3.4, 1.3.5 and 1.3.6).
   const changelogSection = execFileSync(process.platform === 'win32' ? 'powershell' : 'sed', process.platform === 'win32'
     ? ['-NoProfile', '-Command', `(Get-Content CHANGELOG.md -Raw) -replace '(?s).*?## ${version}[^\\n]*\\n(.*?)\\n## .*', '$1'`]
     : ['-n', `/## ${version}/,/## /p`], { cwd: root, encoding: 'utf8' }).trim();

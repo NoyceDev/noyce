@@ -16,7 +16,14 @@ function sleep(ms) {
 }
 
 function dispatchedRuns(workflow, ref) {
-  return JSON.parse(gh(['run', 'list', '--workflow', workflow, '--branch', ref, '--event', 'workflow_dispatch', '--limit', '20', '--json', 'databaseId,headSha']));
+  return JSON.parse(gh(['run', 'list', '--workflow', workflow, '--branch', ref, '--event', 'workflow_dispatch', '--limit', '20', '--json', 'databaseId,headSha,url']));
+}
+
+/** The commit a tag names in `git ls-remote origin refs/tags/<t> refs/tags/<t>^{}` output; '' when absent. */
+export function tagCommitFromLsRemote(output) {
+  const lines = output.split('\n').filter(Boolean).map((line) => line.split('\t'));
+  // An annotated tag lists its own object first; the peeled ^{} line is the commit.
+  return (lines.find(([, name]) => name.endsWith('^{}')) ?? lines[0])?.[0] ?? '';
 }
 
 /** The release update public key from NOYCE_UPDATE_PUBLIC_KEY, lowercase; throws unless it is 64 hex. */
@@ -61,13 +68,13 @@ export function pollForRun(find, what, attempts = 30, wait = sleep) {
   throw new Error(`No run appeared for ${what}.`);
 }
 
-/** Starts `workflow` on `ref`, checks the new run builds `commit`, and returns its id. */
+/** Starts `workflow` on `ref`, checks the new run builds `commit`, and returns its id and URL. */
 export function startRun(workflow, ref, commit, fields = []) {
   const before = dispatchedRuns(workflow, ref);
   gh(['workflow', 'run', workflow, '--ref', ref, ...fields.flatMap((field) => ['-f', field])]);
   const run = pollForRun(() => newRun(before, dispatchedRuns(workflow, ref)), `${workflow} on ${ref}`);
   assertBuiltCommit(run, commit);
-  return String(run.databaseId);
+  return { id: String(run.databaseId), url: run.url };
 }
 
 /** Waits up to 5 minutes for the ci.yml run of `headSha` on `branch` to appear, then for it to pass. */

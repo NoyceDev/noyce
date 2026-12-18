@@ -13,6 +13,9 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 concurrency:
   # A release build (package=true) gets a group of its own, so a later push to the same branch cannot cancel it.
   group: ci-${{ inputs.package && format('package-{0}', github.run_id) || github.ref }}
@@ -26,6 +29,10 @@ jobs:
   changes:
     name: detect changed paths
     runs-on: ubuntu-latest
+    # paths-filter lists a pull request's files through the API.
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       web: ${{ steps.filter.outputs.web }}
@@ -46,13 +53,14 @@ jobs:
               - 'rust-toolchain.toml'
               - 'deny.toml'
               - '.github/workflows/ci.yml'
+            # Release output the checksums PR commits (checksums, notices, Android console bundle) skips the web and e2e jobs.
             web:
-              - 'web/**/!(SHA256SUMS*)'
+              - 'web/**/!(SHA256SUMS*|THIRD_PARTY_NOTICES.html|noyce-android-console-v*.json)'
               - 'scripts/**'
               - '.github/workflows/ci.yml'
             e2e:
               - 'crates/**'
-              - 'web/**/!(SHA256SUMS*)'
+              - 'web/**/!(SHA256SUMS*|THIRD_PARTY_NOTICES.html|noyce-android-console-v*.json)'
               - 'fixtures/**'
               - 'scripts/**'
               - '.github/workflows/ci.yml'

@@ -21,7 +21,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertEmbedsKey, assertRunBuilt, startRun, updatePublicKey, waitForPackaging } from './release-runs.mjs';
+import { assertEmbedsKey, assertRunBuilt, startRun, tagCommitFromLsRemote, updatePublicKey, waitForPackaging } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const downloads = path.join(root, 'web/public/downloads');
@@ -30,10 +30,10 @@ const git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' })
 const node = (script) => execFileSync(process.execPath, [path.join(root, 'scripts/release', script), downloads, path.join(downloads, 'latest.json')], { stdio: 'inherit' });
 const log = (message) => console.log(`[prepare-windows] ${message}`);
 
+let packageRun = argValue('--package-run');
+let npmRun = argValue('--npm-run');
 try {
   const dryRun = process.argv.includes('--dry-run');
-  let packageRun = argValue('--package-run');
-  let npmRun = argValue('--npm-run');
   if (Boolean(packageRun) !== Boolean(npmRun)) throw new Error('Pass both --package-run and --npm-run, or neither.');
   const key = updatePublicKey();
   const { version } = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8'));
@@ -42,8 +42,7 @@ try {
   const commit = git(['rev-parse', 'HEAD']);
   if (git(['status', '--porcelain', '--untracked-files=no', '--', '.', ':!web/public/downloads'])) throw new Error('Working tree has uncommitted tracked changes.');
   // The tag comes after the smoke test and signing; one that already exists must name this commit.
-  const remoteTag = git(['ls-remote', '--tags', 'origin', `v${version}`]).split('\n').filter(Boolean).map((line) => line.split('\t'));
-  const tagCommit = (remoteTag.find(([, name]) => name.endsWith('^{}')) ?? remoteTag[0])?.[0];
+  const tagCommit = tagCommitFromLsRemote(git(['ls-remote', 'origin', `refs/tags/v${version}`, `refs/tags/v${version}^{}`]));
   if (tagCommit && tagCommit !== commit) throw new Error(`Tag v${version} already points at ${tagCommit}, not ${commit}.`);
   if (packageRun) {
     git(['fetch', 'origin', 'main']);
@@ -60,8 +59,12 @@ try {
     log(`preconditions OK for v${version} at ${commit}`);
   } else {
     if (!packageRun) {
-      packageRun = startRun('ci.yml', 'main', commit, ['package=true']);
-      npmRun = startRun('npm-release-build.yml', 'main', commit);
+      const started = startRun('ci.yml', 'main', commit, ['package=true']);
+      packageRun = started.id;
+      log(`started ci.yml run ${packageRun}: ${started.url}`);
+      const npm = startRun('npm-release-build.yml', 'main', commit);
+      npmRun = npm.id;
+      log(`started npm-release-build.yml run ${npmRun}: ${npm.url}`);
     }
     log(`ci.yml run ${packageRun}, npm-release-build.yml run ${npmRun} build ${commit}; waiting for packaging (about 30 minutes)`);
     waitForPackaging(packageRun);
@@ -86,5 +89,6 @@ try {
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Preparing the Windows release failed.');
+  if (packageRun) console.error(`ci.yml run ${packageRun}${npmRun ? ` and npm-release-build.yml run ${npmRun}` : ''} may still be running; reuse them with --package-run ${packageRun} --npm-run ${npmRun || '<id>'}.`);
   process.exitCode = 1;
 }
