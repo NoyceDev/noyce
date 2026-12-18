@@ -51,7 +51,9 @@ try {
   for (const route of routes) assert.ok(sitemap.includes(`<loc>https://noyce.dev${route === '/' ? '' : route}</loc>`), `sitemap: ${route}`);
   assert.ok(!/\/console<|\/auth<|\/settings</.test(sitemap));
   const robots = await (await page.request.get(base + '/robots.txt')).text();
-  for (const rule of ['Disallow: /api/', 'Disallow: /_next/', 'Disallow: /console', 'User-Agent: GPTBot', 'User-Agent: PerplexityBot', 'User-Agent: ClaudeBot']) assert.ok(robots.toLowerCase().includes(rule.toLowerCase()), rule);
+  for (const rule of ['Disallow: /api/', 'Disallow: /console', 'User-Agent: GPTBot', 'User-Agent: PerplexityBot', 'User-Agent: ClaudeBot']) assert.ok(robots.toLowerCase().includes(rule.toLowerCase()), rule);
+  // Crawlers need the stylesheets and scripts under /_next/ to render a page.
+  assert.ok(!/disallow: \/_next/i.test(robots), 'robots.txt must not block /_next/');
   // Old addresses redirect to the one app route, and every page carries the security headers.
   for (const [from, to] of [['/remote', '/console'], ['/app', '/console'], ['/settings', '/console#settings']]) {
     const moved = await page.request.get(base + from, { maxRedirects: 0 });
