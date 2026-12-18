@@ -1,7 +1,7 @@
 import DocPage from "../../../components/DocPage";
 import { pageMetadata } from "../../../lib/seo";
 import { CopyCommand } from "../../components/CopyCommand";
-export const metadata = pageMetadata("/docs/automate-multiple-agents", "Run Multiple Claude Code and Codex Sessions in Parallel", "Launch Claude Code and Codex across projects, monitor sessions together and configure local routing, resume and guardrails.");
+export const metadata = pageMetadata("/docs/automate-multiple-agents", "Run Claude Code and Codex Sessions in Parallel | Noyce", "Launch Claude Code and Codex across projects, monitor sessions together and configure local routing, resume and guardrails.");
 export default function Page() { return <DocPage path="/docs/automate-multiple-agents" title={"How to Run and Automate Multiple AI Coding Agents Simultaneously"} answer={"Run multiple official agent CLIs from Noyce and follow their conversations, state and usage in one workspace. Put concurrent edits in separate repositories or worktrees; orchestration does not resolve two agents changing the same file."}>
 <section><h2>{"How do I launch multiple agents?"}</h2><p>{"Run noyce console to open the app, then launch Codex in project-a and Claude Code in project-b with the commands below. Each official process keeps its own login, permissions and provider quota. Noyce lists both hosted sessions alongside discovered history."}</p></section>
 <section><h2>{"What should I monitor?"}</h2><p>{"Check Running, Waiting, Idle and Error status, native approval prompts in the agent terminal, recorded usage and quota provenance. A waiting agent may need your action rather than another prompt. Unknown quota is not unused quota; inspect the official CLI when necessary."}</p></section>
