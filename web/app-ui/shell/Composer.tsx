@@ -1008,13 +1008,13 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             <button type="button" role="menuitemradio" aria-checked={!target?.distro && !target?.ssh} className="menu-item" data-active={!target?.distro && !target?.ssh} onClick={() => { onTarget?.({ distro: null, label: 'This computer' }); setMenu(null); }}>
               <Icon name="computer" /><span className="grow">This computer</span>
             </button>
-            {distros === null && <SkRows n={2} icon={false} />}
             {distros?.map((d) => (
               <button key={d.name} type="button" role="menuitemradio" aria-checked={target?.distro === d.name} className="menu-item" data-active={target?.distro === d.name} onClick={() => { onTarget?.({ distro: d.name, label: d.label }); setMenu(null); }}>
                 <Icon name="terminal" /><span className="grow">{d.label}</span>
               </button>
             ))}
-            {sshMachines === null && <SkRows n={1} icon={false} />}
+            {/* A disabled item, not a loading skeleton: a menu holds only items (WSL can take seconds on Windows). */}
+            {(distros === null || sshMachines === null) && <button type="button" role="menuitem" aria-disabled="true" aria-busy="true" className="menu-item"><span className="grow faint">Looking for more places to run...</span></button>}
             {sshMachines?.map((m) => (
               // A saved machine that cannot take a chat now stays listed with its status and the reason.
               <button key={m.id} type="button" role="menuitemradio" aria-checked={target?.ssh?.id === m.id} aria-disabled={m.blocked ? true : undefined} className="menu-item machine-item" data-active={target?.ssh?.id === m.id} title={`${m.address}:${m.folder}`}

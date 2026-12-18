@@ -1,6 +1,7 @@
 // A popover opened from a button takes focus when it opens and gives it back to that button when it
 // closes (Escape or its Close button), so a keyboard or screen reader user is never left on the page.
 import path from 'node:path';
+import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 // The new chat's message box shows only with an agent installed (fixtures.ts).
@@ -96,6 +97,30 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
       else await page.keyboard.press('Escape');
       await expect(options).toHaveCount(0);
       await expect(trigger).toBeFocused();
+    });
+
+    test('the Folder menu is a whole menu while it still looks for WSL distributions and SSH machines', async ({ page, openApp }) => {
+      // Hold both lists, as on Windows where WSL can take seconds to answer.
+      const held: (() => void)[] = [];
+      await page.route('**/api/v1/command', async (route) => {
+        const type = String(route.request().postDataJSON()?.type || '');
+        if (type !== 'wsl_distros' && type !== 'ssh_targets') return route.fallback();
+        await new Promise<void>((release) => held.push(release));
+        return type === 'wsl_distros'
+          ? route.fulfill({ json: { type, distros: [{ name: 'Ubuntu', label: 'Ubuntu (WSL)' }] } })
+          : route.fulfill({ json: { type, targets: [] } });
+      });
+      await openApp();
+      await page.getByRole('button', { name: /^Folder: / }).click();
+      const menu = page.getByRole('menu', { name: 'Folder' });
+      const looking = menu.getByRole('menuitem', { name: 'Looking for more places to run...' });
+      await expect(looking).toBeVisible();
+      await expect(looking).toHaveAttribute('aria-disabled', 'true');
+      const axe = await new AxeBuilder({ page }).include('.folder-menu-pop').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+      expect(axe.violations).toEqual([]);
+      for (const release of held) release();
+      await expect(menu.getByRole('menuitemradio', { name: 'Ubuntu (WSL)' })).toBeVisible();
+      await expect(looking).toHaveCount(0);
     });
   });
 }
