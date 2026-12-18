@@ -1437,14 +1437,9 @@ async fn dispatch_request(
             let Some(launch) = db.conversation_launch(id).ok().flatten() else {
                 return json!({"type":"error","message":"Continue this chat in Noyce first."});
             };
-            let observed = db
-                .conversation_target(id)
-                .ok()
-                .flatten()
-                .and_then(|(_, native, _)| native)
-                .and_then(|native| db.get_session_model(&native));
+            let shown = db.shown_model(id, None).ok().flatten();
             if launch.agent != agent
-                || observed.as_deref().or(launch.model.as_deref()) != Some(model)
+                || shown.as_deref() != Some(model)
                 || db
                     .hidden_conversations()
                     .map_or(true, |hidden| hidden.contains(id))
@@ -3665,8 +3660,9 @@ fn conversation_sessions_inner(
             },
         );
         let limits = crate::api::conversation_quota(&scoped_quota, agent, now);
-        let active_model = observed
-            .and_then(|s| s.model.as_deref())
+        let shown_model = db.shown_model(id, Some(native))?;
+        let active_model = shown_model
+            .as_deref()
             .or_else(|| host.and_then(|h| h.model.as_deref()));
         let provider_slug = crate::agent_for_model("@default", Some(agent)).unwrap_or(agent);
         let model_pool =
@@ -3683,11 +3679,13 @@ fn conversation_sessions_inner(
         {
             row["surface_label"] = json!(label);
         }
+        row["model"] = json!(shown_model);
+        row["can_switch_model"] = json!(crate::agent_for_model("@default", Some(agent)).is_some());
         if let Some(session) = observed {
-            row["model"] = json!(session.model);
             row["state"] = json!(displayed_state(session, host.is_some()));
         }
         row["id"] = json!(root);
+        row["conversation_id"] = json!(root);
         // Other names this conversation answers to (hosts and native sessions), so a phone
         // holding an older id can still find it.
         row["alias_ids"] = json!(
@@ -3875,7 +3873,8 @@ fn conversation_sessions_inner(
                     .unwrap_or("")
             ));
         }
-        if let Some(model) = launch.and_then(|launch| launch.model)
+        // Older phones read a pick the transcript does not report yet from here.
+        if let Some(model) = shown_model
             && observed.and_then(|session| session.model.as_deref()) != Some(model.as_str())
         {
             row["requested_model"] = json!(model);
