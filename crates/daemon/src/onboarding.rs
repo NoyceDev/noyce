@@ -123,11 +123,11 @@ fn name(provider: &str) -> &'static str {
 /// Official install command for `provider` on `os` (a distro always uses Linux), from the one
 /// table every surface reads (`noyce_core::agent_cli`).
 #[must_use]
-pub fn install_command(provider: &str, os: &str) -> String {
-    noyce_core::agent_cli::find(provider)
-        .unwrap_or(&noyce_core::agent_cli::AGENT_CLIS[2])
-        .install_command(noyce_core::agent_cli::TargetOs::parse(os))
-        .to_owned()
+pub fn install_command(provider: &str, os: &str) -> Option<String> {
+    noyce_core::agent_cli::find(provider).map(|cli| {
+        cli.install_command(noyce_core::agent_cli::TargetOs::parse(os))
+            .to_owned()
+    })
 }
 
 fn login_command(provider: &str) -> &'static str {
@@ -184,12 +184,12 @@ fn installed_step(inputs: &Inputs<'_>, os: &str) -> Step {
             state: StepState::Todo,
             trust: Trust::Exact,
             note: missing,
-            command: Some(install_command(inputs.provider, os)),
+            command: install_command(inputs.provider, os),
             ..base
         },
         None => Step {
             note: "Not checked".into(),
-            command: Some(install_command(inputs.provider, os)),
+            command: install_command(inputs.provider, os),
             ..base
         },
     }
@@ -564,9 +564,11 @@ pub fn carried_over(user_home: &std::path::Path, noyce_home: &std::path::Path) -
 }
 
 /// Whether any agent can start a chat anywhere chats run: this computer, every WSL distro that
-/// holds a project, and every SSH machine as its last Test found it. Terminal agents on this
-/// computer or in a running distro count. `Some(false)` when nothing can (a stopped distro counts as nothing),
-/// `None` when nothing surely can but an installed agent's sign-in could not be read.
+/// holds a project, and every saved SSH machine as its last Test found it. Terminal agents on
+/// this computer or in a running distro count. `Some(false)` only when every place was read and
+/// nothing can; `None` (unknown) when nothing surely can but a place could not be read: a distro
+/// that is stopped or whose scan failed, a machine never tested or not reached at its last Test,
+/// or an installed agent whose sign-in cannot be read.
 pub async fn agent_usable(
     db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
 ) -> Option<bool> {
@@ -580,7 +582,7 @@ pub async fn agent_usable(
     if terminal {
         return Some(true);
     }
-    let (distros, ssh) = {
+    let (distros, machines) = {
         let guard = db.lock().await;
         let mut distros: Vec<String> = Vec::new();
         for project in guard.list_projects().unwrap_or_default() {
@@ -590,25 +592,36 @@ pub async fn agent_usable(
                 distros.push(distro.to_owned());
             }
         }
-        (distros, crate::ssh_remote::load_checks(&guard))
+        let machines = machines_answer(
+            &crate::ssh::load_targets(&guard),
+            &crate::ssh_remote::load_checks(&guard),
+        );
+        (distros, machines)
     };
-    // Terminal agents in a running distro that holds a project count too.
-    let in_distros = distros.clone();
-    let terminal = tokio::task::spawn_blocking(move || {
-        in_distros.iter().any(|distro| {
-            noyce_platform::wsl::agent_clis(distro, false).is_some_and(|scan| {
-                noyce_pty::discover_generic_clis_in(&scan)
-                    .iter()
-                    .any(|cli| cli.installed)
-            })
-        })
-    })
-    .await
-    .unwrap_or(false);
-    if terminal {
+    if machines == Some(true) {
         return Some(true);
     }
-    let mut unknown = false;
+    let in_distros = distros.clone();
+    let answers = tokio::task::spawn_blocking(move || {
+        let registered = noyce_platform::wsl::registered_distros();
+        let running = noyce_platform::wsl::running_distros_recent();
+        let has =
+            |list: &[String], distro: &str| list.iter().any(|d| d.eq_ignore_ascii_case(distro));
+        in_distros
+            .iter()
+            .map(|distro| {
+                distro_terminal(has(&registered, distro), has(&running, distro), || {
+                    noyce_platform::wsl::agent_clis(distro, false)
+                })
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_else(|_| vec![None]);
+    if answers.contains(&Some(true)) {
+        return Some(true);
+    }
+    let mut unknown = machines.is_none() || answers.contains(&None);
     for place in std::iter::once(None).chain(distros.iter().map(|d| Some(d.as_str()))) {
         for provider in PROVIDERS {
             let Some(status) = status(db, provider, place).await else {
@@ -628,11 +641,51 @@ pub async fn agent_usable(
             }
         }
     }
-    for agent in ssh.values().flat_map(|check| &check.agents) {
-        match agent.signed_in.as_deref() {
-            Some("yes") => return Some(true),
-            None | Some("timeout") => unknown = true,
-            _ => {}
+    (!unknown).then_some(false)
+}
+
+/// What a WSL distro holding a project says about terminal agents: `Some(true)` when one is
+/// installed, `Some(false)` when its scan found none or the distro is no longer registered, and
+/// `None` when it cannot be read now (stopped, which is never started for this, or its scan
+/// failed), so "no agent" cannot be said.
+fn distro_terminal(
+    registered: bool,
+    running: bool,
+    scan: impl FnOnce() -> Option<std::sync::Arc<noyce_core::agent_cli::CliScan>>,
+) -> Option<bool> {
+    if !registered {
+        return Some(false);
+    }
+    if !running {
+        return None;
+    }
+    let scan = scan()?;
+    Some(
+        noyce_pty::discover_generic_clis_in(&scan)
+            .iter()
+            .any(|cli| cli.installed),
+    )
+}
+
+/// What the saved SSH machines say, from each one's last Test: `Some(true)` when an agent there
+/// is signed in, `None` when a machine was never tested, was not reached at its last Test, or an
+/// agent's sign-in could not be read, else `Some(false)`.
+fn machines_answer(
+    targets: &[crate::ssh::SshTarget],
+    checks: &std::collections::BTreeMap<String, crate::ssh_remote::TargetCheck>,
+) -> Option<bool> {
+    let mut unknown = false;
+    for target in targets {
+        let Some(check) = checks.get(&target.id).filter(|check| check.reachable) else {
+            unknown = true;
+            continue;
+        };
+        for agent in &check.agents {
+            match agent.signed_in.as_deref() {
+                Some("yes") => return Some(true),
+                None | Some("timeout") => unknown = true,
+                _ => {}
+            }
         }
     }
     (!unknown).then_some(false)
@@ -856,6 +909,124 @@ mod tests {
         assert_eq!(step.state, StepState::Done);
         assert_eq!(step.trust, Trust::Estimated);
         assert!(s.steps.iter().all(|x| x.id != "limits"));
+    }
+
+    /// A place Noyce cannot read right now (a stopped distro, a failed scan) never counts as
+    /// "no agent", so setup is not pushed at WSL users after every reboot.
+    #[test]
+    fn a_distro_that_cannot_be_read_is_unknown_not_no() {
+        let scan = |found: &[(&str, &str)]| {
+            Some(std::sync::Arc::new(noyce_core::agent_cli::CliScan {
+                found: found
+                    .iter()
+                    .map(|(n, p)| ((*n).to_owned(), (*p).to_owned()))
+                    .collect(),
+                path: None,
+            }))
+        };
+        assert_eq!(distro_terminal(true, false, || unreachable!()), None);
+        assert_eq!(distro_terminal(true, true, || None), None);
+        assert_eq!(
+            distro_terminal(false, false, || unreachable!()),
+            Some(false)
+        );
+        assert_eq!(distro_terminal(true, true, || scan(&[])), Some(false));
+        assert_eq!(
+            distro_terminal(true, true, || scan(&[(
+                "aider",
+                "/home/a/.local/bin/aider"
+            )])),
+            Some(true)
+        );
+    }
+
+    /// A saved SSH machine that was never tested, or was not reached at its last Test, is
+    /// unknown; one tested with no signed-in agent is no.
+    #[test]
+    fn an_untested_or_unreached_machine_is_unknown_not_no() {
+        let target = |id: &str| crate::ssh::SshTarget {
+            id: id.into(),
+            host: "dev.example".into(),
+            user: None,
+            port: None,
+            cwd: "~".into(),
+            name: None,
+        };
+        let check = |reachable: bool, signed_in: Option<&str>| crate::ssh_remote::TargetCheck {
+            reachable,
+            agents: vec![crate::ssh_remote::FoundAgent {
+                id: "claude".into(),
+                path: "/usr/local/bin/claude".into(),
+                signed_in: signed_in.map(str::to_owned),
+            }],
+            ..Default::default()
+        };
+        let checks = |list: &[(&str, crate::ssh_remote::TargetCheck)]| {
+            list.iter()
+                .map(|(id, c)| ((*id).to_owned(), c.clone()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert_eq!(machines_answer(&[], &checks(&[])), Some(false));
+        assert_eq!(machines_answer(&[target("a")], &checks(&[])), None);
+        assert_eq!(
+            machines_answer(&[target("a")], &checks(&[("a", check(false, None))])),
+            None
+        );
+        assert_eq!(
+            machines_answer(&[target("a")], &checks(&[("a", check(true, Some("no")))])),
+            Some(false)
+        );
+        assert_eq!(
+            machines_answer(
+                &[target("a"), target("b")],
+                &checks(&[
+                    ("a", check(true, Some("no"))),
+                    ("b", check(true, Some("yes")))
+                ])
+            ),
+            Some(true)
+        );
+    }
+
+    /// End to end with nothing installed on this computer: a saved machine never tested makes the
+    /// answer unknown, so `decideGate` does not force setup open.
+    #[tokio::test]
+    async fn agent_usable_is_unknown_while_a_saved_machine_is_untested() {
+        const CHILD: &str = "NOYCE_AGENT_USABLE_SSH_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "onboarding::tests::agent_usable_is_unknown_while_a_saved_machine_is_untested",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("PATH", home.path())
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env("NOYCE_HOME", home.path().join(".noyce"))
+                .env("CLAUDE_CONFIG_DIR", home.path().join(".claude"))
+                .env("CODEX_HOME", home.path().join(".codex"))
+                .env("GEMINI_HOME", home.path().join(".gemini"))
+                .env("NOYCE_DISABLE_WSL", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let db = std::sync::Arc::new(tokio::sync::Mutex::new(
+            noyce_store::Database::open_in_memory().unwrap(),
+        ));
+        assert_eq!(agent_usable(&db).await, Some(false));
+        db.lock()
+            .await
+            .conn_execute_pref(
+                "ssh_targets",
+                r#"[{"id":"vm","host":"127.0.0.1","port":1,"cwd":"/srv/app"}]"#,
+            )
+            .unwrap();
+        assert_eq!(agent_usable(&db).await, None);
     }
 
     #[test]
