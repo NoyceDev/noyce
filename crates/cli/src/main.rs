@@ -1196,6 +1196,7 @@ fn cost_total(usd: f64, unpriced: u64, turns: u64) -> String {
     match unpriced {
         0 => format!("~${usd:.2}"),
         n if n == turns => "not known (no usage here has a known price)".to_owned(),
+        1 => format!("~${usd:.2}, not counting 1 call with no known price"),
         n => format!("~${usd:.2}, not counting {n} calls with no known price"),
     }
 }
@@ -2617,7 +2618,11 @@ mod host_cli_tests {
         );
         assert_eq!(
             cost_total(1.5, 1, 3),
-            "~$1.50, not counting 1 calls with no known price"
+            "~$1.50, not counting 1 call with no known price"
+        );
+        assert_eq!(
+            cost_total(1.5, 2, 3),
+            "~$1.50, not counting 2 calls with no known price"
         );
         assert_eq!(cost_cell(0.0, 2, 2), "not known");
         assert_eq!(cost_cell(1.5, 1, 2), "~1.50");
