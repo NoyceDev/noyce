@@ -206,7 +206,10 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
     let (folders, machines) = places.map_or((None, Vec::new()), |(f, m)| (Some(f), m));
     // Machines are read in the background, so this computer's snapshot never waits on one; a
     // machine that answers while this computer is read is in this reply, a slower one in the next.
-    refresh_machines(&machines);
+    // A poll without containers names no machines and leaves their reads alone.
+    if folders.is_some() {
+        refresh_machines(&machines);
+    }
     let here =
         tokio::task::spawn_blocking(move || inspect_with_containers(inputs, all, folders)).await;
     let mut out = here.unwrap_or_else(
@@ -912,6 +915,7 @@ mod tests {
 # This computer falls back to podman too: it has no containers and answers at once.
 if [ -z "$ON_MACHINE" ]; then echo '[]'; exit 0; fi
 # A slow machine: this computer's snapshot must not wait for it.
+echo read >> "$0.reads"
 /bin/sleep 2
 echo '[{"Id":"5e6f7a8b9c0d1e2f","Names":["shop_web_1"],"Image":"node:22","State":"running","Status":"Up 2 minutes","Labels":{"com.docker.compose.project":"shop","com.docker.compose.project.working_dir":"/srv/shop"}},{"Id":"0a1b2c3d4e5f","Names":["by_hand"],"Image":"redis","State":"running","Status":"Up 1 hour"}]'
 "#,
@@ -981,6 +985,17 @@ echo '{"kind":"List","items":[{"metadata":{"name":"api-1","namespace":"shop"},"s
         // Still being read: it says so, and never reads as a machine with nothing running.
         assert_eq!(machines[0]["checking"], true, "{first}");
         assert!(machines[0].get("docker").is_none(), "{first}");
+        // A single chat's poll between two full ones names no machines: the read under way
+        // stays, so the next full poll starts no second ssh read of the same machine.
+        command(&db, &json!({"type": "running", "session_id": "ssh-1"})).await;
+        command(&db, &json!({"type": "running"})).await;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let reads = std::fs::read_to_string(Path::new(&bin).join("podman.reads")).unwrap();
+        assert_eq!(
+            reads.lines().count(),
+            1,
+            "the machine was read again at once"
+        );
         let mut reply = first;
         for _ in 0..40 {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
