@@ -122,7 +122,7 @@ export default function Page() {
 
       <section>
         <h2>Where values are kept</h2>
-        <p>Environment variable and header values go to your system&apos;s secure storage (Credential Manager on Windows, Keychain on macOS, Secret Service on Linux). They are never shown again: the settings only say which keys have a saved value. Leave a field empty to keep its value, or type a new one to replace it. Noyce hides saved values in test output and never writes them to its logs.</p>
+        <p>Environment variable and header values go to your system&apos;s secure storage (Credential Manager on Windows, Keychain on macOS, Secret Service on Linux). On a Mac, a value too long for the Keychain (over about 2,000 characters, such as a service-account JSON file) is kept in a file in the Noyce data folder that only your user account can read. They are never shown again: the settings only say which keys have a saved value. Leave a field empty to keep its value, or type a new one to replace it. Noyce hides saved values in test output and never writes them to its logs.</p>
         <p>An agent and the servers it starts can read the values they are given, as with any MCP server. Codex receives command-server values as launch options, and agents in a WSL folder receive values through the <code>wsl.exe</code> command line.</p>
       </section>
 

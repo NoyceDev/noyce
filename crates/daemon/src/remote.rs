@@ -964,26 +964,40 @@ fn agent_exit_info(
 async fn agent_activity(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let id = request["session_id"].as_str().unwrap_or("");
     let hosted = noyce_pty::list_active_sessions();
-    let host = {
+    let (host, replies) = {
         let guard = db.lock().await;
         let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
-        conversation_host(&guard, id, &sessions, &hosted)
+        let host = conversation_host(&guard, id, &sessions, &hosted)
             .ok()
             .flatten()
-            .cloned()
+            .cloned();
+        (host, newest_replies(&guard, id))
     };
+    let replies: Vec<&str> = replies.iter().map(String::as_str).collect();
     let text = match host {
         Some(host) => noyce_pty::terminal_output(&host, Some(u64::MAX), None, None)
             .await
             .ok()
             .and_then(|out| {
-                out["screen"]
-                    .as_str()
-                    .and_then(noyce_core::chat_meta::activity_from_screen)
+                out["screen"].as_str().and_then(|screen| {
+                    noyce_core::chat_meta::activity_from_screen(screen, &replies)
+                })
             }),
         None => None,
     };
     json!({"type": "agent_activity", "session_id": id, "text": text})
+}
+
+/// The agent's messages since the person last wrote: its reply to the latest turn.
+fn newest_replies(db: &Database, id: &str) -> Vec<String> {
+    conversation_chat_readonly(db, id, id, Some(20), None)
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .take_while(|event| event.role != noyce_core::ChatRole::User)
+        .filter(|event| event.role == noyce_core::ChatRole::Assistant)
+        .map(|event| event.content)
+        .collect()
 }
 
 /// Workspace shells of a chat: open one (`fresh` for another tab), list them, or close one.
@@ -1352,14 +1366,30 @@ pub(crate) async fn dispatch_with_origin(
     response
 }
 
-/// Refuses a Remote request about a chat that is not shared (see `remote_scope::remote_refusal`).
+/// Refuses a Remote request about a chat that is not shared, or that names a folder outside the
+/// known projects (see `remote_scope::remote_refusal`). A folder on an SSH machine or in WSL is
+/// then also checked by its real path there (`remote_scope::machine_link_refusal`).
 async fn remote_scope_refusal(db: &Arc<Mutex<Database>>, request: &Value) -> Option<Value> {
-    let request = request.clone();
-    crate::reads::read(db, move |guard| {
-        crate::remote_scope::remote_refusal(guard, &request)
+    let asked = request.clone();
+    let checked = crate::reads::read(db, move |guard| {
+        crate::remote_scope::remote_refusal(guard, &asked)
+            .ok_or_else(|| crate::remote_scope::machine_folders(guard, &asked))
     })
-    .await
-    .unwrap_or_else(|| Some(json!({"type":"error","message":"Could not check which chats are shared with Remote. Try again."})))
+    .await;
+    match checked {
+        None => Some(
+            json!({"type":"error","message":"Could not check which chats are shared with Remote. Try again."}),
+        ),
+        Some(Ok(refusal)) => Some(refusal),
+        Some(Err(folders)) if folders.is_empty() => None,
+        Some(Err(folders)) => {
+            let kind = request
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            crate::remote_scope::machine_link_refusal(kind, folders).await
+        }
+    }
 }
 
 async fn dispatch_request(
@@ -1369,10 +1399,23 @@ async fn dispatch_request(
 ) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("terminal_screen" | "terminal_input") => remote_terminal(db, &request).await,
-        Some("generic_clis") => json!({
-            "type": "generic_clis",
-            "clis": noyce_pty::discover_generic_clis(),
-        }),
+        Some("generic_clis") => {
+            // `origin: "wsl:<distro>"` lists the ones installed in that running distro.
+            let distro = request
+                .get("origin")
+                .and_then(Value::as_str)
+                .and_then(|origin| origin.strip_prefix("wsl:"))
+                .map(str::to_owned);
+            let clis = tokio::task::spawn_blocking(move || match distro {
+                Some(distro) => noyce_pty::discover_generic_clis_in(
+                    &noyce_platform::wsl::agent_clis(&distro, false).unwrap_or_default(),
+                ),
+                None => noyce_pty::discover_generic_clis(),
+            })
+            .await
+            .unwrap_or_default();
+            json!({ "type": "generic_clis", "clis": clis })
+        }
         Some("chat_image") => crate::chat_images::remote_command(db, &request).await,
         Some("chat_controls" | "chat_compact") => crate::chat_controls::command(db, &request).await,
         Some("export_chat") => crate::chat_export::remote_command(db, &request).await,
@@ -1423,14 +1466,9 @@ async fn dispatch_request(
             let Some(launch) = db.conversation_launch(id).ok().flatten() else {
                 return json!({"type":"error","message":"Continue this chat in Noyce first."});
             };
-            let observed = db
-                .conversation_target(id)
-                .ok()
-                .flatten()
-                .and_then(|(_, native, _)| native)
-                .and_then(|native| db.get_session_model(&native));
+            let shown = db.shown_model(id, None).ok().flatten();
             if launch.agent != agent
-                || observed.as_deref().or(launch.model.as_deref()) != Some(model)
+                || shown.as_deref() != Some(model)
                 || db
                     .hidden_conversations()
                     .map_or(true, |hidden| hidden.contains(id))
@@ -1551,9 +1589,13 @@ async fn dispatch_request(
             }
         }
         Some("models") => {
-            let mut providers =
-                crate::model_catalog::discover_for(request.get("origin").and_then(Value::as_str))
-                    .await;
+            if request.get("refresh").and_then(Value::as_bool) == Some(true) {
+                crate::model_catalog::forget(request.get("origin").and_then(Value::as_str));
+            }
+            let origin = request.get("origin").and_then(Value::as_str);
+            let mut providers = crate::model_catalog::discover_for(origin).await;
+            // Asked before a profile filters the list, as the local catalog does.
+            let agent_found = crate::model_catalog::agent_found(origin, &providers).await;
             let profile_id = request
                 .get("profile_id")
                 .and_then(Value::as_str)
@@ -1574,9 +1616,9 @@ async fn dispatch_request(
                         profile.agent_config(canonical).enabled
                     });
                 }
-                json!({"type":"models","profile_id":pid,"providers":providers})
+                json!({"type":"models","profile_id":pid,"providers":providers,"agent_found":agent_found})
             } else {
-                json!({"type":"models","providers":providers})
+                json!({"type":"models","providers":providers,"agent_found":agent_found})
             }
         }
         // Limits for every provider, not just the open conversation's: the console reads these
@@ -1672,6 +1714,35 @@ async fn dispatch_request(
             .unwrap_or_default();
             json!({"type":"wsl_distros","distros":distros})
         }
+        // Where a folder picked by browsing, typed, or named by an old link lives, so the new
+        // chat's place follows it. Reads only the text, never the disk.
+        Some("folder_place") => {
+            let folder = request
+                .get("folder")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if folder.trim().is_empty()
+                || folder.len() > 4096
+                || folder.chars().any(char::is_control)
+            {
+                return json!({"type":"error","message":"Choose a folder, or type its full path."});
+            }
+            let distro = request.get("distro").and_then(Value::as_str);
+            let (folder, place) = noyce_core::place::Place::of_picked(folder, distro);
+            json!({"type":"folder_place","folder":folder,"place":place})
+        }
+        // The new-chat folder list, each folder with the place it runs in (this computer, a WSL
+        // distro or a saved SSH machine), the same list the desktop reads.
+        Some("projects") => {
+            match crate::reads::read(db, |guard| {
+                crate::ssh_remote::projects_with_machines(guard, "all", None, None)
+            })
+            .await
+            {
+                Some(Ok(projects)) => json!({"type":"projects","projects":projects}),
+                _ => json!({"type":"error","message":"Could not load projects."}),
+            }
+        }
         Some("workspaces") => {
             let path = request
                 .get("path")
@@ -1683,14 +1754,59 @@ async fn dispatch_request(
             {
                 return json!({"type":"error","message":"Invalid workspace path"});
             }
+            // A phone browses only inside known projects (the path was checked before this):
+            // its starting list is the projects themselves, and it is never offered a way up
+            // or a drive outside them.
+            let known = if origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode() {
+                let Some(known) = crate::reads::read(db, |guard| {
+                    let projects = guard.list_projects().unwrap_or_default();
+                    (crate::remote_scope::known_folders(guard), projects)
+                })
+                .await
+                else {
+                    return json!({"type":"error","message":"Could not read your projects. Try again."});
+                };
+                Some(known)
+            } else {
+                None
+            };
+            if path.is_none()
+                && let Some((_, projects)) = &known
+            {
+                let mut folders: Vec<Value> = projects
+                    .iter()
+                    .filter(|p| !p.repo_root.trim().is_empty())
+                    .map(|p| json!({"path": p.repo_root, "name": p.name}))
+                    .collect();
+                folders.sort_by_key(|f| f["name"].as_str().unwrap_or("").to_lowercase());
+                folders.dedup_by(|a, b| a["path"] == b["path"]);
+                return json!({"type":"workspaces","path":"","parent":null,"roots":[],"folders":folders,"truncated":false});
+            }
+            let known = known.map(|(known, _)| known);
             match tokio::task::spawn_blocking(move || {
-                noyce_platform::workspaces::browse(path.as_deref())
+                noyce_platform::workspaces::browse(path.as_deref()).map(|listing| {
+                    let display = noyce_platform::workspaces::display_path;
+                    let (parent, roots) =
+                        match &known {
+                            Some(known) => (
+                                listing.parent.as_deref().map(display).filter(|parent| {
+                                    crate::remote_scope::folder_known(known, parent)
+                                }),
+                                Vec::new(),
+                            ),
+                            None => (
+                                listing.parent.as_deref().map(display),
+                                listing.roots.iter().map(|path| display(path)).collect(),
+                            ),
+                        };
+                    (listing, parent, roots)
+                })
             })
             .await
             {
-                Ok(Ok(listing)) => {
+                Ok(Ok((listing, parent, roots))) => {
                     let display = noyce_platform::workspaces::display_path;
-                    json!({"type":"workspaces","path":display(&listing.path),"parent":listing.parent.as_deref().map(display),"roots":listing.roots.iter().map(|path| display(path)).collect::<Vec<_>>(),"folders":listing.folders.iter().map(|path| json!({"path":display(path),"name":path.file_name().unwrap_or_default().to_string_lossy()})).collect::<Vec<_>>(),"truncated":listing.truncated})
+                    json!({"type":"workspaces","path":display(&listing.path),"parent":parent,"roots":roots,"folders":listing.folders.iter().map(|path| json!({"path":display(path),"name":path.file_name().unwrap_or_default().to_string_lossy()})).collect::<Vec<_>>(),"truncated":listing.truncated})
                 }
                 _ => {
                     json!({"type":"error","message":"Cannot open that desktop folder. Choose another folder or enter its path."})
@@ -1762,12 +1878,16 @@ async fn dispatch_request(
             };
             let model = request.get("model").and_then(Value::as_str);
             let repo = Path::new(repo_path);
-            let starting = match crate::wsl_launch::preflight(agent, repo).await {
+            let worktree = request.get("worktree").and_then(Value::as_bool) == Some(true);
+            let starting = match crate::wsl_launch::preflight(agent, repo, worktree).await {
                 Ok(starting) => starting,
                 Err(crate::wsl_launch::Refusal::BadFolder) => {
                     return json!({"type":"error","message":"Invalid workspace directory"});
                 }
-                Err(crate::wsl_launch::Refusal::Missing(message)) => {
+                Err(
+                    crate::wsl_launch::Refusal::Missing(message)
+                    | crate::wsl_launch::Refusal::Worktree(message),
+                ) => {
                     return json!({"type":"error","message":message});
                 }
             };
@@ -1796,7 +1916,7 @@ async fn dispatch_request(
             let isolated = match crate::worktree_api::prepare_launch(
                 repo,
                 &session_id,
-                request.get("worktree").and_then(Value::as_bool) == Some(true),
+                worktree,
                 request.get("worktree_branch").and_then(Value::as_str),
             )
             .await
@@ -2148,7 +2268,10 @@ async fn dispatch_request(
         Some(
             "repo_files" | "repo_file" | "save_repo_file" | "open_in_editor" | "open_file"
             | "reveal_file" | "lsp_diagnostics" | "lsp_cancel",
-        ) => crate::workspace_files::remote_command(db, &request).await,
+        ) => {
+            crate::workspace_files::remote_command(db, &request, origin == CommandOrigin::Remote)
+                .await
+        }
         Some("changes") => crate::session_changes::remote_command(db, &request).await,
         Some("artifacts") => crate::session_artifacts::remote_command(db, &request).await,
         Some("upload_attachment") => {
@@ -2328,6 +2451,7 @@ async fn dispatch_request(
             | "worktree_setup_retry",
         ) => crate::worktree_api::remote_command(db, &request).await,
         Some("running") => crate::running::command(db, &request).await,
+        Some("running_container_stop") => crate::running::stop_container(db, &request).await,
         Some("conflicts" | "conflict_notify") => {
             crate::conflicts::remote_command(db, &request).await
         }
@@ -2346,6 +2470,7 @@ async fn dispatch_request(
         Some("tasks" | "task_preview" | "task_start_worktree") => {
             crate::tasks::remote_command(db, &request).await
         }
+        Some("jira_issues" | "jira_link") => crate::jira::command(db, &request).await,
         Some(
             "orchestration_list"
             | "orchestration_create"
@@ -2411,6 +2536,10 @@ async fn dispatch_request(
             | "repo_prep_cancel" | "repo_prep_retry" | "repo_prep_continue",
         ) => crate::repo_prep::command(db, &request, origin == CommandOrigin::Remote).await,
         Some("host_capabilities") => crate::byovm::host_capabilities(),
+        Some("credential_sync") => {
+            let read_only = origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode();
+            crate::credential_sync::command(db, &request, read_only).await
+        }
         Some(
             "host_readiness"
             | "set_profile_secret"
@@ -2596,7 +2725,7 @@ async fn dispatch_request(
                 .map(str::to_owned);
             let prepared = crate::prepare_model_change(db, session_id, model, agent).await;
             let Ok(prepared) = prepared else {
-                return json!({"type":"error","message":match prepared {Err(crate::HandoffError::Busy)=>"Wait for the current response or approval to finish before changing models.",Err(crate::HandoffError::NotReady)=>"The agent is starting or needs native approval. Finish setup on your laptop, then retry.",Err(crate::HandoffError::ImportedSession)=>"This imported session is view-only. Start a Noyce conversation to change models.",_=>"Could not prepare model switch. Check the selected agent and workspace on your desktop."}});
+                return json!({"type":"error","code":matches!(prepared, Err(crate::HandoffError::Busy)).then_some("busy"),"message":match prepared {Err(crate::HandoffError::Busy)=>"Wait for the current response or approval to finish before changing models.",Err(crate::HandoffError::NotReady)=>"The agent is starting or needs native approval. Finish setup on your laptop, then retry.",Err(crate::HandoffError::ImportedSession)=>"This imported session is view-only. Start a Noyce conversation to change models.",_=>"Could not prepare model switch. Check the selected agent and workspace on your desktop."}});
             };
             let after_turn = prepared.after_turn;
             match crate::execute_switch(prepared).await {
@@ -2666,7 +2795,8 @@ async fn queue_or_reject_prompt(
     error: crate::HandoffError,
 ) -> Value {
     if !queue_if_busy {
-        return json!({"type":"error","message":error.to_string()});
+        let code = matches!(error, crate::HandoffError::Busy).then_some("busy");
+        return json!({"type":"error","code":code,"message":error.to_string()});
     }
     let msg_id = prompt_id.unwrap_or_else(|| {
         let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
@@ -2766,6 +2896,8 @@ pub(crate) fn record_model_change(
         &target.repo_path,
         target.model.as_deref(),
     )?;
+    // Every switch (desktop, phone, handoff, routing rule) is a pick; a plain launch is not.
+    db.record_model_pick(&target.session_id)?;
     let source = source_native.unwrap_or(db.conversation_source(source)?);
     let last = db.get_session_chat(&source, Some(1))?;
     let event = noyce_core::ChatEvent {
@@ -3651,8 +3783,9 @@ fn conversation_sessions_inner(
             },
         );
         let limits = crate::api::conversation_quota(&scoped_quota, agent, now);
-        let active_model = observed
-            .and_then(|s| s.model.as_deref())
+        let shown_model = db.shown_model(id, Some(native))?;
+        let active_model = shown_model
+            .as_deref()
             .or_else(|| host.and_then(|h| h.model.as_deref()));
         let provider_slug = crate::agent_for_model("@default", Some(agent)).unwrap_or(agent);
         let model_pool =
@@ -3669,11 +3802,13 @@ fn conversation_sessions_inner(
         {
             row["surface_label"] = json!(label);
         }
+        row["model"] = json!(shown_model);
+        row["can_switch_model"] = json!(crate::agent_for_model("@default", Some(agent)).is_some());
         if let Some(session) = observed {
-            row["model"] = json!(session.model);
             row["state"] = json!(displayed_state(session, host.is_some()));
         }
         row["id"] = json!(root);
+        row["conversation_id"] = json!(root);
         // Other names this conversation answers to (hosts and native sessions), so a phone
         // holding an older id can still find it.
         row["alias_ids"] = json!(
@@ -3728,7 +3863,7 @@ fn conversation_sessions_inner(
             });
         }
         let can_continue_here =
-            !managed && observed.is_some_and(|s| crate::continue_here::plan(db, &s.id).is_ok());
+            !managed && observed.is_some_and(|s| crate::continue_here::possible(db, &s.id));
         row["can_prompt"] = json!(can_prompt);
         row["can_resume"] = json!(can_resume);
         row["can_continue_here"] = json!(can_continue_here);
@@ -3861,7 +3996,8 @@ fn conversation_sessions_inner(
                     .unwrap_or("")
             ));
         }
-        if let Some(model) = launch.and_then(|launch| launch.model)
+        // Older phones read a pick the transcript does not report yet from here.
+        if let Some(model) = shown_model
             && observed.and_then(|session| session.model.as_deref()) != Some(model.as_str())
         {
             row["requested_model"] = json!(model);
@@ -5141,6 +5277,16 @@ mod tests {
         let folder = tempfile::tempdir().expect("workspace browser root");
         std::fs::create_dir(folder.path().join("sample-workspace")).expect("workspace");
         std::fs::write(folder.path().join("private.txt"), "must not be returned").expect("file");
+        // A phone browses only inside a project Noyce knows.
+        db.lock()
+            .await
+            .save_conversation_launch(
+                "browse-chat",
+                "codex",
+                &folder.path().to_string_lossy(),
+                None,
+            )
+            .expect("project");
         let request = phone_channel
             .seal(
                 &serde_json::to_vec(&json!({"type":"workspaces","path":folder.path()}))
@@ -5596,6 +5742,8 @@ mod tests {
             native_id: Some("antigravity:conv-1".into()),
             first_input_at: None,
         };
+        // Apart from the transcript's ingest time on a coarse clock.
+        std::thread::sleep(std::time::Duration::from_millis(5));
         record_model_change(&db, "old-host", &resumed).expect("reattach same native resume");
         assert_eq!(
             db.conversation_id("resume-456").expect("shared root"),
@@ -5623,6 +5771,14 @@ mod tests {
             .expect("launch lookup")
             .expect("launch present");
         assert_eq!(launch.model.as_deref(), Some("gemini-4-neon-high"));
+        // The switch is a pick: it shows before the agent's next turn reports it.
+        for id in ["old-host", "resume-456", "antigravity:conv-1"] {
+            assert_eq!(
+                db.shown_model(id, None).expect("shown").as_deref(),
+                Some("gemini-4-neon-high"),
+                "{id}"
+            );
+        }
     }
 
     #[test]
@@ -6958,7 +7114,9 @@ mod stable_identity_tests {
 #[cfg(test)]
 mod remote_sharing_tests {
     use super::{CommandOrigin, dispatch, dispatch_with_origin};
-    use crate::remote_scope::{NOT_SHARED, SHARE_FROM_REMOTE, TOGGLE_FROM_REMOTE};
+    use crate::remote_scope::{
+        NOT_SHARED, SHARE_FROM_REMOTE, SIGN_IN_SYNC_FROM_REMOTE, TOGGLE_FROM_REMOTE,
+    };
     use noyce_store::Database;
     use serde_json::{Value, json};
     use std::sync::Arc;
@@ -7118,6 +7276,91 @@ mod remote_sharing_tests {
     }
 
     #[tokio::test]
+    async fn jira_reaches_a_phone_for_shared_chats_only() {
+        let db = fixture();
+        let private = remote(
+            &db,
+            json!({"type":"jira_link","session_id":"codex:private"}),
+        )
+        .await;
+        assert!(refused(&private, NOT_SHARED), "{private}");
+        let read = remote(&db, json!({"type":"jira_link","session_id":"codex:shared"})).await;
+        assert_eq!(read, json!({"type":"jira_link","issue":null}));
+        // Not signed in to Jira here: the phone hears Jira's own answer, not a refusal.
+        let issue = json!({"key":"ENG-1","summary":"Fix","status":"To Do","url":"https://acme.atlassian.net/browse/ENG-1","project_key":"ENG"});
+        let link = remote(
+            &db,
+            json!({"type":"jira_link","session_id":"codex:shared","issue":issue}),
+        )
+        .await;
+        assert_eq!(link["code"], "jira_not_configured", "{link}");
+        let search = remote(&db, json!({"type":"jira_issues","q":"login","mine":true})).await;
+        assert_eq!(search["code"], "jira_not_configured", "{search}");
+        assert_eq!(search["request_type"], "jira_issues");
+    }
+
+    #[tokio::test]
+    async fn a_phone_browses_only_inside_known_projects() {
+        let db = fixture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join("src")).expect("project");
+        let project_text = project.to_string_lossy().into_owned();
+        db.lock()
+            .await
+            .save_conversation_launch("codex:shared", "codex", &project_text, None)
+            .expect("launch");
+        // The starting list is the projects themselves, with no drives or way up.
+        let start = remote(&db, json!({"type":"workspaces"})).await;
+        assert_eq!(start["roots"], json!([]), "{start}");
+        assert_eq!(start["parent"], Value::Null);
+        assert_eq!(
+            start["folders"],
+            json!([{"path":"/repo/share","name":"share"}])
+        );
+        // Inside a project: its folders, and no way up out of it.
+        let inside = remote(&db, json!({"type":"workspaces","path":project_text})).await;
+        assert_eq!(inside["type"], "workspaces", "{inside}");
+        assert_eq!(inside["parent"], Value::Null);
+        assert_eq!(inside["folders"][0]["name"], "src");
+        let sub = remote(
+            &db,
+            json!({"type":"workspaces","path":project.join("src").to_string_lossy()}),
+        )
+        .await;
+        // The listing names folders by their real path (a short Windows name or macOS
+        // `/var` link resolved), and that spelling is still the known project.
+        let real_project =
+            noyce_platform::workspaces::display_path(&project.canonicalize().expect("real"));
+        assert_eq!(sub["parent"], json!(real_project));
+        let up = remote(&db, json!({"type":"workspaces","path":real_project})).await;
+        assert_eq!(up["type"], "workspaces", "{up}");
+        for outside in [dir.path().to_string_lossy().into_owned(), "/".to_owned()] {
+            let reply = remote(&db, json!({"type":"workspaces","path":outside})).await;
+            assert!(
+                refused(&reply, crate::remote_scope::UNKNOWN_FOLDER),
+                "{reply}"
+            );
+            let started = remote(
+                &db,
+                json!({"type":"launch","agent":"codex","repo_path":outside}),
+            )
+            .await;
+            assert!(
+                refused(&started, crate::remote_scope::UNKNOWN_FOLDER),
+                "{started}"
+            );
+        }
+        // The computer itself still browses anywhere.
+        let local = dispatch(
+            &db,
+            json!({"type":"workspaces","path":dir.path().to_string_lossy()}),
+        )
+        .await;
+        assert_eq!(local["folders"][0]["name"], "project", "{local}");
+    }
+
+    #[tokio::test]
     async fn remote_prompt_never_shares_a_chat() {
         let db = fixture();
         let _ = remote(
@@ -7166,6 +7409,24 @@ mod remote_sharing_tests {
         )
         .await;
         assert!(refused(&toggle, TOGGLE_FROM_REMOTE), "{toggle}");
+        let sync = remote(
+            &db,
+            json!({"type":"credential_sync","action":"set","enabled":true}),
+        )
+        .await;
+        assert!(refused(&sync, SIGN_IN_SYNC_FROM_REMOTE), "{sync}");
+        // Sign-in sync refuses a change from a phone itself too, not only through the check
+        // above, and before it reads or writes anything.
+        for action in ["set", "approve", "forget", "machine"] {
+            let direct = crate::credential_sync::command(
+                &db,
+                &json!({"type":"credential_sync","action":action,"enabled":true}),
+                true,
+            )
+            .await;
+            assert_eq!(direct["type"], "error", "{action}: {direct}");
+            assert_eq!(direct["message"], SIGN_IN_SYNC_FROM_REMOTE, "{action}");
+        }
         assert_eq!(
             crate::remote_scope::load_settings(&*db.lock().await),
             before

@@ -124,8 +124,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
       .then(load).catch((e: Error) => setError(`Could not turn ${botName(bot)} ${on ? 'on' : 'off'}: ${e.message}`));
   });
 
-  if (!api) return <p className="set-desc">Open Noyce on your computer to set up bots.</p>;
-  if (editing) {
+  if (api && editing) {
     const existing = editing === 'new' ? undefined : shown.find((bot) => botId(bot) === editing);
     return (
       <DefaultsContext.Provider value={defaults}>
@@ -140,14 +139,15 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
           <h2 id="bots-title">Bots</h2>
           <p className="set-desc">People ask a bot for work in Slack, Discord, GitHub or Linear. An agent does the work in its own branch and the bot replies in the same thread. Requests from people you list start right away, unless you turn on Ask me first.</p>
         </div>
-        {shown.length > 0 && <button type="button" className="btn primary" onClick={() => setEditing('new')}>Add a bot</button>}
+        {api && shown.length > 0 && <button type="button" className="btn primary" onClick={() => setEditing('new')}>Add a bot</button>}
       </div>
+      {!api && <p className="set-desc">Add or change a bot in Noyce on your computer: its sign-in and tokens are kept there. Here you can turn bots on or off and follow their requests.</p>}
       {!failed && bots !== null && shown.length > 0 && <AllBotsDefault source={source} defaults={defaults} onSaved={load} />}
       {failed && <LoadError what="your bots" onRetry={load} />}
       {!failed && bots !== null && shown.length === 0 && (
         <div className="automation-empty bots-empty">
           <p>Let people ask an agent for work from Slack, Discord, GitHub or Linear. Only people you list can ask, and you choose whether each request waits for your approval.</p>
-          <button type="button" className="btn primary" onClick={() => setEditing('new')}>Add a bot</button>
+          {api && <button type="button" className="btn primary" onClick={() => setEditing('new')}>Add a bot</button>}
         </div>
       )}
       {shown.map((bot) => {
@@ -173,7 +173,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
                 <p className="set-desc">{asksFirst(bot) ? 'Asks you first' : 'Runs right away for listed people'} · {PR_WORDS[bot.open_prs ?? 'when_asked']}</p>
               </div>
               <Switch on={Boolean(bot.intake)} label={`${botName(bot)} on`} disabled={busy.busy(`toggle:${botId(bot)}`)} onChange={(on) => void toggle(bot, on)} />
-              <button type="button" className="btn" onClick={() => setEditing(botId(bot))}>Edit</button>
+              {api && <button type="button" className="btn" onClick={() => setEditing(botId(bot))}>Edit</button>}
             </div>
             {mine.length > 0 && (
               <ul className="bots-requests" aria-label="Recent requests">

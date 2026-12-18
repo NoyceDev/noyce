@@ -1,6 +1,7 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, catalogNotes, type ModelCatalog, isHiddenProject, projectTotals, reportCost, type ProjectReportRow, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, projectTotals, reportCost, type ProjectReportRow, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { normalizeNativeQueue } from '../ui/queue';
+import { projectsFromRows, type ProjectRow } from './new-chat-place';
 
 function token(): string {
   try {
@@ -161,6 +162,8 @@ export type RawSession = {
   /** True when Noyce can reopen this outside chat in its own terminal (it started in a terminal). */
   can_continue_here?: boolean;
   hosted_id?: string | null;
+  conversation_id?: string | null;
+  can_switch_model?: boolean;
   alias_ids?: string[] | null;
   surface_label?: string | null;
   profile_id?: string | null;
@@ -172,6 +175,7 @@ export type RawSession = {
   name?: string | null;
   model?: string | null;
   project_name?: string;
+  project_id?: string;
   home_group?: string | null;
   archived?: boolean;
   hibernated?: boolean;
@@ -232,6 +236,8 @@ export function chatFromRow(raw: RawSession): Chat {
   const project = raw.project_name || raw.repo_path?.split(/[\\/]/).filter(Boolean).pop() || 'No project';
   return {
     id: raw.id,
+    ...(raw.conversation_id && { conversationId: raw.conversation_id }),
+    ...(raw.can_switch_model === false && { canSwitchModel: false }),
     ...(raw.hosted_id && { hostedId: raw.hosted_id }),
     ...(raw.alias_ids?.length && { aliasIds: raw.alias_ids }),
     title,
@@ -251,11 +257,12 @@ export function chatFromRow(raw: RawSession): Chat {
     model: raw.model || undefined,
     // Older desktops send no project name to the phone; the folder's name is the same thing.
     project,
+    ...(raw.project_id && { projectId: raw.project_id }),
     workspace: raw.repo_path || undefined,
     state: state(raw),
     lastAt: raw.last_event_at || '',
     subagents: (raw.subagents || []).map((child) => ({
-      ...chatFromRow({ ...child, parent_session_id: raw.id, agent: child.agent || raw.agent, project_name: project, repo_path: raw.repo_path || child.repo_path }),
+      ...chatFromRow({ ...child, parent_session_id: raw.id, agent: child.agent || raw.agent, project_name: project, project_id: raw.project_id, repo_path: raw.repo_path || child.repo_path }),
       parent: { id: raw.id, title },
     })),
     costUsd: raw.total_cost_usd,
@@ -364,7 +371,7 @@ export class LocalSource implements Source {
   async chats(): Promise<Chat[]> {
     const [data, hosted] = await Promise.all([
       get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200&include_subagents=true'),
-      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; archived?: boolean; native_id?: string | null; alias_ids?: string[]; waiting?: string | null }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
+      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; archived?: boolean; model?: string | null; conversation_id?: string; native_id?: string | null; alias_ids?: string[]; waiting?: string | null; can_switch_model?: boolean }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
     ]);
     // Subagents are listed under their parent chat, never as chats of their own.
     const chats = (data.sessions || []).map(chatFromRow);
@@ -382,6 +389,9 @@ export class LocalSource implements Source {
       if (existing) {
         existing.managed = true;
         existing.hostedId = h.session_id;
+        // The hosted row names the chat's lasting id; the list read beside it may predate the
+        // daemon linking the agent's own session to its host.
+        existing.conversationId = h.conversation_id || h.session_id;
         if (h.alias_ids?.length) existing.aliasIds = h.alias_ids;
         // Only when the host actually knows a folder: an empty one would replace the chat's
         // own workspace with nothing, and the chat then looks like it belongs nowhere.
@@ -395,11 +405,11 @@ export class LocalSource implements Source {
       // Once the agent has written its own history the chat is already listed: keep one row,
       // and remember the hosted id so a chat opened by that id stays open.
       const known = h.native_id ? chats.find((c) => c.id === h.native_id || c.id.endsWith(`:${h.native_id}`)) : undefined;
-      if (known) { known.hostedId = h.session_id; known.managed = true; continue; }
+      if (known) { known.hostedId = h.session_id; known.conversationId = h.conversation_id || h.session_id; known.managed = true; continue; }
       const project = h.repo_path.split(/[\\/]/).filter(Boolean).pop() || 'No project';
       // Started, but the agent has not written its transcript yet: start as working so the chat
       // does not flash an idle empty state before the first turn flushes to disk.
-      chats.unshift({ id: h.session_id, hostedId: h.session_id, aliasIds: h.alias_ids, title: h.title || project, archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
+      chats.unshift({ id: h.session_id, conversationId: h.conversation_id || h.session_id, hostedId: h.session_id, aliasIds: h.alias_ids, title: h.title || project, ...(h.model && { model: h.model }), ...(h.can_switch_model === false && { canSwitchModel: false }), archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
     }
     return chats;
   }
@@ -472,10 +482,13 @@ export class LocalSource implements Source {
     return (await this.modelCatalog(origin)).models;
   }
 
-  async modelCatalog(origin?: string): Promise<ModelCatalog> {
-    const query = origin?.startsWith('wsl:') ? `?origin=${encodeURIComponent(origin)}` : '';
-    const data = await get<{ providers?: ProviderModels[] }>(`/api/v1/model-catalog${query}`, 25000);
-    return { models: catalogModels(data.providers), notes: catalogNotes(data.providers) };
+  async modelCatalog(origin?: string, refresh = false): Promise<ModelCatalog> {
+    const params = new URLSearchParams();
+    if (origin?.startsWith('wsl:')) params.set('origin', origin);
+    if (refresh) params.set('refresh', 'true');
+    const query = params.size ? `?${params}` : '';
+    const data = await get<{ providers?: ProviderModels[]; agent_found?: boolean | null }>(`/api/v1/model-catalog${query}`, 25000);
+    return modelCatalogOf(data.providers, data.agent_found);
   }
 
   async changes(chatId: string): Promise<Change[]> {
@@ -582,11 +595,8 @@ export class LocalSource implements Source {
   }
 
   async projects(): Promise<Project[]> {
-    const data = await get<{ id: string; name: string; repo_root?: string; last_active?: string | null; archived?: boolean }[]>('/api/v1/projects?range=all');
-    return data
-      .filter((p) => p.repo_root && !isHiddenProject(p.name))
-      .sort((a, b) => (Date.parse(b.last_active || '') || 0) - (Date.parse(a.last_active || '') || 0))
-      .map((p) => ({ id: p.id, name: p.name, folder: p.repo_root as string, archived: Boolean(p.archived) }));
+    // Every folder a chat can start in, SSH machines and VMs included, each with where it lives.
+    return projectsFromRows(await get<ProjectRow[]>('/api/v1/projects?range=all&ssh=true'));
   }
 
   async archiveProject(id: string, archived: boolean): Promise<void> {

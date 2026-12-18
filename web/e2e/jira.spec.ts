@@ -1,4 +1,18 @@
 import { expect, test } from './fixtures';
+import type { Page } from '@playwright/test';
+
+/** Answers the console's Jira commands (search, and a chat's linked issue) as the daemon does. */
+async function routeJira(page: Page, issues: unknown[], links: Record<string, unknown> = {}, fallback?: string) {
+  await page.route(/\/api\/v1\/command$/, async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown> | null;
+    if (body?.type === 'jira_issues') return route.fulfill({ json: { type: 'jira_issues', jql: 'x', issues } });
+    if (body?.type !== 'jira_link') return route.continue();
+    const id = String(body.session_id);
+    if (body.clear) delete links[id];
+    else if (body.issue) links[id] = body.issue;
+    return route.fulfill({ json: { type: 'jira_link', issue: links[id] ?? (fallback ? links[fallback] : null) ?? null } });
+  });
+}
 
 test('Jira Settings form tests connection, saves config, and surfaces plain-English errors', async ({ page, openApp }) => {
   let saved = {
@@ -79,25 +93,18 @@ test('Jira issue picker filters issues, starts a chat, and shows linked issue in
   const linkedBySession: Record<string, unknown> = {};
   let sentPrompt = '';
 
-  await page.route('**/api/v1/jira/issues*', async (route) => {
-    await route.fulfill({
-      json: {
-        jql: 'assignee = currentUser() ORDER BY updated DESC',
-        issues: [
-          {
-            key: 'ENG-42',
-            summary: 'Fix login timeout',
-            description: 'Retry after 30s when session expires.',
-            status: 'In Progress',
-            project_key: 'ENG',
-            url: 'https://acme.atlassian.net/browse/ENG-42',
-            issue_type: 'Bug',
-            assignee: 'Ada Lovelace',
-          },
-        ],
-      },
-    });
-  });
+  await routeJira(page, [
+    {
+      key: 'ENG-42',
+      summary: 'Fix login timeout',
+      description: 'Retry after 30s when session expires.',
+      status: 'In Progress',
+      project_key: 'ENG',
+      url: 'https://acme.atlassian.net/browse/ENG-42',
+      issue_type: 'Bug',
+      assignee: 'Ada Lovelace',
+    },
+  ], linkedBySession, 'jira-chat-42');
 
   let launchBody: Record<string, unknown> = {};
   await page.route('**/api/v1/sessions/launch', async (route) => {
@@ -111,27 +118,11 @@ test('Jira issue picker filters issues, starts a chat, and shows linked issue in
     await route.fulfill({ json: { ok: true, type: 'sent' } });
   });
 
-  await page.route(/\/api\/v1\/sessions\/[^/]+\/jira$/, async (route) => {
-    const req = route.request();
-    const id = req.url().split('/sessions/')[1].split('/jira')[0];
-    if (req.method() === 'PUT') {
-      linkedBySession[id] = req.postDataJSON();
-      await route.fulfill({ json: { issue: linkedBySession[id] } });
-      return;
-    }
-    if (req.method() === 'GET') {
-      await route.fulfill({ json: { issue: linkedBySession[id] ?? linkedBySession['jira-chat-42'] ?? null } });
-      return;
-    }
-    if (req.method() === 'DELETE') {
-      delete linkedBySession[id];
-      await route.fulfill({ json: { issue: null } });
-      return;
-    }
-    await route.continue();
-  });
-
   await openApp();
+  // Before any link, a chat's header has no Jira badge.
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  await expect(page.getByRole('region', { name: 'Session Git toolbar' })).toBeVisible();
+  await expect(page.getByTestId('session-jira-badge')).toHaveCount(0);
   await page.getByRole('button', { name: 'Tasks', exact: true }).click();
   await page.getByRole('tab', { name: 'Jira' }).click();
   await expect(page.getByRole('combobox', { name: 'Project folder' })).toBeEnabled();
@@ -207,20 +198,13 @@ test('Jira settings explains a bare server error and Retry tries again', async (
 
 test('Jira picker shows a failed start beside the buttons, with a reason and Retry', async ({ page, openApp }) => {
   let launches = 0;
-  await page.route('**/api/v1/jira/issues*', (route) =>
-    route.fulfill({
-      json: {
-        jql: 'x',
-        issues: [{ key: 'ENG-42', summary: 'Fix login timeout', description: '', status: 'To Do', project_key: 'ENG', url: 'https://acme.atlassian.net/browse/ENG-42', issue_type: 'Bug', assignee: null }],
-      },
-    }),
-  );
+  await routeJira(page, [{ key: 'ENG-42', summary: 'Fix login timeout', description: '', status: 'To Do', project_key: 'ENG', url: 'https://acme.atlassian.net/browse/ENG-42', issue_type: 'Bug', assignee: null }]);
   await page.route('**/api/v1/sessions/launch', (route) => {
     launches += 1;
     if (launches === 1) return route.fulfill({ status: 500, json: { error: 'Could not create worktree' } });
     return route.fulfill({ json: { id: 'jira-chat-1', session_id: 'jira-chat-1' } });
   });
-  await page.route(/\/api\/v1\/sessions\/[^/]+\/(jira|prompt)$/, (route) => route.fulfill({ json: { ok: true, issue: null } }));
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/prompt$/, (route) => route.fulfill({ json: { ok: true } }));
   await openApp();
   await page.getByRole('button', { name: 'Tasks', exact: true }).click();
   await page.getByRole('tab', { name: 'Jira' }).click();
@@ -241,7 +225,7 @@ test('Jira tasks are reachable on a phone and its toggles and Test connection lo
   await page.route('**/api/v1/jira/config', (route) =>
     route.fulfill({ json: { site_url: 'https://acme.atlassian.net', email: 'ada@example.com', has_token: true, project_transitions: {} } }),
   );
-  await page.route('**/api/v1/jira/issues*', (route) => route.fulfill({ json: { jql: 'x', issues: [] } }));
+  await routeJira(page, []);
   await openApp();
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Tasks' }).click();
   const tasks = page.locator('.tasks-page');

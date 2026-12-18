@@ -149,3 +149,9 @@ for (const count of [1, 3, 8]) {
     });
   }
 }
+
+test('the hosts list says Runs on is in the folder chip above the message box (#709)', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('contentinfo', { name: 'Status' }).locator('.status-host-btn').click();
+  await expect(page.getByRole('dialog', { name: 'Where agents can run' })).toContainText('Choose one under Runs on in the folder chip above the message box.');
+});

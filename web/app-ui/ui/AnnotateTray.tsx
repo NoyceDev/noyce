@@ -4,6 +4,7 @@ import { withAttachments } from '../screens/ChatTools';
 import { agentName } from './format';
 import { Icon } from './Icon';
 import { agentSeesImages, ANNOTATE_TOGGLE, buildAnnotationMessage, COMPOSER_HANDOFF, dataUrlToFile, notesLabel, sentLabel, type AnnotationNote, type ComposerHandoff } from './annotate';
+import { conversationKey } from '../data/snapshot-chats';
 
 export type AnnotateState = { active: boolean; count: number; revision: number };
 export type AnnotateBridge = {
@@ -90,7 +91,7 @@ export function useAnnotate({ bridge, nativeId, state, chat, source, ready, visi
       const files = built.images.map((image) => dataUrlToFile(image.dataUrl, image.name));
       let queued = mode === 'send' && chat.state === 'running';
       // The chat's own message box sends it, so it shows in the chat like anything typed there.
-      const detail: ComposerHandoff = { key: chat.hostedId || chat.id, mode, text: built.text, files };
+      const detail: ComposerHandoff = { key: conversationKey(chat), mode, text: built.text, files };
       window.dispatchEvent(new CustomEvent(COMPOSER_HANDOFF, { detail }));
       if (detail.result) {
         if (!await detail.result) throw new Error('The chat did not take the message. The reason is shown above its message box.');

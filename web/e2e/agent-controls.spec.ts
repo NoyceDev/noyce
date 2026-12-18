@@ -83,3 +83,18 @@ test('Claude effort is sent with the launch and resets when its model changes', 
   await page.getByRole('menuitemradio', { name: 'Claude Code model 2', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Select effort', exact: true })).toBeVisible();
 });
+
+test('Thinking effort opens on its picker and Escape gives focus back to its button (#719)', async ({ page }) => {
+  await page.goto('http://controls.test/');
+  await page.evaluate(() => (window as any).fixtureConnection('ready'));
+  await page.locator('.composer .bar > button[aria-haspopup="menu"]').click();
+  await page.getByRole('menuitemradio', { name: 'Claude Code', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Claude Code model 1', exact: true }).click();
+  const trigger = page.getByRole('button', { name: 'Select effort', exact: true });
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('combobox', { name: 'Thinking effort', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Thinking effort' })).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});

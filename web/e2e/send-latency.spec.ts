@@ -14,6 +14,8 @@ import path from 'node:path';
 import { type Browser, type Page, devices } from '@playwright/test';
 import { startDaemon, type Daemon } from './daemon';
 import { expect, test } from './fixtures';
+// Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).
+test.use({ claudeInstalled: true });
 
 interface Profile { name: string; latency: number; kbps: number }
 const SLOW_4G: Profile = { name: 'Slow 4G', latency: 400, kbps: 400 };

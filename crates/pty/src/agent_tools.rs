@@ -373,9 +373,7 @@ pub fn server_for(session_id: &str, repo: &Path, exe: Option<&Path>) -> Option<T
 fn claude_registered() -> bool {
     // Claude Code reads user-scope MCP servers from .claude.json (in CLAUDE_CONFIG_DIR when set,
     // otherwise the home folder), which is where `noyce integrate claude --mcp` writes them.
-    let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(std::path::PathBuf::from);
+    let config_dir = noyce_core::env::user_dir("CLAUDE_CONFIG_DIR");
     let path = noyce_core::integration::claude_user_config_path(
         config_dir.as_deref(),
         &noyce_platform::user_home_dir(),
@@ -1359,11 +1357,7 @@ mod tests {
         );
 
         // Codex: $CODEX_HOME/config.toml, else ~/.codex/config.toml
-        let env_dir = |name: &str| {
-            std::env::var_os(name)
-                .filter(|v| !v.is_empty())
-                .map(std::path::PathBuf::from)
-        };
+        let env_dir = noyce_core::env::user_dir;
         assert_eq!(
             locations.codex,
             env_dir("CODEX_HOME")

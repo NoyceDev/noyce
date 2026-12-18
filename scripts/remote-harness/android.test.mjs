@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-const { findWebViewSocket, attachWithRetry, openSeededChat } = await import('./android.mjs');
+const { findWebViewSocket, attachWithRetry, openSeededChat, expectOnePageAfter } = await import('./android.mjs');
 const { prepareBuildWww } = await import('../../mobile/scripts/build-apk.mjs');
 
 test('findWebViewSocket matches pid-specific socket at token boundary and rejects foreign sockets', () => {
@@ -115,4 +115,21 @@ test('openSeededChat opens the chat whose title is the seed prompt the stack wri
   assert.ok(clicks.includes('Harness seed message'), `clicked ${JSON.stringify(clicks)}`);
 
   await assert.rejects(openSeededChat(page, { seedReply: state.seedReply }), /seedPrompt/);
+});
+
+test('expectOnePageAfter passes only when the relaunch leaves one new console page', async () => {
+  const page = (id) => ({ id, type: 'page' });
+  const run = (after) => {
+    let relaunched = false;
+    return expectOnePageAfter(() => { relaunched = true; }, {
+      list: async () => (relaunched ? after : [page('old')]),
+      sleepFn: async () => undefined,
+      timeoutMs: 20,
+    });
+  };
+  assert.equal((await run([page('new')])).id, 'new');
+  // The old activity's page still running next to the new one (the CI failure of PR 719).
+  await assert.rejects(run([page('old'), page('new')]), /found 2/);
+  // No relaunch happened: the check must not pass on the old page.
+  await assert.rejects(run([page('old')]), /found 1/);
 });

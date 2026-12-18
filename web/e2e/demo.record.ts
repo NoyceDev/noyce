@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { seedDemo } from './demo-data';
 import { startDaemon, type Daemon } from './daemon';
-import { test as base } from './fixtures';
+import { test as base, setTheme } from './fixtures';
 
 // Captures the README demo frames from the real console seeded with invented demo sessions.
 // Run: npx playwright test -c playwright.demo.config.ts, then scripts/make-demo-gif.ps1.
@@ -67,7 +67,7 @@ test('record README demo frames', async ({ page, openApp }) => {
   const site = path.resolve(__dirname, '..', 'public', 'screens');
   await mkdir(site, { recursive: true });
   const still = async (name: string, theme: 'dark' | 'light') => {
-    await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
+    await setTheme(page, theme);
     await page.waitForTimeout(700);
     await page.screenshot({ path: path.join(site, `${name}-${theme}.png`) }); // converted to .webp by the site-screens step
   };

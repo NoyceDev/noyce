@@ -18,7 +18,7 @@ const READ_ONLY = new Set([
   'artifacts', 'host_capabilities', 'approvals', 'git_pr_status', 'git_repo_state', 'git_branches', 'git_stashes', 'worktree_status',
   'conflicts', 'workers_list', 'workers_of', 'workers_settings', 'running', 'profiles', 'quick_actions', 'notification_settings',
   'project_trust_get', 'project_trust', 'schedules', 'terminal_shells', 'workspace_terminals', 'ssh_targets', 'generic_clis',
-  'review_drafts', 'wsl_distros', 'worktree_ports', 'spending_limit_hits', 'side_chat_info', 'setup', 'browser_waiting',
+  'review_drafts', 'wsl_distros', 'worktree_ports', 'spending_limit_hits', 'side_chat_info', 'setup', 'browser_waiting', 'projects',
   'remote_toggle_get', 'unified_profiles', 'unified_profile_resolve',
 ]);
 

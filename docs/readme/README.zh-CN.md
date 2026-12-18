@@ -21,7 +21,7 @@
 
 ## Noyce 是什么
 
-Noyce, the open-source Agentic Development Environment(开源的智能体开发环境),是一款桌面应用,用来运行你已经在用的 AI 编码智能体:Claude Code、Codex、Antigravity、OpenCode 以及任何其他命令行智能体。每个智能体都有自己的 Git 工作树、分支和终端。你可以审查差异、创建拉取请求,还能在手机上继续操作。它运行在你自己的电脑上,智能体也可以通过 SSH 在你自己的其他机器上运行。无需账号即可开始,也没有遥测。编码由智能体及其服务商完成,Noyce 不会保存或替换你的服务商登录信息。
+Noyce, the open-source Agentic Development Environment(开源的智能体开发环境),是一款桌面应用,用来运行你已经在用的 AI 编码智能体:Claude Code、Codex、Antigravity、OpenCode 以及任何其他命令行智能体。每个智能体都有自己的 Git 工作树、分支和终端。你可以审查差异、创建拉取请求,还能在手机上继续操作。它运行在你自己的电脑上,智能体也可以通过 SSH 在你自己的其他机器上运行。无需账号即可开始,也没有遥测。编码由智能体及其服务商使用你自己的服务商登录完成;只有在你保存 Claude 长期令牌或开启登录同步时,Noyce 才会保存或替换这些登录信息。
 
 **状态：** Noyce 还很新，变化很快。如果遇到问题，请[提交 issue](https://github.com/NoyceDev/noyce/issues/new/choose) 或在 [Discord](https://discord.gg/PbGx9hz766) 告诉我们。
 
@@ -36,15 +36,23 @@ Noyce, the open-source Agentic Development Environment(开源的智能体开发�
 
 ## 下载
 
+最后核实: 2026-12-18 (v2.3.2 之后的 main)
+
 | 平台 | 获取 Noyce |
 | :--- | :--- |
-| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (ARM64) (按用户安装,无需管理员权限) |
-| **macOS** | `Noyce-<version>-arm64.dmg` (Apple 芯片), `Noyce-<version>-x64.dmg` (Intel), 见 [最新发布版本](https://noyce.dev/downloads) |
-| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 见 [最新发布版本](https://noyce.dev/downloads) |
+| **macOS、Linux** (无警告提示) | `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`,然后运行 `noyce console` 在浏览器中打开 Noyce |
+| **任意平台** (无警告提示) | `npm install -g @noycedev/cli`,然后运行 `noyce console` |
+| **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`,然后运行 `noyce console` |
+| **Scoop** (Windows 桌面应用) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`,然后运行 `scoop install noyce` |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM,为 ARM64 原生构建);按用户安装,无需管理员权限,可自动更新 |
+| **macOS 桌面应用** | `Noyce-<version>-arm64.dmg` (Apple 芯片), `Noyce-<version>-x64.dmg` (Intel), 见 [最新发布版本](https://noyce.dev/downloads) |
+| **Linux 桌面应用** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 见 [最新发布版本](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (需要 Android 8 或更高版本,浏览器提示时请允许安装) |
-| **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, 或发布页上的 CLI 压缩包和 `SHA256SUMS` |
+| **CLI 压缩包** | 发布页上的 CLI 压缩包和 `SHA256SUMS` |
 
 每个文件及其 SHA-256 校验值都列在 [noyce.dev/downloads](https://noyce.dev/downloads).
+
+Windows 代码签名由 [SignPath.io](https://signpath.io) 提供,证书来自 [SignPath Foundation](https://signpath.org)(将在后续版本中逐步启用)。
 
 <details>
 <summary>静默安装、校验值和 WSL</summary>
@@ -53,11 +61,11 @@ Noyce, the open-source Agentic Development Environment(开源的智能体开发�
 # Windows (PowerShell)
 irm https://noyce.dev/downloads/install.ps1 | iex
 
-# 静默安装
+# 静默安装(Windows on ARM 上的 Noyce-Setup-arm64.exe 使用相同参数)
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows 安装程序没有 Authenticode 签名,SmartScreen 可能会提示警告。macOS 应用未经过公证,Gatekeeper 可能要求你确认。只有 Windows x64 桌面应用会自动安装更新。在 Windows 上,Noyce 会读取正在运行的 WSL 发行版,并在其中启动智能体。更新或重新安装时,你的数据仍保留在 `~/.noyce`。 [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Windows 安装程序暂时没有 Authenticode 签名,SmartScreen 可能会提示警告;SignPath 签名将在后续版本中逐步启用。macOS 应用未经过公证,Gatekeeper 可能要求你确认。只有 Windows(x64 和 ARM64)桌面应用会自动安装更新。Windows on ARM 桌面应用(Noyce-Setup-arm64.exe)为 ARM64 原生构建,无需 x64 模拟即可运行。在 Windows 上,Noyce 会读取正在运行的 WSL 发行版,并在其中启动智能体。更新或重新安装时,你的数据仍保留在 `~/.noyce`。 [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 
@@ -276,7 +284,7 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 
 <h3>机器人</h3>
 
-添加一个接收 Slack、GitHub 或 Linear 请求的机器人。你列出的人发起的请求会立即运行,否则每个请求都要等你批准。
+添加一个接收 Slack、Discord、GitHub 或 Linear 请求的机器人。你列出的人发起的请求会立即运行,否则每个请求都要等你批准。
 
 <a href="https://noyce.dev/docs">了解更多</a>
 
@@ -379,11 +387,27 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 - **浏览器面板与 Annotate。** 在桌面应用中,可在页面上标注笔记,并连同截图和元素代码一起发给智能体。
 - **远程主机。** 用 `noyce account login` 登录无界面主机并用 `noyce host` 注册,或在 Settings > Machines 中添加 SSH 机器。
 - **`noyce` 命令行。** 用脚本控制工作树、会话、工作者、计划任务和浏览器。
-- **集成工具。** 登录 GitHub、GitLab、Bitbucket、Jira 和 Linear。智能体通过类型化工具使用它们,每次写入都会先询问你,除非你在 Agent tools 中允许。在 Linear 中,智能体可以列出、阅读和评论 issue。
+- **问题卡片与计划模式。** 在桌面或手机上用卡片回答 Claude Code 或 Codex 的提问。支持计划模式的智能体会显示 Plan mode 开关。
+- **所有斜杠命令。** 输入 `/` 列出智能体自己的命令。需要智能体自身界面的命令会在它的终端中打开,并附带 Open in terminal 按钮。
+- **思考强度与压缩。** 按对话选择 Claude Code 的思考强度,一键压缩过长的上下文。
+- **长对话交接。** 长对话转给另一个智能体时,可选择免费的 Noyce 摘要或 AI 摘要,并在发送前编辑。
+- **浏览器面板中的智能体。** 智能体可以在你观看时,在自己对话的浏览器面板中点击、输入和滚动,并有 Stop 按钮可随时停止。它们可以填写密码框,但 Noyce 只显示密码长度、从不返回其值,也不能在银行卡、银行或一次性验证码输入框中输入。
+- **Running。** 查看每个对话的智能体留在后台运行的任务、进程和端口,以及本机和 SSH 机器上的 Docker 容器和 Kubernetes Pod。Stop 还会结束 Codex 启动的后台终端。
+- **集成工具。** 登录 GitHub、GitLab、Bitbucket、Jira 和 Linear。智能体通过类型化工具使用它们,每次写入都会先询问你,除非你在 Agent tools 中允许。在 Linear 中,智能体可以列出、阅读、创建和评论 issue,并更改其状态。
 - **智能体安排面板。** 智能体可以查看、打开、拆分并调整自己对话中的工作区面板。
 - **终端复制与粘贴。** Ctrl+C 复制所选内容,没有选中时则中断;Ctrl+V 或 Shift+Insert 粘贴,右键可复制或粘贴。
 - **Claude 模型版本。** 模型菜单按对话实际运行的版本显示 Claude 模型,例如 Opus 5.5。
 - **Petrol & Copper。** 偏绿的近黑深色主题和温暖的浅色主题,配以铜色点缀。徽章以图标显示,文字在提示框中。
+- **智能体习惯。** 让每个智能体在长时间工作前检查用量限制、在提交拉取请求前附上证明,可全局设置,也可按项目设置。
+- **所有提供商的精确限额。** 在 Settings > Agents > Exact limits 中,Claude、Codex 和 Antigravity 各有一个开关。
+- **Shell 选择。** 在 PowerShell、命令提示符、Git Bash、某个 WSL 发行版或 `/etc/shells` 中的任意 shell 里打开工作区终端。
+- **Discord 机器人。** 通过 `/noyce` 命令以及 Approve 和 Deny 按钮接收来自 Discord 的请求。两台电脑共用一个机器人令牌时,只有一台会回应。提及机器人的角色同样有效,它未回应的消息会连同原因一起记录。
+- **所有机器人的默认设置。** 为所有保持 Default 的机器人统一设置智能体、模型和思考强度。
+- **按环境区分的登录。** 本机和每个 WSL 发行版各自保存 Claude 登录(除非你为该发行版开启了登录同步)和长期令牌。机器人和计划任务在开始前会检查智能体是否已登录,未登录时会说明如何解决。
+- **登录同步。** 在 Settings > Machines 中开启前一直关闭。让你选择的 Claude Code、Codex 和 OpenCode 登录在你的 SSH 机器、WSL 发行版,以及你输入 20 位代码批准的其他运行 Noyce 的电脑上保持一致。电脑之间通过你的账号端到端加密传输。在 SSH 机器或 WSL 中续期的 Codex 和 Claude Code 登录只有属于同一账号时才会同步回来;在那里续期的 OpenCode 登录从不取回。本机上的续期总会同步过去。
+- **Codex 的 MCP 工具审批。** 在 Codex 协议对话中,Codex 运行 MCP 工具的请求会以审批卡片的形式显示在桌面和手机上。
+- **手机上的离线对话。** 手机会加密保存你最近的 30 个对话,桌面关机时也能阅读。
+- **媒体播放器。** 在状态栏查看正在播放的内容并进行控制。
 
 </details>
 
@@ -407,10 +431,10 @@ Noyce 运行你已安装的官方命令行。每个智能体能做什么,取决�
 
 | 平台 | 分发形式 | 验证方式 |
 | :--- | :--- | :--- |
-| **Windows x64** | 安装程序、zip、npm | CI,包括安装、重装和卸载 |
-| **Windows arm64** | CLI zip、npm | CI 构建和导入检查 |
-| **macOS**(Apple 芯片、Intel) | dmg、zip、CLI、npm | CI 构建和打包冒烟测试 |
-| **Linux x64** | deb、zip、CLI、npm | CI 构建和打包冒烟测试 |
+| **Windows x64** | `Noyce-Setup.exe`、zip、npm、Scoop | CI,包括安装、重装和卸载 |
+| **Windows arm64** | `Noyce-Setup-arm64.exe`、便携版 zip、CLI zip、npm、Scoop | Windows on ARM 运行器上的 CI,包括安装、重装和卸载 |
+| **macOS**(Apple 芯片、Intel) | `Noyce-<version>-arm64.dmg`、`Noyce-<version>-x64.dmg`、zip、CLI、npm | CI 构建和打包冒烟测试 |
+| **Linux x64** | `noyce-desktop_<version>_amd64.deb`、zip、CLI、npm | CI 构建和打包冒烟测试 |
 | **Linux arm64** | CLI、npm | CI 原生构建 |
 | **Android 8+** | APK | 与桌面应用配对 |
 
@@ -419,7 +443,7 @@ Noyce 运行你已安装的官方命令行。每个智能体能做什么,取决�
 - **仅限回环地址。** 本地服务绑定 `127.0.0.1`,需要 bearer 令牌并检查 `Host` 与 `Origin`。
 - **没有遥测。** 没有分析,也不会主动回传。`noyce doctor --network` 会列出每个对外端点:更新检查、可选的服务商额度刷新和可选的加密中继。
 - **历史已脱敏。** 活动摘要在保存前会先脱敏。脱敏能降低暴露风险,但不是保密保证。智能体自己的日志只读。
-- **不会自行提升权限。** 只有当你把项目设为 Skip all permissions 时,Noyce 才会传递 `--dangerously-skip-permissions`、`--yolo` 或类似参数,自动恢复和计划任务永远不会这样做。
+- **不会自行提升权限。** 只有当你把项目设为 Skip all permissions 时,Noyce 才会传递 `--dangerously-skip-permissions`(Claude Code、Antigravity)或 `--dangerously-bypass-approvals-and-sandbox`(Codex),自动恢复、计划任务和机器人运行永远不会这样做。
 - **可信度标签。** 每个令牌数、费用和额度都会标明是精确值、估算值还是未知。
 - **加密远程。** 手机和浏览器访问经过端到端加密中继。它还没有经过独立的安全审查。
 
@@ -471,7 +495,7 @@ Noyce 本身没有遥测,状态保存在 `~/.noyce`。你的智能体命令行�
 <details>
 <summary><b>安装时 Windows 或 macOS 弹出警告。</b></summary>
 
-Windows 安装程序没有 Authenticode 签名,macOS 应用未经过公证。每个版本都会发布 SHA-256 校验值,方便你验证文件。
+Windows 安装程序暂时没有 Authenticode 签名(SignPath 签名将在后续版本中逐步启用),macOS 应用未经过公证。每个版本都会发布 SHA-256 校验值,方便你验证文件。
 
 </details>
 

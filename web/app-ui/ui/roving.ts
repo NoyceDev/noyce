@@ -33,3 +33,16 @@ export function onRovingKey(event: React.KeyboardEvent<HTMLElement>, select: (in
   items[next].focus();
   select(next);
 }
+
+/**
+ * Key handler for a `[role=menu]`: Up and Down move focus between its items (wrapping), Home and
+ * End jump to the ends. Unlike a radio group, focus never chooses; Enter or Space does.
+ */
+export function onMenuKey(event: React.KeyboardEvent<HTMLElement>): void {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role^="menuitem"]:not([disabled])')];
+  const next = rovingIndex(event.key, Math.max(items.indexOf(document.activeElement as HTMLElement), 0), items.length);
+  if (next === null) return;
+  event.preventDefault();
+  items[next].focus();
+}

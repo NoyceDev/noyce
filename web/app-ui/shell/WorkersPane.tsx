@@ -16,6 +16,7 @@ import {
   planWorkerState, plansForChat, stateBadge, stepBadge, workersRowStatus,
   type AgentChoice, type Plan, type PlanWorker, type Refusal, type Worker, type WorkerAction,
 } from '../ui/workers';
+import { conversationKey } from '../data/snapshot-chats';
 
 const FALLBACK_AGENTS: AgentChoice[] = [
   { id: 'claude-code', name: 'Claude Code', installed: true, provider: 'claude-code', used_pct: null, stop_pct: 100, blocked: false },
@@ -82,7 +83,9 @@ export function useWorkers(source: Source, chat: Chat): WorkersData {
       inFlight.current = false;
     }
   }, [source, leadId]);
-  useEffect(() => { loaded.current = false; setWorkers(null); setAllPlans(null); setFailed(''); void reload(); }, [reload]);
+  const conversation = conversationKey(chat);
+  useEffect(() => { loaded.current = false; setWorkers(null); setAllPlans(null); setFailed(''); }, [conversation]);
+  useEffect(() => { void reload(); }, [reload]);
   const folderPlans = plans === null ? null : plansForChat(plans, chat, chat.workspace);
   const active = (workers ?? []).some((w) => isActive(w.state)) || (folderPlans ?? []).some((p) => p.state === 'running');
   useEffect(() => {

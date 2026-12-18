@@ -436,8 +436,32 @@ pub(crate) async fn poll_triggers_for_profile(
     let started = chrono::Utc::now();
     let mut pulls_by_repo: HashMap<String, Value> = HashMap::new();
     for job in jobs {
-        let Some(repo) = folder_repo(&job.repo).await else {
-            tracing::warn!("pull request trigger skipped: the project has no GitHub origin remote");
+        let repo = match &job.machine_id {
+            None => folder_repo(&job.repo).await,
+            // The project folder is on an SSH machine: its origin is read there.
+            Some(machine) => {
+                let target = crate::ssh::load_targets(&*db.lock().await)
+                    .into_iter()
+                    .find(|target| &target.id == machine);
+                match target {
+                    Some(target) => {
+                        let runner = crate::ssh_host::HostRunner {
+                            target,
+                            folder: job.repo.clone(),
+                            session_id: String::new(),
+                            worktree: None,
+                            busy: false,
+                        };
+                        crate::ssh_host::in_scope(runner, folder_repo(&job.repo)).await
+                    }
+                    None => None,
+                }
+            }
+        };
+        let Some(repo) = repo else {
+            tracing::warn!(
+                "pull request trigger skipped: no GitHub origin remote could be read for the project"
+            );
             continue;
         };
         let since = load_cursors(&*db.lock().await, profile_id, TRIGGER_CURSOR_KEY)

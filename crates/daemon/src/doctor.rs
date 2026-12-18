@@ -957,13 +957,14 @@ pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // A file that cannot start (a broken or leftover install) is not an installed agent.
     let Ok(mut child) = command.spawn() else {
         return AgentCliStatus {
             agent: agent.to_owned(),
-            detected: true,
+            detected: false,
             binary: Some(binary),
             version: None,
-            error: Some("failed to spawn --version".to_owned()),
+            error: Some("found, but it could not be started".to_owned()),
         };
     };
     let mut out = Vec::new();
@@ -999,7 +1000,8 @@ pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
         }
         Ok(Ok(status)) => AgentCliStatus {
             agent: agent.to_owned(),
-            detected: true,
+            // 126 and 127: the shell could not run it (its interpreter, such as node, is missing).
+            detected: !matches!(status.code(), Some(126 | 127)),
             binary: Some(binary),
             version: None,
             error: Some(format!("exited with status {status}")),
@@ -1024,13 +1026,33 @@ pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
     }
 }
 
+/// The Android line of the device check. Counts devices only from an adb server that is already
+/// running: the doctor never starts one, as it would outlive the doctor.
+async fn android_check(server_port: u16) -> String {
+    use crate::device::android;
+    match android::run_adb_timeout(&["version"], Duration::from_secs(2)).await {
+        Ok((true, bytes, _)) => {
+            let text = String::from_utf8_lossy(&bytes);
+            let first = text.lines().next().unwrap_or("adb found").trim();
+            match android::running_server_device_count(server_port).await {
+                Some(count) => format!("{first} ({count} Android device(s))"),
+                None => {
+                    format!("{first} (adb server not running; open the Device pane to start it)")
+                }
+            }
+        }
+        _ => "adb not found".to_owned(),
+    }
+}
+
 pub(crate) async fn probe_agent_clis() -> Vec<AgentCliStatus> {
-    let (claude, codex, agy) = tokio::join!(
+    let (claude, codex, agy, opencode) = tokio::join!(
         probe_one_cli("claude"),
         probe_one_cli("codex"),
         probe_one_cli("agy"),
+        probe_one_cli("opencode"),
     );
-    vec![claude, codex, agy]
+    vec![claude, codex, agy, opencode]
 }
 
 fn keep_awake_enabled_env() -> bool {
@@ -1039,21 +1061,7 @@ fn keep_awake_enabled_env() -> bool {
 
 async fn append_device_check(report: &mut DoctorReport) {
     let mut parts = Vec::new();
-    let adb_out =
-        crate::device::android::run_adb_timeout(&["version"], Duration::from_secs(2)).await;
-    match adb_out {
-        Ok((true, bytes, _)) => {
-            let text = String::from_utf8_lossy(&bytes);
-            let first = text.lines().next().unwrap_or("adb found").trim();
-            let devs = crate::device::android::remote_command(
-                &serde_json::json!({"type": "android_devices"}),
-            )
-            .await;
-            let count = devs["devices"].as_array().map_or(0, Vec::len);
-            parts.push(format!("{first} ({count} Android device(s))"));
-        }
-        _ => parts.push("adb not found".to_owned()),
-    }
+    parts.push(android_check(crate::device::android::adb_server_port()).await);
     #[cfg(target_os = "macos")]
     {
         let sims =
@@ -1312,6 +1320,36 @@ pub async fn run_for_cli_with_options(
 mod tests {
     use super::*;
     use noyce_core::{QuotaSnapshot, QuotaWindow, TrustLevel};
+
+    /// The doctor runs only `adb version` and never starts a server when none is listening.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn doctor_does_not_start_an_adb_server() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let calls = dir.path().join("calls");
+        let adb = dir.path().join("adb");
+        std::fs::write(
+            &adb,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\necho 'Android Debug Bridge version 1.0.41'\n",
+                calls.display()
+            ),
+        )
+        .expect("adb");
+        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = closed.local_addr().expect("addr").port();
+        drop(closed);
+        let line = crate::device::android::TEST_ADB_PATH
+            .scope(adb, android_check(port))
+            .await;
+        assert_eq!(
+            line,
+            "Android Debug Bridge version 1.0.41 (adb server not running; open the Device pane to start it)"
+        );
+        assert_eq!(std::fs::read_to_string(calls).expect("calls"), "version\n");
+    }
 
     fn base_inputs<'a>(home: &Path, claude: &Path, db: Option<&'a Database>) -> DoctorInputs<'a> {
         DoctorInputs {

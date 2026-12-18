@@ -542,12 +542,8 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
             None => (
                 crate::vendor_limits::claude_config_dir(),
-                std::env::var_os("CODEX_HOME")
-                    .filter(|v| !v.is_empty())
-                    .map_or_else(
-                        || noyce_platform::user_home_dir().join(".codex"),
-                        PathBuf::from,
-                    ),
+                noyce_core::env::user_dir("CODEX_HOME")
+                    .unwrap_or_else(|| noyce_platform::user_home_dir().join(".codex")),
             ),
         };
         let probe = Probe {
@@ -600,12 +596,8 @@ pub(crate) fn codex_prompt_body(stem: &str) -> Option<String> {
     if !valid_name(stem) {
         return None;
     }
-    let home = std::env::var_os("CODEX_HOME")
-        .filter(|v| !v.is_empty())
-        .map_or_else(
-            || noyce_platform::user_home_dir().join(".codex"),
-            PathBuf::from,
-        );
+    let home = noyce_core::env::user_dir("CODEX_HOME")
+        .unwrap_or_else(|| noyce_platform::user_home_dir().join(".codex"));
     let path = home.join("prompts").join(format!("{stem}.md"));
     let file = std::fs::File::open(path).ok()?;
     let mut text = String::new();
@@ -783,16 +775,17 @@ async fn reported(
 }
 
 async fn spawn(name: &str, args: &[&str], place: &Place) -> Option<tokio::process::Child> {
-    let mut command = if let Some((distro, cwd)) = &place.wsl {
-        let wrapped = noyce_pty::wsl::wrap(
-            distro,
-            cwd,
-            &noyce_pty::LaunchCommand {
-                executable: name.to_owned(),
-                arguments: args.iter().map(|a| (*a).to_owned()).collect(),
-            },
-        )
-        .ok()?;
+    let mut command = if let Some((distro, cwd)) = place.wsl.clone() {
+        let inner = noyce_pty::LaunchCommand {
+            executable: name.to_owned(),
+            arguments: args.iter().map(|a| (*a).to_owned()).collect(),
+        };
+        // It may scan the distro (`wsl.exe`), so off the async workers.
+        let wrapped =
+            tokio::task::spawn_blocking(move || noyce_pty::wsl::wrap(&distro, &cwd, &inner))
+                .await
+                .ok()?
+                .ok()?;
         let mut command = std::process::Command::new(wrapped.executable);
         command.args(wrapped.arguments);
         #[cfg(windows)]

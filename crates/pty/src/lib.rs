@@ -68,6 +68,56 @@ pub enum Error {
     /// Process failure.
     #[error("process error: {0}")]
     Process(String),
+    /// The agent's CLI is not installed where the chat runs; says how to install it.
+    #[error("{0}")]
+    NotInstalled(String),
+}
+
+/// Why `agent` cannot start for `repo`: its CLI (or terminal agent) is not installed on this
+/// computer, or in the WSL distro that holds the folder (found by a scan, which may start the
+/// distro). `None` when it is there, when the agent has no CLI of its own (a shell), or when a
+/// distro could not be checked, so the launch itself reports what happened. Blocking.
+#[must_use]
+pub fn missing_cli(agent: &str, repo: &Path) -> Option<String> {
+    check_cli(agent, repo).err()
+}
+
+/// [`missing_cli`], keeping on success the distro scan that found the program, so the session
+/// host starts it from there without scanning again.
+fn check_cli(
+    agent: &str,
+    repo: &Path,
+) -> Result<Option<std::sync::Arc<noyce_core::agent_cli::CliScan>>, String> {
+    let Some(program) = agent
+        .strip_prefix("generic-cli:")
+        .or_else(|| noyce_core::agent_cli::find(agent).map(|cli| cli.binary))
+    else {
+        return Ok(None);
+    };
+    if let Some((distro, _)) = wsl::target(repo) {
+        return match noyce_platform::wsl::cli_scan(&distro, program) {
+            Some(scan) if scan.get(program).is_none() => Err(wsl::install_hint(program, &distro)),
+            scan => Ok(scan),
+        };
+    }
+    if binary_on_path(program) {
+        Ok(None)
+    } else {
+        Err(not_installed_here(program))
+    }
+}
+
+/// "<program> is not installed on this computer", with its install command when Noyce knows it.
+fn not_installed_here(program: &str) -> String {
+    noyce_core::agent_cli::find(program).map_or_else(
+        || format!("{program} is not installed on this computer. Install it, then try again."),
+        |cli| {
+            cli.missing_message(
+                "on this computer",
+                noyce_platform::executables::current_os(),
+            )
+        },
+    )
 }
 
 /// A validated agent executable and its arguments.
@@ -112,7 +162,12 @@ pub fn launch_command(
         "opencode" => "opencode".to_owned(),
         other if other.starts_with("generic-cli:") => {
             let bin = other.trim_start_matches("generic-cli:");
-            let argv = validate_generic_argv(bin, &[])?;
+            // In a WSL folder the program runs inside the distro, so it is looked for there.
+            let argv = if wsl::target(repo).is_some() {
+                check_generic_argv(bin, &[])?
+            } else {
+                validate_generic_argv(bin, &[])?
+            };
             return Ok(LaunchCommand {
                 executable: argv.into_iter().next().unwrap_or_else(|| bin.to_owned()),
                 arguments: Vec::new(),
@@ -231,16 +286,19 @@ pub fn attachment_access_args(agent: &str, repo: &Path, dir: &Path) -> Vec<Strin
 /// task). The value is `edits` or `commands`; see [`unattended_args`].
 pub const UNATTENDED_ENV: &str = "NOYCE_UNATTENDED_ACCESS";
 
-/// Agent arguments for a run nobody is watching, so it never stops at a permission prompt.
+/// Agent arguments for a run nobody is watching, so it rarely stops at a permission prompt.
 /// The run works in its own worktree, which is also the agent's working folder.
 ///
 /// - `edits`: Claude Code may edit files inside the folder and is refused everything else
 ///   without a prompt (`dontAsk`); Codex runs in its `workspace-write` sandbox (commands can
 ///   write only inside the folder, no network) and never asks; Antigravity accepts edits.
-/// - `commands`: as `edits`, and Claude Code may also run commands and Codex's sandbox gets
-///   network access. Antigravity still only accepts edits: its one way to run commands without
-///   asking is its skip flag, which nothing unattended gets (AGENTS.md invariant 7).
+/// - `commands`: as `edits`, and Claude Code may also run commands, Codex's sandbox gets
+///   network access, and Antigravity runs commands in its terminal sandbox without asking
+///   (`AGY_SANDBOXED_COMMANDS`). Antigravity has no refuse-instead-of-ask option, so a
+///   command that needs to leave its sandbox still asks.
 ///
+/// Never an agent's bypass flag (`--dangerously-skip-permissions` and the like): only an
+/// attended `skip_all` project passes one ([`project_trust_args`]).
 /// Any other value, or another agent, adds nothing.
 #[must_use]
 pub fn unattended_args(agent: &str, access: &str) -> Vec<String> {
@@ -277,11 +335,29 @@ pub fn unattended_args(agent: &str, access: &str) -> Vec<String> {
             "-c",
             "sandbox_workspace_write.network_access=true",
         ],
-        ("agy" | "antigravity", _) => &["--mode", "accept-edits"],
+        ("agy" | "antigravity", false) => &["--mode", "accept-edits"],
+        ("agy" | "antigravity", true) => AGY_SANDBOXED_COMMANDS,
         _ => &[],
     };
     args.iter().map(|arg| (*arg).to_owned()).collect()
 }
+
+/// Antigravity's scoped "edits and commands" options, the counterpart of Codex's
+/// `workspace-write` sandbox (checked against agy 1.6.0 and antigravity.google/docs): accept
+/// file edits in the workspace (`--mode accept-edits`), run terminal commands in the OS
+/// sandbox (`--sandbox`: writes only in the workspace and temp folders, no network), and let
+/// sandboxed commands run without asking while a command that needs to leave the sandbox asks
+/// (`toolPermission` `proceed-in-sandbox`, set for this session only with `--settings`). Where
+/// the sandbox cannot run (Windows before 11 24H2, Linux without unprivileged user namespaces)
+/// agy asks before every command. Not `--mode auto`, whose reviewer approves some commands
+/// outside the sandbox and some writes outside the workspace.
+const AGY_SANDBOXED_COMMANDS: &[&str] = &[
+    "--mode",
+    "accept-edits",
+    "--sandbox",
+    "--settings",
+    r#"{"toolPermission":"proceed-in-sandbox"}"#,
+];
 
 fn with_unattended_access(
     mut launch: LaunchCommand,
@@ -300,10 +376,8 @@ fn with_unattended_access(
 pub const PROJECT_TRUST_ENV: &str = "NOYCE_PROJECT_TRUST";
 
 /// Looks up the trust level (`edits`/`full`) of the project a launch works in, given the host
-/// id, the agent, the folder and, for a run nobody watches, its [`UNATTENDED_ENV`] access (that
-/// run keeps its own arguments; the lookup only notes what it started with). The daemon installs
-/// it; `None` means Ask (no flags).
-pub type ProjectTrustResolver = fn(&str, &str, &Path, Option<&str>) -> Option<String>;
+/// id, the agent and the folder. The daemon installs it; `None` means Ask (no flags).
+pub type ProjectTrustResolver = fn(&str, &str, &Path) -> Option<String>;
 
 static PROJECT_TRUST: std::sync::OnceLock<ProjectTrustResolver> = std::sync::OnceLock::new();
 
@@ -313,17 +387,19 @@ pub fn set_project_trust_resolver(resolver: ProjectTrustResolver) {
 }
 
 /// Agent arguments for a chat someone watches in a trusted project (Project trust).
-/// Checked against the CLIs' own help (claude 2.1.240, codex 0.172, agy 1.5.24):
+/// Checked against the CLIs' own help (claude 2.1.240, codex 0.172, agy 1.6.0):
 ///
 /// - `edits`: Claude Code accepts file edits in its folder (`acceptEdits`) and still asks
 ///   before commands; Codex works in its `workspace-write` sandbox and asks only to go past
 ///   it (`on-request`; it has no edits-only mode, so sandboxed commands run without asking);
 ///   Antigravity accepts edits (`--mode accept-edits`).
 /// - `full`: as `edits`, and Claude Code may run any command (`Bash`), Codex's sandboxed
-///   commands may use the network, and Antigravity approves every tool.
+///   commands may use the network, and Antigravity runs commands in its terminal sandbox
+///   without asking and asks before any that need to leave it (`AGY_SANDBOXED_COMMANDS`).
 /// - `skip_all` (or `yolo`): explicit user-confirmed mode that skips all permission prompts and
-///   sandboxing (`--dangerously-skip-permissions` for Claude,
-///   `--dangerously-bypass-approvals-and-sandbox` for Codex, `--yolo` for Antigravity).
+///   sandboxing (`--dangerously-skip-permissions` for Claude and Antigravity, whose agy 1.6
+///   no longer accepts `--yolo`; `--dangerously-bypass-approvals-and-sandbox` for Codex).
+///   No lower level ever passes these.
 ///
 /// `ask`, any other value, or an agent without a permission system Noyce can set (OpenCode,
 /// whose default already allows everything, and any other CLI) adds nothing.
@@ -333,7 +409,7 @@ pub fn project_trust_args(agent: &str, level: &str) -> Vec<String> {
         let args: &[&str] = match agent {
             "claude" | "claude-code" => &["--dangerously-skip-permissions"],
             "codex" => &["--dangerously-bypass-approvals-and-sandbox"],
-            "agy" | "antigravity" => &["--yolo"],
+            "agy" | "antigravity" => &["--dangerously-skip-permissions"],
             // OpenCode already runs without per-tool approval prompts by default; generic CLIs
             // have no uniform skip-all flag.
             _ => &[],
@@ -376,10 +452,9 @@ pub fn project_trust_args(agent: &str, level: &str) -> Vec<String> {
             "-c",
             "sandbox_workspace_write.network_access=true",
         ],
-        // Someone watches this chat: at Trust fully Antigravity approves every tool, which only
-        // its skip flag does.
-        ("agy" | "antigravity", true) => &["--dangerously-skip-permissions"],
-        ("agy" | "antigravity", false) => &["--mode", "accept-edits"],
+        ("agy" | "antigravity", _) => {
+            return unattended_args(agent, if full { "commands" } else { "edits" });
+        }
         _ => &[],
     };
     args.iter().map(|arg| (*arg).to_owned()).collect()
@@ -405,17 +480,14 @@ fn project_trust_env(
     repo: &Path,
     env: &[(String, String)],
 ) -> Option<(String, String)> {
-    if env.iter().any(|(key, _)| key == PROJECT_TRUST_ENV) {
+    if env
+        .iter()
+        .any(|(key, _)| key == UNATTENDED_ENV || key == PROJECT_TRUST_ENV)
+    {
         return None;
     }
-    let unattended = env
-        .iter()
-        .find(|(key, _)| key == UNATTENDED_ENV)
-        .map(|(_, access)| access.as_str());
-    let level = PROJECT_TRUST.get()?(session_id, agent, repo, unattended)?;
-    unattended
-        .is_none()
-        .then(|| (PROJECT_TRUST_ENV.to_owned(), level))
+    let level = PROJECT_TRUST.get()?(session_id, agent, repo)?;
+    Some((PROJECT_TRUST_ENV.to_owned(), level))
 }
 
 fn attachment_key_path(sessions: &Path, host: &str) -> PathBuf {
@@ -684,16 +756,40 @@ pub fn remove_session_record(session_id: &str) {
     remove_session_files(&path);
 }
 
+/// PATH for an agent CLI's terminal: its own folder first when PATH lacks it, so an npm CLI's
+/// `#!/usr/bin/env node` finds its Node. `None` for shells, terminal agents, overrides, or when the launch sets PATH.
+fn agent_path(
+    is_agent: bool,
+    agent: &str,
+    env_overrides: &[(String, String)],
+) -> Option<std::ffi::OsString> {
+    if !is_agent || env_overrides.iter().any(|(key, _)| key == "PATH") {
+        return None;
+    }
+    noyce_platform::executables::agent_child_path(agent)
+}
+
 fn remove_session_files(path: &Path) {
     let _ = fs::remove_file(path);
     let _ = fs::remove_file(path.with_extension("pty.log"));
     let _ = fs::remove_file(path.with_extension("attachments"));
-    // The launch's Noyce tools config sits beside the sessions folder, in Noyce's data folder.
-    let sessions = path.parent().filter(|dir| dir.ends_with("sessions"));
-    if let (Some(home), Some(id)) = (
-        sessions.and_then(Path::parent),
+    // The trust level the daemon noted the host started with.
+    let _ = fs::remove_file(path.with_extension("trust"));
+    if let (Some(sessions), Some(id)) = (
+        path.parent(),
         path.file_stem().and_then(|stem| stem.to_str()),
     ) {
+        remove_launch_config(sessions, id);
+    }
+}
+
+/// The launch's Noyce tools config, hook settings and MCP record, which sit beside the sessions
+/// folder, in Noyce's data folder.
+fn remove_launch_config(sessions: &Path, id: &str) {
+    if let Some(home) = Some(sessions)
+        .filter(|dir| dir.ends_with("sessions"))
+        .and_then(Path::parent)
+    {
         let _ = fs::remove_file(agent_tools::config_path(home, id));
         let _ = fs::remove_file(agent_tools::hook_settings_path(home, id));
         let _ = fs::remove_file(mcp_servers::record_path(home, id));
@@ -1509,10 +1605,19 @@ pub async fn run_pty_host_with_env(
         if wsl::target(repo).is_none() {
             command.current_dir(child_cwd);
             command.env_remove(GENERIC_LAUNCH_ENV);
+            if let Some(path) = agent_path(
+                custom.is_none() && override_command.is_none() && terminal.is_none(),
+                agent,
+                env_overrides,
+            ) {
+                command.env("PATH", path);
+            }
             for (key, value) in env_overrides {
                 command.env(key, value);
             }
         }
+        // The launch's scan was for this host only.
+        command.env_remove(wsl::HOST_SCAN_ENV);
         // wsl.exe itself carries the inherited `WSLENV` variables across: path ones need `/p`.
         // A token in this host's environment was the distro's own (see `launch_session_with_env`),
         // so it is named there too, for this launch only.
@@ -1585,7 +1690,12 @@ pub async fn run_pty_host_with_env(
                 agent,
                 repo,
             );
-            (launch.executable, launch.arguments)
+            // By absolute path, as on Windows: a CLI found only in an install folder (a desktop
+            // app started from the Dock or a launcher has a short PATH) still starts.
+            let (executable, mut arguments) =
+                noyce_platform::executables::agent_command(&launch.executable);
+            arguments.extend(launch.arguments);
+            (executable, arguments)
         };
 
         let pair = portable_pty::native_pty_system()
@@ -1601,6 +1711,13 @@ pub async fn run_pty_host_with_env(
         command.args(&args);
         command.cwd(child_cwd);
         command.env_remove(GENERIC_LAUNCH_ENV);
+        if let Some(path) = agent_path(
+            custom.is_none() && override_command.is_none() && terminal.is_none(),
+            agent,
+            env_overrides,
+        ) {
+            command.env("PATH", path);
+        }
         for (key, value) in env_overrides {
             command.env(key, value);
         }
@@ -1763,6 +1880,9 @@ pub async fn run_pty_host_with_env(
         exit_code: Some(exit_code),
         native_id: resume_id.map(|id| compose_native_id(agent, id)),
         turn: None,
+        screen_agent: custom
+            .as_ref()
+            .and_then(|launch| launch.screen_agent.clone()),
     })
     .await
 }
@@ -1787,6 +1907,8 @@ pub(crate) struct HostParts<'a> {
     pub(crate) native_id: Option<String>,
     /// Live turn state and cancellation, for a protocol-mode host.
     pub(crate) turn: Option<TurnControl>,
+    /// See [`GenericLaunch::screen_agent`].
+    pub(crate) screen_agent: Option<String>,
 }
 
 /// Binds the authenticated loopback listener, records the session and serves until the child exits.
@@ -1807,6 +1929,7 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         protocol,
         native_id,
         turn,
+        screen_agent,
     } = parts;
     // Bind loopback HTTP/WebSocket listener
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1827,11 +1950,16 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         first_input_at: None,
     };
     save_session_record(&record)?;
+    // Started: the daemon now deletes the startup log this host's stderr writes to.
+    if std::env::args().nth(1).as_deref() == Some("pty-host") {
+        noyce_platform::silence_stderr();
+    }
 
     let last_ctrl_c = Arc::new(Mutex::new(None));
     let final_screen = Arc::clone(&scrollback);
     let state = Arc::new(HostState {
-        agent: agent.to_owned(),
+        // Screen rules follow the agent the terminal shows, not the program that shows it.
+        agent: screen_agent.unwrap_or_else(|| agent.to_owned()),
         token,
         session_id: session_id.to_owned(),
         child_pid,
@@ -2265,6 +2393,18 @@ fn permission_marks(agent: &str) -> &'static [&'static str] {
     }
 }
 
+/// A terminal host (`generic-cli`, `generic-cli:<program>`, a shell, OpenCode) that was not told
+/// which agent it shows. An SSH agent chat names its agent (`GenericLaunch::screen_agent`) and is
+/// read by that agent's own rules; this covers every other terminal. The folder questions of Claude Code, Codex and Antigravity there
+/// are reported as a screen to answer in the terminal, never answered by Noyce: any program can
+/// print those words with "Yes" highlighted, so a typed Enter could confirm something else.
+const TERMINAL_TRUST_MARKS: &[&str] = &[
+    "yes, i trust this folder",
+    "do you trust the contents of this directory",
+    "trust this folder? codex",
+    "do you trust the contents of this project?",
+];
+
 /// The question each agent asks before first working in a folder (lower-cased screen text).
 fn trust_marks(agent: &str) -> &'static [&'static str] {
     match agent {
@@ -2274,7 +2414,9 @@ fn trust_marks(agent: &str) -> &'static [&'static str] {
             "do you trust the contents of this directory",
             "trust this folder?",
         ],
-        _ => &["do you trust the contents of this project?"],
+        "agy" | "antigravity" => &["do you trust the contents of this project?"],
+        // Answered only for an agent Noyce knows by name, never from screen text alone.
+        _ => &[],
     }
 }
 
@@ -2323,11 +2465,12 @@ fn setup_marks(agent: &str) -> (&'static [&'static str], &'static [&'static str]
             &["? for shortcuts"],
             true,
         ),
-        _ => (
+        "agy" | "antigravity" => (
             &["do you trust the contents of this project?"],
             &["? for shortcuts"],
             false,
         ),
+        _ => (TERMINAL_TRUST_MARKS, &["? for shortcuts"], false),
     }
 }
 
@@ -3222,6 +3365,11 @@ pub struct GenericLaunch {
     /// How the program takes MCP servers, so Noyce's tools can be attached.
     #[serde(default)]
     pub mcp: agent_tools::GenericMcp,
+    /// The agent whose screen this program shows (an agent started over `ssh -t` on another
+    /// machine), so the host reads its questions, readiness and working state as it does for
+    /// that agent on this computer. `None` for any other program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_agent: Option<String>,
 }
 
 const GENERIC_LAUNCH_ENV: &str = "NOYCE_INTERNAL_GENERIC_LAUNCH";
@@ -3268,6 +3416,16 @@ async fn launch_session_with_resume_and_env(
     if agent != "generic-cli" {
         let _ = launch_with_effort(agent, repo, model, resume_id, effort)?;
     }
+    // Every launch checks the agent's CLI is installed where the chat runs, and says how to
+    // install it, instead of starting a host that cannot start the agent.
+    let found = {
+        let (agent, folder) = (agent.to_owned(), repo.to_owned());
+        match tokio::task::spawn_blocking(move || check_cli(&agent, &folder)).await {
+            Ok(Err(message)) => return Err(Error::NotInstalled(message)),
+            Ok(Ok(scan)) => scan,
+            Err(_) => None,
+        }
+    };
     if matches!(agent, "terminal" | "shell") {
         let requested = env_overrides
             .iter()
@@ -3344,33 +3502,104 @@ async fn launch_session_with_resume_and_env(
     if let Some(token) = claude_token::for_launch(session_id, agent, &own, distro.as_deref()) {
         cmd.env(claude_token::ENV, token);
     }
+    // What the check above found in the distro: the host starts the agent from it, no rescan.
+    if let Some(scan) = found {
+        cmd.env(wsl::HOST_SCAN_ENV, scan.to_string());
+    }
+    // The host's startup error goes to a file beside the session, so a host that exits says why
+    // (for example the agent could not be started) instead of the launch waiting out its deadline.
+    let sessions = sessions_dir();
+    let _ = fs::create_dir_all(&sessions);
+    let startup_log = sessions.join(format!("{session_id}.start.log"));
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::null());
-    cmd.stderr(std::process::Stdio::null());
+    cmd.stderr(
+        fs::File::create(&startup_log)
+            .map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from),
+    );
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000 | 0x0000_0200);
-    let mut child = cmd.spawn().map_err(Error::Io)?;
+    let child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            discard_failed_launch(&sessions, session_id);
+            return Err(Error::Io(error));
+        }
+    };
+    wait_for_host(child, session_id, &sessions).await
+}
 
+/// Waits for the host to write its session record. A host that exits first reports the error it
+/// wrote to `<sessions>/<id>.start.log`; one that does not answer in time is stopped.
+async fn wait_for_host(
+    mut child: std::process::Child,
+    session_id: &str,
+    sessions: &Path,
+) -> Result<SessionRecord, Error> {
+    let startup_log = sessions.join(format!("{session_id}.start.log"));
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(150)).await;
         if let Ok(record) = load_session_record(session_id) {
+            // The host points its stderr at the null device once its record is written.
+            let _ = fs::remove_file(&startup_log);
+            // Waited for once it ends, so a finished host leaves no zombie in the daemon.
+            noyce_platform::reap_in_background(child);
             return Ok(record);
         }
-        if agent == "generic-cli" && child.try_wait()?.is_some() {
-            return Err(Error::Process(
-                "CLI terminal host exited during startup".into(),
-            ));
+        // A host that can no longer be waited for is treated as gone, so its files go too.
+        let exited = child.try_wait().map_or_else(
+            |_| {
+                let _ = child.kill();
+                true
+            },
+            |status| status.is_some(),
+        );
+        if exited {
+            let reason = startup_error(&fs::read_to_string(&startup_log).unwrap_or_default());
+            discard_failed_launch(sessions, session_id);
+            return Err(Error::Process(reason.unwrap_or_else(|| {
+                "The agent's session host stopped while starting.".to_owned()
+            })));
         }
     }
 
-    if agent == "generic-cli" {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    let _ = child.kill();
+    let _ = child.wait();
+    discard_failed_launch(sessions, session_id);
     Err(Error::Process(
         "Session host failed to start within timeout".to_owned(),
     ))
+}
+
+/// The last thing a host that failed to start printed, without the CLI's `Error:` wrapping. Rust's
+/// `note:` lines after a panic (about backtraces) are skipped, so the panic message shows.
+fn startup_error(log: &str) -> Option<String> {
+    let line = log
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty() && !line.starts_with("note:"))?;
+    let mut text = line.strip_prefix("Error: ").unwrap_or(line);
+    for prefix in [
+        "Session host failed: ",
+        "Protocol session host failed: ",
+        "process error: ",
+    ] {
+        text = text.strip_prefix(prefix).unwrap_or(text);
+    }
+    Some(text.chars().take(600).collect())
+}
+
+/// Removes what a launch that never started left: its startup log, the trust it noted and an
+/// empty terminal log. A log with earlier output (a resumed chat) is kept.
+fn discard_failed_launch(sessions: &Path, session_id: &str) {
+    let _ = fs::remove_file(sessions.join(format!("{session_id}.start.log")));
+    let _ = fs::remove_file(sessions.join(format!("{session_id}.trust")));
+    remove_launch_config(sessions, session_id);
+    let log = sessions.join(format!("{session_id}.pty.log"));
+    if fs::metadata(&log).is_ok_and(|meta| meta.len() == 0) {
+        let _ = fs::remove_file(log);
+    }
 }
 
 /// Stops an ongoing session by ID.
@@ -3589,8 +3818,7 @@ fn claude_user_settings(record: &SessionRecord) -> Vec<PathBuf> {
             .filter(|path| path.is_file())
             .collect();
     }
-    std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
+    noyce_core::env::user_dir("CLAUDE_CONFIG_DIR")
         .or_else(|| Some(noyce_platform::user_home_dir().join(".claude")))
         .map(|dir| dir.join("settings.json"))
         .filter(|path| path.is_file())
@@ -5087,6 +5315,34 @@ mod tests {
             blocker("codex", codex.as_bytes()),
             Some(SetupBlocker::TrustFolder)
         );
+        // A terminal with no named agent may be any program printing these words: the question
+        // is shown as a screen to answer in the terminal, and Noyce never types Enter for it.
+        for screen in [
+            CLAUDE_TRUST,
+            moved,
+            folder_access.as_bytes(),
+            codex.as_bytes(),
+            agy,
+        ] {
+            // Nor in a shell, a named terminal program or OpenCode: only agy answers agy's words.
+            for agent in [
+                "generic-cli",
+                "terminal",
+                "shell",
+                "generic-cli:aider",
+                "opencode",
+            ] {
+                assert_eq!(trust(agent, screen), None, "{agent}");
+                assert_eq!(blocker(agent, screen), Some(SetupBlocker::Setup), "{agent}");
+            }
+        }
+        assert_eq!(blocker("generic-cli", CLAUDE_READY), None);
+        let gemini = b"Do you trust this folder?\r\n> 1. Trust folder\r\n  2. Trust parent folder\r\n  3. Don't trust";
+        assert_eq!(
+            trust("generic-cli", gemini),
+            None,
+            "another agent's menu is not answered"
+        );
         assert_eq!(
             blocker("claude", b"Select login method:\r\n> 1. Claude account"),
             Some(SetupBlocker::Setup),
@@ -5801,6 +6057,7 @@ mod tests {
         assert!(commands("codex").contains(&"sandbox_workspace_write.network_access=true".into()));
         assert!(!commands("codex").iter().any(|arg| arg.contains("danger")));
         assert_eq!(edits("antigravity"), ["--mode", "accept-edits"]);
+        assert_eq!(commands("agy"), AGY_SANDBOXED_COMMANDS);
         assert!(unattended_args("claude", "anything").is_empty());
         assert!(unattended_args("opencode", "edits").is_empty());
         // Only a run that asks for it gets them; an ordinary chat launch is unchanged.
@@ -5860,7 +6117,17 @@ mod tests {
             }
         }
         assert_eq!(edits("antigravity"), ["--mode", "accept-edits"]);
-        assert_eq!(full("agy"), ["--dangerously-skip-permissions"]);
+        assert_eq!(
+            full("agy"),
+            [
+                "--mode",
+                "accept-edits",
+                "--sandbox",
+                "--settings",
+                r#"{"toolPermission":"proceed-in-sandbox"}"#
+            ]
+        );
+        assert_eq!(full("antigravity"), full("agy"));
         for agent in ["opencode", "generic-cli:aider", "terminal"] {
             assert!(edits(agent).is_empty() && full(agent).is_empty(), "{agent}");
         }
@@ -5895,8 +6162,15 @@ mod tests {
                 project_trust_args("codex", level),
                 ["--dangerously-bypass-approvals-and-sandbox"]
             );
-            assert_eq!(project_trust_args("agy", level), ["--yolo"]);
-            assert_eq!(project_trust_args("antigravity", level), ["--yolo"]);
+            // agy 1.6 rejects `--yolo` ("flags provided but not defined").
+            assert_eq!(
+                project_trust_args("agy", level),
+                ["--dangerously-skip-permissions"]
+            );
+            assert_eq!(
+                project_trust_args("antigravity", level),
+                ["--dangerously-skip-permissions"]
+            );
             assert!(project_trust_args("opencode", level).is_empty());
             assert!(project_trust_args("generic-cli:aider", level).is_empty());
         }
@@ -5904,19 +6178,19 @@ mod tests {
         for agent in ["claude", "codex", "agy", "antigravity"] {
             assert!(unattended_args(agent, "skip_all").is_empty());
             assert!(unattended_args(agent, "yolo").is_empty());
-            for access in ["edits", "commands"] {
-                assert!(
-                    unattended_args(agent, access)
-                        .iter()
-                        .all(|arg| !arg.contains("dangerously") && arg != "--yolo"),
-                    "{agent} {access}"
-                );
+            for level in ["edits", "commands", "full"] {
+                for args in [
+                    unattended_args(agent, level),
+                    project_trust_args(agent, level),
+                ] {
+                    assert!(
+                        args.iter()
+                            .all(|arg| !arg.contains("dangerously") && arg != "--yolo"),
+                        "{agent} {level}: {args:?}"
+                    );
+                }
             }
         }
-        assert_eq!(
-            unattended_args("antigravity", "commands"),
-            ["--mode", "accept-edits"]
-        );
         let repo = tempfile::tempdir().unwrap();
         let base = launch_command("claude", repo.path(), None).unwrap();
         let unattended = with_project_trust(base, "claude", Some("commands"), Some("skip_all"));
@@ -5926,6 +6200,82 @@ mod tests {
                 .iter()
                 .any(|a| a == "--dangerously-skip-permissions")
         );
+    }
+
+    /// Whether `arg` is, or carries, a flag or setting that skips an agent's permission
+    /// prompts or sandbox.
+    fn escalates(arg: &str) -> bool {
+        let arg = arg.to_ascii_lowercase();
+        [
+            "dangerously",
+            "yolo",
+            "bypass",
+            "danger-full-access",
+            "always-proceed",
+            "approve-all",
+            "allow-all",
+        ]
+        .iter()
+        .any(|flag| arg.contains(flag))
+    }
+
+    #[test]
+    fn no_level_below_skip_all_escalates_for_any_agent_or_launch_path() {
+        let agents = [
+            "claude",
+            "claude-code",
+            "codex",
+            "agy",
+            "antigravity",
+            "opencode",
+            "generic-cli:aider",
+            "terminal",
+        ];
+        let levels = ["ask", "edits", "full", "commands", "", "other"];
+        let accesses = ["edits", "commands", "full", "skip_all", "yolo", ""];
+        for agent in agents {
+            let base = LaunchCommand {
+                executable: agent.to_owned(),
+                arguments: Vec::new(),
+            };
+            let mut launches = Vec::new();
+            // Attended chats at every level below Skip all.
+            for level in levels {
+                launches.push(with_project_trust(base.clone(), agent, None, Some(level)));
+            }
+            // Unattended runs, whatever the project's level, Skip all included.
+            for access in accesses {
+                for level in levels.iter().chain(&["skip_all", "yolo"]) {
+                    launches.push(with_unattended_access(
+                        with_project_trust(base.clone(), agent, Some(access), Some(level)),
+                        agent,
+                        Some(access),
+                    ));
+                }
+                assert!(unattended_args(agent, access).iter().all(|a| !escalates(a)));
+            }
+            // The same launches inside WSL.
+            let wsl: Vec<_> = launches
+                .iter()
+                .map(|launch| wsl::wrap_resolved("Ubuntu", "/home/a/proj", launch, &[], None))
+                .collect::<Result<_, _>>()
+                .unwrap();
+            for launch in launches.iter().chain(&wsl) {
+                assert!(
+                    !launch.arguments.iter().any(|arg| escalates(arg)),
+                    "{agent}: {:?}",
+                    launch.arguments
+                );
+            }
+        }
+        // The check itself catches every agent's bypass flag.
+        for agent in ["claude", "codex", "agy"] {
+            assert!(
+                project_trust_args(agent, "skip_all")
+                    .iter()
+                    .any(|a| escalates(a))
+            );
+        }
     }
 
     #[test]
@@ -6638,19 +6988,9 @@ pub struct GenericCliSpec {
     pub resume: bool,
 }
 
+/// On PATH, or (for an agent CLI such as OpenCode) in a folder its installer uses.
 fn binary_on_path(binary: &str) -> bool {
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path_var).any(|dir| {
-        let found = dir.join(binary).is_file();
-        #[cfg(windows)]
-        let found = found
-            || ["exe", "cmd", "bat"]
-                .iter()
-                .any(|ext| dir.join(format!("{binary}.{ext}")).is_file());
-        found
-    })
+    noyce_platform::executables::executable_available(binary)
 }
 
 /// Validates a generic CLI binary and argv list, rejecting shell metacharacters, path traversal,
@@ -6659,6 +6999,15 @@ fn binary_on_path(binary: &str) -> bool {
 /// # Errors
 /// Returns [`Error`] if the binary or arguments are unsafe or the binary is not on `PATH`.
 pub fn validate_generic_argv(program: &str, args: &[&str]) -> Result<Vec<String>, Error> {
+    let validated = check_generic_argv(program, args)?;
+    if !binary_on_path(&validated[0]) {
+        return Err(Error::NotInstalled(not_installed_here(&validated[0])));
+    }
+    Ok(validated)
+}
+
+/// [`validate_generic_argv`] without looking for the program on this computer.
+fn check_generic_argv(program: &str, args: &[&str]) -> Result<Vec<String>, Error> {
     let bin = program.trim();
     if bin.is_empty()
         || bin.contains(['/', '\\', '|', '&', ';', '$', '`', '>', '<', '\n', '\r'])
@@ -6687,35 +7036,172 @@ pub fn validate_generic_argv(program: &str, args: &[&str]) -> Result<Vec<String>
         }
         validated.push((*arg).to_owned());
     }
-    if !binary_on_path(bin) {
-        return Err(Error::Process(format!(
-            "CLI binary \"{bin}\" is not installed or not on PATH."
-        )));
-    }
     Ok(validated)
 }
 
 /// Discovers installed generic CLI tools and their honest PTY-only capabilities.
 #[must_use]
 pub fn discover_generic_clis() -> Vec<GenericCliSpec> {
-    [
-        ("opencode", "OpenCode", "opencode"),
-        ("aider", "Aider", "aider"),
-        ("goose", "Goose", "goose"),
-        ("cline", "Cline", "cline"),
-        ("gemini", "Gemini CLI", "gemini"),
-    ]
-    .into_iter()
-    .map(|(id, name, binary)| GenericCliSpec {
-        id: id.to_owned(),
-        name: name.to_owned(),
-        binary: binary.to_owned(),
-        installed: binary_on_path(binary),
-        raw_terminal: true,
-        structured_usage: false,
-        resume: false,
-    })
-    .collect()
+    generic_clis_with(binary_on_path)
+}
+
+/// The same presets, installed as a WSL distro's scan found them.
+#[must_use]
+pub fn discover_generic_clis_in(scan: &noyce_core::agent_cli::CliScan) -> Vec<GenericCliSpec> {
+    generic_clis_with(|binary| scan.get(binary).is_some())
+}
+
+fn generic_clis_with(installed: impl Fn(&str) -> bool) -> Vec<GenericCliSpec> {
+    std::iter::once(("opencode", "OpenCode"))
+        .chain(noyce_core::agent_cli::TERMINAL_AGENTS)
+        .map(|(binary, name)| GenericCliSpec {
+            id: binary.to_owned(),
+            name: name.to_owned(),
+            binary: binary.to_owned(),
+            installed: installed(binary),
+            raw_terminal: true,
+            structured_usage: false,
+            resume: false,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    /// A launch that never started leaves none of its files behind: not the Noyce tools config,
+    /// hook settings or MCP record written beside the sessions folder for it.
+    #[test]
+    fn a_failed_launch_removes_its_tool_files() {
+        let home = tempfile::tempdir().expect("home");
+        let sessions = home.path().join("sessions");
+        let id = "startup-test-tool-files";
+        let files = [
+            agent_tools::config_path(home.path(), id),
+            agent_tools::hook_settings_path(home.path(), id),
+            mcp_servers::record_path(home.path(), id),
+            sessions.join(format!("{id}.trust")),
+        ];
+        for file in &files {
+            fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+            fs::write(file, "{}").expect("file");
+        }
+        discard_failed_launch(&sessions, id);
+        for file in &files {
+            assert!(!file.exists(), "{}", file.display());
+        }
+    }
+
+    /// A session host that exits while starting reports the error it printed at once, not after
+    /// the 10 second deadline, and leaves nothing behind. The stand-in host writes what the real
+    /// one prints when it cannot start the agent.
+    #[tokio::test]
+    async fn a_host_that_exits_early_reports_its_own_error() {
+        let sessions = tempfile::tempdir().expect("sessions");
+        let id = "startup-test-early-exit";
+        let file = |ext: &str| sessions.path().join(format!("{id}.{ext}"));
+        fs::write(file("trust"), "workspace-write").expect("trust");
+        fs::write(file("pty.log"), "").expect("pty log");
+        let line = "Error: Session host failed: process error: codex could not be started: No such file or directory";
+        #[cfg(unix)]
+        let mut host = {
+            let mut host = std::process::Command::new("sh");
+            host.args([
+                "-c",
+                &format!("echo starting >&2; echo '{line}' >&2; exit 1"),
+            ]);
+            host
+        };
+        #[cfg(windows)]
+        let mut host = {
+            let mut host = std::process::Command::new("cmd");
+            host.args([
+                "/C",
+                &format!("echo starting 1>&2 & echo {line} 1>&2 & exit /b 1"),
+            ]);
+            host
+        };
+        let child = host
+            .stdin(std::process::Stdio::null())
+            .stderr(fs::File::create(file("start.log")).expect("log"))
+            .spawn()
+            .expect("host");
+        let started = Instant::now();
+        let result = wait_for_host(child, id, sessions.path()).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(&result, Err(Error::Process(message))
+                if message == "codex could not be started: No such file or directory"),
+            "{result:?}"
+        );
+        for ext in ["start.log", "trust", "pty.log"] {
+            assert!(!file(ext).exists(), "{ext} left behind");
+        }
+    }
+
+    /// A host that panicked while starting reports the panic, not Rust's closing note about
+    /// backtraces.
+    #[test]
+    fn a_host_that_panicked_reports_the_panic() {
+        let log = "starting\nthread 'main' panicked at crates/pty/src/lib.rs:1:1:\nthe agent could not be started\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n";
+        assert_eq!(
+            startup_error(log).as_deref(),
+            Some("the agent could not be started")
+        );
+    }
+
+    /// When the host can no longer be waited for (here: already reaped, because this process
+    /// ignores SIGCHLD), the failed launch still leaves nothing behind.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_host_that_cannot_be_waited_for_leaves_nothing_behind() {
+        const CHILD: &str = "NOYCE_TEST_UNWAITABLE_HOST";
+        if std::env::var_os(CHILD).is_some() {
+            let sessions = tempfile::tempdir().expect("sessions");
+            let id = "startup-test-unwaitable";
+            let file = |ext: &str| sessions.path().join(format!("{id}.{ext}"));
+            fs::write(file("trust"), "workspace-write").expect("trust");
+            let mut probe = std::process::Command::new("sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .expect("probe");
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(probe.try_wait().is_err(), "waiting still works here");
+            let child = std::process::Command::new("sh")
+                .args(["-c", "exit 1"])
+                .stdin(std::process::Stdio::null())
+                .stderr(fs::File::create(file("start.log")).expect("log"))
+                .spawn()
+                .expect("host");
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(wait_for_host(child, id, sessions.path()));
+            assert!(result.is_err(), "{result:?}");
+            for ext in ["start.log", "trust"] {
+                assert!(!file(ext).exists(), "{ext} left behind");
+            }
+            return;
+        }
+        // bash's `trap '' CHLD` makes the test binary ignore SIGCHLD (kept across `exec`), so
+        // its children are reaped by the system and waiting for them fails.
+        let status = std::process::Command::new("bash")
+            .args([
+                "-c",
+                r#"trap '' CHLD; exec "$0" --exact startup_tests::a_host_that_cannot_be_waited_for_leaves_nothing_behind --nocapture"#,
+            ])
+            .arg(std::env::current_exe().expect("test binary"))
+            .env(CHILD, "1")
+            .status()
+            .expect("child");
+        assert!(status.success());
+    }
 }
 
 #[cfg(test)]
@@ -6738,8 +7224,23 @@ mod generic_cli_tests {
         ));
         assert!(matches!(
             validate_generic_argv("definitely-missing-cli-xyz-123", &["--help"]),
-            Err(Error::Process(_))
+            Err(Error::NotInstalled(message)) if message.contains("definitely-missing-cli-xyz-123")
         ));
+    }
+
+    /// A terminal agent missing on this computer is refused like every other agent: with the
+    /// "not installed" message (a 422 with how to install it), before any host starts.
+    #[test]
+    fn a_missing_local_terminal_agent_is_not_installed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let message = missing_cli("generic-cli:noyce-missing-tool-xyz", dir.path())
+            .expect("refused before launch");
+        assert!(
+            message.contains("noyce-missing-tool-xyz") && message.contains("on this computer"),
+            "{message}"
+        );
+        let opencode = missing_cli("generic-cli:opencode", dir.path()).expect("refused");
+        assert!(opencode.contains("Install it with"), "{opencode}");
     }
 
     #[test]

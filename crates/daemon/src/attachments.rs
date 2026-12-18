@@ -550,6 +550,17 @@ pub(crate) fn resolve_reference(root: &Path, workspace: &Path, raw: &str) -> Opt
     (file.starts_with(&canonical_root) && file.is_file()).then_some(file)
 }
 
+/// One chat's attachment folders under `root`: one for each id its conversation goes by (`ids`),
+/// and the folder its attachments moved out of `workspace` went to.
+pub(crate) fn chat_folders(root: &Path, ids: &[String], workspace: &Path) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = ids
+        .iter()
+        .map(|id| root.join(noyce_platform::attachment_folder_name(id)))
+        .collect();
+    folders.push(moved_dir(root, workspace));
+    folders
+}
+
 /// Where attachments moved out of `workspace` are kept: `root/from-project-folders/<name>-<hash>`.
 fn moved_dir(root: &Path, workspace: &Path) -> PathBuf {
     let text = workspace.to_string_lossy();

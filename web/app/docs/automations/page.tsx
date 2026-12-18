@@ -10,7 +10,7 @@ export const metadata = pageMetadata(
 const howto = buildHowToJsonLd("Create a scheduled task", "Have an agent run a prompt you wrote on a schedule, on its own.", [
   { name: "Open Automations", text: "Select Automations in the sidebar, then Scheduled tasks, then New scheduled task." },
   { name: "Say what to do", text: "Type a Name, pick the Agent and write what the agent should do." },
-  { name: "Choose where", text: "Type the Project folder, pick it from Your projects, or select Browse." },
+  { name: "Choose where", text: "Type the Project folder, pick it from Your projects, or select Browse. To run on an SSH machine, pick it under Runs on." },
   { name: "Choose when", text: "Under When, pick Every, Every day or Every weekday. Next run shows when it first runs." },
   { name: "Check what it may do", text: "Under What it may do without asking, check the project's trust setting, then select Save task." },
 ]);
@@ -25,7 +25,7 @@ export default function Page() {
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
       <section>
         <h2>{"Where is it?"}</h2>
-        <p>{"Select Automations in the sidebar. It has three tabs: Scheduled tasks, Bots and Runs. The Runs tab shows a count when a run needs you. Automations works in the desktop app and the local console, and needs Noyce running on your computer. Runs start on this computer or in WSL; they cannot run on an SSH machine yet."}</p>
+        <p>{"Select Automations in the sidebar. It has three tabs: Scheduled tasks, Bots and Runs. The Runs tab shows a count when a run needs you. Automations works in the desktop app and the local console, and needs Noyce running on your computer. Scheduled tasks run on this computer, in WSL (choose a project folder inside a WSL distro) or on an SSH machine from Settings, Machines. Bot runs start on this computer or in WSL."}</p>
       </section>
       <section>
         <h2>{"Scheduled tasks"}</h2>
@@ -38,8 +38,10 @@ export default function Page() {
         </ul>
         <h3>{"Where"}</h3>
         <ul>
-          <li>{"Project folder: the Git project the agent works on. Each run gets its own worktree, a separate copy of the project, so your checkout is not touched. Your projects lists the projects Noyce knows, and Browse opens a folder picker."}</li>
+          <li>{"Runs on: This computer, or one of your SSH machines. It shows once a machine is saved in Settings, Machines, and it is the same picker Tasks uses. A machine runs the task in the project folder set for it there, in its own worktree on that machine, and offers only the agents its last Test found."}</li>
+          <li>{"Project folder: the Git project the agent works on, on this computer or in WSL. Each run gets its own worktree, a separate copy of the project, so your checkout is not touched. Your projects lists the projects Noyce knows, and Browse opens a folder picker."}</li>
         </ul>
+        <p>{"At each run on an SSH machine Noyce makes the same checks as a chat started there: the machine answers, the folder exists, the agent is installed and signed in, and tmux is there. If one fails (the machine is off, unreachable or no longer saved, or the agent is signed out), the run shows Failed with the reason and Noyce sends the usual notification. The agent is asked to write a short summary to .noyce/automation/REPORT.md in its worktree; the run finishes when that summary appears, and Runs shows it. If the connection drops, the agent keeps working in tmux and the run waits for it, within the time limit. A run there follows the trust Noyce keeps for that folder, as a chat started on the machine does, and never skips all permissions."}</p>
         <h3>{"When"}</h3>
         <ul>
           <li>{"Every: a number of minutes or hours, from 5 minutes to 7 days. The first run is one gap after you save."}</li>
@@ -48,7 +50,7 @@ export default function Page() {
           <li>{"Next run: when the task would first run if you saved it now."}</li>
         </ul>
         <h3>{"What it may do without asking"}</h3>
-        <p>{"Nobody is watching a scheduled run, so it follows the project's trust setting, which the form shows: Ask, Trust edits or Trust fully. Change opens the project's trust setting, which applies to every chat and task in that folder. In a project set to Ask the run stops at the first permission question and waits for you, so choose Trust edits for projects with scheduled tasks."}</p>
+        <p>{"Nobody is watching a scheduled run, so it follows the project's trust setting, which the form shows: Ask, Trust edits or Trust fully. A project set to Skip all permissions runs scheduled tasks as at Trust fully. Change opens the project's trust setting, which applies to every chat and task in that folder. In a project set to Ask the run stops at the first permission question and waits for you, so choose Trust edits for projects with scheduled tasks."}</p>
         <ul>
           <li>{"Ask me before each run: off by default. When on, each due run waits in Runs until you select Approve and start."}</li>
         </ul>

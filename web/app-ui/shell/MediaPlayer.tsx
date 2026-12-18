@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Reac
 import type { Source } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { usePref } from '../ui/prefs';
+import { usePopoverFocus } from '../ui/popover-focus';
 import { Select, SelectOption } from '../ui/Select';
 import { SpotifyArt } from '../ui/SpotifyArt';
 import { SpotifyNowPlaying } from '../ui/SpotifyNowPlaying';
@@ -139,6 +140,7 @@ export function MediaPlayer({ source, spotify }: { source: Source; spotify: Spot
     window.addEventListener('pointerdown', close); window.addEventListener('keydown', close);
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, [open]);
+  usePopoverFocus(open, () => box.current?.querySelector<HTMLElement>('.media-pane'));
 
   if (!enabled || mode === 'none') return null;
 
@@ -162,7 +164,7 @@ export function MediaPlayer({ source, spotify }: { source: Source; spotify: Spot
         <button type="button" className="status-icon-btn" aria-label={playPause} disabled={spotify.starting} onClick={() => void (track ? spotify.act(playing ? 'pause' : 'play') : spotify.playHere())}><Icon name={playing ? 'media-pause' : 'media-play'} size={14} /></button>
         {track && <button type="button" className="status-icon-btn" aria-label="Next track" onClick={() => void spotify.act('next')}><Icon name="media-next" size={14} /></button>}
         {open && (
-          <div className="menu media-pane" role="dialog" aria-label="Spotify player">
+          <div className="menu media-pane" role="dialog" aria-label="Spotify player" tabIndex={-1}>
             <SpotifyNowPlaying source={source} spotify={spotify} compact />
             {spotify.error && <p className="media-error" role="alert">{spotify.error}</p>}
             <div className="sp-pop-foot">
@@ -194,7 +196,7 @@ export function MediaPlayer({ source, spotify }: { source: Source; spotify: Spot
       {now.can_play_pause !== false && <button type="button" className="status-icon-btn" aria-label={playPause} onClick={() => sendOs({ action: 'play_pause' })}><Icon name={now.playing ? 'media-pause' : 'media-play'} size={14} /></button>}
       {now.can_next !== false && <button type="button" className="status-icon-btn" aria-label="Next track" onClick={() => sendOs({ action: 'next' })}><Icon name="media-next" size={14} /></button>}
       {open && (
-        <div className="menu media-pane" role="dialog" aria-label="Now playing">
+        <div className="menu media-pane" role="dialog" aria-label="Now playing" tabIndex={-1}>
           {now.art && <img className="media-pane-art" src={now.art} alt="" />}
           <Marquee dep={now.title} className="media-pane-title" title={now.title}>{now.title}</Marquee>
           <Marquee dep={subtitle} className="media-pane-sub">{subtitle}</Marquee>

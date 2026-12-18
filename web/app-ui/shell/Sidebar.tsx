@@ -1,7 +1,7 @@
 // Projects as folders with their chats nested, newest first. Scratch, temp and per-agent
 // folders stay hidden until asked for.
 import { BrandIcon } from '../ui/BrandIcon';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { type Chat, type Project, isHiddenProject } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { ChatActions } from '../ui/ChatActions';
@@ -13,16 +13,35 @@ import { Icon } from '../ui/Icon';
 import { openProjectTrust } from '../ui/ProjectTrust';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { usePref } from '../ui/prefs';
+import { usePopoverFocus } from '../ui/popover-focus';
+import { onMenuKey } from '../ui/roving';
 import { badgeLabel, badgeTitle, type ConflictEntry } from '../ui/conflicts';
 import { chatMachine, chatMachineLine, isRemoteChat } from '../data/machines';
 import { useMachines } from '../data/use-machines';
+import { trustFolder } from '../data/new-chat-place';
 
 const PER_PROJECT = 5;
 const PROJECT_PAGE = 12;
 const AGENTS: [string, string][] = [['all', 'All agents'], ['claude-code', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity']];
 const STATES: [string, string][] = [['all', 'Any status'], ['running', 'Running'], ['waiting', 'Needs you']];
 
-type Group = { project: string; chats: Chat[]; latest: number };
+// One project's chats. `owner` is the project they belong to, when the project list has it.
+// `where` tells it from a same-named project ("build-vm", "~/oss"); `at` says it in a sentence ("on build-vm", "in ~/oss").
+type Group = { key: string; project: string; owner?: Project; chats: Chat[]; latest: number; where?: string; at?: string };
+
+/** Where a project's folder lives, to tell apart projects that share a name. */
+function placeName(p?: Project): string {
+  if (!p) return '';
+  return p.place?.kind === 'ssh' ? p.place.machine : p.place?.kind === 'wsl' ? p.place.distro : 'this computer';
+}
+
+/** The folder a project sits in, a home folder shortened to ~ (also in WSL), to tell apart
+ * same-named projects in one place. */
+function parentFolder(p?: Project): string {
+  const folder = p?.folder.replace(/[\\/]+$/, '') ?? '';
+  const parent = folder.slice(0, Math.max(0, folder.lastIndexOf('/'), folder.lastIndexOf('\\')));
+  return parent.replace(/^(?:[A-Za-z]:|\\\\[^\\]+\\[^\\]+)?[\\/](?:Users|home)[\\/][^\\/]+/i, '~');
+}
 
 
 export function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts }:  {
@@ -81,7 +100,15 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
     }, 250);
     return () => { live = false; window.clearTimeout(timer); };
   }, [query, searchContent]);
-  const byName = useMemo(() => new Map(projects.map((p) => [p.name, p])), [projects]);
+  // A chat's project by its id. A chat listed before its transcript (or from an older desktop)
+  // has none: then by its folder, then by name, the newest project winning a shared name.
+  const ownerOf = useMemo(() => {
+    const newestLast = [...projects].reverse();
+    const byId = new Map(projects.map((p) => [p.id, p]));
+    const byFolder = new Map(newestLast.map((p) => [trustFolder(p), p]));
+    const byName = new Map(newestLast.map((p) => [p.name, p]));
+    return (c: Chat) => (c.projectId ? byId.get(c.projectId) : (c.workspace && byFolder.get(c.workspace)) || byName.get(c.project));
+  }, [projects]);
   // Chats on an SSH machine name it under their title; the list is read only when there are some.
   const anyRemote = useMemo(() => (chats || []).some((c) => isRemoteChat(c)), [chats]);
   const { inventory: machines } = useMachines(source, { enabled: anyRemote, pollMs: anyRemote ? 15000 : undefined });
@@ -94,21 +121,40 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
       if (agentFilter !== 'all' && c.agent !== agentFilter) continue;
       if (stateFilter !== 'all' && c.state !== stateFilter) continue;
       if (q && !`${c.title} ${c.project}`.toLowerCase().includes(q) && !found.has(c.id)) continue;
-      const g = map.get(c.project) || { project: c.project, chats: [], latest: 0 };
+      const owner = ownerOf(c);
+      // Keyed by project and name: same-named projects stay apart, and loose chats that share the
+      // "no project" entry still group by their folder's name.
+      const key = `${owner?.id ?? c.projectId ?? ''}\n${c.project}`;
+      const g = map.get(key) || { key, project: c.project, owner, chats: [], latest: 0 };
       g.chats.push(c);
       g.latest = Math.max(g.latest, Date.parse(c.lastAt) || 0);
-      map.set(c.project, g);
+      map.set(key, g);
     }
     const all = [...map.values()].sort((a, b) => (sort === 'name' ? a.project.localeCompare(b.project) : b.latest - a.latest));
     for (const g of all) g.chats.sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0));
     const isTemp = (g: Group) => isHiddenProject(g.project);
-    const isArchived = (g: Group) => Boolean(byName.get(g.project)?.archived);
+    const isArchived = (g: Group) => Boolean(g.owner?.archived);
+    const shown = all.filter((g) => (showTemp || !isTemp(g)) && (showArchived || !isArchived(g)));
+    // A name two shown projects share gets where each lives: "noyce · this computer", "noyce · build-vm";
+    // two in one place get the folder each sits in: "api · ~/oss", "api · ~/work".
+    const named = new Map<string, number>();
+    const placed = new Map<string, number>();
+    for (const g of shown) {
+      named.set(g.project, (named.get(g.project) ?? 0) + 1);
+      const key = `${g.project}\n${placeName(g.owner)}`;
+      placed.set(key, (placed.get(key) ?? 0) + 1);
+    }
     return {
-      groups: all.filter((g) => (showTemp || !isTemp(g)) && (showArchived || !isArchived(g))),
+      groups: shown.map((g) => {
+        if ((named.get(g.project) ?? 0) < 2) return g;
+        const byFolder = (placed.get(`${g.project}\n${placeName(g.owner)}`) ?? 0) > 1;
+        const where = byFolder ? parentFolder(g.owner) : placeName(g.owner);
+        return { ...g, where, at: where && `${byFolder ? 'in' : 'on'} ${where}` };
+      }),
       hiddenTemp: showTemp ? 0 : all.filter(isTemp).length,
       hiddenArchived: showArchived ? 0 : all.filter((g) => !isTemp(g) && isArchived(g)).length,
     };
-  }, [chats, archivedChats, showTemp, showArchived, byName, agentFilter, stateFilter, query, sort, found]);
+  }, [chats, archivedChats, showTemp, showArchived, ownerOf, agentFilter, stateFilter, query, sort, found]);
   useEffect(() => setProjectLimit(PROJECT_PAGE), [agentFilter, stateFilter, query, sort]);
   useEffect(() => {
     if (!filterOpen) return;
@@ -116,13 +162,17 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
     window.addEventListener('pointerdown', close); window.addEventListener('keydown', close);
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, [filterOpen]);
+  const nav = useRef<HTMLElement>(null);
+  usePopoverFocus(filterOpen, () => nav.current?.querySelector<HTMLElement>('.filter-menu'));
+  usePopoverFocus(menuFor, () => nav.current?.querySelector<HTMLElement>('.folder-menu[role="menu"]'));
 
   return (
-    <nav className="sidebar" style={{ width }} aria-label="Projects and chats">
+    <nav ref={nav} className="sidebar" style={{ width }} aria-label="Projects and chats">
       <button type="button" className="nav-row" title={collapsed ? "New chat" : undefined} aria-label="New chat" aria-current={view === 'home' ? 'page' : undefined} onClick={() => onNavigate('home')}>
         <Icon name="plus" size={18} /><span className="nav-label">New chat</span>
       </button>
       <button type="button" className="nav-row" title={collapsed ? "Insights" : undefined} aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
+      <button type="button" className="nav-row" title={collapsed ? "Running" : undefined} aria-label="Running" aria-current={view === 'running' ? 'page' : undefined} onClick={() => onNavigate('running')}><Icon name="activity" size={18} /><span className="nav-label">Running</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Browser" : undefined} aria-label="Browser" aria-current={view === 'browser' ? 'page' : undefined} onClick={() => onNavigate('browser')}><Icon name="globe" size={18} /><span className="nav-label">Browser</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
@@ -138,7 +188,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
         </button>
         {filterOpen && (
           <div className="menu filter-menu" role="dialog" aria-label="Filter and sort chats">
-            <input className="filter-search" type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} autoFocus />
+            <input className="filter-search" type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} />
             <div className="label">Agent</div>
             <div className="filter-pills">{AGENTS.map(([v, l]) => <button key={v} type="button" className="pill-btn" aria-pressed={agentFilter === v} onClick={() => setAgentFilter(v)}>{l}</button>)}</div>
             <div className="label">Status</div>
@@ -157,28 +207,30 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
         <LoadingState loading={chats === null} what="your chats" compact skeleton={<SkRows n={9} />} />
         {chats !== null && groups.length === 0 && <p className="empty">{filtering ? 'No chats match these filters.' : emptyChatListText(source.remoteSharing?.()?.unshared ?? 0)}</p>}
         {groups.slice(0, projectLimit).map((g, i) => {
-          const isOpen = open[g.project] ?? (filtering || i < 3);
-          const list = expanded[g.project] ? g.chats : g.chats.slice(0, PER_PROJECT);
+          const isOpen = open[g.key] ?? (filtering || i < 3);
+          const list = expanded[g.key] ? g.chats : g.chats.slice(0, PER_PROJECT);
+          const owner = g.owner;
+          const name = g.at ? `${g.project} ${g.at}` : g.project;
           return (
-            <div key={g.project}>
+            <div key={g.key}>
               <div className="folder-row">
-                <button type="button" className="folder" aria-expanded={isOpen} onClick={() => setOpen({ ...open, [g.project]: !isOpen })}>
+                <button type="button" className="folder" aria-expanded={isOpen} onClick={() => setOpen({ ...open, [g.key]: !isOpen })}>
                   <Icon name="folder" />
-                  <span className="title ellipsis grow">{g.project}{byName.get(g.project)?.archived ? <span className="faint"> · archived</span> : null}</span>
+                  <span className="title ellipsis grow">{g.project}{g.where ? <span className="faint"> · {g.where}</span> : null}{owner?.archived ? <span className="faint"> · archived</span> : null}</span>
                 </button>
-                {byName.get(g.project) && (
+                {owner && (
                   <span className="folder-actions">
-                    <button type="button" className="icon-btn" aria-label={`New chat in ${g.project}`} onClick={() => onNewChatIn(byName.get(g.project)!)}><Icon name="plus" size={15} /></button>
-                    <button type="button" className="icon-btn" aria-label={`More for ${g.project}`} aria-haspopup="menu" aria-expanded={menuFor === g.project} onClick={() => setMenuFor(menuFor === g.project ? null : g.project)}><Icon name="more" size={15} /></button>
+                    <button type="button" className="icon-btn" aria-label={`New chat in ${name}`} onClick={() => onNewChatIn(owner)}><Icon name="plus" size={15} /></button>
+                    <button type="button" className="icon-btn" aria-label={`More for ${name}`} aria-haspopup="menu" aria-expanded={menuFor === g.key} onClick={() => setMenuFor(menuFor === g.key ? null : g.key)}><Icon name="more" size={15} /></button>
                   </span>
                 )}
-                {menuFor === g.project && byName.get(g.project) && (
-                  <div className="menu folder-menu" role="menu" style={{ right: 4, top: 34, minWidth: 220 }}>
-                    <button type="button" role="menuitem" className="menu-item" onClick={() => { const p = byName.get(g.project)!; setMenuFor(null); openProjectTrust(p.folder, p.name); }}>
+                {menuFor === g.key && owner && (
+                  <div className="menu folder-menu" role="menu" aria-label={`More for ${name}`} style={{ right: 4, top: 34, minWidth: 220 }} onKeyDown={onMenuKey}>
+                    <button type="button" role="menuitem" className="menu-item" onClick={() => { setMenuFor(null); openProjectTrust(trustFolder(owner), owner.name); }}>
                       <Icon name="shield" size={15} /><span className="grow">Project trust...</span>
                     </button>
-                    <button type="button" role="menuitem" className="menu-item" onClick={() => { const p = byName.get(g.project)!; setMenuFor(null); onArchive(p, !p.archived); }}>
-                      <span className="grow">{byName.get(g.project)!.archived ? 'Restore project' : 'Archive project'}</span>
+                    <button type="button" role="menuitem" className="menu-item" onClick={() => { setMenuFor(null); onArchive(owner, !owner.archived); }}>
+                      <span className="grow">{owner.archived ? 'Restore project' : 'Archive project'}</span>
                     </button>
                     <button type="button" role="menuitem" className="menu-item danger" onClick={() => { setMenuFor(null); setDeleteEverywhere(false); setConfirm(g); }}>
                       <span className="grow">Delete chats...</span>
@@ -208,8 +260,8 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
                 </div>
                 );
               })}
-              {isOpen && g.chats.length > PER_PROJECT && !expanded[g.project] && (
-                <button type="button" className="hidden-note" style={{ paddingLeft: 40 }} onClick={() => setExpanded({ ...expanded, [g.project]: true })}>
+              {isOpen && g.chats.length > PER_PROJECT && !expanded[g.key] && (
+                <button type="button" className="hidden-note" style={{ paddingLeft: 40 }} onClick={() => setExpanded({ ...expanded, [g.key]: true })}>
                   Show {g.chats.length - PER_PROJECT} more
                 </button>
               )}
@@ -230,7 +282,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
       <button type="button" className="nav-row" title={collapsed ? "Settings" : undefined} aria-label="Settings" style={{ height: 40 }} onClick={onSettings}><Icon name="settings" size={18} /><span className="nav-label">Settings</span></button>
       {confirm && (
         <Confirm
-          title={`Delete ${confirm.chats.length} ${confirm.chats.length === 1 ? 'chat' : 'chats'} in ${confirm.project}?`}
+          title={`Delete ${confirm.chats.length} ${confirm.chats.length === 1 ? 'chat' : 'chats'} in ${confirm.project}${confirm.at ? ` ${confirm.at}` : ''}?`}
           body={deleteEverywhere
             ? `Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', any running agent is stopped first,' : ''} and the agents' local history files on this computer are deleted. Your usage totals, repository files and worktrees stay in place.`
             : `Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', and any agent still running is stopped first' : ''}. Your usage totals stay the same. The agents keep their own history, and your repository files and worktrees stay in place.`}

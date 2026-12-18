@@ -1,8 +1,18 @@
 import type { Chat } from './source';
 
+type ChatIds = { id: string; conversationId?: string; hostedId?: string; aliasIds?: string[] };
+
 /** The id Remote and the desktop use for a chat, or one of the other ids it answers to. */
-export function chatMatches(chat: { id: string; hostedId?: string; aliasIds?: string[] }, id: string): boolean {
-  return chat.id === id || chat.hostedId === id || Boolean(chat.aliasIds?.includes(id));
+export function chatMatches(chat: ChatIds, id: string): boolean {
+  return chat.id === id || chat.conversationId === id || chat.hostedId === id || Boolean(chat.aliasIds?.includes(id));
+}
+
+/**
+ * The key for what belongs to one conversation (drafts, panes, state reset when the chat changes):
+ * it stays the same while the chat's listed id moves from its host to the agent's own session.
+ */
+export function conversationKey(chat: ChatIds): string {
+  return chat.conversationId || chat.id;
 }
 
 /**

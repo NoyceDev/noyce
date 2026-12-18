@@ -596,18 +596,10 @@ pub(crate) fn agy_leftovers(
 
 /// Where the Antigravity CLI keeps each conversation's transcript folder.
 fn agy_brain_root() -> std::path::PathBuf {
-    std::env::var_os("GEMINI_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| dirs_home().map(|home| home.join(".gemini")))
-        .unwrap_or_default()
+    noyce_core::env::user_dir("GEMINI_HOME")
+        .unwrap_or_else(|| noyce_platform::user_home_dir().join(".gemini"))
         .join("antigravity-cli")
         .join("brain")
-}
-
-fn dirs_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(std::path::PathBuf::from)
 }
 
 async fn agy_list() -> Vec<(String, String)> {

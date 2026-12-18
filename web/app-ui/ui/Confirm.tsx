@@ -18,18 +18,21 @@ export function Confirm({ title, body, action, onConfirm, onCancel, tone = 'dang
     setWorking(true);
     void Promise.resolve(work).catch(() => undefined).finally(() => { pressed.current = false; setWorking(false); });
   };
+  // A ref, so a new onCancel from the parent does not move focus back to Cancel.
+  const cancelled = useRef(onCancel);
+  cancelled.current = onCancel;
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     cancel.current?.focus();
     // Captured first and stopped, so Escape closes only this dialog, not the one beneath it.
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onCancel(); } };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); cancelled.current(); } };
     window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('keydown', onKey, true);
       // Focus goes back to whatever opened the dialog, if it is still on the page.
       if (before && before.isConnected) before.focus({ preventScroll: true });
     };
-  }, [onCancel]);
+  }, []);
   return createPortal(
     <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
       <div ref={box} className="modal confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-body">

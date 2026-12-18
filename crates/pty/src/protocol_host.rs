@@ -198,7 +198,9 @@ fn wsl_protocol_command(
         env,
     )?;
     let mut command = std::process::Command::new(wrapped.executable);
-    command.args(wrapped.arguments);
+    command
+        .args(wrapped.arguments)
+        .env_remove(crate::wsl::HOST_SCAN_ENV);
     if let Some(list) = crate::wsl::inherited_wslenv() {
         command.env("WSLENV", list);
     }
@@ -427,6 +429,7 @@ pub async fn run_protocol_host(
         resize: Arc::new(|_, _| {}),
         protocol: true,
         native_id: None,
+        screen_agent: None,
         turn: Some(TurnControl {
             busy: Arc::clone(&busy_flag),
             cancel: cancel_tx,
@@ -451,7 +454,7 @@ struct Context {
     daemon: DaemonEndpoint,
     /// Put in front of the first prompt (see [`crate::agent_tools::first_prompt_note`]).
     tools_note: Option<String>,
-    /// Explicit user-confirmed `SkipAll` (`--yolo`) project trust: never enabled by unattended runs.
+    /// Explicit user-confirmed `SkipAll` project trust: never enabled by unattended runs.
     skip_all_permissions: bool,
     /// The agent's own id of a saved conversation to continue instead of starting a new one.
     resume: Option<String>,
@@ -1211,18 +1214,18 @@ mod tests {
                 .get_args()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
+            // On a machine where that distro is running, the agent starts by its absolute path
+            // with `env PATH=...` first; elsewhere by name.
             assert_eq!(
-                args,
-                [
-                    "-d",
-                    "Ubuntu-22.04",
-                    "--cd",
-                    "/home/a/p",
-                    "--exec",
-                    name,
-                    sub
-                ]
+                args[..5],
+                ["-d", "Ubuntu-22.04", "--cd", "/home/a/p", "--exec"]
             );
+            let program = &args[args.len() - 2];
+            assert!(
+                program == name || program.ends_with(&format!("/{name}")),
+                "{args:?}"
+            );
+            assert_eq!(args[args.len() - 1], sub);
             assert!(!args.join(" ").contains("dangerously") && !args.join(" ").contains("yolo"));
             assert!(command.get_current_dir().is_none());
         }

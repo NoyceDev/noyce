@@ -57,8 +57,9 @@ pub(super) async fn onboarding_status_handler(
 const ONBOARDING_STATE_MAX: usize = 16 * 1024;
 
 /// `GET /api/v1/onboarding/state`: saved setup progress, whether Noyce itself was used here
-/// (`noyce_used`), and whether Gnomcode data was carried over (`carried_over`). Either one means
-/// an existing install, which never opens first-run setup by itself.
+/// (`noyce_used`), whether Gnomcode data was carried over (`carried_over`), and whether any agent
+/// can start a chat anywhere chats run (`agent_usable`: true, false or null when it cannot be
+/// told). Setup opens when nothing is saved and no agent is usable, whatever else is there.
 pub(super) async fn onboarding_state_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -80,9 +81,13 @@ pub(super) async fn onboarding_state_handler(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(
-        json!({ "state": saved, "noyce_used": noyce_used, "carried_over": carried_over }),
-    ))
+    let agent_usable = crate::onboarding::agent_usable(&state.db).await;
+    Ok(Json(json!({
+        "state": saved,
+        "noyce_used": noyce_used,
+        "carried_over": carried_over,
+        "agent_usable": agent_usable,
+    })))
 }
 
 /// `PUT /api/v1/onboarding/state`: saves setup progress so it resumes in the desktop app and the

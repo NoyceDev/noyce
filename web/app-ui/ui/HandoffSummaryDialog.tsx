@@ -46,18 +46,21 @@ export function HandoffSummaryDialog({
   const cancelledRef = useRef(false);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
 
+  // A ref, so a new onCancel from the parent does not move focus back to Cancel.
+  const cancelFn = useRef(onCancel);
+  cancelFn.current = onCancel;
   useEffect(() => {
     cancelBtnRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
         cancelledRef.current = true;
-        onCancel();
+        cancelFn.current();
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onCancel]);
+  }, []);
 
   const persistChoice = async (mode: HandoffSummaryMode) => {
     if (!remember || !source.desktop) return;

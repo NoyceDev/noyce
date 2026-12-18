@@ -8,10 +8,7 @@ import {
   composerAgent,
   decideGate,
   detectedSelection,
-  distroOf,
   noAgentsNudge,
-  projectDistros,
-  projectPlaces,
   firstChatAgent,
   freshState,
   listedTerminalAgents,
@@ -23,6 +20,10 @@ import {
   nextStep,
   previousStep,
 } from '../app-ui/ui/setup-flow.ts';
+import { register } from 'node:module';
+
+register('./ts-resolve-hook.mjs', import.meta.url);
+const { desktopBackend } = await import(new URL('../app-ui/data/onboarding.ts', import.meta.url));
 
 const step = (id, state, extra = {}) => ({ id, label: id, note: '', state, optional: false, command: null, ...extra });
 const provider = (key, name, steps) => ({ provider: key, name, ready: false, steps });
@@ -57,36 +58,69 @@ test('setup opens on a fresh install only, resumes unfinished progress, and neve
   assert.equal(decideGate({ saved: { ...saved, finished: true }, noyceUsed: false, legacy: false }).open, false);
 });
 
-test('with no agent installed anywhere chats run, setup opens on the agents step at most once a day', () => {
+test('setup opens while it was never saved and no agent can start a chat, whatever data is left over', () => {
+  const saved = { ...freshState(), step: 'project' };
+  // Gnomcode or older-build data or earlier chats no longer keep it shut.
+  assert.deepEqual(decideGate({ saved: null, noyceUsed: true, legacy: true, usable: false }), { open: true, mode: 'new' });
+  // Unfinished and not closed: it resumes.
+  assert.deepEqual(decideGate({ saved, noyceUsed: true, legacy: false, usable: false }), { open: true, mode: 'returning' });
+  // Closed: it stays closed on launch; only the daily nudge reopens it (issue #719).
+  assert.deepEqual(decideGate({ saved: { ...saved, closed: true }, noyceUsed: true, legacy: false, usable: false }), { open: false, mode: 'returning' });
+  // Finished once: only the daily nudge reopens it.
+  assert.equal(decideGate({ saved: { ...saved, finished: true }, noyceUsed: true, legacy: false, usable: false }).open, false);
+  // One agent usable, or no answer: the usual rules.
+  assert.deepEqual(decideGate({ saved: null, noyceUsed: true, legacy: true, usable: true }), { open: false, mode: 'existing' });
+  assert.deepEqual(decideGate({ saved: null, noyceUsed: true, legacy: false, usable: null }), { open: false, mode: 'existing' });
+  // A place the desktop could not read (a stopped WSL distro after a reboot, a machine never
+  // tested) is unknown: setup the person closed stays closed.
+  assert.deepEqual(decideGate({ saved: { ...saved, closed: true }, noyceUsed: true, legacy: false, usable: null }), { open: false, mode: 'returning' });
+});
+
+test('with no agent that can start a chat anywhere chats run, setup opens on the agents step at most once a day', () => {
   const now = Date.UTC(2026, 11, 5, 12);
-  const none = [agyMissing, provider('claude', 'Claude Code', [step('installed', 'todo')])];
-  const wslNone = none.map((p) => ({ ...p, distro: 'Ubuntu-22.04' }));
-  const noTerminal = [{ id: 'aider', name: 'Aider', binary: 'aider', installed: false }];
-  assert.equal(noAgentsNudge({ lists: [none, wslNone], terminal: noTerminal, nudgedAt: null, now }), true);
-  // Installed on this computer, or in the distro that holds the projects: no.
-  assert.equal(noAgentsNudge({ lists: [[claudeReady], wslNone], terminal: noTerminal, nudgedAt: null, now }), false);
-  assert.equal(noAgentsNudge({ lists: [none, [{ ...codexSignedOut, distro: 'Ubuntu-22.04' }]], terminal: noTerminal, nudgedAt: null, now }), false);
-  // A terminal agent counts as an agent.
-  assert.equal(noAgentsNudge({ lists: [none], terminal: [{ id: 'goose', name: 'Goose', binary: 'goose', installed: true }], nudgedAt: null, now }), false);
-  // A check that did not answer, or an install Noyce could not check (a stopped distro): no.
-  assert.equal(noAgentsNudge({ lists: [none, null], terminal: noTerminal, nudgedAt: null, now }), false);
-  assert.equal(noAgentsNudge({ lists: [none], terminal: null, nudgedAt: null, now }), false);
-  assert.equal(noAgentsNudge({ lists: [[provider('codex', 'Codex', [step('installed', 'unknown')])]], terminal: noTerminal, nudgedAt: null, now }), false);
+  // The desktop decides `agent_usable` over this computer, WSL distros with projects and SSH machines.
+  assert.equal(noAgentsNudge({ usable: false, nudgedAt: null, now }), true);
+  assert.equal(noAgentsNudge({ usable: true, nudgedAt: null, now }), false);
+  // Unknown (a sign-in Noyce cannot read, an older desktop): never treated as missing.
+  assert.equal(noAgentsNudge({ usable: null, nudgedAt: null, now }), false);
   // Once a day at most.
-  assert.equal(noAgentsNudge({ lists: [none], terminal: noTerminal, nudgedAt: now - 60_000, now }), false);
-  assert.equal(noAgentsNudge({ lists: [none], terminal: noTerminal, nudgedAt: now - NUDGE_EVERY_MS, now }), true);
+  assert.equal(noAgentsNudge({ usable: false, nudgedAt: now - 60_000, now }), false);
+  assert.equal(noAgentsNudge({ usable: false, nudgedAt: now - NUDGE_EVERY_MS, now }), true);
   assert.equal(parseState({ version: 1, nudgedAt: now }).nudgedAt, now);
   assert.equal(parseState({ version: 1, nudgedAt: 'soon' }).nudgedAt, null);
 });
 
-test('projects in WSL are checked inside their distro, and a missing agent names it', () => {
-  assert.equal(distroOf('\\\\wsl.localhost\\Ubuntu-22.04\\home\\ayesha\\shop'), 'Ubuntu-22.04');
-  assert.equal(distroOf('//wsl$/Debian/home/a'), 'Debian');
-  assert.equal(distroOf('C:\\code\\shop'), null);
-  assert.equal(distroOf('/home/a/shop'), null);
-  assert.deepEqual(projectDistros(['\\\\wsl.localhost\\Ubuntu-22.04\\a', 'C:\\b', '\\\\wsl$\\Ubuntu-22.04\\c', '\\\\wsl.localhost\\Debian\\d']), ['Ubuntu-22.04', 'Debian']);
-  // The place of the most recent project comes first, this computer included.
-  assert.deepEqual(projectPlaces(['C:\\a', '\\\\wsl.localhost\\Ubuntu-22.04\\b', 'C:\\c']), [null, 'Ubuntu-22.04']);
+test('setup checks agents where the desktop says projects and the chosen folder live', async () => {
+  const asked = [];
+  const source = {
+    kind: 'local',
+    desktop: { get: async () => ({}) },
+    projects: async () => [
+      { id: 'a', name: 'a', folder: 'C:\\a', archived: false, place: { kind: 'local' } },
+      { id: 'b', name: 'b', folder: '\\\\wsl.localhost\\Ubuntu-22.04\\b', archived: false, place: { kind: 'wsl', distro: 'Ubuntu-22.04' } },
+      // The daemon names the place; the folder's spelling does not decide it.
+      { id: 'c', name: 'c', folder: '/srv/app', archived: false, place: { kind: 'wsl', distro: 'Debian' } },
+      { id: 'd', name: 'd', folder: '/home/dev/app', archived: false, place: { kind: 'ssh', machine_id: 't1', machine: 'vm', folder: '/home/dev/app' } },
+      { id: 'e', name: 'e', folder: '\\\\wsl$\\Old\\e', archived: true, place: { kind: 'wsl', distro: 'Old' } },
+      { id: 'f', name: 'f', folder: 'C:\\f', archived: false },
+    ],
+    command: async (request) => {
+      asked.push(request);
+      if (request.folder === 'C:\\boom') throw new Error('no answer');
+      const place = request.folder.startsWith('/') ? { kind: 'wsl', distro: 'kali-linux' } : { kind: 'local' };
+      return { type: 'folder_place', folder: request.folder, place };
+    },
+  };
+  const backend = desktopBackend(source);
+  // The place of the most recent project comes first, this computer included; SSH and archived projects are not checked here.
+  assert.deepEqual(await backend.projectPlaces(), [null, 'Ubuntu-22.04', 'Debian']);
+  assert.equal(await backend.distroOf('/home/kali/shop'), 'kali-linux');
+  assert.equal(await backend.distroOf('C:\\code'), null);
+  assert.equal(await backend.distroOf('C:\\boom'), null);
+  assert.deepEqual(asked.map((r) => r.type), ['folder_place', 'folder_place', 'folder_place']);
+});
+
+test('a missing agent in a WSL distro names it', () => {
   const codexMissing = provider('codex', 'Codex', [step('installed', 'todo', { note: 'Not installed in WSL: Ubuntu-22.04', command: 'npm install -g @openai/codex' })]);
   assert.equal(verdict({ ...codexMissing, distro: 'Ubuntu-22.04' }).label, 'Not installed in WSL: Ubuntu-22.04');
   assert.equal(verdict(codexMissing).label, 'Not installed');
@@ -160,6 +194,10 @@ test('the Home checklist lists skipped or unfinished items from live checks and 
 test('an existing install only hears about agents it already uses that are blocked', () => {
   const items = checklistItems({ mode: 'existing', state: null, providers: [claudeReady, codexSignedOut, agyMissing], trustChosen: false, usedAgents: ['codex', 'antigravity'], hasChats: true, notificationsOn: false, phone: null });
   assert.deepEqual(items.map((i) => i.id), ['agent:codex']);
+  // Nothing can start a chat: the existing install is asked to set up an agent.
+  const none = checklistItems({ mode: 'existing', state: null, providers: [agyMissing], trustChosen: false, usedAgents: ['antigravity'], hasChats: true, notificationsOn: false, phone: null, usable: false });
+  assert.deepEqual(none.map((i) => i.id), ['agents']);
+  assert.deepEqual(checklistItems({ mode: 'existing', state: null, providers: [agyMissing], trustChosen: false, usedAgents: ['antigravity'], hasChats: true, notificationsOn: false, phone: null, usable: null }), []);
   assert.deepEqual(checklistItems({ mode: 'unknown', state: null, providers: [codexSignedOut], trustChosen: false, usedAgents: ['codex'], hasChats: true, notificationsOn: false, phone: null }), []);
 });
 

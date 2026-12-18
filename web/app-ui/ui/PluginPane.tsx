@@ -9,6 +9,8 @@ import { answerPanel, type PanelContext, type PluginPanelEntry } from '../data/p
 import { PLUGIN_THEME_TOKENS } from '../../lib/theme';
 import { agentName } from './format';
 import { Icon } from './Icon';
+import { usePopoverFocus } from './popover-focus';
+import { onMenuKey } from './roving';
 
 /** Most calls a panel may make per second; more are dropped. */
 const RATE_LIMIT = 20;
@@ -98,12 +100,15 @@ export function PluginPane({ panel, chat, source, position, refreshKey = 0, onCl
 /** For chats whose agent runs in a terminal (no message box): send a plugin prompt to the agent. */
 export function PluginPrompts({ prompts, onSend, sending = false }: { prompts: { plugin: string; name: string; description: string; prompt: string }[]; onSend: (prompt: string) => void; /** A prompt is on its way: the menu waits for it before another can be sent. */ sending?: boolean }) {
   const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
+  usePopoverFocus(open && !sending, () => wrap.current?.querySelector<HTMLElement>('[role="menu"]'));
   if (prompts.length === 0) return null;
   return (
-    <span className="plugin-prompts" style={{ position: 'relative' }}>
+    <span className="plugin-prompts" style={{ position: 'relative' }} ref={wrap}>
       <button type="button" className="btn" aria-haspopup="menu" aria-expanded={open} disabled={sending} onClick={() => setOpen(!open)}>{sending ? 'Sending...' : 'Prompts'}</button>
       {open && !sending && (
-        <div className="menu" role="menu" aria-label="Plugin prompts" style={{ position: 'absolute', bottom: '100%', right: 0, width: 320, zIndex: 20 }}>
+        <div className="menu" role="menu" aria-label="Plugin prompts" style={{ position: 'absolute', bottom: '100%', right: 0, width: 320, zIndex: 20 }}
+          onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); else onMenuKey(e); }}>
           {prompts.map((p) => (
             <button key={`${p.plugin}:${p.name}`} type="button" role="menuitem" className="menu-item" title={p.prompt} onClick={() => { setOpen(false); onSend(p.prompt); }}>
               <span className="grow ellipsis">/{p.name}</span><span className="sub ellipsis">{p.description}</span>

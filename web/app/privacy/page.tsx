@@ -16,7 +16,7 @@ export default function Page() {
   return (
     <DocPage
       path="/privacy"
-      updated="2026-12-16"
+      updated="2026-12-18"
       title="Privacy"
       answer="Noyce runs on your computer and keeps your chats, code and history there. Nothing leaves it unless you sign in, use Remote from a phone or browser, turn on notifications, connect an integration or send a problem report. Each of those is described below, with what is sent and where."
     >
@@ -69,10 +69,11 @@ export default function Page() {
           <li><strong>Devices:</strong> a generic name such as &ldquo;Desktop 3f2a&rdquo; or &ldquo;Phone 81c0&rdquo;, when it was last seen, and the public key used for Remote. Computer names are not sent.</li>
           <li><strong>Desktop summary:</strong> off unless you turn on &ldquo;Publish usage to your account&rdquo; in Settings. While it is on and you are signed in, the desktop updates a summary about once a minute so your phone can show it. It holds usage and cost figures, limits, the activity heatmap, project names, and for up to 200 recent sessions the agent, model, state, times and token counts. It never holds chat text, session titles or file paths.</li>
           <li><strong>Usage history backup:</strong> off unless you turn it on. It stores per-session and per-turn usage figures (agent, model, project name, times, tokens and cost) so another device can restore them.</li>
+          <li><strong>Sign-in sync:</strong> off unless you turn it on in Settings &gt; Machines. Each host that turns it on lists a public key and which agents it syncs. The agent sign-ins you choose are encrypted on the host that sends them, once for each host you approved, and the account stores only that ciphertext and a version number: neither Supabase nor the Noyce developer can open it. SSH machines you turn on get the sign-in from your computer over SSH, not through the account.</li>
         </ul>
         <p>
-          Signing in on the desktop turns nothing on by itself. Remote, the desktop summary and the usage
-          history backup stay off until you turn them on in Settings. Once you turn on Remote, any device signed
+          Signing in on the desktop turns nothing on by itself. Remote, the desktop summary, the usage
+          history backup and sign-in sync stay off until you turn them on in Settings. Once you turn on Remote, any device signed
           in to the same account can reach this desktop. Turn it off, sign out, or remove a device in Settings to
           stop that.
         </p>
@@ -114,7 +115,8 @@ export default function Page() {
           noyce.dev at <code>/api/oauth</code>. It exists so the app does not have to carry the services&apos; app
           secrets. Your browser goes to the service you chose, approves there, and comes back through noyce.dev to
           Noyce on your computer. Noyce then trades the one-time code for tokens through the same service, and
-          renews them through it when they expire.
+          renews them through it when they expire. Noyce contacts the service only when you press Sign in, then to
+          renew or revoke that sign-in; opening Settings does not contact it.
         </p>
         <ul>
           <li>The sign-in service stores nothing. The tokens pass through it on their way to your computer and are not kept there.</li>
@@ -146,7 +148,7 @@ export default function Page() {
         <h2>Your SSH machines</h2>
         <ul>
           <li>Noyce connects to machines you add in Settings &gt; Machines with your own <code>ssh</code> command, SSH config, keys and ssh-agent. It never asks for or stores a password, and never accepts an unknown host key for you.</li>
-          <li>Agents on a machine use the sign-ins made on that machine. Noyce does not copy this computer&apos;s agent sign-ins there.</li>
+          <li>Agents on a machine use the sign-ins made on that machine, unless you turn on sign-in sync for it in Settings &gt; Machines. Then Noyce writes this computer&apos;s sign-in for each agent you picked there over SSH (and, on Windows, into each WSL distro you turn on), and takes back a sign-in renewed there only when it is for the same account. Codex and Claude Code say which account a sign-in is for; OpenCode does not, so its renewals there are never taken back. A sign-in renewed on this computer always goes there.</li>
           <li>When you start a chat from a repository on a machine, your GitHub, GitLab or Bitbucket sign-in from this computer is handed to git on the machine for that one clone or update, through the SSH connection. It is not put on the command line or in the repository address, and is not saved on the machine.</li>
         </ul>
       </section>
@@ -159,11 +161,12 @@ export default function Page() {
           <li><strong>Exact Codex limits, off by default:</strong> after <code>noyce limits enable codex</code>, Noyce sends your Codex sign-in token to OpenAI (chatgpt.com) every minute to read your usage limits. Nothing goes anywhere else.</li>
           <li>With either one on, Noyce, not the agent&apos;s own app, uses your sign-in. The provider may not allow that, and it could affect your account. Without it, Noyce estimates your limits.</li>
           <li><strong>Price list, when you ask:</strong> refreshing model prices downloads a public price file from GitHub.</li>
+          <li><strong>Containers and Kubernetes, while the Running page is open:</strong> every 10 seconds Noyce lists running containers with <code>docker</code> (or Podman) and pods with <code>kubectl</code> in its current context, and stops a container only when you press Stop and confirm. When <code>DOCKER_HOST</code>, a Docker context, a Podman connection or the kubectl context points at another computer or a cloud cluster, that is what Noyce contacts. On SSH machines, the same tools run there.</li>
           <li><strong>Problem reports, when you send one:</strong> see <a href="#reports">Reports you send</a>.</li>
         </ul>
         <p>
           <code>noyce doctor --network</code> lists every destination in this notice and shows which ones are
-          on for your install. Without an account, Remote, notifications, integrations, SSH machines you add, the update check and a report you send,
+          on for your install. Without an account, Remote, notifications, integrations, SSH machines you add, the Running page, the update check and a report you send,
           Noyce makes no network requests of its own.
         </p>
       </section>
@@ -211,7 +214,7 @@ export default function Page() {
         <h2>Service providers</h2>
         <p>Data described above is processed by these providers on the developer&apos;s behalf:</p>
         <ul>
-          <li>Supabase: accounts, devices, desktop summaries and push addresses.</li>
+          <li>Supabase: accounts, devices, desktop summaries, usage backup, sign-in sync keys and encrypted sign-ins, and push addresses.</li>
           <li>Fly.io: the Remote relay.</li>
           <li>Vercel: the website, the sign-in service, the notification service and the report endpoint.</li>
           <li>Resend: email delivery of problem reports and their confirmation copies.</li>
@@ -228,7 +231,7 @@ export default function Page() {
           <li><strong>Problem reports:</strong> kept in the Noyce team&apos;s inbox for up to 12 months, then deleted. Ask for earlier deletion at <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>.</li>
           <li><strong>On your phone or browser:</strong> you can turn off offline chat saving or press &quot;Clear saved chats&quot; in Settings &gt; Security at any time. Signing out or removing the device also clears the encrypted local copy.</li>
           <li><strong>In your account:</strong> kept while the account exists. Signing out stops new updates and removes that device&apos;s push address, but does not delete what is already stored.</li>
-          <li><strong>Deleting your account:</strong> in the web app or the Android app, open Settings &gt; Account and choose Delete my account. Your account, devices, desktop summaries, usage backup and push addresses are deleted straight away. You can also email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from the address you signed up with, and it is done within 30 days.</li>
+          <li><strong>Deleting your account:</strong> in the web app or the Android app, open Settings &gt; Account and choose Delete my account. Your account, devices, desktop summaries, usage backup, sign-in sync keys and encrypted sign-ins, and push addresses are deleted straight away. You can also email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from the address you signed up with, and it is done within 30 days.</li>
         </ul>
       </section>
 

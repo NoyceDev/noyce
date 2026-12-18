@@ -20,6 +20,7 @@ export default function Page() {
           <li>{"The ssh command on this computer, and a key that signs you in to the machine without a password prompt. Noyce uses your own SSH config, keys and ssh-agent. It never asks for or stores a password."}</li>
           <li>{"The machine's host key already in your known_hosts. Noyce never accepts an unknown host key for you."}</li>
           <li>{"The agent CLI installed on the machine and on the PATH of a login shell there (Noyce runs every command through sh -lc, so ~/.profile counts)."}</li>
+          <li>{"A login shell on the machine that is sh, bash, zsh, dash, ksh or fish. tcsh, csh and nushell are not supported."}</li>
           <li>{"tmux on the machine, so the agent keeps running when the connection drops. Without it you can still start an agent, but it stops when the connection closes."}</li>
           <li>{"git on the machine for the Changes list and for worktrees."}</li>
         </ul>
@@ -32,7 +33,7 @@ export default function Page() {
           <li>{"Put the public key on the machine. On macOS and Linux:"}<pre><code>{"ssh-copy-id user@host"}</code></pre>{"On Windows, in PowerShell:"}<pre><code>{'type $env:USERPROFILE\\.ssh\\id_ed25519.pub | ssh user@host "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"'}</code></pre>{"Both ask for your password on the machine one last time. On a cloud server you can instead paste the contents of id_ed25519.pub into the provider's SSH keys page when you create the server."}</li>
           <li>{"Sign in once by hand, so this computer learns the machine's fingerprint. Answer yes when ssh asks whether to continue connecting. It should now sign you in without a password. Type exit to leave."}<pre><code>{"ssh user@host"}</code></pre></li>
           <li>{"Optional: give the machine a short name. Add these lines to the file named config in the same .ssh folder (create it if it is not there), then ssh mybox works on its own and you can type mybox as the Host in Noyce. If your provider gave you a key file instead, point IdentityFile at that file."}<pre><code>{"Host mybox\n  HostName 203.0.113.10\n  User ubuntu\n  IdentityFile ~/.ssh/id_ed25519"}</code></pre></li>
-          <li>{"In Noyce, open Settings and choose Machines. Under Add a machine, fill in Host (the address or the short name), User, and the Project folder on the machine, then select Add and test. When the card says Online you can pick the machine under Runs on in a new chat."}</li>
+          <li>{"In Noyce, open Settings and choose Machines. Under Add a machine, fill in Host (the address or the short name), User, and the Project folder on the machine, then select Add and test. When the card says Online you can pick the machine under Runs on in the folder chip of a new chat."}</li>
         </ol>
         <p>{"If ssh user@host in step 3 still asks for a password, the key did not get copied: repeat step 2. If Noyce says an agent is not found, install that agent on the machine and sign in to it there, then press Test."}</p>
       </section>
@@ -48,14 +49,27 @@ export default function Page() {
       <section id="terminal">
         <h2>{"Open a terminal, install and sign in"}</h2>
         <p>{"Terminal on the machine's card opens a full shell on that machine, starting in its project folder. Hide terminal keeps it running so you can come back to it; End shell closes it."}</p>
-        <p>{"Next to an install or sign-in command, Run in terminal opens that terminal and types the command for you. Finish any browser step or prompt the agent shows, then press Test. Agent sign-ins are kept per machine: sign in once on each machine, because Noyce never copies the sign-ins from this computer."}</p>
+        <p>{"Next to an install or sign-in command, Run in terminal opens that terminal and types the command for you. Finish any browser step or prompt the agent shows, then press Test. Agent sign-ins are kept per machine: sign in once on each machine, or turn on sign-in sync below so Noyce copies them for you."}</p>
+      </section>
+      <section id="sign-in-sync">
+        <h2>{"Keep sign-ins the same on your machines"}</h2>
+        <p>{"Sign-in sync, under Settings > Machines, is off until you turn it on. Pick the agents (Claude Code, Codex, OpenCode) whose sign-ins it keeps the same. Turning it on is your request for Noyce to write those agents' sign-in files; the first file it replaces is kept beside it with .noyce-backup added to its name, and later writes leave that copy alone."}</p>
+        <ul>
+          <li>{"SSH machines: turn on each machine under SSH machines. This computer writes its sign-in there over SSH, and when an agent on that machine renews it, the new one comes back here, but only when it is for the same account. Codex says which account a sign-in is for in its sign-in file, and Claude Code says which account and which organization pays for it in its .claude.json, so a renewal for the same account comes back and one for another account or organization is left there, and Settings says so. Claude Code rewrites .claude.json only when someone signs in, so after Noyce writes this computer's sign-in to a machine whose .claude.json names another account, a renewal there counts as this computer's until that file changes. Taking it back matters: a renewal there can retire the refresh token this computer holds too. OpenCode's sign-in file does not say which account it is for, so Noyce never takes it back. If Noyce cannot read which account it is for, because the machine stopped answering or a file cannot be opened, it takes nothing back and writes nothing there that time, and tries again at the next sync. A sign-in left there stays until this computer's sign-in renews, which then goes there, or until you turn the machine off and on to send it now. If you later change a machine's address (host, user or port), Noyce stops syncing with it and asks you to turn it on again, so a sign-in never goes to or comes from a machine you did not pick."}</li>
+          <li>{"WSL distros (Windows): each running distro that holds one of your projects or has an agent installed is listed under WSL distros. Turn it on there and it syncs the same way as an SSH machine, through WSL instead of SSH, with the same same-account rule. Noyce never starts a stopped distro for this; it syncs again when the distro next runs."}</li>
+          <li>{"Other computers and VMs that run Noyce: turn sign-in sync on in each one too (on a VM or server without a screen, from your phone or the website under Settings > Account while connected to it). Each shows its own code under This machine's code (on a machine without a screen, run noyce sign-in-code there) and lists the others under Noyce hosts. To approve a host, type the code that host shows as its own into the field next to it; paste, spaces and dashes are fine. Noyce approves it only when all 20 characters match, and says so next to the field when they do not. Each host shows when it joined, and hosts with the same name are marked, so check the code on the machine itself. Approve this machine there the same way. Sign-ins then travel through your Noyce account end-to-end encrypted: the account keeps only ciphertext and a version number, and only the hosts you approved can open it."}</li>
+          <li>{"A renewed sign-in reaches the other hosts within about two minutes. When two hosts renew at the same moment, the first to reach the account wins and the other takes it. Some providers allow one live copy of a sign-in, so using it on two machines at once can still sign one out. Restart running chats of that agent to use a new sign-in."}</li>
+          <li>{"Signing out of an agent on one machine leaves it signed out there; Noyce does not sign it back in. Stop syncing on a host to stop sending to it and taking from it. Turn sync off on that host, or remove the computer under Devices, to revoke it everywhere: its copies are deleted from the account and it has to be approved again."}</li>
+          <li>{"Not synced: Claude Code on a Mac (it keeps its sign-in in the Keychain; use a long-lived token from claude setup-token under Settings > Agents instead), Antigravity (it keeps its sign-in in the system keyring; sign in on each machine with agy login), and Codex where it is set to keep its sign-in in the keyring. Settings says which."}</li>
+        </ul>
       </section>
       <section>
         <h2>{"Start an agent there"}</h2>
         <ol>
-          <li>{"On the new chat screen, open Runs on and pick the machine. Machines whose last Test did not pass, or found no agent, stay listed with their status and the reason a chat cannot start there."}</li>
+          <li>{"On the new chat screen, open the folder chip above the box and pick the machine under Runs on. Machines whose last Test did not pass, or found no agent, stay listed with their status and the reason a chat cannot start there."}</li>
+          <li>{"Choose the folder. The folder list shows the folders on that machine where you already had a chat, newest first; with none chosen, the chat starts in the machine's project folder. When your most recent project is on a machine, a new chat already has that machine and folder picked. If the machine was removed or cannot take a chat now, the new chat starts on This computer and asks for a folder. When you started the new chat in a project on that machine, it stays there instead, says why above the box, and sends nothing until you choose another place."}</li>
           <li>{"Pick the agent. Agents the Test did not find on that machine are marked Not found on it; other agent CLIs it found are listed under Also found on, followed by the machine name."}</li>
-          <li>{"Turn on Isolate in worktree to give the agent its own git worktree on that machine, then send your first message."}</li>
+          <li>{"Turn on Isolate in worktree under Options, next to Send, to give the agent its own git worktree on that machine, then send your first message."}</li>
         </ol>
         <p>{"Noyce opens ssh -t to the machine, changes to the project folder and starts the agent in a tmux session named noyce-ssh- followed by the chat id. The chat shows the agent terminal and a bar that says where it runs and whether it is connected. Its name says where it runs, such as Codex on build-box."}</p>
         <p>{"The first time Codex opens a folder on a machine it asks its own question about trusting that folder. Answer it in the chat's terminal."}</p>
@@ -63,7 +77,7 @@ export default function Page() {
       </section>
       <section id="repository">
         <h2>{"Start from a repository on the machine"}</h2>
-        <p>{"With a machine picked under Runs on, choose Repository instead of the folder, then pick a GitHub, GitLab or Bitbucket repository or paste a clone address. Noyce clones it on the machine into ~/noyce/repos/ followed by the host, owner and name, or updates the copy already there, and starts the chat in it."}</p>
+        <p>{"With a machine picked under Runs on, choose Start from a repository... in the folder chip, then pick a GitHub, GitLab or Bitbucket repository or paste a clone address. Noyce clones it on the machine into ~/noyce/repos/ followed by the host, owner and name, or updates the copy already there, and starts the chat in it."}</p>
         <p>{"Your GitHub, GitLab or Bitbucket sign-in on this computer is used for that clone only and is never saved on the machine. Pushing from the machine later uses the machine's own git sign-in, so set that up there if you want to push."}</p>
       </section>
       <section>
@@ -107,11 +121,12 @@ export default function Page() {
           <li>{"Cannot reach the machine: check the host name, the port and your network or VPN."}</li>
           <li>{"Agent not found: the message names the install command for that agent. Install it on the machine, then press Test."}</li>
           <li>{"tmux not found: Noyce asks whether to start without it, and says the agent will stop when the connection closes."}</li>
+          <li>{"First message too long: Claude Code and Codex take it on the command line, which tmux and Windows limit. Shorten it, start the chat, then send the rest in the agent terminal."}</li>
         </ul>
       </section>
       <section>
         <h2>{"Limits in this version"}</h2>
-        <p>{"Archive and Recover worktree, Open in IDE, diagnostics and the browser preview work with folders on this computer, so they are hidden for a remote chat. Usage limits shown in Noyce are for agents on this computer. Automations run on this computer or in WSL only, not on SSH machines yet. For Claude Code and Codex your first message is passed as a command argument, so other users on that machine could see it in the process list while the agent runs."}</p>
+        <p>{"Archive and Recover worktree, Open in IDE, diagnostics and the browser preview work with folders on this computer, so they are hidden for a remote chat. Usage limits shown in Noyce are for agents on this computer. Scheduled tasks can run on a machine (see Automations); bots run on this computer or in WSL. For Claude Code and Codex your first message is passed as a command argument, so other users on that machine could see it in the process list while the agent runs."}</p>
       </section>
       <section>
         <h2>Related reading</h2>

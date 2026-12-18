@@ -68,6 +68,7 @@ test('a task can start on an SSH machine, with that machine\'s agents', async ({
       type: 'ssh_targets', tunnels: [], sessions: [],
       targets: [{ id: 'vm1', name: 'My VM', host: 'vm.example', user: 'ubuntu', cwd: '~' }],
       checks: { vm1: { reachable: true, checked_at: new Date().toISOString(), agents: [{ id: 'codex', path: '/usr/bin/codex' }], git: true, folder: '/home/ubuntu', folder_exists: true, git_repo: false, tmux: '/usr/bin/tmux' } },
+      launch: { vm1: { agents: ['codex'], blocked: null } },
     } });
     if (body?.type === 'ssh_launch') { launched.push(body); return route.fulfill({ json: { type: 'error', code: 'test', message: 'stopped here by the test' } }); }
     return route.continue();

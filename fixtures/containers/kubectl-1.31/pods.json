@@ -1,0 +1,77 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-17T08:00:00Z",
+                "generateName": "api-6d4cf56db6-",
+                "labels": {"app": "api", "pod-template-hash": "6d4cf56db6"},
+                "name": "api-6d4cf56db6-q8z7m",
+                "namespace": "shop",
+                "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "api-6d4cf56db6", "controller": true}],
+                "resourceVersion": "4821",
+                "uid": "0b1c2d3e-4f5a-6b7c-8d9e-0f1a2b3c4d5e"
+            },
+            "spec": {
+                "containers": [
+                    {"env": [{"name": "DATABASE_URL", "value": "postgres://shop:fixture-password@db:5432/shop"}], "image": "ghcr.io/example/api:1.4.2", "name": "api", "ports": [{"containerPort": 8080, "protocol": "TCP"}]}
+                ],
+                "nodeName": "dev-control-plane"
+            },
+            "status": {
+                "containerStatuses": [
+                    {"image": "ghcr.io/example/api:1.4.2", "name": "api", "ready": true, "restartCount": 0, "started": true, "state": {"running": {"startedAt": "2026-12-17T08:00:04Z"}}}
+                ],
+                "phase": "Running",
+                "podIP": "10.244.0.12",
+                "startTime": "2026-12-17T08:00:01Z"
+            }
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"creationTimestamp": "2026-12-18T01:00:00Z", "name": "worker-5f9b7c8d9-abcde", "namespace": "shop"},
+            "spec": {"containers": [{"image": "ghcr.io/example/worker:1.4.2", "name": "worker"}], "nodeName": "dev-control-plane"},
+            "status": {
+                "containerStatuses": [
+                    {"name": "worker", "ready": false, "restartCount": 12, "state": {"waiting": {"message": "back-off 5m0s restarting failed container", "reason": "CrashLoopBackOff"}}}
+                ],
+                "phase": "Running",
+                "startTime": "2026-12-18T01:00:01Z"
+            }
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"creationTimestamp": "2026-12-18T01:30:00Z", "name": "migrate-xk2p9", "namespace": "shop"},
+            "spec": {"containers": [{"image": "ghcr.io/example/api:1.4.2", "name": "migrate"}]},
+            "status": {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}]}
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"creationTimestamp": "2026-12-10T08:00:00Z", "name": "coredns-7db6d8ff4d-x2l9p", "namespace": "kube-system"},
+            "spec": {"containers": [{"image": "registry.k8s.io/coredns/coredns:v1.11.3", "name": "coredns"}], "nodeName": "dev-control-plane"},
+            "status": {
+                "containerStatuses": [{"name": "coredns", "ready": true, "restartCount": 1, "state": {"running": {"startedAt": "2026-12-10T08:00:10Z"}}}],
+                "phase": "Running",
+                "startTime": "2026-12-10T08:00:02Z"
+            }
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"creationTimestamp": "2026-12-10T08:00:00Z", "name": "etcd-dev-control-plane", "namespace": "kube-system"},
+            "spec": {"containers": [{"command": ["etcd", "--client-cert-auth=true"], "image": "registry.k8s.io/etcd:3.5.15-0", "name": "etcd"}], "nodeName": "dev-control-plane"},
+            "status": {
+                "containerStatuses": [{"name": "etcd", "ready": true, "restartCount": 0, "state": {"running": {"startedAt": "2026-12-10T08:00:03Z"}}}],
+                "phase": "Running",
+                "startTime": "2026-12-10T08:00:01Z"
+            }
+        }
+    ],
+    "kind": "List",
+    "metadata": {"resourceVersion": ""}
+}
