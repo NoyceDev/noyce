@@ -20,6 +20,7 @@ const pages: Array<[string, number]> = [
   ["/docs/diagnostics", 0.6], ["/docs/handoff-evals", 0.5], ["/docs/export-chat", 0.6], ["/docs/updates", 0.5], ["/docs/uninstall", 0.6], ["/docs/install-unsigned", 0.6],
   ["/docs/agent-questions", 0.6], ["/docs/slash-commands", 0.6], ["/docs/effort-and-compact", 0.5], ["/docs/running", 0.5],
   ["/docs/agent-habits", 0.5], ["/docs/offline-chats", 0.5], ["/docs/media-player", 0.4],
+  ["/docs/codex-remote-linux-phone", 0.7], ["/docs/auto-resume-after-limit-reset", 0.7], ["/docs/codex-limit-reached", 0.7], ["/docs/antigravity-quota-reached", 0.7],
   ["/changelog", 0.6], ["/docs/privacy", 0.4], ["/privacy", 0.3], ["/terms", 0.3],
 ];
 
