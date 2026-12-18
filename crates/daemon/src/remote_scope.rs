@@ -123,6 +123,9 @@ pub(crate) const TOGGLE_FROM_REMOTE: &str = "Remote access can only be turned on
 /// Said to a phone that tries to share a chat.
 pub(crate) const SHARE_FROM_REMOTE: &str = "Chats can only be shared from Noyce on the computer. Open the chat there and turn on Share with Remote.";
 
+/// Said to a phone that tries to change sign-in sync on a computer someone sits at.
+pub(crate) const SIGN_IN_SYNC_FROM_REMOTE: &str = "Sign-in sync on a computer is changed in Noyce on that computer. From a phone you can change it only on a VM or server that runs Noyce without a screen.";
+
 /// Request fields that name a chat in Remote commands.
 const CHAT_FIELDS: [&str; 4] = [
     "session_id",
@@ -160,6 +163,10 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
     }
     if crate::byovm::is_headless_mode() {
         return None;
+    }
+    // Writing agent sign-ins is a request the person makes at the computer; a VM has no screen.
+    if kind == "credential_sync" && request.get("action").is_some() {
+        return Some(refusal(kind, SIGN_IN_SYNC_FROM_REMOTE));
     }
     let mut named: Vec<String> = CHAT_FIELDS
         .iter()

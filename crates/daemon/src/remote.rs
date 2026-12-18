@@ -2411,6 +2411,7 @@ async fn dispatch_request(
             | "repo_prep_cancel" | "repo_prep_retry" | "repo_prep_continue",
         ) => crate::repo_prep::command(db, &request, origin == CommandOrigin::Remote).await,
         Some("host_capabilities") => crate::byovm::host_capabilities(),
+        Some("credential_sync") => crate::credential_sync::command(db, &request).await,
         Some(
             "host_readiness"
             | "set_profile_secret"
@@ -6958,7 +6959,9 @@ mod stable_identity_tests {
 #[cfg(test)]
 mod remote_sharing_tests {
     use super::{CommandOrigin, dispatch, dispatch_with_origin};
-    use crate::remote_scope::{NOT_SHARED, SHARE_FROM_REMOTE, TOGGLE_FROM_REMOTE};
+    use crate::remote_scope::{
+        NOT_SHARED, SHARE_FROM_REMOTE, SIGN_IN_SYNC_FROM_REMOTE, TOGGLE_FROM_REMOTE,
+    };
     use noyce_store::Database;
     use serde_json::{Value, json};
     use std::sync::Arc;
@@ -7166,6 +7169,12 @@ mod remote_sharing_tests {
         )
         .await;
         assert!(refused(&toggle, TOGGLE_FROM_REMOTE), "{toggle}");
+        let sync = remote(
+            &db,
+            json!({"type":"credential_sync","action":"set","enabled":true}),
+        )
+        .await;
+        assert!(refused(&sync, SIGN_IN_SYNC_FROM_REMOTE), "{sync}");
         assert_eq!(
             crate::remote_scope::load_settings(&*db.lock().await),
             before

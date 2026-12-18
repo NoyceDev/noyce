@@ -92,6 +92,8 @@ pub struct Setup {
     pub desktop_summary: bool,
     /// Back up usage history is on.
     pub usage_backup: bool,
+    /// Sign-in sync is on.
+    pub sign_in_sync: bool,
     /// Exact Claude limits are enabled.
     pub claude_limits: bool,
     /// Exact Codex limits are enabled.
@@ -142,6 +144,7 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
         remote: (signed_in && account_access) || home.join("remote-device.json").exists(),
         desktop_summary: signed_in && toggles.account_sync_enabled,
         usage_backup: signed_in && toggles.usage_history_sync_enabled,
+        sign_in_sync: signed_in && crate::credential_sync::enabled_in(home),
         claude_limits: crate::vendor_limits::enabled_in(&home.join("vendor-limits.json"), "claude"),
         codex_limits: crate::vendor_limits::enabled_in(&home.join("vendor-limits.json"), "codex"),
         gitlab: home.join("gitlab-forge.json").exists(),
@@ -245,6 +248,12 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             &[&supabase],
             "Per-session and per-turn usage figures, so another device can restore them.",
             Use::from(setup.usage_backup),
+        ),
+        entry(
+            "Sign-in sync",
+            &[&supabase],
+            "The agent sign-ins you chose, sealed on this computer for the hosts you approved, every two minutes. Your account stores only ciphertext it cannot open.",
+            Use::from(setup.sign_in_sync),
         ),
         entry(
             "Remote relay",
@@ -464,6 +473,7 @@ mod tests {
             assert_eq!(state(&on, name), Use::On, "{name}");
         }
         assert_eq!(state(&on, "Usage history backup"), Use::Off);
+        assert_eq!(state(&on, "Sign-in sync"), Use::Off);
     }
 
     #[test]
@@ -504,6 +514,11 @@ mod tests {
         std::fs::write(home.path().join("vendor-limits.json"), r#"{"claude":true}"#)
             .expect("limits");
         std::fs::write(home.path().join("bitbucket-forge.json"), "{}").expect("bitbucket");
+        std::fs::write(
+            home.path().join("credential-sync.json"),
+            r#"{"enabled":true}"#,
+        )
+        .expect("sign-in sync");
         db.set_feature_toggles(&noyce_core::FeatureToggles {
             usage_history_sync_enabled: true,
             ..noyce_core::FeatureToggles::default()
@@ -512,7 +527,7 @@ mod tests {
         db.set_auto_update_enabled(false).expect("updates off");
         let setup = read_setup(home.path(), Some(&db));
         assert!(setup.signed_in && setup.remote && setup.usage_backup);
-        assert!(setup.claude_limits && setup.bitbucket);
+        assert!(setup.claude_limits && setup.bitbucket && setup.sign_in_sync);
         assert!(!setup.desktop_summary && !setup.update_check && !setup.gitlab && !setup.spotify);
 
         std::fs::write(home.path().join("spotify-credentials.json"), "{}").expect("spotify");

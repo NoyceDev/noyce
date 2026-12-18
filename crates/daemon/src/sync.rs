@@ -331,6 +331,11 @@ pub fn spawn_cloud_sync(
             tracing::warn!("cloud sync client could not start");
             return;
         };
+        tokio::spawn(crate::credential_sync::run(
+            client.clone(),
+            db.clone(),
+            remote.clone(),
+        ));
         // The device directory carries the desktop heartbeat. It runs on its own task so snapshot
         // and usage publication, which wait on the database, can never make a running desktop
         // look offline to signed-in phones.
