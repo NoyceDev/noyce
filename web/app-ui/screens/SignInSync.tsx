@@ -1,7 +1,7 @@
 // Settings > Machines > Sign-in sync: keeps each chosen agent's sign-in the same on your machines.
 // The desktop does the work (crates/daemon/src/credential_sync.rs); this shows it and changes it,
 // on the desktop or, for a VM, on the host picked over Remote.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Source } from '../data/source';
 import { loadMachines, machineName, type SshTarget } from '../data/machines';
 import { Group, Row, Switch } from './Settings';
@@ -31,14 +31,21 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  // A background read and a change can both be in flight: only the newest answer shows, so an
+  // older one landing last never flips a switch back.
+  const latest = useRef(0);
   const send = useCallback(async (change: Record<string, unknown> = {}) => {
     // A background refresh leaves the switches usable.
     const acting = Object.keys(change).length > 0;
+    const mine = ++latest.current;
     if (acting) setBusy(true);
     try {
-      setView(await source.command({ type: 'credential_sync', ...change }, 'credential_sync', 15000) as unknown as View);
+      const next = await source.command({ type: 'credential_sync', ...change }, 'credential_sync', 15000) as unknown as View;
+      if (mine !== latest.current) return;
+      setView(next);
       setError('');
     } catch (e) {
+      if (mine !== latest.current) return;
       setError(e instanceof Error && e.message ? e.message : 'Noyce did not answer. Try again.');
     } finally {
       if (acting) setBusy(false);
