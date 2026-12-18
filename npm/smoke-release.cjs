@@ -42,9 +42,10 @@ try {
     CODEX_HOME: home, GEMINI_HOME: home };
   const actual = run(binary, ['--version'], install, env);
   if (actual !== `noyce ${version}`) throw new Error(`Unexpected version: ${actual}`);
-  run(binary, ['doctor'], install, env);
-  run(binary, ['report'], install, env);
+  // From the temp root, not the folder deleted below: a helper Noyce starts must not hold it.
+  run(binary, ['doctor'], os.tmpdir(), env);
+  run(binary, ['report'], os.tmpdir(), env);
   console.log(`PASS: ${suffix} npm tarballs install and run version, doctor and report offline`);
 } finally {
-  fs.rmSync(stage, { recursive: true, force: true });
+  fs.rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 }

@@ -2,6 +2,18 @@
 
 use std::path::Path;
 
+/// Settings for every git Noyce runs in a project: no file-system monitor daemon and no
+/// background gc or maintenance, which would outlive the command and keep the folder in use (a
+/// worktree could then not be removed on Windows).
+pub const GIT_NO_BACKGROUND: [&str; 6] = [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "gc.autoDetach=false",
+    "-c",
+    "maintenance.autoDetach=false",
+];
+
 /// Builds a shell-free command line for the distro that owns a WSL repository.
 ///
 /// # Errors
@@ -42,6 +54,9 @@ pub fn wsl_workspace_argv(
         ]);
     }
     argv.push(program.into());
+    if program == "git" {
+        argv.extend(GIT_NO_BACKGROUND.map(String::from));
+    }
     for arg in args {
         let translated = if program == "git" && args.contains(&"worktree") {
             if let Some((target, path)) = noyce_core::wsl::unc_to_linux(arg) {
@@ -84,7 +99,7 @@ pub fn workspace_command(
             let distro = noyce_core::wsl::distro_of(&dir.to_string_lossy())
                 .unwrap_or_default()
                 .to_owned();
-            if !crate::wsl::running_distros()
+            if !crate::wsl::running_distros_recent()
                 .iter()
                 .any(|running| running.eq_ignore_ascii_case(&distro))
             {
@@ -101,6 +116,9 @@ pub fn workspace_command(
         }
     }
     let mut command = std::process::Command::new(program);
+    if program == "git" {
+        command.args(GIT_NO_BACKGROUND);
+    }
     command.args(args).current_dir(dir);
     #[cfg(windows)]
     {
@@ -508,6 +526,29 @@ fn claude_cli() -> Option<std::path::PathBuf> {
     standard_cli("claude")
 }
 
+/// Working folder for a helper that may leave a long-lived process behind, such as `adb` and its
+/// server: the folder of the program itself, which that process keeps in use anyway, else the
+/// system temp folder. Never the folder Noyce was started from, which it would keep from being
+/// deleted on Windows.
+#[must_use]
+pub fn program_dir(program: &Path) -> std::path::PathBuf {
+    let found = if program
+        .parent()
+        .is_some_and(|dir| !dir.as_os_str().is_empty())
+    {
+        Some(program.to_path_buf())
+    } else {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .find_map(|dir| find_executable_in(&dir, &program.to_string_lossy()))
+        })
+    };
+    found
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
 /// Finds `name` as an executable in `directory` (with Windows launcher extensions).
 pub(crate) fn find_executable(directory: &Path, name: &str) -> Option<std::path::PathBuf> {
     find_executable_in(directory, name)
@@ -606,6 +647,16 @@ fn terminal_executable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn helpers_run_from_their_own_folder_never_the_callers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(super::program_dir(&dir.path().join("adb")), dir.path());
+        assert_eq!(
+            super::program_dir(std::path::Path::new("noyce-missing-helper")),
+            std::env::temp_dir()
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn background_helpers_have_no_console_window() {
@@ -643,6 +694,29 @@ Add-Type -Name NoyceConsoleProbe -Namespace Tests -MemberDefinition '[System.Run
                 .iter()
                 .any(|arg| arg == "sh" || arg.contains("safe.directory"))
         );
+    }
+
+    /// No git Noyce runs in a project starts a daemon that would keep the folder in use.
+    #[test]
+    fn git_in_a_project_never_starts_background_daemons() {
+        let dir = tempfile::tempdir().expect("dir");
+        let command = workspace_command("git", dir.path(), &["status"]).expect("git");
+        let args: Vec<_> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[..6], GIT_NO_BACKGROUND);
+        assert_eq!(args[6..], ["status"]);
+        let (_, argv) = wsl_workspace_argv(
+            "git",
+            Path::new(r"\\wsl$\Ubuntu\repo"),
+            &["--no-pager", "status"],
+        )
+        .expect("valid")
+        .expect("WSL");
+        let git = argv.iter().position(|arg| arg == "git").expect("git");
+        assert_eq!(argv[git + 1..git + 7], GIT_NO_BACKGROUND);
+        assert!(argv.iter().any(|arg| arg == "GIT_OPTIONAL_LOCKS=0"));
     }
 
     #[test]

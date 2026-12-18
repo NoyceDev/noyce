@@ -8,6 +8,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod ctl;
+mod daemon_log;
 mod evals;
 mod export;
 mod integrate;
@@ -296,7 +297,7 @@ async fn main() -> Result<()> {
     ) {
         attach_parent_console();
     }
-    noyce_platform::keep_std_handles_private();
+    noyce_platform::keep_handles_private();
 
     let exe_is_installer = std::env::current_exe()
         .ok()
@@ -311,17 +312,24 @@ async fn main() -> Result<()> {
         std::env::args().nth(1).as_deref(),
         Some("hook" | "statusline" | "pty-host" | "mcp-server")
     ) {
-        match noyce_platform::migrate_legacy_home() {
-            Ok(noyce_platform::home_migration::HomeMigration::Deferred { from }) => eprintln!(
+        let note = match noyce_platform::migrate_legacy_home() {
+            Ok(noyce_platform::home_migration::HomeMigration::Deferred { from }) => Some(format!(
                 "Noyce did not move your data from {} yet: an older version is still running from that folder. \
                  Quit it from its tray or menu bar icon, then start Noyce again to finish.",
                 from.display()
-            ),
-            Ok(_) => {}
-            Err(error) => eprintln!("{error}"),
+            )),
+            Ok(_) => None,
+            Err(error) => Some(error.to_string()),
+        };
+        if let Some(note) = note {
+            eprintln!("{note}");
+            // The daemon repeats it in its own log, where the app's users can find it.
+            let _ = MIGRATION_NOTE.set(note);
         }
     }
+    // Absolute before a long-lived command leaves the folder it was started from.
     let db_path = cli.db.unwrap_or_else(default_db_path);
+    let db_path = std::path::absolute(&db_path).unwrap_or(db_path);
     let default_cmd = if exe_is_installer {
         Commands::Install
     } else {
@@ -414,6 +422,8 @@ async fn main() -> Result<()> {
             effort,
             env,
         } => {
+            let repo = std::path::absolute(&repo).unwrap_or(repo);
+            leave_start_folder();
             cmd_pty_host(
                 &db_path,
                 &session_id,
@@ -426,6 +436,24 @@ async fn main() -> Result<()> {
             )
             .await
         }
+    }
+}
+
+/// Data-folder migration problem, repeated in the daemon's log.
+static MIGRATION_NOTE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Moves a long-lived process (the daemon, a session host) and everything it starts into the
+/// data folder, so it never holds the folder it was started from: a terminal's folder, or the
+/// install folder that shortcuts start in. Path arguments must be absolute before this.
+fn leave_start_folder() {
+    let home = noyce_home();
+    if !home.is_absolute() {
+        return;
+    }
+    if let Err(error) =
+        std::fs::create_dir_all(&home).and_then(|()| std::env::set_current_dir(&home))
+    {
+        tracing::warn!(%error, "could not leave the folder Noyce was started from");
     }
 }
 
@@ -1432,6 +1460,7 @@ async fn cmd_daemon(
     if headless {
         noyce_daemon::byovm::set_headless_mode(true);
     }
+    leave_start_folder();
     let (mut lock, info) = match noyce_daemon::DaemonLock::hold(port) {
         Ok(res) => res,
         Err(noyce_daemon::Error::AlreadyRunning) => {
@@ -1456,6 +1485,13 @@ async fn cmd_daemon(
         }
         Err(e) => return Err(e.into()),
     };
+    // Opened only once this is the one daemon, and after the data folder moved.
+    if let Err(error) = daemon_log::init(&noyce_home().join("logs")) {
+        eprintln!("Noyce could not open its log file: {error}");
+    }
+    if let Some(note) = MIGRATION_NOTE.get() {
+        tracing::warn!("{note}");
+    }
 
     noyce_daemon::legacy_settings::upgrade_agent_settings();
     let orchestrator =
@@ -1496,6 +1532,13 @@ async fn cmd_daemon(
         .context(format!("failed to bind loopback TCP listener on {addr}"))?;
     // Publish daemon.json only after SQLite initialization and TCP bind succeed so /health is ready immediately.
     lock.publish(&info)?;
+    tracing::info!(
+        port,
+        pid = info.pid,
+        version = env!("CARGO_PKG_VERSION"),
+        headless,
+        "daemon started"
+    );
 
     let local_url = format!("http://127.0.0.1:{port}/?token={}", info.token);
     let console_url = noyce_core::env::var("CONSOLE_URL").unwrap_or_else(|_| local_url.clone());
@@ -1521,8 +1564,12 @@ async fn cmd_daemon(
     noyce_daemon::shutdown_device_streams().await;
     noyce_daemon::shutdown_headless_browser().await;
     if let Some(res) = served {
+        if let Err(error) = &res {
+            tracing::error!(%error, "daemon HTTP server stopped unexpectedly");
+        }
         res.context("daemon HTTP server terminated unexpectedly")?;
     }
+    tracing::info!("daemon stopped");
     drop(lock);
     Ok(())
 }
@@ -1552,6 +1599,9 @@ fn open_browser(url: &str) {
                         .map(|index| vec!["--noyce-open-hash", &url[index..]])
                         .unwrap_or_default(),
                 )
+                // A running app answers and this copy quits; its Chromium start-up lines go nowhere.
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .is_ok()
@@ -1592,6 +1642,8 @@ fn open_browser(url: &str) {
                     "--no-first-run",
                     "--no-default-browser-check",
                 ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
                 .is_ok()
             {
@@ -1607,9 +1659,19 @@ fn open_browser(url: &str) {
         }
     }
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
+    let opener = "open";
     #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let opener = "xdg-open";
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Ok(child) = std::process::Command::new(opener)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        noyce_platform::reap_in_background(child);
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1738,8 +1800,9 @@ Add-Type -AssemblyName System.Windows.Forms
 }
 
 async fn cmd_launch(agent: &str, repo: Option<PathBuf>, model: Option<String>) -> Result<()> {
+    // Absolute: the session host does not stay in this terminal's folder.
     let repo_path = match repo {
-        Some(r) => r,
+        Some(r) => std::path::absolute(r)?,
         None => std::env::current_dir()?,
     };
 

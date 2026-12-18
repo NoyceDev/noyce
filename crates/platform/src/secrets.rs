@@ -278,23 +278,42 @@ fn delete_secret_at(path: &std::path::Path) -> Result<(), Error> {
     }
 }
 
+/// The `security -i` command line that stores `value`. The secret goes in as hex
+/// (`-X`) on stdin, never in argv where process lists show it, so quotes, spaces,
+/// backslashes or newlines in it cannot break out of the command. `security -i`
+/// reads at most 4095 bytes a line and runs the rest as a new command, so longer
+/// lines are refused.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn keychain_add_line(name: &str, value: &str) -> Result<String, Error> {
+    use std::fmt::Write as _;
+    let mut line = format!("add-generic-password -U -s com.gnomcode.{name} -a {KEYSTORE_ID} -X \"");
+    for byte in value.bytes() {
+        let _ = write!(line, "{byte:02x}");
+    }
+    line.push_str("\"\n");
+    if line.len() > 4095 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "secret is too long").into());
+    }
+    Ok(line)
+}
+
 #[cfg(target_os = "macos")]
 fn save_secret_os(name: &str, value: &str) -> Result<(), Error> {
-    use std::process::Command;
-    let service = format!("com.gnomcode.{name}");
-    let status = Command::new("security")
-        .args([
-            "add-generic-password",
-            "-U",
-            "-s",
-            &service,
-            "-a",
-            KEYSTORE_ID,
-            "-w",
-            value,
-        ])
-        .status()?;
-    if !status.success() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let line = keychain_add_line(name, value)?;
+    let mut child = Command::new("security")
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let written = child
+        .stdin
+        .take()
+        .map(|mut stdin| stdin.write_all(line.as_bytes()));
+    let status = child.wait()?;
+    if !matches!(written, Some(Ok(()))) || !status.success() {
         return Err(io::Error::other("macOS Keychain save failed").into());
     }
     Ok(())
@@ -328,6 +347,9 @@ fn delete_secret_os(name: &str) -> Result<(), Error> {
     let service = format!("com.gnomcode.{name}");
     let _ = Command::new("security")
         .args(["delete-generic-password", "-s", &service, "-a", KEYSTORE_ID])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status();
     Ok(())
 }
@@ -386,6 +408,9 @@ fn delete_secret_os(name: &str) -> Result<(), Error> {
     if secret_service_available() {
         let _ = Command::new("secret-tool")
             .args(["clear", "service", KEYSTORE_ID, "account", name])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status();
     }
     delete_file_secret_at(&file_secret_path_in(&noyce_home(), name))
@@ -402,6 +427,22 @@ mod tests {
         assert!(save_secret("bad name", "val").is_err());
         assert!(load_secret("a/b").is_err());
         assert!(delete_secret("a;b").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keychain_secret_goes_in_as_hex_on_one_stdin_line() {
+        let value = "a\" -w x\\\n'b c";
+        let line = keychain_add_line("discord-token", value).expect("line");
+        assert_eq!(
+            line,
+            "add-generic-password -U -s com.gnomcode.discord-token -a gnomcode \
+             -X \"6122202d7720785c0a27622063\"\n"
+        );
+        assert_eq!(line.matches('\n').count(), 1);
+        assert!(!line.contains(value));
+        assert!(keychain_add_line("big", &"x".repeat(2000)).is_ok());
+        assert!(keychain_add_line("big", &"x".repeat(2100)).is_err());
     }
 
     #[cfg(target_os = "windows")]

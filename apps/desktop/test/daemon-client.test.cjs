@@ -74,3 +74,43 @@ test('daemonRequest sends optional JSON POST body cleanly', async () => {
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test('a running daemon that answers slowly is waited for, not started again', async () => {
+  const { daemonProcessAlive } = require('../dist/daemon-client.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'noyce-daemon-alive-'));
+  try {
+    const bootedAt = Date.parse('2026-01-01T00:00:00Z');
+    const write = info => fs.writeFile(path.join(dir, 'daemon.json'), JSON.stringify({ port: 1, token: 'a'.repeat(64), ...info }));
+    assert.equal(await daemonProcessAlive(dir, () => true, bootedAt), false, 'no daemon.json');
+    await write({ pid: process.pid, started_at: '2026-01-02T00:00:00Z' });
+    assert.equal(await daemonProcessAlive(dir, undefined, bootedAt), true, 'this process is alive');
+    assert.equal(await daemonProcessAlive(dir, () => false, bootedAt), false, 'exited daemon');
+    await write({ pid: process.pid, started_at: '2025-12-31T00:00:00Z' });
+    assert.equal(await daemonProcessAlive(dir, () => true, bootedAt), false, 'PID from before this boot');
+    await write({ pid: 0, started_at: '2026-01-02T00:00:00Z' });
+    assert.equal(await daemonProcessAlive(dir, () => true, bootedAt), false, 'invalid PID');
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('only bounded plain-text notice bodies are shown', () => {
+  const { noticeBodies } = require('../dist/daemon-client.js');
+  assert.deepEqual(noticeBodies(null), []);
+  assert.deepEqual(noticeBodies({ messages: 'x' }), []);
+  assert.deepEqual(noticeBodies({ messages: ['Turn finished', 42, '', 'a\nb\u0007c', 'x'.repeat(600)] }), ['Turn finished', 'a b c', 'x'.repeat(512)]);
+  assert.equal(noticeBodies({ messages: Array(9).fill('n') }).length, 5);
+});
+
+test('the daemon is started holding nothing in the data folder', () => {
+  const main = require('node:fs').readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');
+  const spawnCall = main.slice(main.indexOf("spawn(binary, ['daemon']"), main.indexOf('child.on(\'error\''));
+  assert.match(spawnCall, /stdio: 'ignore'/);
+  assert.match(spawnCall, /cwd: app\.getPath\('home'\)/);
+  assert.doesNotMatch(main, /daemon\.log/);
+});
+
+test('the desktop log goes where Report a problem reads it', () => {
+  const main = require('node:fs').readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');
+  const start = main.indexOf('function desktopLog(');
+  const logger = main.slice(start, main.indexOf('\n}', start));
+  assert.match(logger, /createFileLogger\(path\.join\(dataHome\(\), 'logs'\)\)/);
+});

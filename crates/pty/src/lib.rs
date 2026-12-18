@@ -3377,6 +3377,8 @@ async fn launch_session_with_resume_and_env(
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(150)).await;
         if let Ok(record) = load_session_record(session_id) {
+            // Waited for once it ends, so a finished host leaves no zombie in the daemon.
+            noyce_platform::reap_in_background(child);
             return Ok(record);
         }
         if agent == "generic-cli" && child.try_wait()?.is_some() {
@@ -3389,6 +3391,8 @@ async fn launch_session_with_resume_and_env(
     if agent == "generic-cli" {
         let _ = child.kill();
         let _ = child.wait();
+    } else {
+        noyce_platform::reap_in_background(child);
     }
     Err(Error::Process(
         "Session host failed to start within timeout".to_owned(),

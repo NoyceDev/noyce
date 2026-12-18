@@ -878,13 +878,53 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>, previous: &mut Observations)
     resume_due(db).await;
     crate::attachments::prune_if_due().await;
     crate::retention::prune_if_due(db).await;
-    if let Ok(messages) = store(db, Database::claim_automation_notices).await {
-        for message in messages {
-            tokio::task::spawn_blocking(move || {
-                let _ = noyce_platform::send_desktop_notification("Noyce", &message);
-            });
-        }
+    // A running desktop app collects notices itself (`claim_desktop_notices`); the system's own
+    // helper shows them only when none has asked recently. Without a helper (Windows) they wait
+    // for a desktop app until they expire.
+    if !desktop_collects_notices(chrono::Utc::now().timestamp())
+        && noyce_platform::has_notification_helper()
+        && let Ok(messages) = store(db, Database::claim_automation_notices).await
+    {
+        tokio::task::spawn_blocking(move || {
+            for message in messages {
+                let _ = noyce_platform::send_desktop_notification(NOTICE_TITLE, &message);
+            }
+        });
     }
+}
+
+/// Title of every desktop notification.
+pub(crate) const NOTICE_TITLE: &str = "Noyce";
+/// How long after its last request a desktop app still counts as collecting notices. It asks
+/// every 5 seconds.
+const DESKTOP_CLAIM_FRESH_SECS: i64 = 15;
+/// When (Unix seconds) a desktop app last collected notices.
+static LAST_DESKTOP_CLAIM: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn desktop_claimed_recently(last: i64, now: i64) -> bool {
+    last > 0 && now.saturating_sub(last) <= DESKTOP_CLAIM_FRESH_SECS
+}
+
+fn desktop_collects_notices(now: i64) -> bool {
+    desktop_claimed_recently(
+        LAST_DESKTOP_CLAIM.load(std::sync::atomic::Ordering::Relaxed),
+        now,
+    )
+}
+
+/// Hands pending notices to the desktop app, which shows them itself, and remembers that a
+/// desktop app is collecting so the system helper stays quiet.
+///
+/// # Errors
+/// Returns a message when local storage cannot be read.
+pub(crate) async fn claim_desktop_notices(
+    db: &Arc<Mutex<Database>>,
+) -> Result<Vec<String>, String> {
+    LAST_DESKTOP_CLAIM.store(
+        chrono::Utc::now().timestamp(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    store(db, Database::claim_automation_notices).await
 }
 
 /// Ends sessions whose Noyce host process exited (SPEC 3.7). Fails open: a listing error, an
@@ -896,7 +936,10 @@ async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
     }
     // After a reboot every host is lost at once: restart a few per sweep, explain the rest.
     // Plain terminals have no conversation to resume; their exit reason is still recorded.
-    let lost = noyce_pty::take_lost_sessions()
+    // Session records are files and process checks: off the async workers, which answer /health.
+    let lost = tokio::task::spawn_blocking(noyce_pty::take_lost_sessions)
+        .await
+        .unwrap_or_default()
         .into_iter()
         .filter(|lost| lost.agent != "terminal");
     let headless = crate::byovm::is_headless_mode();
@@ -907,7 +950,8 @@ async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
             auto_resume_lost(db, &lost.session_id, index < AUTO_RESUME_PER_SWEEP).await;
         }
     }
-    let Ok(records) = noyce_pty::try_list_active_sessions() else {
+    let Ok(Ok(records)) = tokio::task::spawn_blocking(noyce_pty::try_list_active_sessions).await
+    else {
         return;
     };
     let live = records
@@ -1524,7 +1568,9 @@ async fn early_handoff_still_ready(db: &Arc<Mutex<Database>>, id: &str, event: &
 }
 
 async fn route_limited(db: &Arc<Mutex<Database>>) {
-    let hosted = noyce_pty::list_active_sessions();
+    let hosted = tokio::task::spawn_blocking(noyce_pty::list_active_sessions)
+        .await
+        .unwrap_or_default();
     route_limited_with(db, &hosted).await;
 }
 
@@ -1882,6 +1928,14 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_desktop_that_collected_recently_keeps_the_system_helper_quiet() {
+        assert!(!super::desktop_claimed_recently(0, 1_000));
+        assert!(super::desktop_claimed_recently(1_000, 1_000));
+        assert!(super::desktop_claimed_recently(985, 1_000));
+        assert!(!super::desktop_claimed_recently(984, 1_000));
+    }
+
     #[test]
     fn preemptive_handoff_requires_fresh_unreset_quota_at_five_percent() {
         let now = chrono::Utc::now();
