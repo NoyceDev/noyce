@@ -209,6 +209,7 @@ fn prepare_with(
             cwd,
             env,
             mcp,
+            screen_agent: None,
         });
     };
     if is_windows_program(program) {
@@ -320,7 +321,12 @@ pub(crate) async fn launch_with_db(
     let title = noyce_core::redact::redact_chat_content(
         format!("{} {}", profile.icon, profile.name).trim(),
     );
-    let failure = match prepare(profile, workspace, resume) {
+    // In a WSL folder this scans the distro (`wsl.exe`): off the async workers that answer /health.
+    let folder = workspace.to_path_buf();
+    let launch_ready = tokio::task::spawn_blocking(move || prepare(profile, &folder, resume))
+        .await
+        .unwrap_or_else(|_| Err("Could not prepare the CLI profile. Try again.".to_owned()));
+    let failure = match launch_ready {
         Ok(launch) => match noyce_pty::launch_generic_session(&id, workspace, &launch).await {
             Ok(record) => {
                 let workspace = workspace.to_string_lossy();
