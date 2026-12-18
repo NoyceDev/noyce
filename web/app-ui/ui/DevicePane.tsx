@@ -99,7 +99,10 @@ export function DevicePane({
   const hasWebCodecs = typeof window !== 'undefined' && 'VideoDecoder' in window;
   const mode = selectStreamMode({ kind, isRemote, hasWebCodecs, streamFailed });
 
+  // Only the newest read lands: an older answer (a slow refresh) is dropped.
+  const deviceRead = useRef(0);
   const refreshDevices = useCallback(async () => {
+    const mine = ++deviceRead.current;
     setLoading(true);
     setError('');
     try {
@@ -108,6 +111,7 @@ export function DevicePane({
         // A failed request says nothing about the platform: only the daemon's own answer marks iOS unsupported.
         source.command({ type: 'ios_simulators' }, 'ios_simulators', 10000).catch((e: unknown): Record<string, unknown> => ({ failed: `Could not list iOS Simulators: ${e instanceof Error ? e.message : String(e)}`, simulators: [] })),
       ]);
+      if (mine !== deviceRead.current) return;
       const devs = Array.isArray(andRes.devices) ? (andRes.devices as AndroidDevice[]) : [];
       setAndroidDevices(devs);
       if (typeof andRes.unavailable === 'string' && andRes.unavailable) {
@@ -133,7 +137,7 @@ export function DevicePane({
         }
       }
     } finally {
-      setLoading(false);
+      if (mine === deviceRead.current) setLoading(false);
     }
   }, [source, deviceId]);
 
