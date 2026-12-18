@@ -1092,9 +1092,17 @@ fn claude_targets() -> Vec<(String, PathBuf)> {
 fn auth_status_command(origin: &str) -> std::process::Command {
     let mut command = match origin.strip_prefix("wsl:") {
         Some(distro) => {
+            // The distro's Claude by the path the shared scan found (`~/.local/bin`, nvm, ...).
+            let inner = noyce_pty::LaunchCommand {
+                executable: "claude".into(),
+                arguments: vec!["auth".into(), "status".into()],
+            };
             let mut command = std::process::Command::new("wsl.exe");
-            // A login shell, so a per-user install (`~/.local/bin`) is on PATH.
-            command.args(["-d", distro, "--exec", "sh", "-lc", "claude auth status"]);
+            match noyce_pty::wsl::wrap_with_env(distro, "/", &inner, &[]) {
+                Ok(wrapped) => command.args(wrapped.arguments),
+                // An unusable distro name: wsl.exe refuses it, so the check reads as unknown.
+                Err(_) => command.args(["-d", distro, "--exec", "claude", "auth", "status"]),
+            };
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt as _;

@@ -726,6 +726,10 @@ fn claude_command() -> std::process::Command {
 /// there, with only `CLAUDE_CODE_OAUTH_TOKEN` (and the updater switch) passed in through
 /// `WSLENV`. Nothing else from this computer's environment crosses.
 fn wsl_claude_command(distro: &str) -> std::process::Command {
+    // The distro's Claude by the path the shared scan found (`~/.local/bin`, nvm, ...).
+    let claude = noyce_platform::wsl::agent_clis(distro, true)
+        .and_then(|scan| scan.get("claude").map(str::to_owned))
+        .unwrap_or_else(|| "claude".to_owned());
     let mut command = std::process::Command::new("wsl.exe");
     command
         .args([
@@ -734,8 +738,9 @@ fn wsl_claude_command(distro: &str) -> std::process::Command {
             "--exec",
             "sh",
             "-lc",
-            r#"d=$(mktemp -d) && mkdir -p "$d/.claude" && cd "$d" && HOME="$d" CLAUDE_CONFIG_DIR="$d/.claude" exec claude "$@""#,
+            r#"c=$1; shift; case $c in */*) PATH="${c%/*}:$PATH" ;; esac; d=$(mktemp -d) && mkdir -p "$d/.claude" && cd "$d" && HOME="$d" CLAUDE_CONFIG_DIR="$d/.claude" exec "$c" "$@""#,
             "sh",
+            &claude,
         ])
         .env("WSLENV", format!("{}/u:DISABLE_AUTOUPDATER/u", pty_token::ENV));
     #[cfg(windows)]

@@ -28,6 +28,9 @@ pub fn wrap(distro: &str, linux_cwd: &str, inner: &LaunchCommand) -> Result<Laun
 }
 
 /// Wraps an agent command with explicit environment overrides inside `distro` at `linux_cwd`.
+/// An agent CLI starts by the absolute path the shared scan found
+/// (`noyce_platform::wsl::agent_clis`), with its folder first on PATH; when the scan cannot run,
+/// it starts by name as before.
 ///
 /// # Errors
 /// Returns [`Error::WorkspaceNotFound`] for an unsafe distro name or folder.
@@ -36,6 +39,24 @@ pub fn wrap_with_env(
     linux_cwd: &str,
     inner: &LaunchCommand,
     env: &[(String, String)],
+) -> Result<LaunchCommand, Error> {
+    let scan = (valid_distro(distro) && linux_cwd.starts_with('/'))
+        .then(|| noyce_core::agent_cli::find(&inner.executable))
+        .flatten()
+        .and_then(|_| noyce_platform::wsl::agent_clis(distro, true));
+    wrap_resolved(distro, linux_cwd, inner, env, scan.as_deref())
+}
+
+/// [`wrap_with_env`] with the scan given, so it stays pure for tests.
+///
+/// # Errors
+/// Returns [`Error::WorkspaceNotFound`] for an unsafe distro name or folder.
+pub fn wrap_resolved(
+    distro: &str,
+    linux_cwd: &str,
+    inner: &LaunchCommand,
+    env: &[(String, String)],
+    scan: Option<&noyce_core::agent_cli::CliScan>,
 ) -> Result<LaunchCommand, Error> {
     if !valid_distro(distro) || !linux_cwd.starts_with('/') {
         return Err(Error::WorkspaceNotFound(format!("{distro}:{linux_cwd}")));
@@ -47,9 +68,21 @@ pub fn wrap_with_env(
         linux_cwd.to_owned(),
         "--exec".to_owned(),
     ];
+    let found = scan.and_then(|scan| {
+        Some((
+            scan.get(&inner.executable)?.to_owned(),
+            scan.path_for(&inner.executable)?,
+        ))
+    });
+    let mut env = env.to_vec();
+    if let Some((_, path)) = &found
+        && !env.iter().any(|(key, _)| key == "PATH")
+    {
+        env.push(("PATH".to_owned(), path.clone()));
+    }
     if !env.is_empty() {
         arguments.push("env".to_owned());
-        for (key, value) in linux_env(env) {
+        for (key, value) in linux_env(&env) {
             if !key.is_empty()
                 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                 && !value.contains('\0')
@@ -58,7 +91,7 @@ pub fn wrap_with_env(
             }
         }
     }
-    arguments.push(inner.executable.clone());
+    arguments.push(found.map_or_else(|| inner.executable.clone(), |(path, _)| path));
     arguments.extend(inner.arguments.iter().cloned());
     Ok(LaunchCommand {
         executable: "wsl.exe".to_owned(),
@@ -167,51 +200,16 @@ pub fn linux_env(env: &[(String, String)]) -> Vec<(String, String)> {
     out
 }
 
-/// `wsl.exe -d <distro> --exec sh -c 'command -v "$1"' sh <agent>`: the same non-login
-/// environment the launch uses.
-///
-/// # Errors
-/// Returns [`Error::WorkspaceNotFound`] for an unsafe distro name.
-pub fn probe(distro: &str, executable: &str) -> Result<LaunchCommand, Error> {
-    if !valid_distro(distro) {
-        return Err(Error::WorkspaceNotFound(distro.to_owned()));
-    }
-    Ok(LaunchCommand {
-        executable: "wsl.exe".to_owned(),
-        arguments: [
-            "-d",
-            distro,
-            "--exec",
-            "sh",
-            "-c",
-            "command -v \"$1\"",
-            "sh",
-            executable,
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-    })
-}
-
-/// Whether `command -v` output names a Linux install. A `/mnt/<drive>/` hit is the
-/// Windows copy reached through interop, which is not an install in the distro.
-#[must_use]
-pub fn probe_found(stdout: &str) -> bool {
-    stdout
-        .lines()
-        .next()
-        .map(str::trim)
-        .is_some_and(|p| p.starts_with('/') && !p.starts_with("/mnt/"))
-}
-
 /// Plain install hint for an agent missing from a distro, with the install command from the
 /// shared table (`noyce_core::agent_cli`).
 #[must_use]
 pub fn install_hint(executable: &str, distro: &str) -> String {
     match noyce_core::agent_cli::find(executable) {
-        Some(cli) => cli.missing_message(
-            &format!("in {distro}. Run the install in a {distro} terminal"),
-            noyce_core::agent_cli::TargetOs::Linux,
+        Some(cli) => format!(
+            "{} ({}) is not installed in {distro}. In a {distro} terminal, run `{}`, then try again.",
+            cli.name,
+            cli.binary,
+            cli.install_command(noyce_core::agent_cli::TargetOs::Linux)
         ),
         None => format!(
             "{executable} is not installed in {distro}. Install it in a {distro} terminal, then try again."
@@ -258,7 +256,14 @@ mod tests {
     fn wraps_launch_and_resume() {
         let repo = PathBuf::from(r"\\wsl.localhost\Ubuntu-22.04\home\a\proj");
         let (distro, cwd) = target(&repo).expect("wsl");
-        let cmd = wrap(&distro, &cwd, &agent("claude", &["--resume", "abc"])).expect("ok");
+        let cmd = wrap_resolved(
+            &distro,
+            &cwd,
+            &agent("claude", &["--resume", "abc"]),
+            &[],
+            None,
+        )
+        .expect("ok");
         assert_eq!(cmd.executable, "wsl.exe");
         assert_eq!(
             cmd.arguments,
@@ -284,24 +289,65 @@ mod tests {
         assert!(wrap("-d", "/x", &a).is_err());
         assert!(wrap("Ub untu", "/x", &a).is_err());
         assert!(wrap("Ubuntu", "relative", &a).is_err());
-        assert!(probe("--exec", "codex").is_err());
     }
 
     #[test]
-    fn probe_and_hint() {
-        let p = probe("Ubuntu", "agy").expect("ok");
-        assert_eq!(p.arguments.last().map(String::as_str), Some("agy"));
-        assert!(probe_found("/usr/bin/claude\n"));
-        assert!(probe_found("/home/a/.local/bin/codex"));
-        assert!(!probe_found(""));
-        assert!(!probe_found("/mnt/c/Users/a/AppData/Roaming/npm/codex"));
-        assert!(install_hint("codex", "Ubuntu").contains("not installed in Ubuntu"));
+    fn install_hint_names_the_agent_and_its_linux_install() {
+        for cli in &noyce_core::agent_cli::AGENT_CLIS {
+            let hint = install_hint(cli.binary, "Ubuntu");
+            assert!(hint.contains("not installed in Ubuntu"), "{hint}");
+            assert!(
+                hint.contains(cli.install_command(noyce_core::agent_cli::TargetOs::Linux)),
+                "{hint}"
+            );
+        }
         assert_eq!(starting_message("Ubuntu"), "Starting Ubuntu...");
+    }
+
+    /// Every agent found by the scan starts by its absolute path with its folder first on PATH
+    /// (so an nvm or `~/.local/bin` install runs), and profile env still reaches it.
+    #[test]
+    fn found_agents_start_by_absolute_path_with_their_folder_on_path() {
+        let mut scan = noyce_core::agent_cli::CliScan {
+            found: Vec::new(),
+            path: Some("/usr/bin:/bin".into()),
+        };
+        for cli in &noyce_core::agent_cli::AGENT_CLIS {
+            scan.found.push((
+                cli.binary.into(),
+                format!("/home/a/.nvm/versions/node/v22.4.1/bin/{}", cli.binary),
+            ));
+        }
+        for cli in &noyce_core::agent_cli::AGENT_CLIS {
+            let cmd = wrap_resolved(
+                "Ubuntu",
+                "/w",
+                &agent(cli.binary, &["--x"]),
+                &[("CODEX_HOME".into(), "/h".into())],
+                Some(&scan),
+            )
+            .expect("ok");
+            assert_eq!(
+                cmd.arguments[5..],
+                [
+                    "env".to_owned(),
+                    "CODEX_HOME=/h".to_owned(),
+                    "PATH=/home/a/.nvm/versions/node/v22.4.1/bin:/usr/bin:/bin".to_owned(),
+                    format!("/home/a/.nvm/versions/node/v22.4.1/bin/{}", cli.binary),
+                    "--x".to_owned(),
+                ]
+            );
+        }
+        // Not found, or no scan: by name, as before.
+        let none = noyce_core::agent_cli::CliScan::default();
+        let cmd =
+            wrap_resolved("Ubuntu", "/w", &agent("claude", &[]), &[], Some(&none)).expect("ok");
+        assert_eq!(cmd.arguments.last().map(String::as_str), Some("claude"));
     }
 
     #[test]
     fn wraps_with_profile_env_inside_wsl() {
-        let cmd = wrap_with_env(
+        let cmd = wrap_resolved(
             "Ubuntu-22.04",
             "/home/a/proj",
             &agent("claude", &[]),
@@ -309,6 +355,7 @@ mod tests {
                 "CLAUDE_CONFIG_DIR".to_owned(),
                 "/home/a/.claude-work".to_owned(),
             )],
+            None,
         )
         .expect("ok");
         assert_eq!(
@@ -351,7 +398,7 @@ mod tests {
             get("WSLENV"),
             Some("NOYCE_HOST_SESSION_ID:CLAUDE_CONFIG_DIR/p:GEMINI_HOME/p:FOO/u")
         );
-        let cmd = wrap_with_env("Ubuntu", "/w", &agent("claude", &[]), &env).expect("ok");
+        let cmd = wrap_resolved("Ubuntu", "/w", &agent("claude", &[]), &env, None).expect("ok");
         assert!(
             cmd.arguments
                 .contains(&"CLAUDE_CONFIG_DIR=/mnt/d/work/.claude".to_owned())

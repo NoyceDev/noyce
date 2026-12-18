@@ -281,20 +281,20 @@ pub fn unix_find_function() -> String {
     }
     format!(
         r#"noyce_find() {{
-  p=$(command -v "$1" 2>/dev/null)
-  case "$p" in /mnt/[A-Za-z]/*|/mnt/[A-Za-z]) p= ;; /*) ;; *) p= ;; esac
-  if [ -z "$p" ]; then
-    for d in {folders}; do
-      if [ -f "$d/$1" ] && [ -x "$d/$1" ]; then p="$d/$1"; break; fi
+  _np=$(command -v "$1" 2>/dev/null)
+  case "$_np" in /mnt/[A-Za-z]/*|/mnt/[A-Za-z]) _np= ;; /*) ;; *) _np= ;; esac
+  if [ -z "$_np" ]; then
+    for _nd in {folders}; do
+      if [ -f "$_nd/$1" ] && [ -x "$_nd/$1" ]; then _np="$_nd/$1"; break; fi
     done
   fi
-  if [ -z "$p" ]; then
-    n="${{NVM_DIR:-$HOME/.nvm}}"; v=$(cat "$n/alias/default" 2>/dev/null); v=${{v#v}}
-    for d in "$n/versions/node/v$v/bin" "$n"/versions/node/v"$v".*/bin "$n"/versions/node/*/bin; do
-      if [ -f "$d/$1" ] && [ -x "$d/$1" ]; then p="$d/$1"; break; fi
+  if [ -z "$_np" ]; then
+    _nn="${{NVM_DIR:-$HOME/.nvm}}"; _nv=$(cat "$_nn/alias/default" 2>/dev/null); _nv=${{_nv#v}}
+    for _nd in "$_nn/versions/node/v$_nv/bin" "$_nn"/versions/node/v"$_nv".*/bin "$_nn"/versions/node/*/bin; do
+      if [ -f "$_nd/$1" ] && [ -x "$_nd/$1" ]; then _np="$_nd/$1"; break; fi
     done
   fi
-  [ -n "$p" ] && printf '%s\n' "$p"
+  [ -n "$_np" ] && printf '%s\n' "$_np"
 }}"#,
         folders = folders.join(" ")
     )
