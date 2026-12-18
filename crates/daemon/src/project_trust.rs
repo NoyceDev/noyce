@@ -221,7 +221,20 @@ fn launch_record(host: &str) -> PathBuf {
 fn launched_level(host: &str) -> Option<Level> {
     std::fs::read_to_string(launch_record(host))
         .ok()
-        .and_then(|text| Level::parse(text.trim()))
+        .and_then(|text| {
+            text.lines()
+                .next()
+                .and_then(|line| Level::parse(line.trim()))
+        })
+}
+
+/// Second line of a launch record [`unwatched_env`] wrote: nobody was watching that start.
+const UNWATCHED_MARK: &str = "unwatched";
+
+/// Whether `host` was started by [`unwatched_env`] at the project's own level, capped.
+fn started_unwatched(host: &str) -> bool {
+    std::fs::read_to_string(launch_record(host))
+        .is_ok_and(|text| text.lines().nth(1).map(str::trim) == Some(UNWATCHED_MARK))
 }
 
 /// `noyce_pty`'s lookup at every launch: remembers what the host started with, and returns the
@@ -314,7 +327,8 @@ pub(crate) fn unwatched_env(host: &str, agent: &str, repo: &Path) -> Vec<(String
         Level::SkipAll => Level::Full,
         level => level,
     };
-    if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
+    let record = format!("{}\n{UNWATCHED_MARK}", level.as_str());
+    if let Err(error) = std::fs::write(launch_record(host), record) {
         tracing::debug!(%error, "could not note the trust a host started with");
     }
     if level.trusted() {
@@ -583,12 +597,14 @@ pub(crate) fn started_skipping_all(host: &str) -> bool {
     launched_level(host) == Some(Level::SkipAll)
 }
 
-/// Whether `host` runs below its project's level, as an agent Noyce started on its own does
-/// (see [`unwatched_env`]), and a restart from Project trust would lift it. The agent of a
-/// scheduled task or bot run keeps its run's access instead.
+/// Whether `host` runs below its project's level because Noyce started it with nobody watching
+/// (see [`unwatched_env`]), and a restart from Project trust would lift it. A chat the person
+/// started before the project was raised is not held back (Project trust still lists it), and
+/// the agent of a scheduled task or bot run keeps its run's access instead.
 pub(crate) fn held_back(db: &Database, host: &noyce_pty::SessionRecord) -> bool {
-    launched_level(&host.session_id)
-        .is_some_and(|started| started < level_for(Path::new(&host.repo_path)))
+    started_unwatched(&host.session_id)
+        && launched_level(&host.session_id)
+            .is_some_and(|started| started < level_for(Path::new(&host.repo_path)))
         && crate::automation_runs::env_for_host(db, &host.session_id).is_none()
 }
 
@@ -2002,6 +2018,18 @@ mod tests {
         );
         assert_eq!(running().await, json!([]));
         assert!(!held_back(&*db.lock().await, &run_host));
+        // A chat the person started at Trust edits before the project was raised is listed for a
+        // restart, but nobody was left unwatched, so it gets no held-back notice.
+        let by_person = noyce_pty::SessionRecord {
+            session_id: "by-person".into(),
+            ..switched.clone()
+        };
+        noyce_pty::save_session_record(&by_person).expect("person's host");
+        std::fs::write(launch_record("by-person"), Level::Edits.as_str()).expect("note");
+        let listed = running().await;
+        assert_eq!(listed[0]["host"], "by-person", "{listed}");
+        assert_eq!(listed[0]["launched"], "edits", "{listed}");
+        assert!(!held_back(&*db.lock().await, &by_person));
         let refused = remote_command(
             &db,
             &json!({"type": "restart_agent", "session_id": run.session_id}),

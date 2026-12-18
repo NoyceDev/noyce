@@ -1379,7 +1379,7 @@ pub fn arm_resume_on_reset(
 /// Said when auto-resume is asked for a chat it cannot queue (Antigravity, other CLIs).
 const NOT_QUEUED: &str = "Auto-resume works only for Claude Code and Codex chats. For this chat, send a message yourself after the limit resets.";
 const NO_FRESH_LIMIT: &str = "No fresh known exhausted quota is available. Refresh Limits after the agent reports its limit, then retry.";
-const NO_CHAT: &str = "Noyce does not know this chat yet. Run `noyce session list` to see session IDs, or turn on resume from the chat in the console.";
+const NO_CHAT: &str = "That chat is no longer in Noyce. Open it from the sidebar and try again.";
 const NO_FOLDER: &str = "Noyce does not know which folder this chat works in, so it cannot reopen it there. Send a message yourself after the limit resets.";
 
 /// Said when a queued message held a secret and Noyce restarted before sending it: the store
@@ -1528,13 +1528,20 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
                 // Waiting for a reopened chat's prompt must not hold up this loop.
                 let db = db.clone();
                 tokio::spawn(async move {
-                    let text = match send_continue(&db, &entry.session_id).await {
-                        Ok(()) => {
-                            "Quota reset confirmed. Noyce asked the agent to continue where it stopped."
-                        }
-                        Err(_) => {
-                            "Quota reset confirmed and the chat reopened, but it was not ready for a message, so nothing was sent. Send a message to continue; Noyce will not try again."
-                        }
+                    let (text, held_back) = match send_continue(&db, &entry.session_id).await {
+                        Ok(true) => (
+                            "Quota reset confirmed. Noyce asked the agent to continue where it stopped.",
+                            held_back,
+                        ),
+                        // Restarted at Skip all meanwhile: no longer held back.
+                        Ok(false) => (
+                            "Quota reset confirmed, but the chat now runs with Skip all permissions, so Noyce did not write to it. Send a message to continue; Noyce will not try again.",
+                            false,
+                        ),
+                        Err(_) => (
+                            "Quota reset confirmed and the chat reopened, but it was not ready for a message, so nothing was sent. Send a message to continue; Noyce will not try again.",
+                            held_back,
+                        ),
                     };
                     notice(
                         &db,
@@ -1576,8 +1583,10 @@ const CONTINUE_AFTER_RESET: &str =
 
 /// Sends [`CONTINUE_AFTER_RESET`] the way the console sends a chat message: a chat that was just
 /// reopened gets a few seconds to show its prompt, and one that is working or waiting for an
-/// approval gets nothing. A chat that stopped meanwhile is reopened the auto-resume way.
-async fn send_continue(db: &Arc<Mutex<Database>>, id: &str) -> Result<(), crate::HandoffError> {
+/// approval gets nothing. A chat that stopped meanwhile is reopened the auto-resume way. A chat
+/// now running at Skip all (the person restarted it from Project trust meanwhile) is not written
+/// to: `Ok(false)`.
+async fn send_continue(db: &Arc<Mutex<Database>>, id: &str) -> Result<bool, crate::HandoffError> {
     let mut sent = Err(crate::HandoffError::NotReady);
     for attempt in 0..=20 {
         if attempt > 0 {
@@ -1586,8 +1595,12 @@ async fn send_continue(db: &Arc<Mutex<Database>>, id: &str) -> Result<(), crate:
         let _control = crate::CONVERSATION_CONTROL.for_conversation(db, id).await;
         // Nobody is watching: whatever starts the chat here never gets Skip all.
         sent = crate::project_trust::unwatched_chat(db, id, async {
-            crate::ensure_conversation_running(db, id).await?;
-            crate::deliver_conversation_prompt_locked(db, id, CONTINUE_AFTER_RESET, false).await
+            let record = crate::ensure_conversation_running(db, id).await?;
+            if crate::project_trust::started_skipping_all(&record.session_id) {
+                return Ok(false);
+            }
+            crate::deliver_conversation_prompt_locked(db, id, CONTINUE_AFTER_RESET, false).await?;
+            Ok(true)
         })
         .await;
         if !matches!(sent, Err(crate::HandoffError::NotReady)) {
@@ -3147,8 +3160,11 @@ mod tests {
                 );
                 // This host started at Trust fully in the Skip all project: the notice says
                 // how to get Skip all back.
-                std::fs::write(noyce_pty::sessions_dir().join("test-host.trust"), "full")
-                    .expect("launched held back");
+                std::fs::write(
+                    noyce_pty::sessions_dir().join("test-host.trust"),
+                    "full\nunwatched",
+                )
+                .expect("launched held back");
             }
         }
         resume_due(&db).await;
