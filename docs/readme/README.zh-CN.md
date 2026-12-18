@@ -426,7 +426,7 @@ Noyce 运行你已安装的官方命令行。每个智能体能做什么,取决�
 - **仅限回环地址。** 本地服务绑定 `127.0.0.1`,需要 bearer 令牌并检查 `Host` 与 `Origin`。
 - **没有遥测。** 没有分析,也不会主动回传。`noyce doctor --network` 会列出每个对外端点:更新检查、可选的服务商额度刷新和可选的加密中继。
 - **历史已脱敏。** 活动摘要在保存前会先脱敏。脱敏能降低暴露风险,但不是保密保证。智能体自己的日志只读。
-- **不会自行提升权限。** 只有当你把项目设为 Skip all permissions 时,Noyce 才会传递 `--dangerously-skip-permissions`(Claude Code、Antigravity)或 `--dangerously-bypass-approvals-and-sandbox`(Codex),计划任务和机器人运行永远不会这样做。
+- **不会自行提升权限。** 只有当你把项目设为 Skip all permissions 时,Noyce 才会传递 `--dangerously-skip-permissions`(Claude Code、Antigravity)或 `--dangerously-bypass-approvals-and-sandbox`(Codex),自动恢复、计划任务和机器人运行永远不会这样做。
 - **可信度标签。** 每个令牌数、费用和额度都会标明是精确值、估算值还是未知。
 - **加密远程。** 手机和浏览器访问经过端到端加密中继。它还没有经过独立的安全审查。
 

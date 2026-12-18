@@ -442,7 +442,7 @@ Approvals depend on what the provider exposes. Observing an agent does not prove
 - **Loopback only.** Local servers bind to `127.0.0.1` and need a bearer token plus `Host` and `Origin` checks.
 - **No telemetry.** No analytics and no phone-home. `noyce doctor --network` lists every outbound endpoint: the update check, optional vendor limit refreshes and the optional encrypted relay.
 - **Redacted history.** Activity summaries are redacted before they are saved. Redaction reduces exposure but is not a confidentiality guarantee. Agent-owned logs are read-only.
-- **No escalation on its own.** Noyce passes `--dangerously-skip-permissions` (Claude Code, Antigravity) or `--dangerously-bypass-approvals-and-sandbox` (Codex) only for a project you set to Skip all permissions, never for scheduled tasks or bot runs.
+- **No escalation on its own.** Noyce passes `--dangerously-skip-permissions` (Claude Code, Antigravity) or `--dangerously-bypass-approvals-and-sandbox` (Codex) only for a project you set to Skip all permissions, never for auto-resume, scheduled tasks or bot runs.
 - **Trust labels.** Every token count, cost and limit says whether it is exact, estimated or unknown.
 - **Encrypted Remote.** Phone and browser access goes through an end-to-end encrypted relay. It has not had an independent security review.
 

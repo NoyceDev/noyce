@@ -426,7 +426,7 @@ Noyce는 설치되어 있는 공식 CLI를 실행합니다. 각 에이전트에�
 - **루프백만 사용.** 로컬 서버는 `127.0.0.1`에 바인딩하며 bearer 토큰과 `Host`, `Origin` 검사를 요구합니다.
 - **텔레메트리 없음.** 분석도, 자동 전송도 없습니다. `noyce doctor --network`가 업데이트 확인, 선택 사항인 제공업체 한도 갱신, 선택 사항인 암호화 릴레이 등 모든 외부 엔드포인트를 보여 줍니다.
 - **민감 정보를 가린 기록.** 활동 요약은 저장되기 전에 민감 정보가 가려집니다. 노출을 줄여 주지만 기밀성을 보장하지는 않습니다. 에이전트가 소유한 로그는 읽기 전용입니다.
-- **스스로 권한을 올리지 않음.** Noyce는 Skip all permissions로 설정한 프로젝트에서만 `--dangerously-skip-permissions`(Claude Code, Antigravity)나 `--dangerously-bypass-approvals-and-sandbox`(Codex)를 넘기며, 예약 작업이나 봇 실행에서는 절대 넘기지 않습니다.
+- **스스로 권한을 올리지 않음.** Noyce는 Skip all permissions로 설정한 프로젝트에서만 `--dangerously-skip-permissions`(Claude Code, Antigravity)나 `--dangerously-bypass-approvals-and-sandbox`(Codex)를 넘기며, 자동 재개, 예약 작업, 봇 실행에서는 절대 넘기지 않습니다.
 - **신뢰도 표시.** 모든 토큰 수, 비용, 한도에 정확한 값인지, 추정값인지, 알 수 없는 값인지 표시됩니다.
 - **암호화된 원격 접속.** 휴대폰과 브라우저 접속은 종단간 암호화 릴레이를 거칩니다. 독립적인 보안 검토는 아직 받지 않았습니다.
 

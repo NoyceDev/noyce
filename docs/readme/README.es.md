@@ -426,7 +426,7 @@ Las aprobaciones dependen de lo que exponga el proveedor. Observar un agente no 
 - **Solo loopback.** Los servidores locales escuchan en `127.0.0.1` y exigen un token bearer además de comprobar `Host` y `Origin`.
 - **Sin telemetría.** Sin analíticas y sin envíos automáticos. `noyce doctor --network` lista cada endpoint saliente: la comprobación de actualizaciones, la renovación opcional de límites del proveedor y el relé cifrado opcional.
 - **Historial censurado.** Los resúmenes de actividad se censuran antes de guardarse. La censura reduce la exposición, pero no garantiza confidencialidad. Los registros propios de los agentes son de solo lectura.
-- **No eleva permisos por su cuenta.** Noyce solo pasa `--dangerously-skip-permissions` (Claude Code, Antigravity) o `--dangerously-bypass-approvals-and-sandbox` (Codex) en un proyecto que pongas en Skip all permissions, y nunca en tareas programadas ni en ejecuciones de bots.
+- **No eleva permisos por su cuenta.** Noyce solo pasa `--dangerously-skip-permissions` (Claude Code, Antigravity) o `--dangerously-bypass-approvals-and-sandbox` (Codex) en un proyecto que pongas en Skip all permissions, y nunca en reanudaciones automáticas, tareas programadas ni ejecuciones de bots.
 - **Etiquetas de confianza.** Cada cifra de tokens, coste y límite indica si es exacta, estimada o desconocida.
 - **Remoto cifrado.** El acceso desde el teléfono y el navegador pasa por un relé cifrado de extremo a extremo. Todavía no ha tenido una revisión de seguridad independiente.
 

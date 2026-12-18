@@ -426,7 +426,7 @@ As aprovações dependem do que o provedor expõe. Observar um agente não prova
 - **Somente loopback.** Os servidores locais escutam em `127.0.0.1` e exigem um token bearer além de verificar `Host` e `Origin`.
 - **Sem telemetria.** Sem análises e sem envio automático. `noyce doctor --network` lista cada endpoint de saída: a verificação de atualizações, a atualização opcional dos limites do provedor e o relay criptografado opcional.
 - **Histórico com dados ocultados.** Os resumos de atividade têm dados sensíveis ocultados antes de serem salvos. Isso reduz a exposição, mas não garante confidencialidade. Os logs dos próprios agentes são somente leitura.
-- **Não eleva permissões por conta própria.** O Noyce só passa `--dangerously-skip-permissions` (Claude Code, Antigravity) ou `--dangerously-bypass-approvals-and-sandbox` (Codex) para um projeto que você colocar em Skip all permissions, e nunca em tarefas agendadas ou execuções de bots.
+- **Não eleva permissões por conta própria.** O Noyce só passa `--dangerously-skip-permissions` (Claude Code, Antigravity) ou `--dangerously-bypass-approvals-and-sandbox` (Codex) para um projeto que você colocar em Skip all permissions, e nunca em retomadas automáticas, tarefas agendadas ou execuções de bots.
 - **Rótulos de confiança.** Cada contagem de tokens, custo e limite indica se é exato, estimado ou desconhecido.
 - **Remoto criptografado.** O acesso por celular e navegador passa por um relay criptografado de ponta a ponta. Ele ainda não passou por uma revisão de segurança independente.
 

@@ -426,7 +426,7 @@ Noyce はインストール済みの公式 CLI を実行します。各エージ
 - **ループバックのみ。** ローカルサーバーは `127.0.0.1` にバインドし、bearer トークンと `Host`、`Origin` の確認を必要とします。
 - **テレメトリなし。** 分析も外部への自動送信もありません。`noyce doctor --network` で、更新確認、任意のベンダー上限の更新、任意の暗号化リレーなど、すべての外向きエンドポイントを確認できます。
 - **マスクされた履歴。** アクティビティの要約は保存前にマスクされます。マスクは露出を減らしますが、機密性の保証ではありません。エージェントが持つログは読み取り専用です。
-- **権限を勝手に上げない。** Noyce が `--dangerously-skip-permissions`(Claude Code、Antigravity)や `--dangerously-bypass-approvals-and-sandbox`(Codex)を渡すのは、Skip all permissions に設定したプロジェクトだけです。スケジュールタスクやボットの実行では渡しません。
+- **権限を勝手に上げない。** Noyce が `--dangerously-skip-permissions`(Claude Code、Antigravity)や `--dangerously-bypass-approvals-and-sandbox`(Codex)を渡すのは、Skip all permissions に設定したプロジェクトだけです。自動再開、スケジュールタスク、ボットの実行では渡しません。
 - **信頼度ラベル。** すべてのトークン数、費用、上限に、正確、推定、不明のいずれかが示されます。
 - **暗号化されたリモート。** スマートフォンとブラウザーからのアクセスは、エンドツーエンド暗号化されたリレーを通ります。独立したセキュリティレビューはまだ受けていません。
 
