@@ -824,19 +824,85 @@ pub(crate) struct OpenRequest {
     pub file: PathBuf,
 }
 
+/// The files outside its folder that one chat may read on a paired phone: its attachment folders
+/// under every id its conversation goes by (a model switch keeps the conversation), the folder
+/// its older attachments moved to, and the brain folders of its own Antigravity sessions.
+pub(crate) struct ChatFiles {
+    attachments: Vec<PathBuf>,
+    brains: Vec<PathBuf>,
+}
+
+impl ChatFiles {
+    /// What `chat` (working in `workspace`) may read outside its folder.
+    pub(crate) fn of(db: &Database, chat: &str, workspace: &Path) -> Self {
+        Self::in_roots(
+            db,
+            chat,
+            workspace,
+            &noyce_platform::attachments_root(),
+            &noyce_platform::antigravity_brain_roots(),
+        )
+    }
+
+    fn in_roots(
+        db: &Database,
+        chat: &str,
+        workspace: &Path,
+        attachments_root: &Path,
+        brain_roots: &[PathBuf],
+    ) -> Self {
+        let mut ids = db.conversation_member_ids(chat).unwrap_or_default();
+        ids.push(chat.to_owned());
+        let attachments = crate::attachments::chat_folders(attachments_root, &ids, workspace);
+        let conversations: Vec<&str> = ids
+            .iter()
+            .filter_map(|id| id.strip_prefix("antigravity:"))
+            .filter(|id| !id.is_empty() && *id != ".." && !id.contains(['/', '\\']))
+            .collect();
+        let brains = brain_roots
+            .iter()
+            .flat_map(|root| conversations.iter().map(|id| root.join(id)))
+            .collect();
+        Self {
+            attachments,
+            brains,
+        }
+    }
+}
+
+/// An attachment (under `attachments`, and for a phone inside one of the chat's own folders) or
+/// an agent file under `extra_roots` (for a phone, the chat's own brain folders) named by `raw`.
+fn outside_file(
+    attachments: &Path,
+    workspace: &Path,
+    chat_files: Option<&ChatFiles>,
+    extra_roots: &[PathBuf],
+    raw: &str,
+) -> Option<PathBuf> {
+    let own = |file: &PathBuf| {
+        chat_files.is_none_or(|chat| {
+            chat.attachments
+                .iter()
+                .any(|dir| dir.canonicalize().is_ok_and(|dir| file.starts_with(dir)))
+        })
+    };
+    crate::attachments::resolve_reference(attachments, workspace, raw)
+        .filter(own)
+        .or_else(|| resolve_extra_roots(chat_files.map_or(extra_roots, |chat| &chat.brains), raw))
+}
+
 /// Resolves `rel_raw` to a file inside the workspace (or an attachment / trusted root)
 /// and hands it to `launcher`. Paths outside allowed roots and traversal are refused first.
 pub(crate) fn open_workspace_file_in_roots(
     workspace: &Path,
     attachments: &Path,
+    chat_files: Option<&ChatFiles>,
     extra_roots: &[PathBuf],
     rel_raw: &str,
     kind: noyce_platform::editor::OpenKind,
     launcher: &mut dyn FnMut(&OpenRequest) -> std::io::Result<()>,
 ) -> Result<(), String> {
-    let file = match crate::attachments::resolve_reference(attachments, workspace, rel_raw)
-        .or_else(|| resolve_extra_roots(extra_roots, rel_raw))
-    {
+    let file = match outside_file(attachments, workspace, chat_files, extra_roots, rel_raw) {
         Some(file) => file,
         None => workspace_relative(workspace, rel_raw)
             .and_then(|rel| validate_relative_path(&rel, false))
@@ -868,7 +934,7 @@ pub(crate) fn open_workspace_file(
     kind: noyce_platform::editor::OpenKind,
     launcher: &mut dyn FnMut(&OpenRequest) -> std::io::Result<()>,
 ) -> Result<(), String> {
-    open_workspace_file_in_roots(workspace, attachments, &[], rel_raw, kind, launcher)
+    open_workspace_file_in_roots(workspace, attachments, None, &[], rel_raw, kind, launcher)
 }
 
 /// Lists directory entries inside a workspace, confined to the workspace root.
@@ -896,7 +962,12 @@ pub(crate) async fn list_handler(
 }
 
 /// Handles E2EE Remote `repo_files` and `repo_file` requests confined to the session workspace.
-pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+/// A paired phone (`remote`) reads only its chat's own attachments and Antigravity files.
+pub(crate) async fn remote_command(
+    db: &Arc<Mutex<Database>>,
+    request: &Value,
+    remote: bool,
+) -> Value {
     let request_type = request.get("type").and_then(Value::as_str).unwrap_or("");
     let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
         return json!({"type": "error", "message": "Missing session"});
@@ -910,10 +981,15 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    let workspace = {
+    let (workspace, chat_files) = {
         let db = db.lock().await;
         match resolve_session_workspace(&db, session_id) {
-            Ok(path) => path,
+            Ok(path) => {
+                let chat_files = remote
+                    .then(|| ChatFiles::of(&db, session_id, &path))
+                    .map(Arc::new);
+                (path, chat_files)
+            }
             Err(message) => return json!({"type": "error", "message": message}),
         }
     };
@@ -947,12 +1023,13 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             match tokio::task::spawn_blocking(move || {
                 // Attachments and Antigravity brain artifacts live outside the workspace folder.
                 if !lookup_by_name
-                    && let Some(file) = crate::attachments::resolve_reference(
+                    && let Some(file) = outside_file(
                         &noyce_platform::attachments_root(),
                         &workspace,
+                        chat_files.as_deref(),
+                        &extra_roots,
                         &rel_path,
                     )
-                    .or_else(|| resolve_extra_roots(&extra_roots, &rel_path))
                 {
                     return preview_attachment(&file, &rel_path);
                 }
@@ -1096,6 +1173,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 open_workspace_file_in_roots(
                     &workspace,
                     &noyce_platform::attachments_root(),
+                    chat_files.as_deref(),
                     &extra_roots,
                     &rel_path,
                     kind,
@@ -1160,6 +1238,66 @@ mod workspace_relative_tests {
     }
 
     #[test]
+    fn a_phone_reads_only_its_own_chats_attachments_and_antigravity_files() {
+        use super::{ChatFiles, outside_file};
+        let dir = tempfile::tempdir().expect("dir");
+        let (root, brain, workspace) = (
+            dir.path().join("attachments"),
+            dir.path().join("brain"),
+            dir.path().join("project"),
+        );
+        let file = |path: std::path::PathBuf| {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+            std::fs::write(&path, [0x89, b'P', b'N', b'G']).expect("file");
+            path.to_string_lossy().into_owned()
+        };
+        let own = file(root.join("chat-a").join("own.png"));
+        let before_switch = file(root.join("codex_native-a").join("before.png"));
+        let after_switch = file(root.join("chat-b").join("after.png"));
+        let other = file(root.join("chat-z").join("secret.png"));
+        let own_brain = file(brain.join("uuid-b").join("plan.png"));
+        let other_brain = file(brain.join("uuid-z").join("plan.png"));
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let db = noyce_store::Database::open_in_memory().expect("db");
+        // chat-a ran as a Codex session, then switched into chat-b, an Antigravity session.
+        db.bind_conversation_host("chat-a", "codex:native-a")
+            .expect("bind");
+        db.continue_conversation("chat-a", "chat-b")
+            .expect("switch");
+        db.bind_conversation_host("chat-b", "antigravity:uuid-b")
+            .expect("bind agy");
+        let brains = vec![brain.clone()];
+        let phone = ChatFiles::in_roots(&db, "chat-b", &workspace, &root, &brains);
+        let read = |raw: &str, chat: Option<&ChatFiles>| {
+            outside_file(&root, &workspace, chat, &brains, raw).is_some()
+        };
+        for allowed in [&own, &before_switch, &after_switch, &own_brain] {
+            assert!(read(allowed, Some(&phone)), "{allowed}");
+        }
+        assert!(read(
+            &format!("file:///{}", own.trim_start_matches('/')),
+            Some(&phone)
+        ));
+        for refused in [&other, &other_brain] {
+            assert!(!read(refused, Some(&phone)), "{refused}");
+            // The computer itself still previews every chat's files.
+            assert!(read(refused, None), "{refused}");
+        }
+        let climb = root
+            .join("chat-a")
+            .join("..")
+            .join("chat-z")
+            .join("secret.png");
+        assert!(!read(&climb.to_string_lossy(), Some(&phone)));
+        let climb_brain = brain
+            .join("uuid-b")
+            .join("..")
+            .join("uuid-z")
+            .join("plan.png");
+        assert!(!read(&climb_brain.to_string_lossy(), Some(&phone)));
+    }
+
+    #[test]
     fn antigravity_brain_roots_allow_artifact_preview_and_open_but_block_escape_and_scripts() {
         use noyce_platform::editor::OpenKind;
         let root = tempfile::tempdir().expect("root");
@@ -1213,6 +1351,7 @@ mod workspace_relative_tests {
         open_workspace_file_in_roots(
             root.path(),
             att.path(),
+            None,
             &extra,
             &shot_url,
             OpenKind::Open,
@@ -1224,6 +1363,7 @@ mod workspace_relative_tests {
             open_workspace_file_in_roots(
                 root.path(),
                 att.path(),
+                None,
                 &extra,
                 &script_url,
                 OpenKind::Open,
@@ -1235,6 +1375,7 @@ mod workspace_relative_tests {
             open_workspace_file_in_roots(
                 root.path(),
                 att.path(),
+                None,
                 &extra,
                 &secret.to_string_lossy(),
                 OpenKind::Open,
@@ -1479,6 +1620,7 @@ mod tests {
         let list = remote_command(
             &db,
             &json!({"type": "repo_files", "session_id": "codex:files-test", "path": ""}),
+            true,
         )
         .await;
         assert_eq!(list["type"], "repo_files");
@@ -1492,6 +1634,7 @@ mod tests {
         let read_ok = remote_command(
             &db,
             &json!({"type": "repo_file", "session_id": "codex:files-test", "path": "src/lib.rs"}),
+            true,
         )
         .await;
         assert_eq!(read_ok["type"], "repo_file");
@@ -1508,6 +1651,7 @@ mod tests {
                 "content": "local draft\n",
                 "expected_revision": revision,
             }),
+            true,
         )
         .await;
         assert_eq!(conflict["type"], "error");
@@ -1519,10 +1663,10 @@ mod tests {
         );
 
         let by_name = json!({"type": "repo_file", "session_id": "codex:files-test", "path": "lib.rs", "lookup_by_name": true});
-        let found = remote_command(&db, &by_name).await;
+        let found = remote_command(&db, &by_name, true).await;
         assert_eq!(found["path"], "src/lib.rs");
         std::fs::write(root.path().join("lib.rs"), "another file").expect("duplicate");
-        let ambiguous = remote_command(&db, &by_name).await;
+        let ambiguous = remote_command(&db, &by_name, true).await;
         assert_eq!(ambiguous["type"], "error");
         assert_eq!(
             ambiguous["message"],
@@ -1533,6 +1677,7 @@ mod tests {
         let traversal = remote_command(
             &db,
             &json!({"type": "repo_file", "session_id": "codex:files-test", "path": "../secret.txt"}),
+            true,
         )
         .await;
         assert_eq!(traversal["type"], "error");
@@ -1542,6 +1687,7 @@ mod tests {
         let git = remote_command(
             &db,
             &json!({"type": "repo_file", "session_id": "codex:files-test", "path": ".git/config"}),
+            true,
         )
         .await;
         assert_eq!(git["type"], "error", "git metadata must stay unreadable");
@@ -1549,6 +1695,7 @@ mod tests {
         let too_big = remote_command(
             &db,
             &json!({"type": "repo_file", "session_id": "codex:files-test", "path": "huge.txt"}),
+            true,
         )
         .await;
         assert_eq!(too_big["type"], "repo_file");
@@ -1562,6 +1709,7 @@ mod tests {
         let image = remote_command(
             &db,
             &json!({"type": "repo_file", "session_id": "codex:files-test", "path": "pixel.png"}),
+            true,
         )
         .await;
         assert_eq!(image["kind"], "image");
@@ -1573,6 +1721,7 @@ mod tests {
         let big = remote_command(
             &db,
             &json!({"type": "repo_file", "session_id": "codex:files-test", "path": "big.png"}),
+            true,
         )
         .await;
         assert_eq!(big["truncated"], true);
@@ -1585,6 +1734,7 @@ mod tests {
         let binary = remote_command(
             &db,
             &json!({"type": "repo_file", "session_id": "codex:files-test", "path": "blob.bin"}),
+            true,
         )
         .await;
         assert_eq!(binary["kind"], "binary");
@@ -1599,6 +1749,7 @@ mod tests {
         let svg = remote_command(
             &db,
             &json!({"type": "repo_file", "session_id": "codex:files-test", "path": "evil.svg"}),
+            true,
         )
         .await;
         assert_eq!(svg["kind"], "svg");
@@ -1623,6 +1774,7 @@ mod tests {
         let list = remote_command(
             &db,
             &json!({"type": "repo_files", "session_id": "codex:sym-test", "path": ""}),
+            true,
         )
         .await;
         let entries = list["entries"].as_array().expect("entries");
@@ -1630,6 +1782,7 @@ mod tests {
         let read = remote_command(
             &db,
             &json!({"type": "repo_file", "session_id": "codex:sym-test", "path": "leak.txt"}),
+            true,
         )
         .await;
         assert_eq!(read["type"], "error");
