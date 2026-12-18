@@ -1,3 +1,4 @@
+import { chatMatches } from '../data/snapshot-chats';
 // Cross-worktree conflict prediction, as the desktop reports it (Rust does the git work).
 // These helpers only shape that report for display.
 
@@ -24,8 +25,8 @@ export function entriesOf(reply: Record<string, unknown> | null | undefined): Co
 }
 
 /** The entry for a chat, whose id may be the session id or the id Noyce gave its host. */
-export function entryForChat(items: ConflictEntry[], chat: { id: string; hostedId?: string }): ConflictEntry | null {
-  return items.find((e) => e.session_id === chat.id || (chat.hostedId && e.session_id === chat.hostedId)) ?? null;
+export function entryForChat(items: ConflictEntry[], chat: Parameters<typeof chatMatches>[0]): ConflictEntry | null {
+  return items.find((e) => chatMatches(chat, e.session_id)) ?? null;
 }
 
 /** Entries with conflicts, by session id, for badges in lists. */

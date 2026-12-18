@@ -78,10 +78,11 @@ impl Database {
             let mut stmt = tx.prepare_cached(r#"
                 INSERT INTO session (
                     id, agent, surface, project_id, parent_session_id,
-                    model, title, state, pid, started_at, last_event_at
+                    model, title, state, pid, started_at, last_event_at, model_changed_at
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, CASE WHEN ?6 IS NULL THEN NULL ELSE ?11 END)
                 ON CONFLICT(id) DO UPDATE SET
+                    model_changed_at = CASE WHEN excluded.model IS NOT NULL AND excluded.model IS NOT session.model THEN excluded.last_event_at ELSE session.model_changed_at END,
                     parent_session_id = coalesce(excluded.parent_session_id,session.parent_session_id),
                     project_id = CASE WHEN (SELECT name FROM project WHERE id=session.project_id)='unknown' AND (SELECT name FROM project WHERE id=excluded.project_id)!='unknown' THEN excluded.project_id ELSE session.project_id END,
                     surface = CASE WHEN excluded.surface <> 'cli' THEN excluded.surface ELSE session.surface END,

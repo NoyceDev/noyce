@@ -886,7 +886,8 @@ pub(crate) async fn ensure_conversation_running(
                 Some(native.to_owned()),
                 target.agent,
                 target.repo_root.ok_or(HandoffError::MissingSession)?,
-                guard.get_session_model(native),
+                // A model picked while the chat was idle, before the agent exited, is kept.
+                guard.shown_model(id, Some(native))?,
             )
         } else {
             let launch = guard
@@ -921,11 +922,12 @@ pub(crate) async fn ensure_conversation_running(
         let raw = native
             .strip_prefix(&format!("{agent}:"))
             .ok_or(HandoffError::UnsupportedTarget)?;
-        noyce_pty::resume_session_with_env(
+        noyce_pty::resume_session_with_model_and_env(
             &host,
             &agent,
             Path::new(&repo),
             raw,
+            model.as_deref(),
             effort,
             &env_overrides,
         )

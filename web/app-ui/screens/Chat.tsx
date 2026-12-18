@@ -8,6 +8,7 @@ import { dotState } from '../data/activity';
 import { addPaneChoices, chatPaneChoices } from './addPaneChoices';
 import { beginPaneSwap, registerChatScroll, takePaneSwap, takeSwapScroll } from './paneSwap';
 import { applySwitchedChatPane, switchedSessionId } from './switchSession';
+import { chatMatches, conversationKey } from '../data/snapshot-chats';
 import { highlightLines, isCode } from '../ui/highlight';
 import MarkdownIt from 'markdown-it';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -562,6 +563,12 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   const [endingApprovalSession, setEndingApprovalSession] = useState(false);
   const visibleScope = approveScope && approvals.some((approval) => approval.id === approveScope.id) ? approveScope : null;
   const [error, setError] = useState('');
+  // A refusal while the agent worked ("wait for the current response") is stale once the turn ends.
+  const wasRunning = useRef(chat.state === 'running');
+  useEffect(() => {
+    if (wasRunning.current && chat.state !== 'running') setError('');
+    wasRunning.current = chat.state === 'running';
+  }, [chat.state]);
   const scroller = useRef<HTMLDivElement>(null);
 
   const [hostSetup, reloadSetup] = useSetup(source, chat);
@@ -631,7 +638,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
       finish(null);
     });
     if (!isOffline) {
-      source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id || a.chatId === chat.hostedId))).catch(() => undefined);
+      source.approvals().then((all) => setApprovals(all.filter((a) => chatMatches(chat, a.chatId)))).catch(() => undefined);
     }
   }, [source, chat.id, chat.hostedId, isOffline]);
 
@@ -649,19 +656,21 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     document.addEventListener('selectionchange', release);
     return () => document.removeEventListener('selectionchange', release);
   }, []);
-  const mountedChatId = useRef(chat.id);
-  // Only a different chat starts from a blank conversation. Its state changing (a turn ending, or
-  // the list read again over a wobbly connection) keeps what is on screen and just polls differently.
+  // Only a different conversation starts blank. Its state changing (a turn ending, or the list
+  // read again over a wobbly connection) or its listed id moving from the host to the agent's own
+  // session keeps what is on screen, the message just sent included, and only polls differently.
+  const conversation = conversationKey(chat);
+  const mountedConversation = useRef(conversation);
   useEffect(() => {
-    const seeded = mountedChatId.current === chat.id ? seedInitialLaunch(chat, initialLaunch) : { pending: [], sentAt: null };
-    mountedChatId.current = chat.id;
+    if (mountedConversation.current === conversation) return;
+    mountedConversation.current = conversation;
     // A load still running for the chat left behind must not hold up this one.
     loadSeq.current += 1;
     loading.current = false;
     loadAgain.current = null;
     shownNow.current = null;
-    setPending(seeded.pending);
-    setSentAt(seeded.sentAt);
+    setPending([]);
+    setSentAt(null);
     setLatest(null);
     heldLatest.current = null;
     setLoadError('');
@@ -670,7 +679,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     setMore(false);
     loadingOlder.current = false;
     pagedOlder.current = false;
-  }, [chat.id]);
+  }, [conversation]);
   useEffect(() => {
     // A new chat reads its full page; a state change on the same chat reads only its end.
     load(true);
@@ -1003,7 +1012,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               <SwitchButton targetName={next.name} busy={switching} onSwitch={() => void beginSwitch(next.provider, undefined, true)} />
             </div>
           )}
-          {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={chat.id} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
+          {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={conversationKey(chat)} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
           <SpendLimitNotice source={source} chatId={chat.id} />
           <HabitNotice source={source} chatId={chat.id} />
           {agentLimits?.headline?.leftPct === 0 && !watchOnly && (
@@ -1037,7 +1046,9 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
       {lightbox && <Lightbox image={lightbox} onClose={() => setLightbox(null)}
         onOpenInPane={(shown) => onOpenPreview({ path: shown.name, name: shown.name, kind: 'image', language: '', dataUrl: shown.dataUrl, truncated: false, gallery: shown.gallery, chatGallery: lightbox.chatGallery })} />}
       <div className="chat-composer">
-        {toast && <p className={`transient-notice chat-toast${toastIsProblem(toast) ? ' notice' : ''}`} data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
+        {/* Both float above the box, so neither moves the transcript; a problem takes the place of a routine note. */}
+        {error ? <p className="chat-toast notice" role="alert"><span className="grow">{error}</span></p>
+          : toast && <p className={`transient-notice chat-toast${toastIsProblem(toast) ? ' notice' : ''}`} data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
         <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
         {/* A card above answers the agent here, so a banner sending you to its terminal would ask twice. */}
         {setup && !(approvals.length > 0 && (setup.blocker === 'permission' || setup.blocker === 'setup')) && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
@@ -1073,7 +1084,6 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             <span className="grow">{offlineSaveProblem}</span>
           </div>
         )}
-        {error && <div className="composer-notice"><p className="error" role="alert">{error}</p></div>}
         {isRemoteChat(chat) ? (
           <RemoteChatBar source={source} sessionId={chat.hostedId || chat.id} onOpenTerminal={() => openTerminal()} onChanged={() => { load(); onChanged?.(); }} />
         ) : chat.agent === 'generic-cli' ? (
@@ -1100,7 +1110,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         <Composer
           source={source}
           mention={mention}
-          draftKey={chat.hostedId || chat.id}
+          draftKey={conversationKey(chat)}
+          switchOff={chat.canSwitchModel === false ? `${agentName(chat.agent)} chats keep the agent and model they started with. To use another, start a new chat.` : undefined}
           sessionId={chat.id}
           canSchedule
           limits={limits}
@@ -2060,7 +2071,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           onOpenGit={openGitPane}
           onOpenSettings={onOpenJiraSettings}
           remoteHost={remoteChat ? machineName || (chat.workspace || '').replace(/^ssh:\/\//, '').split('/')[0] || 'a remote host' : undefined}
-          previewPorts={<PreviewPorts key={chat.id} source={source} sessionId={chat.hostedId || chat.id} onOpenPane={openBrowser} />}
+          previewPorts={<PreviewPorts key={conversationKey(chat)} source={source} sessionId={chat.hostedId || chat.id} onOpenPane={openBrowser} />}
           onRefresh={() => setChangesTick((t) => t + 1)}
           onToast={setToast}
           leading={<PaneDragHandle pane="chat" />}
@@ -2255,6 +2266,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         );
         return <ChatPane key={id} paneId={paneId} source={source} chat={other} limits={limits} position={splitPanes.positions[paneId]} onChanged={onChanged}
           onSwitchedSession={(nextId) => {
+            // The same chat under another of its ids: the pane stays as it is.
+            if (chatMatches(other, nextId)) return;
             const next = applySwitchedChatPane({ fromId: id, toId: nextId, views: chatViews, layout: layout.saved });
             if (next.changed) {
               setChatViews(next.views);
@@ -2402,7 +2415,8 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
           .catch(() => undefined);
       });
   }, [source, chat.id, onBranchInfo]);
-  useEffect(() => { setChanges(null); setPreviewUrl(null); }, [chat.id]);
+  const conversation = conversationKey(chat);
+  useEffect(() => { setChanges(null); setPreviewUrl(null); }, [conversation]);
   useEffect(() => { loadChanges(); }, [loadChanges, chat.lastAt, refreshKey]);
   useEffect(() => {
     const timer = window.setInterval(loadChanges, chat.state === 'running' ? 5000 : 20000);

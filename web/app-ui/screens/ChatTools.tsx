@@ -26,6 +26,7 @@ import { saveToDevice } from '../ui/save';
 import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 import { unwrapWholePaste } from '../ui/side-chat';
 import { normalizeNativeQueue, sendAllQueued, sendNowLabel, sendNowReceipt, type NativeQueueItem } from '../ui/queue';
+import { conversationKey } from '../data/snapshot-chats';
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
 
@@ -80,7 +81,8 @@ export function useSetup(source: Source, chat: Chat): [Setup | null, () => void]
   const waiting = Boolean(setup?.blocker);
   // A different chat's reading says nothing about this one, and keeping it would judge the new
   // chat by the old chat's turn for a whole round-trip.
-  useEffect(() => { setSetup(null); }, [chat.id]);
+  const conversation = conversationKey(chat);
+  useEffect(() => { setSetup(null); }, [conversation]);
   useEffect(() => {
     load();
     const t = window.setInterval(load, waiting ? 2000 : chat.state === 'idle' ? 15000 : 4000);
@@ -749,12 +751,18 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
   const [error, setError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
+  // Another folder starts blank; reading the same folder again (Retry, the chat's id settling)
+  // keeps its list until the answer, and an answer for a folder left behind is dropped.
+  const conversation = conversationKey(chat);
+  useEffect(() => { setEntries(null); }, [path, conversation]);
   useEffect(() => {
     if (!open) return;
-    setEntries(null); setError('');
+    let live = true;
+    setError('');
     source.command({ type: 'repo_files', session_id: chat.id, path }, 'repo_files')
-      .then((r) => setEntries(((r.entries as Entry[]) || []).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))))
-      .catch((e: Error) => { setEntries([]); setError(e.message); });
+      .then((r) => { if (live) setEntries(((r.entries as Entry[]) || []).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))); })
+      .catch((e: Error) => { if (live) { setEntries((v) => v ?? []); setError(e.message); } });
+    return () => { live = false; };
   }, [open, path, source, chat.id, retryTick]);
   const read = (p: string) => source.command({ type: 'repo_file', session_id: chat.id, path: p }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: r.attachment !== true })).catch((e: Error) => setError(e.message));
   return (
@@ -1086,18 +1094,12 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
           </button>
         )}
       </div>
-      <LoadingState
-        loading={items === null}
-        error={loadFailed ? 'the desktop did not answer' : ''}
-        what="queued messages"
-        onRetry={load}
-        compact
-        skeleton={<SkRows n={2} icon={false} />}
-      />
+      {/* No skeleton: the row keeps its empty line (hidden while queued messages are on their way). */}
+      {loadFailed && <LoadError what="queued messages" reason="the desktop did not answer" onRetry={load} compact />}
       {held && waiting.length > 0 && (
         <p className="meta" role="status">Paused because you pressed Stop. Send a message or use {sendNow.label} to continue.</p>
       )}
-      {!loadFailed && items?.length === 0 && nativeItems.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
+      {!loadFailed && !items?.length && nativeItems.length === 0 && <p className="ov-empty" aria-busy={items === null} style={items === null && chat.queuedCount ? { visibility: 'hidden' } : undefined}>Messages you send while the agent works, or schedule for later, wait here.</p>}
       {items?.map((q) => {
         if (q.status === 'uncertain' || q.status === 'failed') {
           return (
@@ -1191,8 +1193,8 @@ export function ActionsSection({ source, chat, branch, onDone }: { source: Sourc
   // A merge into the project that stopped on conflicts stays open until it is continued or aborted.
   const [mergeConflict, setMergeConflict] = useState<RepoState | null>(null);
   useEffect(() => {
-    setWorktree(null);
-    if (!branch) return;
+    // A refresh keeps the last reading on screen until the new one arrives.
+    if (!branch) { setWorktree(null); return; }
     let live = true;
     source.command({ type: 'worktree_status', session_id: chat.id }, 'worktree_status', 10000)
       .then((r) => {

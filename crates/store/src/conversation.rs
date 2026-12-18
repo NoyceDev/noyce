@@ -246,8 +246,8 @@ impl Database {
     ) -> Result<(), Error> {
         self.conn.execute("INSERT OR IGNORE INTO conversation_member(host_id,conversation_id,position) VALUES (?1,?1,0)",[host])?;
         self.conn.execute(
-            "UPDATE conversation_member SET agent=?2,repo=?3,requested_model=?4 WHERE host_id=?1",
-            params![host, agent, repo, model],
+            "UPDATE conversation_member SET agent=?2,repo=?3,requested_model=?4,requested_at=?5 WHERE host_id=?1",
+            params![host, agent, repo, model, Utc::now().to_rfc3339()],
         )?;
         Ok(())
     }
@@ -259,6 +259,53 @@ impl Database {
     pub fn conversation_launch(&self, id: &str) -> Result<Option<ConversationLaunch>, Error> {
         let root = self.conversation_id(id)?;
         Ok(self.conn.query_row("SELECT agent,repo,requested_model FROM conversation_member WHERE conversation_id=?1 AND agent IS NOT NULL ORDER BY position DESC LIMIT 1",[root],|row| Ok(ConversationLaunch {agent:row.get(0)?,repo:row.get(1)?,model:row.get(2)?})).optional()?)
+    }
+
+    /// The model a chat shows ([`noyce_core::model_display::shown_model`]): its latest pick, or
+    /// the model its transcript reports, whichever is newer. `native` is the agent session the
+    /// chat runs on now when the caller knows it better than the saved binding.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be read.
+    pub fn shown_model(&self, id: &str, native: Option<&str>) -> Result<Option<String>, Error> {
+        let root = self.conversation_id(id)?;
+        let member: Option<(Option<String>, Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT requested_model, requested_at, native_id FROM conversation_member
+                 WHERE conversation_id=?1 AND agent IS NOT NULL ORDER BY position DESC LIMIT 1",
+                [&root],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let (requested, requested_at, bound) = member.unwrap_or_default();
+        let native = native.map(str::to_owned).or(bound).or_else(|| {
+            // Never launched by Noyce: the chat is its own agent session.
+            (root == id).then(|| id.to_owned())
+        });
+        let observed: Option<(Option<String>, Option<String>)> = match native {
+            Some(native) => self
+                .conn
+                .query_row(
+                    "SELECT model, model_changed_at FROM session WHERE id=?1",
+                    [native],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?,
+            None => None,
+        };
+        let (observed, changed_at) = observed.unwrap_or_default();
+        let time = |at: Option<String>| {
+            at.and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
+                .map(|at| at.to_utc())
+        };
+        Ok(noyce_core::model_display::shown_model(
+            observed.as_deref().filter(|model| !model.trim().is_empty()),
+            time(changed_at),
+            requested.as_deref(),
+            time(requested_at),
+        )
+        .map(str::to_owned))
     }
 
     /// Replaces a stopped host, preserving the conversation and native history.
@@ -717,6 +764,176 @@ mod tests {
             status: None,
         })
         .expect("message");
+    }
+
+    fn transcript(db: &mut Database, id: &str, model: &str, at: &str) {
+        let at = DateTime::parse_from_rfc3339(at).expect("time").to_utc();
+        let project = noyce_core::Project::from_origin(None, "/w", None);
+        let session = noyce_core::Session {
+            id: id.into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: Some(model.into()),
+            title: None,
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: at,
+            last_event_at: at,
+        };
+        let checkpoint = crate::SourceCheckpoint {
+            file_path: format!("/fixture/{id}.jsonl"),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fixture".into(),
+            last_ingested_at: at,
+        };
+        db.commit_batch(&[project], &[session], &[], &[], &[], &checkpoint)
+            .expect("transcript");
+    }
+
+    fn picked_at(db: &Database, host: &str, at: &str) {
+        db.conn
+            .execute(
+                "UPDATE conversation_member SET requested_at=?2 WHERE host_id=?1",
+                params![host, at],
+            )
+            .expect("pick time");
+    }
+
+    /// #703: a pick shows until the transcript's model changes after it; a reply on the same
+    /// model does not count as a change.
+    #[test]
+    fn a_chat_shows_the_newer_of_its_pick_and_its_transcript() {
+        let mut db = Database::open_in_memory().expect("database");
+        transcript(
+            &mut db,
+            "claude-code:n",
+            "claude-sonnet-4-5",
+            "2026-12-18T10:00:00Z",
+        );
+        db.save_conversation_launch("host", "claude-code", "/w", Some("claude-sonnet-4-5"))
+            .expect("launch");
+        db.bind_conversation_host("host", "claude-code:n")
+            .expect("bind");
+        picked_at(&db, "host", "2026-12-18T09:59:00Z");
+        assert_eq!(
+            db.shown_model("host", None).unwrap().as_deref(),
+            Some("claude-sonnet-4-5")
+        );
+        // Switched while idle: shows at once, on every id the chat goes by.
+        db.save_conversation_launch("host", "claude-code", "/w", Some("opus"))
+            .expect("pick");
+        picked_at(&db, "host", "2026-12-18T10:01:00Z");
+        for id in ["host", "claude-code:n"] {
+            assert_eq!(
+                db.shown_model(id, None).unwrap().as_deref(),
+                Some("opus"),
+                "{id}"
+            );
+        }
+        // A later reply still on the old model is not a change of model.
+        transcript(
+            &mut db,
+            "claude-code:n",
+            "claude-sonnet-4-5",
+            "2026-12-18T10:02:00Z",
+        );
+        assert_eq!(
+            db.shown_model("host", None).unwrap().as_deref(),
+            Some("opus")
+        );
+        // The agent reports the picked model: its full id shows.
+        transcript(
+            &mut db,
+            "claude-code:n",
+            "claude-opus-4-5",
+            "2026-12-18T10:03:00Z",
+        );
+        assert_eq!(
+            db.shown_model("host", None).unwrap().as_deref(),
+            Some("claude-opus-4-5")
+        );
+        // `/model haiku` typed in the agent's terminal later wins over the older pick.
+        transcript(
+            &mut db,
+            "claude-code:n",
+            "claude-haiku-4-5",
+            "2026-12-18T10:04:00Z",
+        );
+        assert_eq!(
+            db.shown_model("host", None).unwrap().as_deref(),
+            Some("claude-haiku-4-5")
+        );
+        // A chat Noyce never started shows its transcript's model.
+        transcript(
+            &mut db,
+            "claude-code:outside",
+            "claude-opus-4-5",
+            "2026-12-18T10:00:00Z",
+        );
+        assert_eq!(
+            db.shown_model("claude-code:outside", None)
+                .unwrap()
+                .as_deref(),
+            Some("claude-opus-4-5")
+        );
+    }
+
+    /// v23 adds the pick and change times to a database from v22, keeping its rows; a pick
+    /// stored before then has no time, so its transcript still wins.
+    #[test]
+    fn v23_migration_upgrades_a_v22_database() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("v22.sqlite");
+        {
+            let mut db = Database::open(&path).unwrap();
+            transcript(
+                &mut db,
+                "claude-code:n",
+                "claude-sonnet-4-5",
+                "2026-12-18T10:00:00Z",
+            );
+            db.save_conversation_launch("host", "claude-code", "/w", Some("opus"))
+                .unwrap();
+            db.bind_conversation_host("host", "claude-code:n").unwrap();
+            db.conn
+                .execute_batch(
+                    "ALTER TABLE conversation_member DROP COLUMN requested_at;
+                     ALTER TABLE session DROP COLUMN model_changed_at;
+                     DELETE FROM schema_migrations WHERE version = 23;",
+                )
+                .unwrap();
+        }
+        let mut db = Database::open(&path).unwrap();
+        assert_eq!(
+            db.shown_model("host", None).unwrap().as_deref(),
+            Some("claude-sonnet-4-5")
+        );
+        db.save_conversation_launch("host", "claude-code", "/w", Some("opus"))
+            .unwrap();
+        assert_eq!(
+            db.shown_model("host", None).unwrap().as_deref(),
+            Some("opus")
+        );
+        transcript(
+            &mut db,
+            "claude-code:n",
+            "claude-haiku-4-5",
+            "2099-01-01T00:00:00Z",
+        );
+        assert_eq!(
+            db.shown_model("host", None).unwrap().as_deref(),
+            Some("claude-haiku-4-5")
+        );
+        // Migrating again changes nothing.
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(
+            db.shown_model("host", None).unwrap().as_deref(),
+            Some("claude-haiku-4-5")
+        );
     }
 
     #[test]

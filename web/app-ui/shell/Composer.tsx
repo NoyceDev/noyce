@@ -24,6 +24,7 @@ import { Confirm } from '../ui/Confirm';
 import { AgentMark } from '../ui/AgentMark';
 import { loadTrust, openProjectTrust } from '../ui/ProjectTrust';
 import { TRUST_CHANGED_EVENT, trustTitle, type TrustState } from '../ui/project-trust';
+import { drafts } from '../ui/drafts';
 
 export function effortLabel(value: string): string {
   return ({ low: 'Light', xhigh: 'Extra high' } as Record<string, string>)[value]
@@ -115,14 +116,12 @@ export type { Target };
 
 export interface SendOptions { files: File[]; sendNow?: boolean; shell?: boolean; dueAt?: number; effort?: string; profileId?: string; signal?: AbortSignal }
 
-// Unsent text per chat. It outlives the box, so a list refresh that rebuilds the chat never loses a draft.
-const drafts = new Map<string, string>();
 // Boxes that take the focus, with the cursor after their draft, as soon as they appear.
 const focusOnOpen = new Set<string>();
 
 /** Starts a chat's box with this text (e.g. a side chat's quote) and focuses it when it appears. */
 export function seedComposer(draftKey: string, text: string): void {
-  if (text) drafts.set(draftKey, text); else drafts.delete(draftKey);
+  drafts.set(draftKey, text);
   focusOnOpen.add(draftKey);
 }
 
@@ -139,7 +138,7 @@ function slashTag(c: AgentCommand): string {
   return '';
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, folderChip = true }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, folderChip = true, switchOff }: {
   source: Source;
   /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
   onOpenTerminal?: () => void;
@@ -186,15 +185,25 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   effortChat?: string;
   /** Which chat the unsent text belongs to. */
   draftKey?: string;
+  /** Why this chat cannot change agent or model; the menu says it instead of offering choices. */
+  switchOff?: string;
   /** The open chat, so the "/" menu can list its project's skills and commands. */
   sessionId?: string;
 }) {
-  const [text, setTextState] = useState(() => drafts.get(draftKey) ?? '');
+  const [text, setTextState] = useState(() => drafts.get(draftKey));
   const [sending, setSending] = useState(false);
   const setText = (value: string) => {
-    if (value) drafts.set(draftKey, value); else drafts.delete(draftKey);
+    drafts.set(draftKey, value);
     setTextState(value);
   };
+  // The chat now goes by another key while the box is open: its text (and attachments, which stay
+  // in the box) move with it, and the old key no longer holds a copy that could come back.
+  const shownKey = useRef(draftKey);
+  useEffect(() => {
+    if (shownKey.current === draftKey) return;
+    drafts.move(shownKey.current, draftKey, area.current?.value ?? text);
+    shownKey.current = draftKey;
+  }, [draftKey, text]);
   // A restored draft goes in once, by hand. React 19 re-sets a textarea's default value on every render
   // when it is given one (value or defaultValue), replacing the text inside the box on every key.
   useEffect(() => {
@@ -743,6 +752,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       {menu === 'agent' && (
         <div className="menu agent-menu" role="menu" aria-label="Agent" style={{ ...menuStyle, width: 360 }}>
           <div className="label menu-head"><span className="grow">Agent</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); }}><Icon name="close" size={16} /></button></div>
+          {switchOff ? <p className="model-list faint" role="note">{switchOff}</p> : <>
           {agentCards.map((card) => {
             const p = limitsForOrigin(limits, card.provider, runOrigin);
             const missing = Boolean(target?.ssh && !target.ssh.agents.includes(card.provider));
@@ -773,7 +783,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               );
             })}</div>];
           })}
-          {!target?.ssh && pluginAgents.length > 0 && (
+          {chips && !target?.ssh && pluginAgents.length > 0 && (
             <>
               <hr />
               <div className="label">From plugins</div>
@@ -808,7 +818,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               </>
             );
           })()}
-          {!target?.ssh && genericClis.length > 0 && (
+          {chips && !target?.ssh && genericClis.length > 0 && (
             <>
               <hr />
               <div className="label">Other agents (run in a terminal)</div>
@@ -825,6 +835,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               })}
             </>
           )}
+          </>}
           <hr />
           <button type="button" className="menu-item" aria-haspopup="dialog" onClick={() => setMenu('limits')}>
             <span className="grow">Limits for every agent</span>

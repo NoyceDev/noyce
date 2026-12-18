@@ -964,26 +964,40 @@ fn agent_exit_info(
 async fn agent_activity(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let id = request["session_id"].as_str().unwrap_or("");
     let hosted = noyce_pty::list_active_sessions();
-    let host = {
+    let (host, replies) = {
         let guard = db.lock().await;
         let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
-        conversation_host(&guard, id, &sessions, &hosted)
+        let host = conversation_host(&guard, id, &sessions, &hosted)
             .ok()
             .flatten()
-            .cloned()
+            .cloned();
+        (host, newest_replies(&guard, id))
     };
+    let replies: Vec<&str> = replies.iter().map(String::as_str).collect();
     let text = match host {
         Some(host) => noyce_pty::terminal_output(&host, Some(u64::MAX), None, None)
             .await
             .ok()
             .and_then(|out| {
-                out["screen"]
-                    .as_str()
-                    .and_then(noyce_core::chat_meta::activity_from_screen)
+                out["screen"].as_str().and_then(|screen| {
+                    noyce_core::chat_meta::activity_from_screen(screen, &replies)
+                })
             }),
         None => None,
     };
     json!({"type": "agent_activity", "session_id": id, "text": text})
+}
+
+/// The agent's messages since the person last wrote: its reply to the latest turn.
+fn newest_replies(db: &Database, id: &str) -> Vec<String> {
+    conversation_chat_readonly(db, id, id, Some(20), None)
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .take_while(|event| event.role != noyce_core::ChatRole::User)
+        .filter(|event| event.role == noyce_core::ChatRole::Assistant)
+        .map(|event| event.content)
+        .collect()
 }
 
 /// Workspace shells of a chat: open one (`fresh` for another tab), list them, or close one.
@@ -1423,14 +1437,9 @@ async fn dispatch_request(
             let Some(launch) = db.conversation_launch(id).ok().flatten() else {
                 return json!({"type":"error","message":"Continue this chat in Noyce first."});
             };
-            let observed = db
-                .conversation_target(id)
-                .ok()
-                .flatten()
-                .and_then(|(_, native, _)| native)
-                .and_then(|native| db.get_session_model(&native));
+            let shown = db.shown_model(id, None).ok().flatten();
             if launch.agent != agent
-                || observed.as_deref().or(launch.model.as_deref()) != Some(model)
+                || shown.as_deref() != Some(model)
                 || db
                     .hidden_conversations()
                     .map_or(true, |hidden| hidden.contains(id))
@@ -3713,8 +3722,9 @@ fn conversation_sessions_inner(
             },
         );
         let limits = crate::api::conversation_quota(&scoped_quota, agent, now);
-        let active_model = observed
-            .and_then(|s| s.model.as_deref())
+        let shown_model = db.shown_model(id, Some(native))?;
+        let active_model = shown_model
+            .as_deref()
             .or_else(|| host.and_then(|h| h.model.as_deref()));
         let provider_slug = crate::agent_for_model("@default", Some(agent)).unwrap_or(agent);
         let model_pool =
@@ -3731,11 +3741,13 @@ fn conversation_sessions_inner(
         {
             row["surface_label"] = json!(label);
         }
+        row["model"] = json!(shown_model);
+        row["can_switch_model"] = json!(crate::agent_for_model("@default", Some(agent)).is_some());
         if let Some(session) = observed {
-            row["model"] = json!(session.model);
             row["state"] = json!(displayed_state(session, host.is_some()));
         }
         row["id"] = json!(root);
+        row["conversation_id"] = json!(root);
         // Other names this conversation answers to (hosts and native sessions), so a phone
         // holding an older id can still find it.
         row["alias_ids"] = json!(
@@ -3923,7 +3935,8 @@ fn conversation_sessions_inner(
                     .unwrap_or("")
             ));
         }
-        if let Some(model) = launch.and_then(|launch| launch.model)
+        // Older phones read a pick the transcript does not report yet from here.
+        if let Some(model) = shown_model
             && observed.and_then(|session| session.model.as_deref()) != Some(model.as_str())
         {
             row["requested_model"] = json!(model);

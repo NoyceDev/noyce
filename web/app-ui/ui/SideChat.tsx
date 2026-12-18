@@ -10,6 +10,7 @@ import { COMPOSER_HANDOFF, type ComposerHandoff } from './annotate';
 import { agentName } from './format';
 import { Icon } from './Icon';
 import { provisionalSideChat, quoteMarkdown, type SideContext, sideChatError, sideChatRequests, sideChatTitle } from './side-chat';
+import { conversationKey } from '../data/snapshot-chats';
 
 export type SideChatState = {
   /** The pane's chat id: a placeholder while starting, then the new chat's id. */
@@ -28,10 +29,10 @@ export type SideChatState = {
 const text = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value : undefined);
 
 /** Puts a quote of `selected` into this chat's message box. False when no box took it. */
-export function quoteIntoBox(chat: Pick<Chat, 'id' | 'hostedId'>, selected: string): boolean {
+export function quoteIntoBox(chat: Pick<Chat, 'id' | 'conversationId'>, selected: string): boolean {
   const quote = quoteMarkdown(selected);
   if (!quote) return true;
-  const detail: ComposerHandoff = { key: chat.hostedId || chat.id, mode: 'quote', text: quote, files: [] };
+  const detail: ComposerHandoff = { key: conversationKey(chat), mode: 'quote', text: quote, files: [] };
   window.dispatchEvent(new CustomEvent(COMPOSER_HANDOFF, { detail }));
   return Boolean(detail.result);
 }
