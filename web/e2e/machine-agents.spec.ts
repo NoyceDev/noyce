@@ -48,7 +48,7 @@ test('a machine lists its agents with the state their own checks reported', asyn
   await list.getByRole('button', { name: 'Install another agent (1)' }).click();
   await expect(item('Aider')).toContainText('Not installed');
   await expect(item('Aider').locator('code')).toHaveText('python -m pip install aider-install && aider-install');
-  await expect(list).toContainText("Noyce does not copy this computer's sign-ins");
+  await expect(list).toContainText("Noyce copies this computer's sign-ins to other machines only when you turn on sign-in sync for that machine.");
 });
 
 test('a fresh machine offers the main agents first and folds the rest', async ({ page, openApp }) => {

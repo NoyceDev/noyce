@@ -175,7 +175,7 @@ const SETUP_TEXT: Record<AgentSetupState, string> = {
 
 /**
  * Each agent on a machine: Ready only when the agent's own status check said so there. Install and
- * sign-in run on that machine, in a terminal there; Noyce never copies this computer's sign-ins.
+ * sign-in run on that machine, in a terminal there; this computer's sign-ins go there only with sign-in sync.
  */
 function MachineAgents({ machine, rows, onRun }: { machine: string; rows: AgentSetupRow[]; onRun?: (command: string) => void }) {
   const [showAll, setShowAll] = useState(false);
@@ -202,7 +202,7 @@ function MachineAgents({ machine, rows, onRun }: { machine: string; rows: AgentS
       {missing.length > 0 && (
         <button type="button" className="btn sm ghost" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>{showAll ? 'Show fewer agents' : `${installed.length ? 'Install another agent' : 'Other agents'} (${missing.length})`}</button>
       )}
-      <p className="faint small">Noyce does not copy this computer's sign-ins to other machines. After installing or signing in there, press Test.</p>
+      <p className="faint small">Noyce copies this computer's sign-ins to other machines only when you turn on sign-in sync for that machine. After installing or signing in there, press Test.</p>
     </div>
   );
 }
