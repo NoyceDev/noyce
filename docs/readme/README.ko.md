@@ -36,15 +36,21 @@ Noyce, the open-source Agentic Development Environment(오픈 소스 에이전�
 
 ## 다운로드
 
+마지막 확인: 2026-12-18 (v2.3.2)
+
 | 플랫폼 | Noyce 받기 |
 | :--- | :--- |
-| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (ARM64) (사용자 단위 설치, 관리자 권한 불필요) |
+| **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`, 그다음 `noyce console` |
+| **Scoop** (Windows 데스크톱 앱) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`, 그다음 `scoop install noyce` |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM, ARM64용 네이티브 빌드). 사용자 단위 설치, 관리자 권한 불필요, 자동 업데이트 |
 | **macOS** | `Noyce-<version>-arm64.dmg` (Apple 실리콘), `Noyce-<version>-x64.dmg` (Intel), 받는 곳: [최신 릴리스](https://noyce.dev/downloads) |
 | **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 받는 곳: [최신 릴리스](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 이상, 브라우저가 물어보면 설치를 허용하세요) |
 | **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, 또는 릴리스 페이지의 CLI 압축 파일과 `SHA256SUMS` |
 
 모든 파일과 SHA-256 체크섬은 다음 페이지에 나열되어 있습니다: [noyce.dev/downloads](https://noyce.dev/downloads).
+
+Windows 코드 서명은 [SignPath.io](https://signpath.io)가 제공하며, 인증서는 [SignPath Foundation](https://signpath.org)에서 발급합니다(다음 릴리스부터 순차 적용).
 
 <details>
 <summary>자동 설치, 체크섬, WSL</summary>
@@ -53,11 +59,11 @@ Noyce, the open-source Agentic Development Environment(오픈 소스 에이전�
 # Windows (PowerShell)
 irm https://noyce.dev/downloads/install.ps1 | iex
 
-# 자동 설치
+# 자동 설치 (Windows on ARM용 Noyce-Setup-arm64.exe도 같은 옵션을 사용합니다)
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows 설치 프로그램에는 Authenticode 서명이 없어서 SmartScreen이 경고할 수 있습니다. macOS 앱은 공증되지 않아 Gatekeeper가 확인을 요청할 수 있습니다. 데스크톱 앱이 스스로 업데이트를 설치하는 플랫폼은 Windows x64뿐입니다. Windows에서는 실행 중인 WSL 배포판을 읽어 그 안에서 에이전트를 실행합니다. 업데이트하거나 다시 설치해도 데이터는 `~/.noyce`에 그대로 남습니다. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Windows 설치 프로그램에는 아직 Authenticode 서명이 없어서 SmartScreen이 경고할 수 있습니다. SignPath 서명은 다음 릴리스부터 순차 적용됩니다. macOS 앱은 공증되지 않아 Gatekeeper가 확인을 요청할 수 있습니다. 데스크톱 앱이 스스로 업데이트를 설치하는 플랫폼은 Windows(x64와 ARM64)뿐입니다. Windows on ARM용 데스크톱 앱(Noyce-Setup-arm64.exe)은 ARM64용으로 네이티브 빌드되어 x64 에뮬레이션 없이 실행됩니다. Windows에서는 실행 중인 WSL 배포판을 읽어 그 안에서 에이전트를 실행합니다. 업데이트하거나 다시 설치해도 데이터는 `~/.noyce`에 그대로 남습니다. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 
@@ -407,10 +413,10 @@ Noyce는 설치되어 있는 공식 CLI를 실행합니다. 각 에이전트에�
 
 | 플랫폼 | 배포 형태 | 검증 위치 |
 | :--- | :--- | :--- |
-| **Windows x64** | 설치 프로그램, zip, npm | CI (설치, 재설치, 제거 포함) |
-| **Windows arm64** | CLI zip, npm | CI 빌드와 임포트 검사 |
-| **macOS** (Apple 실리콘, Intel) | dmg, zip, CLI, npm | CI 빌드와 패키지 스모크 테스트 |
-| **Linux x64** | deb, zip, CLI, npm | CI 빌드와 패키지 스모크 테스트 |
+| **Windows x64** | `Noyce-Setup.exe`, zip, npm, Scoop | CI (설치, 재설치, 제거 포함) |
+| **Windows arm64** | `Noyce-Setup-arm64.exe`, 포터블 zip, CLI zip, npm, Scoop | Windows on ARM 러너의 CI (설치, 재설치, 제거 포함) |
+| **macOS** (Apple 실리콘, Intel) | `Noyce-<version>-arm64.dmg`, `Noyce-<version>-x64.dmg`, zip, CLI, npm | CI 빌드와 패키지 스모크 테스트 |
+| **Linux x64** | `noyce-desktop_<version>_amd64.deb`, zip, CLI, npm | CI 빌드와 패키지 스모크 테스트 |
 | **Linux arm64** | CLI, npm | CI 네이티브 빌드 |
 | **Android 8+** | APK | 데스크톱 앱과 페어링 |
 
@@ -471,7 +477,7 @@ Noyce 자체에는 텔레메트리가 없고 상태를 `~/.noyce`에 보관합�
 <details>
 <summary><b>설치할 때 Windows나 macOS가 경고를 띄웁니다.</b></summary>
 
-Windows 설치 프로그램에는 Authenticode 서명이 없고 macOS 앱은 공증되지 않았습니다. 릴리스마다 SHA-256 체크섬을 공개하므로 파일을 직접 검증할 수 있습니다.
+Windows 설치 프로그램에는 아직 Authenticode 서명이 없고(SignPath 서명은 다음 릴리스부터 순차 적용) macOS 앱은 공증되지 않았습니다. 릴리스마다 SHA-256 체크섬을 공개하므로 파일을 직접 검증할 수 있습니다.
 
 </details>
 

@@ -36,15 +36,21 @@ Noyce, the open-source Agentic Development Environment(开源的智能体开发�
 
 ## 下载
 
+最后核实: 2026-12-18 (v2.3.2)
+
 | 平台 | 获取 Noyce |
 | :--- | :--- |
-| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (ARM64) (按用户安装,无需管理员权限) |
+| **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`,然后运行 `noyce console` |
+| **Scoop** (Windows 桌面应用) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`,然后运行 `scoop install noyce` |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM,为 ARM64 原生构建);按用户安装,无需管理员权限,可自动更新 |
 | **macOS** | `Noyce-<version>-arm64.dmg` (Apple 芯片), `Noyce-<version>-x64.dmg` (Intel), 见 [最新发布版本](https://noyce.dev/downloads) |
 | **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 见 [最新发布版本](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (需要 Android 8 或更高版本,浏览器提示时请允许安装) |
 | **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, 或发布页上的 CLI 压缩包和 `SHA256SUMS` |
 
 每个文件及其 SHA-256 校验值都列在 [noyce.dev/downloads](https://noyce.dev/downloads).
+
+Windows 代码签名由 [SignPath.io](https://signpath.io) 提供,证书来自 [SignPath Foundation](https://signpath.org)(将在后续版本中逐步启用)。
 
 <details>
 <summary>静默安装、校验值和 WSL</summary>
@@ -53,11 +59,11 @@ Noyce, the open-source Agentic Development Environment(开源的智能体开发�
 # Windows (PowerShell)
 irm https://noyce.dev/downloads/install.ps1 | iex
 
-# 静默安装
+# 静默安装(Windows on ARM 上的 Noyce-Setup-arm64.exe 使用相同参数)
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows 安装程序没有 Authenticode 签名,SmartScreen 可能会提示警告。macOS 应用未经过公证,Gatekeeper 可能要求你确认。只有 Windows x64 桌面应用会自动安装更新。在 Windows 上,Noyce 会读取正在运行的 WSL 发行版,并在其中启动智能体。更新或重新安装时,你的数据仍保留在 `~/.noyce`。 [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Windows 安装程序暂时没有 Authenticode 签名,SmartScreen 可能会提示警告;SignPath 签名将在后续版本中逐步启用。macOS 应用未经过公证,Gatekeeper 可能要求你确认。只有 Windows(x64 和 ARM64)桌面应用会自动安装更新。Windows on ARM 桌面应用(Noyce-Setup-arm64.exe)为 ARM64 原生构建,无需 x64 模拟即可运行。在 Windows 上,Noyce 会读取正在运行的 WSL 发行版,并在其中启动智能体。更新或重新安装时,你的数据仍保留在 `~/.noyce`。 [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 
@@ -407,10 +413,10 @@ Noyce 运行你已安装的官方命令行。每个智能体能做什么,取决�
 
 | 平台 | 分发形式 | 验证方式 |
 | :--- | :--- | :--- |
-| **Windows x64** | 安装程序、zip、npm | CI,包括安装、重装和卸载 |
-| **Windows arm64** | CLI zip、npm | CI 构建和导入检查 |
-| **macOS**(Apple 芯片、Intel) | dmg、zip、CLI、npm | CI 构建和打包冒烟测试 |
-| **Linux x64** | deb、zip、CLI、npm | CI 构建和打包冒烟测试 |
+| **Windows x64** | `Noyce-Setup.exe`、zip、npm、Scoop | CI,包括安装、重装和卸载 |
+| **Windows arm64** | `Noyce-Setup-arm64.exe`、便携版 zip、CLI zip、npm、Scoop | Windows on ARM 运行器上的 CI,包括安装、重装和卸载 |
+| **macOS**(Apple 芯片、Intel) | `Noyce-<version>-arm64.dmg`、`Noyce-<version>-x64.dmg`、zip、CLI、npm | CI 构建和打包冒烟测试 |
+| **Linux x64** | `noyce-desktop_<version>_amd64.deb`、zip、CLI、npm | CI 构建和打包冒烟测试 |
 | **Linux arm64** | CLI、npm | CI 原生构建 |
 | **Android 8+** | APK | 与桌面应用配对 |
 
@@ -471,7 +477,7 @@ Noyce 本身没有遥测,状态保存在 `~/.noyce`。你的智能体命令行�
 <details>
 <summary><b>安装时 Windows 或 macOS 弹出警告。</b></summary>
 
-Windows 安装程序没有 Authenticode 签名,macOS 应用未经过公证。每个版本都会发布 SHA-256 校验值,方便你验证文件。
+Windows 安装程序暂时没有 Authenticode 签名(SignPath 签名将在后续版本中逐步启用),macOS 应用未经过公证。每个版本都会发布 SHA-256 校验值,方便你验证文件。
 
 </details>
 

@@ -36,15 +36,21 @@ Noyce, the open-source Agentic Development Environment(オープンソースの�
 
 ## ダウンロード
 
+最終確認: 2026-12-18 (v2.3.2)
+
 | プラットフォーム | Noyce を入手 |
 | :--- | :--- |
-| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (ARM64) (ユーザー単位のインストール、管理者権限は不要) |
+| **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`、続けて `noyce console` |
+| **Scoop** (Windows デスクトップアプリ) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`、続けて `scoop install noyce` |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM、ARM64 向けのネイティブビルド)。ユーザー単位のインストールで管理者権限は不要、更新は自動 |
 | **macOS** | `Noyce-<version>-arm64.dmg` (Apple シリコン), `Noyce-<version>-x64.dmg` (Intel), 入手先: [最新リリース](https://noyce.dev/downloads) |
 | **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 入手先: [最新リリース](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 以降。ブラウザーで求められたらインストールを許可してください) |
 | **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, またはリリースページの CLI アーカイブと `SHA256SUMS` |
 
 各ファイルの SHA-256 チェックサムは次のページに掲載しています: [noyce.dev/downloads](https://noyce.dev/downloads).
+
+Windows のコード署名は [SignPath.io](https://signpath.io) が提供し、証明書は [SignPath Foundation](https://signpath.org) が発行します(今後のリリースから順次適用)。
 
 <details>
 <summary>サイレントインストール、チェックサム、WSL</summary>
@@ -53,11 +59,11 @@ Noyce, the open-source Agentic Development Environment(オープンソースの�
 # Windows (PowerShell)
 irm https://noyce.dev/downloads/install.ps1 | iex
 
-# サイレントインストール
+# サイレントインストール (Windows on ARM の Noyce-Setup-arm64.exe も同じオプションを使えます)
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows のインストーラーには Authenticode 署名がないため、SmartScreen が警告を出すことがあります。macOS アプリは公証されていないため、Gatekeeper が確認を求めることがあります。デスクトップアプリが自分で更新をインストールするのは Windows x64 だけです。Windows では、実行中の WSL ディストリビューションを読み取り、その中でエージェントを起動します。更新や再インストールをしてもデータは `~/.noyce` に残ります。 [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Windows のインストーラーにはまだ Authenticode 署名がないため、SmartScreen が警告を出すことがあります。SignPath による署名は今後のリリースから順次適用されます。macOS アプリは公証されていないため、Gatekeeper が確認を求めることがあります。デスクトップアプリが自分で更新をインストールするのは Windows (x64 と ARM64) だけです。Windows on ARM 版のデスクトップアプリ (Noyce-Setup-arm64.exe) は ARM64 向けにネイティブビルドされているため、x64 エミュレーションなしで動作します。Windows では、実行中の WSL ディストリビューションを読み取り、その中でエージェントを起動します。更新や再インストールをしてもデータは `~/.noyce` に残ります。 [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 
@@ -407,10 +413,10 @@ Noyce はインストール済みの公式 CLI を実行します。各エージ
 
 | プラットフォーム | 配布形式 | 検証の場 |
 | :--- | :--- | :--- |
-| **Windows x64** | インストーラー、zip、npm | CI(インストール、再インストール、アンインストールを含む) |
-| **Windows arm64** | CLI zip、npm | CI のビルドとインポートの確認 |
-| **macOS**(Apple シリコン、Intel) | dmg、zip、CLI、npm | CI のビルドとパッケージのスモークテスト |
-| **Linux x64** | deb、zip、CLI、npm | CI のビルドとパッケージのスモークテスト |
+| **Windows x64** | `Noyce-Setup.exe`、zip、npm、Scoop | CI(インストール、再インストール、アンインストールを含む) |
+| **Windows arm64** | `Noyce-Setup-arm64.exe`、ポータブル zip、CLI zip、npm、Scoop | Windows on ARM ランナーでの CI(インストール、再インストール、アンインストールを含む) |
+| **macOS**(Apple シリコン、Intel) | `Noyce-<version>-arm64.dmg`、`Noyce-<version>-x64.dmg`、zip、CLI、npm | CI のビルドとパッケージのスモークテスト |
+| **Linux x64** | `noyce-desktop_<version>_amd64.deb`、zip、CLI、npm | CI のビルドとパッケージのスモークテスト |
 | **Linux arm64** | CLI、npm | CI のネイティブビルド |
 | **Android 8+** | APK | デスクトップアプリとペアリング |
 
@@ -471,7 +477,7 @@ Noyce 自体にテレメトリはなく、状態は `~/.noyce` に保存され�
 <details>
 <summary><b>インストール時に Windows や macOS が警告を出します。</b></summary>
 
-Windows のインストーラーには Authenticode 署名がなく、macOS アプリは公証されていません。各リリースで SHA-256 チェックサムを公開しているので、ファイルを検証できます。
+Windows のインストーラーにはまだ Authenticode 署名がなく(SignPath による署名は今後のリリースから順次適用)、macOS アプリは公証されていません。各リリースで SHA-256 チェックサムを公開しているので、ファイルを検証できます。
 
 </details>
 

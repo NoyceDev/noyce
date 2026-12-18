@@ -1,5 +1,8 @@
 import DocPage from "../../../components/DocPage";
 import { pageMetadata } from "../../../lib/seo";
+import platformFacts from "../../../platforms.json";
+
+const { facts } = platformFacts;
 
 export const metadata = pageMetadata(
   "/docs/updates",
@@ -10,7 +13,7 @@ export const metadata = pageMetadata(
 export default function Page() {
   return (
     <DocPage
-      path="/docs/updates"
+      path="/docs/updates" updated="2026-12-18"
       title="Update Noyce"
       answer="Noyce checks noyce.dev for a new version when it starts and every 6 hours. On the Windows desktop app it downloads the installer in the background, verifies it, and installs it when you choose Restart to update or quit the app. Setup then runs without questions, shows its progress and opens Noyce again. On macOS and Linux, and for the CLI from npm or Homebrew, it tells you a new version is out and how to get it. Settings > About has Check now and the switch for automatic checks."
     >
@@ -32,7 +35,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Which systems update automatically?"}</h2>
-        <p>{"Today the update list carries an installer only for Windows x64, so only the Windows desktop app downloads and installs updates itself. Every other install reads the same version number: macOS and Linux point you to the downloads page, and a CLI from npm or Homebrew gives you its update command. Scoop and winget run the same Windows setup, so those installs update in the app like any other. Noyce never downloads an installer your system cannot run. The Android app updates by installing the new APK."}</p>
+        <p>{`${facts.updates} The update list carries only the two Windows setups, Noyce-Setup.exe for x64 and Noyce-Setup-arm64.exe for Windows on ARM, and each Windows app downloads the one built for its processor. Every other install reads the same version number: macOS and Linux point you to the downloads page, and a CLI from npm or Homebrew gives you its update command. Scoop and winget run the same Windows setup, so those installs update in the app like any other. Noyce never downloads an installer your system cannot run. The Android app updates by installing the new APK.`}</p>
       </section>
       <section>
         <h2>{"How is a download checked?"}</h2>

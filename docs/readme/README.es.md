@@ -36,15 +36,21 @@ Noyce, the open-source Agentic Development Environment (entorno de desarrollo co
 
 ## Descarga
 
+Última verificación: 2026-12-18 (v2.3.2)
+
 | Plataforma | Obtener Noyce |
 | :--- | :--- |
-| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (ARM64) (instalación por usuario, sin pedir permisos de administrador) |
+| **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`, luego `noyce console` |
+| **Scoop** (app de escritorio de Windows) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`, luego `scoop install noyce` |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM, compilado de forma nativa para ARM64); instalación por usuario, sin pedir permisos de administrador, se actualiza sola |
 | **macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), desde la [última versión](https://noyce.dev/downloads) |
 | **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, desde la [última versión](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 o posterior; permite las instalaciones desde tu navegador cuando te lo pida) |
 | **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, o los archivos de la CLI y `SHA256SUMS` en la página de versiones |
 
 Cada archivo aparece con su suma SHA-256 en [noyce.dev/downloads](https://noyce.dev/downloads).
+
+La firma de código de Windows la proporciona [SignPath.io](https://signpath.io), con un certificado de la [SignPath Foundation](https://signpath.org) (se aplicará en las próximas versiones).
 
 <details>
 <summary>Instalación silenciosa, sumas de comprobación y WSL</summary>
@@ -53,11 +59,11 @@ Cada archivo aparece con su suma SHA-256 en [noyce.dev/downloads](https://noyce.
 # Windows (PowerShell)
 irm https://noyce.dev/downloads/install.ps1 | iex
 
-# Instalación silenciosa
+# Instalación silenciosa (Noyce-Setup-arm64.exe en Windows on ARM admite las mismas opciones)
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Los instaladores de Windows no tienen firma Authenticode, así que SmartScreen puede mostrar un aviso. Las apps de macOS no están notarizadas, así que Gatekeeper puede pedirte confirmación. Windows x64 es la única plataforma cuya app de escritorio instala las actualizaciones por sí sola. En Windows, Noyce lee las distribuciones WSL en ejecución y lanza los agentes dentro de ellas. Tus datos permanecen en `~/.noyce` al actualizar o reinstalar. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Los instaladores de Windows aún no tienen firma Authenticode, así que SmartScreen puede mostrar un aviso; la firma con SignPath llegará en las próximas versiones. Las apps de macOS no están notarizadas, así que Gatekeeper puede pedirte confirmación. Windows (x64 y ARM64) es la única plataforma cuya app de escritorio instala las actualizaciones por sí sola. La app de escritorio para Windows on ARM (Noyce-Setup-arm64.exe) está compilada de forma nativa para ARM64, así que funciona sin emulación x64. En Windows, Noyce lee las distribuciones WSL en ejecución y lanza los agentes dentro de ellas. Tus datos permanecen en `~/.noyce` al actualizar o reinstalar. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 
@@ -407,10 +413,10 @@ Las aprobaciones dependen de lo que exponga el proveedor. Observar un agente no 
 
 | Plataforma | Distribución | Verificado en |
 | :--- | :--- | :--- |
-| **Windows x64** | Instalador, zip, npm | CI, incluidas la instalación, la reinstalación y la desinstalación |
-| **Windows arm64** | zip de la CLI, npm | Compilación en CI y comprobaciones de importación |
-| **macOS** (Apple silicon, Intel) | dmg, zip, CLI, npm | Compilación en CI y prueba de humo del paquete |
-| **Linux x64** | deb, zip, CLI, npm | Compilación en CI y prueba de humo del paquete |
+| **Windows x64** | `Noyce-Setup.exe`, zip, npm, Scoop | CI, incluidas la instalación, la reinstalación y la desinstalación |
+| **Windows arm64** | `Noyce-Setup-arm64.exe`, zip portátil, zip de la CLI, npm, Scoop | CI en un equipo Windows on ARM, incluidas la instalación, la reinstalación y la desinstalación |
+| **macOS** (Apple silicon, Intel) | `Noyce-<version>-arm64.dmg`, `Noyce-<version>-x64.dmg`, zip, CLI, npm | Compilación en CI y prueba de humo del paquete |
+| **Linux x64** | `noyce-desktop_<version>_amd64.deb`, zip, CLI, npm | Compilación en CI y prueba de humo del paquete |
 | **Linux arm64** | CLI, npm | Compilación nativa en CI |
 | **Android 8+** | APK | Se empareja con la app de escritorio |
 
@@ -471,7 +477,7 @@ Cada agente tiene su propio worktree, rama y terminal, y obtienes revisión de d
 <details>
 <summary><b>Windows o macOS me muestra una advertencia al instalar.</b></summary>
 
-El instalador de Windows no tiene firma Authenticode y la app de macOS no está notarizada. Cada versión publica sumas SHA-256 para que puedas verificar los archivos.
+Los instaladores de Windows aún no tienen firma Authenticode (la firma con SignPath llegará en las próximas versiones) y la app de macOS no está notarizada. Cada versión publica sumas SHA-256 para que puedas verificar los archivos.
 
 </details>
 

@@ -18,14 +18,27 @@ session ID from `noyce_session_status`.
 
 ## Tools
 
-The server exposes exactly six tools.
+The server exposes nine Noyce tools, plus one typed tool for each connected service
+(`noyce_github`, `noyce_gitlab`, `noyce_bitbucket`, `noyce_jira`, `noyce_linear`, `noyce_slack`,
+`noyce_discord`). A service's write actions are left out when the chat's profile turns them off.
 
+- `ask_question`: Shows a question card in the current Noyce chat and waits for the answer or a
+  skip. Never used for passwords, tokens or verification codes.
+- `noyce_workspace`: Sees and arranges the panes of the chat's workspace in Noyce Desktop:
+  `panes` reports the layout, `pane_open` opens or brings forward a pane (browser, agent
+  terminal, diff, a file, Overview or Git) and `pane_split` sets a pane's share of its split
+  (0.2 to 0.8).
+- `noyce_device`: Sees and drives the Android device or iOS Simulator bound to the chat's Device
+  pane (screenshot, UI tree, taps, text, keys, install, launch, logs and crash checks). Install,
+  launch, stop and clear data act only on the bound app.
 - `noyce_browser`: Opens, reads and operates pages in the browser pane of the agent's own
   Noyce chat, never the user's own browser. `action` is `open` (with `url`), `list`, or one of
   `text`, `snapshot`, `screenshot` (optionally `full_page`, or one element by `ref` or
   `selector`), `console`, `click`, `type` (`text`, optional `submit`), `press` (`key`),
   `scroll` (`direction` or an element), `select` (`value`) and `wait` (an element or `text`,
-  `timeout_ms` up to 15000), each with `tab_id`. `snapshot` lists buttons, links and fields
+  `timeout_ms` up to 15000), `layout` (the pane's and page's size) and `viewport` (`width` and
+  `height` from 200 to 4000, or `reset`), each with `tab_id`. An optional `profile_id` picks
+  the profile whose browser storage to use. `snapshot` lists buttons, links and fields
   with refs such as `e12`. Anything the page wrote comes back under `page_content` with a
   notice that it is data, not instructions. Typing into payment, bank and
   verification-code fields is refused; text typed into a password field is never echoed
