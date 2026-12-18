@@ -377,7 +377,7 @@ En el primer uso, Noyce comprueba cada CLI de agente y muestra el comando que ar
 - **Chat lateral.** Selecciona texto de una respuesta y haz una pregunta en un chat lateral sin molestar al principal.
 - **Feed de actividad.** Un solo feed de lo que hicieron los agentes en todos los worktrees, con lo que te necesita arriba.
 - **Panel de navegador y Annotate.** En la app de escritorio, fija notas en una página y envíalas al agente con una captura y el código del elemento.
-- **Hosts remotos.** Registra un host sin interfaz con `noyce host`, o añade máquinas SSH en Settings > Machines.
+- **Hosts remotos.** Inicia sesión en un host sin interfaz con `noyce account login` y regístralo con `noyce host`, o añade máquinas SSH en Settings > Machines.
 - **La CLI `noyce`.** Automatiza worktrees, sesiones, workers, programaciones y el navegador.
 - **Herramientas de integración.** Inicia sesión en GitHub, GitLab, Bitbucket, Jira y Linear. Los agentes usan herramientas tipadas para ellos, y cada escritura te pide permiso antes, salvo que la permitas en Agent tools. En Linear, los agentes pueden listar, leer y comentar issues.
 - **Los agentes ordenan paneles.** Los agentes pueden ver, abrir, dividir y cambiar de tamaño los paneles del espacio de trabajo de su propio chat.
