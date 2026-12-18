@@ -4,7 +4,7 @@ import { pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/uninstall",
   "Uninstall Noyce on Windows, macOS, Linux, npm and Android",
-  "Remove Noyce's agent hooks and PATH links with noyce uninstall, remove the app for how you installed it, clean up Antigravity and saved tokens, and delete your data if you want."
+  "Remove Noyce's agent hooks and PATH links with noyce uninstall, then remove the app, the Antigravity entry, saved tokens and, if you want, your data."
 );
 
 export default function Page() {
