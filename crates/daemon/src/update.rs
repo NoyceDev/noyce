@@ -425,14 +425,17 @@ async fn check_and_stage_update(
 fn configured_update_public_key() -> Option<String> {
     // An embedded key cannot be removed or replaced by the runtime environment.
     // Preserve malformed embedded values so verification fails closed for installation.
-    option_env!("NOYCE_UPDATE_PUBLIC_KEY")
-        .or(option_env!("GNOMCODE_UPDATE_PUBLIC_KEY"))
-        .map(str::to_owned)
-        .or_else(|| {
-            noyce_core::env::var("UPDATE_PUBLIC_KEY")
-                .ok()
-                .filter(|k| !k.trim().is_empty())
-        })
+    // black_box keeps the key as one string in the binary, which the release check searches for:
+    // without it the x86_64 macOS build copied it as 8-byte instruction immediates and dropped the text.
+    std::hint::black_box(
+        option_env!("NOYCE_UPDATE_PUBLIC_KEY").or(option_env!("GNOMCODE_UPDATE_PUBLIC_KEY")),
+    )
+    .map(str::to_owned)
+    .or_else(|| {
+        noyce_core::env::var("UPDATE_PUBLIC_KEY")
+            .ok()
+            .filter(|k| !k.trim().is_empty())
+    })
 }
 
 fn verify_downloaded_bytes(bytes: &[u8], sha256: &str, signature: Option<&str>) -> bool {
