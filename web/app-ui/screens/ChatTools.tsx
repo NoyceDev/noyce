@@ -26,6 +26,7 @@ import { saveToDevice } from '../ui/save';
 import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 import { unwrapWholePaste } from '../ui/side-chat';
 import { normalizeNativeQueue, sendAllQueued, sendNowLabel, sendNowReceipt, type NativeQueueItem } from '../ui/queue';
+import { conversationKey } from '../data/snapshot-chats';
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
 
@@ -80,7 +81,8 @@ export function useSetup(source: Source, chat: Chat): [Setup | null, () => void]
   const waiting = Boolean(setup?.blocker);
   // A different chat's reading says nothing about this one, and keeping it would judge the new
   // chat by the old chat's turn for a whole round-trip.
-  useEffect(() => { setSetup(null); }, [chat.id]);
+  const conversation = conversationKey(chat);
+  useEffect(() => { setSetup(null); }, [conversation]);
   useEffect(() => {
     load();
     const t = window.setInterval(load, waiting ? 2000 : chat.state === 'idle' ? 15000 : 4000);

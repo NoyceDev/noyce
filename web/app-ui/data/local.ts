@@ -161,6 +161,7 @@ export type RawSession = {
   /** True when Noyce can reopen this outside chat in its own terminal (it started in a terminal). */
   can_continue_here?: boolean;
   hosted_id?: string | null;
+  conversation_id?: string | null;
   alias_ids?: string[] | null;
   surface_label?: string | null;
   profile_id?: string | null;
@@ -230,6 +231,7 @@ export function chatFromRow(raw: RawSession): Chat {
   const project = raw.project_name || raw.repo_path?.split(/[\\/]/).filter(Boolean).pop() || 'No project';
   return {
     id: raw.id,
+    ...(raw.conversation_id && { conversationId: raw.conversation_id }),
     ...(raw.hosted_id && { hostedId: raw.hosted_id }),
     ...(raw.alias_ids?.length && { aliasIds: raw.alias_ids }),
     title,
@@ -364,7 +366,7 @@ export class LocalSource implements Source {
   async chats(): Promise<Chat[]> {
     const [data, hosted] = await Promise.all([
       get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200&include_subagents=true'),
-      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; archived?: boolean; native_id?: string | null; alias_ids?: string[]; waiting?: string | null }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
+      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; archived?: boolean; model?: string | null; conversation_id?: string; native_id?: string | null; alias_ids?: string[]; waiting?: string | null }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
     ]);
     // Subagents are listed under their parent chat, never as chats of their own.
     const chats = (data.sessions || []).map(chatFromRow);
@@ -382,6 +384,9 @@ export class LocalSource implements Source {
       if (existing) {
         existing.managed = true;
         existing.hostedId = h.session_id;
+        // The hosted row names the chat's lasting id; the list read beside it may predate the
+        // daemon linking the agent's own session to its host.
+        existing.conversationId = h.conversation_id || h.session_id;
         if (h.alias_ids?.length) existing.aliasIds = h.alias_ids;
         // Only when the host actually knows a folder: an empty one would replace the chat's
         // own workspace with nothing, and the chat then looks like it belongs nowhere.
@@ -395,11 +400,11 @@ export class LocalSource implements Source {
       // Once the agent has written its own history the chat is already listed: keep one row,
       // and remember the hosted id so a chat opened by that id stays open.
       const known = h.native_id ? chats.find((c) => c.id === h.native_id || c.id.endsWith(`:${h.native_id}`)) : undefined;
-      if (known) { known.hostedId = h.session_id; known.managed = true; continue; }
+      if (known) { known.hostedId = h.session_id; known.conversationId = h.conversation_id || h.session_id; known.managed = true; continue; }
       const project = h.repo_path.split(/[\\/]/).filter(Boolean).pop() || 'No project';
       // Started, but the agent has not written its transcript yet: start as working so the chat
       // does not flash an idle empty state before the first turn flushes to disk.
-      chats.unshift({ id: h.session_id, hostedId: h.session_id, aliasIds: h.alias_ids, title: h.title || project, archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
+      chats.unshift({ id: h.session_id, conversationId: h.conversation_id || h.session_id, hostedId: h.session_id, aliasIds: h.alias_ids, title: h.title || project, ...(h.model && { model: h.model }), archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
     }
     return chats;
   }

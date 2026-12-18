@@ -85,6 +85,8 @@ export interface Chat {
   canContinueHere?: boolean;
   /** Where an outside chat runs, e.g. "Claude desktop app". */
   surface?: string;
+  /** The chat's one lasting id, the same whichever id it is listed under (from Rust). */
+  conversationId?: string;
   /** The id Noyce gave the chat when it started it, before the agent's own history existed. */
   hostedId?: string;
   /** Other ids this chat answers to (hosts, native sessions); a phone holding an older id still finds it. */
