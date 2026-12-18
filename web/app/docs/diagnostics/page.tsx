@@ -48,7 +48,7 @@ export default function Page() {
       <section>
         <h2>{"Which network addresses does Noyce use?"}</h2>
         <CopyCommand command="noyce doctor --network" />
-        <p>{"Lists every destination Noyce itself contacts, marked ON, OFF or ON REQUEST for this install, with its purpose: the update check and downloads on noyce.dev and GitHub, the account service, the Remote relay at relay.noyce.dev, notifications, exact Claude limits from api.anthropic.com, the price list, and GitHub, GitLab, Bitbucket, Jira, Linear, Slack and SSH hosts when you use them. Agents contact their own providers separately."}</p>
+        <p>{"Lists every destination Noyce itself contacts, marked ON, OFF or ON REQUEST for this install, with its purpose: the update check and update downloads on noyce.dev and GitHub, the phone console refresh, your account, the desktop summary, usage history backup and sign-in sync on the account service, the Remote relay at relay.noyce.dev, the notification service, exact Claude limits from api.anthropic.com and exact Codex limits from chatgpt.com, problem reports, the price list, Wi-Fi Android debugging, the sign-in service, and GitHub, GitLab, Bitbucket, a clone URL you enter, Jira, Linear, Slack, Discord, Spotify, SSH hosts, your Kubernetes cluster and your container engines when you use them. Agents contact their own providers separately."}</p>
       </section>
       <section>
         <h2>{"Other fixes"}</h2>
