@@ -17,6 +17,7 @@ import { shortcutAction, type PaletteMode } from './quick-open';
 import { useRefreshOnReturn } from '../ui/live';
 import { announceChange, useDataChanged, wasDeleted, type DataTopic } from '../data/changes';
 import { useBusy } from '../ui/busy';
+import { drafts } from '../ui/drafts';
 import { BrowserPane, desktopBrowser } from '../ui/BrowserPane';
 import { OPEN_SPOTIFY_PANE, useSpotify } from '../ui/useSpotify';
 import { playOnThisComputer } from '../ui/spotify';
@@ -797,6 +798,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   const deleteChats = async (list: ChatItem[], options?: DeleteChatOptions) => {
     const results = await Promise.allSettled(list.map((c) => source.deleteChat(c.id, options)));
     const done = list.filter((_, i) => results[i].status === 'fulfilled');
+    for (const c of done) drafts.forget(c);
     const failed = results.flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
     if (done.some((c) => c.id === current?.id)) go('home');
     // Whatever was deleted leaves every list, even when some deletes failed.

@@ -9,7 +9,7 @@ export function MachinesSettings({ source }: { source: Source }) {
   return (
     <div className="machines-settings">
       <p className="set-desc">
-        Agents run on this computer unless you pick another machine under Runs on in the message box.
+        Agents run on this computer unless you pick another machine under Runs on in the folder chip above the message box.
         Add machines you reach over SSH here; Noyce uses your own SSH config, keys and ssh-agent.
       </p>
       <div className="dev-card" role="group" aria-label="This computer">

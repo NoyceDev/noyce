@@ -72,3 +72,24 @@ test('drafts persist per conversation, move with a key change and do not come ba
   assert.equal(drafts.get('x'), '');
   delete globalThis.localStorage;
 });
+
+test('a deleted chat and a sign-out leave no typed text on this device', () => {
+  const store = new Map([['other-site', 'keep'], ['noyce-theme', 'dark']]);
+  globalThis.localStorage = {
+    get length() { return store.size; }, key: (i) => [...store.keys()][i] ?? null,
+    getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k),
+  };
+  drafts.set('launch-1', 'secret plan');
+  drafts.set('claude-code:abc', 'more');
+  drafts.set('codex:other', 'keep me');
+  // Deleted: every id the chat went by.
+  drafts.forget(chatFromRow({ id: 'claude-code:abc', conversation_id: 'launch-1', alias_ids: ['launch-1'], agent: 'claude-code' }));
+  assert.equal(drafts.get('launch-1'), '');
+  assert.equal(drafts.get('claude-code:abc'), '');
+  assert.equal(drafts.get('codex:other'), 'keep me');
+  // Sign-out: every message draft and unsaved file edit, nothing else.
+  store.set('noyce-file-draft:/work:src/a.ts', '{"content":"x"}');
+  drafts.clearAll();
+  assert.deepEqual([...store.keys()].sort(), ['noyce-theme', 'other-site']);
+  delete globalThis.localStorage;
+});

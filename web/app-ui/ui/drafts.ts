@@ -13,4 +13,15 @@ export const drafts = {
     drafts.set(from, '');
     drafts.set(to, text);
   },
+  /** A deleted chat leaves no text behind, under any id it went by. */
+  forget: (chat: { id: string; conversationId?: string; aliasIds?: string[] }): void => {
+    for (const key of new Set([chat.id, chat.conversationId, ...(chat.aliasIds ?? [])])) if (key) drafts.set(key, '');
+  },
+  /** Signing out leaves no typed text on this device: unsent messages and unsaved file edits. */
+  clearAll: (): void => {
+    try {
+      const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
+      for (const key of keys) if (key?.startsWith('noyce-draft:') || key?.startsWith('noyce-file-draft:')) localStorage.removeItem(key);
+    } catch { /* storage unavailable: nothing was kept */ }
+  },
 };

@@ -1335,12 +1335,15 @@ function ClearDataDialog({ library, bridge, profileId, onDone, onCancel }: { lib
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const cancel = useRef<HTMLButtonElement>(null);
+  // A ref, so a new onCancel from the parent does not move focus back to Cancel.
+  const cancelled = useRef(onCancel);
+  cancelled.current = onCancel;
   useEffect(() => {
     cancel.current?.focus();
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onCancel(); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') cancelled.current(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onCancel]);
+  }, []);
   const ranges = [['hour', 'Last hour'], ['day', 'Last 24 hours'], ['week', 'Last 7 days'], ['all', 'All time']] as const;
   const confirm = async () => {
     setBusy(true);
