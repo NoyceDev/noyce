@@ -373,16 +373,6 @@ pub fn parse_scan(stdout: &str) -> Option<CliScan> {
     Some(scan)
 }
 
-/// Words for where a CLI was found, for hints: `in ~/.local/bin`, or the folder.
-#[must_use]
-pub fn found_where(path: &str, home: Option<&str>) -> String {
-    let folder = path.rsplit_once('/').map_or(path, |(dir, _)| dir);
-    match home.and_then(|h| folder.strip_prefix(h)) {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
-        _ => folder.to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,11 +491,6 @@ mod tests {
             Some("/home/a/.nvm/versions/node/v22.4.1/bin:/usr/bin:/bin")
         );
         assert!(parse_scan("no marker").is_none());
-        assert_eq!(
-            found_where("/home/a/.local/bin/claude", Some("/home/a")),
-            "~/.local/bin"
-        );
-        assert_eq!(found_where("/usr/bin/claude", Some("/home/a")), "/usr/bin");
     }
 
     #[test]

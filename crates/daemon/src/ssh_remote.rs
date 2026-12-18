@@ -2869,10 +2869,18 @@ mod tests {
         let host = std::env::var("NOYCE_LIVE_SSH").unwrap_or_else(|_| "oracle-vm".into());
         let ssh = std::env::var("NOYCE_LIVE_SSH_EXE").unwrap_or_else(|_| "ssh".into());
         let out = std::process::Command::new(ssh)
-            .args(["-o", "BatchMode=yes", &host, &remote_sh(&check_script(), &["~"])])
+            .args([
+                "-o",
+                "BatchMode=yes",
+                &host,
+                &remote_sh(&check_script(), &["~"]),
+            ])
             .output()
             .expect("ssh");
-        println!("{:?}", parse_check(&String::from_utf8_lossy(&out.stdout), "now"));
+        println!(
+            "{:?}",
+            parse_check(&String::from_utf8_lossy(&out.stdout), "now")
+        );
     }
 
     fn line_for(id: &str, model: Option<&str>, prompt: Option<&str>) -> String {
