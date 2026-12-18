@@ -20,6 +20,7 @@ export default function Page() {
           <li>{"The ssh command on this computer, and a key that signs you in to the machine without a password prompt. Noyce uses your own SSH config, keys and ssh-agent. It never asks for or stores a password."}</li>
           <li>{"The machine's host key already in your known_hosts. Noyce never accepts an unknown host key for you."}</li>
           <li>{"The agent CLI installed on the machine and on the PATH of a login shell there (Noyce runs every command through sh -lc, so ~/.profile counts)."}</li>
+          <li>{"A login shell on the machine that is sh, bash, zsh, dash, ksh or fish. tcsh, csh and nushell are not supported."}</li>
           <li>{"tmux on the machine, so the agent keeps running when the connection drops. Without it you can still start an agent, but it stops when the connection closes."}</li>
           <li>{"git on the machine for the Changes list and for worktrees."}</li>
         </ul>
@@ -120,6 +121,7 @@ export default function Page() {
           <li>{"Cannot reach the machine: check the host name, the port and your network or VPN."}</li>
           <li>{"Agent not found: the message names the install command for that agent. Install it on the machine, then press Test."}</li>
           <li>{"tmux not found: Noyce asks whether to start without it, and says the agent will stop when the connection closes."}</li>
+          <li>{"First message too long: Claude Code and Codex take it on the command line, which tmux and Windows limit. Shorten it, start the chat, then send the rest in the agent terminal."}</li>
         </ul>
       </section>
       <section>
