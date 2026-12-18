@@ -243,8 +243,10 @@ async fn machine_terminal(target: &SshTarget, close: bool) -> Value {
 // Pure helpers: quoting, scripts, naming and parsing.
 // ---------------------------------------------------------------------------------------
 
-/// Quotes one word for a POSIX shell. Plain words stay readable; anything else is wrapped in
-/// single quotes, with each `'` written as `'\''`.
+/// Quotes one word for a POSIX shell or fish, which read it the same. Plain words stay
+/// readable; anything else is wrapped in single quotes, with each `'` written as `'\''` and
+/// each `\` as `'\\'`: fish reads `\\` and `\'` inside single quotes as escapes, so neither
+/// is left there.
 pub(crate) fn sh_quote(value: &str) -> String {
     if !value.is_empty()
         && value
@@ -253,7 +255,17 @@ pub(crate) fn sh_quote(value: &str) -> String {
     {
         return value.to_owned();
     }
-    format!("'{}'", value.replace('\'', r"'\''"))
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('\'');
+    for c in value.chars() {
+        match c {
+            '\'' => quoted.push_str(r"'\''"),
+            '\\' => quoted.push_str(r"'\\'"),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// The remote command line: `sh -lc '<script>' sh '<arg>'...`.
@@ -3029,6 +3041,7 @@ mod tests {
         assert_eq!(sh_quote("it's"), r"'it'\''s'");
         assert_eq!(sh_quote("$(rm -rf /)"), "'$(rm -rf /)'");
         assert_eq!(sh_quote("~/x"), "'~/x'");
+        assert_eq!(sh_quote(r"a\'b\"), r"'a'\\''\''b'\\''");
     }
 
     #[cfg(unix)]
@@ -3178,94 +3191,136 @@ mod tests {
         );
     }
 
-    /// tmux runs the agent line with the person's own shell (`$SHELL -c`, or tmux's
-    /// default-shell), which may be fish, tcsh or nushell: the line is plain words and '...'
-    /// strings that any of them runs, never sh syntax.
+    /// The login shell runs the remote command line, and tmux runs the agent line with its
+    /// default-shell; either may be fish, which reads `\\` and `\'` inside '...' as escapes.
+    /// Every argument reaches the agent byte for byte, in a folder with a space and an
+    /// apostrophe, under sh and fish (a stand-in that follows fish's quoting rules, plus the
+    /// real bash, zsh and fish when this machine has them), with tmux and without.
     #[cfg(unix)]
     #[test]
-    fn the_agent_line_runs_under_a_shell_that_is_not_sh() {
+    fn agent_arguments_arrive_exactly_under_fish_and_posix_shells() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().expect("root");
         let executable = |path: &Path, body: &str| {
             std::fs::write(path, body).expect("write");
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
         };
-        // Refuses anything outside '...' strings but plain words, as fish or nushell would.
-        let shell = root.path().join("plainsh");
+        // fish's rules: '...' ends at a `'` and reads `\\` and `\'` as escapes; outside it,
+        // only plain words, spaces and `\\` or `\'` are taken. The words go on to sh.
+        let fishlike = root.path().join("fishlike");
         executable(
-            &shell,
+            &fishlike,
             r#"#!/bin/sh
-S=$2 awk 'BEGIN { s = ENVIRON["S"]; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1)
-  if (q) { q = c != "\047"; continue }
-  if (c == "\047") q = 1; else if (c == "\\") i++; else if (c !~ /[A-Za-z0-9 \/._=:@,+%-]/) exit 1 }
-  exit q }' || { echo "refused: $2" >&2; exit 1; }
-exec /bin/sh -c "$2"
+cmd=$(S=$2 awk 'function sq(x) { gsub(/\047/, "\047\"\047\"\047", x); return "\047" x "\047" }
+BEGIN { s = ENVIRON["S"]; n = length(s)
+  for (i = 1; i <= n; i++) { c = substr(s, i, 1); d = substr(s, i + 1, 1)
+    if (q) { if (c == "\\" && (d == "\\" || d == "\047")) { w = w d; i++ } else if (c == "\047") q = 0; else w = w c; continue }
+    if (c == " ") { if (on) out = out " " sq(w); w = ""; on = 0; continue }
+    on = 1
+    if (c == "\047") q = 1
+    else if (c == "\\" && (d == "\\" || d == "\047")) { w = w d; i++ }
+    else if (c ~ /[A-Za-z0-9\/._=:@,+%-]/) w = w c
+    else exit 1 }
+  if (q) exit 1
+  if (on) out = out " " sq(w)
+  print out }') || { echo "fish would refuse: $2" >&2; exit 1; }
+exec /bin/sh -c "$cmd"
 "#,
         );
-        let bin = root.path().join("opt bin");
+        let mut shells = vec![fishlike.to_string_lossy().into_owned()];
+        for name in ["bash", "zsh", "fish"] {
+            let found = std::process::Command::new("sh")
+                .args(["-c", &format!("command -v {name}")])
+                .output()
+                .expect("sh");
+            if found.status.success() {
+                shells.push(String::from_utf8_lossy(&found.stdout).trim().to_owned());
+            }
+        }
+        let folder = root.path().join("it's a folder");
+        let bin = root.path().join("opt's bin");
+        std::fs::create_dir_all(&folder).expect("folder");
         std::fs::create_dir_all(&bin).expect("bin");
         let out = root.path().join("out");
         let agent = bin.join("agent");
         executable(
             &agent,
-            &format!("#!/bin/sh\necho \"started $*\" > '{}'\n", out.display()),
+            &format!(
+                "#!/bin/sh\n{{ pwd; printf '[%s]' \"$@\"; }} > '{}'\n",
+                out.display()
+            ),
         );
-        let line = launch_line(&agent.to_string_lossy(), &["it's".to_owned()]);
-        let ran = std::process::Command::new(&shell)
-            .args(["-c", &line])
-            .env("PATH", "/usr/bin:/bin")
-            .output()
-            .expect("shell");
-        assert!(
-            ran.status.success(),
-            "{}",
-            String::from_utf8_lossy(&ran.stderr)
+        let args: Vec<String> = [
+            "it's",
+            r"C:\Users\me",
+            r"\\d+ and \n",
+            r"\'",
+            "trailing\\",
+            "'",
+            "\\",
+            "two\nlines\n",
+            "$HOME `id` $(id) \"q\" ~ * #{session_name} ; |",
+            "naïve 日本語",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let expected = format!(
+            "{}\n{}",
+            folder.display(),
+            args.iter().map(|a| format!("[{a}]")).collect::<String>()
         );
-        assert_eq!(
-            std::fs::read_to_string(&out).expect("ran"),
-            "started it's\n"
-        );
-        std::fs::remove_file(&out).expect("reset");
-
-        // The same through a real tmux, when this machine has one (detached: no terminal here).
-        if std::process::Command::new("tmux")
+        let line = launch_line(&agent.to_string_lossy(), &args);
+        let folder = folder.to_string_lossy();
+        // Empty when the agent did not run; the assertions name the shell.
+        let read = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !out.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let text = std::fs::read_to_string(&out).unwrap_or_default();
+            let _ = std::fs::remove_file(&out);
+            text
+        };
+        let has_tmux = std::process::Command::new("tmux")
             .arg("-V")
             .output()
-            .is_err()
-        {
-            return;
-        }
-        let tmux = |command: &mut std::process::Command| {
-            command
-                .env_remove("TMUX")
-                .env("TMUX_TMPDIR", root.path())
-                .env("HOME", root.path())
-                .env("SHELL", &shell)
-                .output()
-                .expect("tmux")
-        };
+            .is_ok();
         let script = launch_script().replace("new-session -A", "new-session -d");
-        let started = tmux(std::process::Command::new("sh").args([
-            "-c",
-            &remote_sh(
-                &script,
-                &[&root.path().to_string_lossy(), "noyce-test", &line],
-            ),
-        ]));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !out.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+        for shell in &shells {
+            let run = |tmux: &str, script: &str| {
+                std::process::Command::new(shell)
+                    .args(["-c", &remote_sh(script, &[&folder, tmux, &line])])
+                    .env_remove("TMUX")
+                    .env("TMUX_TMPDIR", root.path())
+                    .env("HOME", root.path())
+                    .env("SHELL", shell)
+                    .env("PATH", "/usr/bin:/bin")
+                    .output()
+                    .expect("shell")
+            };
+            let ran = run("", &launch_script());
+            assert!(
+                ran.status.success(),
+                "{shell}: {}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            assert_eq!(read(), expected, "{shell}, no tmux");
+            if !has_tmux {
+                continue;
+            }
+            let ran = run("noyce-test", &script);
+            let text = read();
+            let _ = std::process::Command::new("tmux")
+                .arg("kill-server")
+                .env("TMUX_TMPDIR", root.path())
+                .output();
+            assert!(
+                ran.status.success(),
+                "{shell} in tmux: {}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            assert_eq!(text, expected, "{shell}, in tmux");
         }
-        tmux(std::process::Command::new("tmux").arg("kill-server"));
-        assert!(
-            started.status.success(),
-            "{}",
-            String::from_utf8_lossy(&started.stderr)
-        );
-        assert_eq!(
-            std::fs::read_to_string(&out).expect("ran in tmux"),
-            "started it's\n"
-        );
     }
 
     /// The machine check against a real host: `NOYCE_LIVE_SSH` (default `oracle-vm`) through
