@@ -318,10 +318,35 @@ fn machine_field(kind: &str) -> Option<&'static str> {
     }
 }
 
-/// Refuses a Remote command that names a folder outside every known project (see [`folder_known`]).
-fn folder_refusal(db: &Database, kind: &str, request: &Value) -> Option<Value> {
+/// A folder a Remote command names: as a project is spelled (an `ssh://` label for a folder on
+/// an SSH machine), and as given (relative to the home folder there unless it starts with `/`).
+type Named = (String, String);
+
+/// The folders a Remote command names, the SSH machine they are on (`None`: this computer), and
+/// the known folders they must be in. `None` when it names none, or names an SSH machine that is
+/// not saved (refused when the task is saved or the chat starts).
+fn named_folders(
+    db: &Database,
+    kind: &str,
+    request: &Value,
+) -> Option<(Vec<Named>, Option<crate::ssh::SshTarget>, Vec<String>)> {
     if kind == "ssh_target_save" {
-        return machine_folder_refusal(db, request);
+        // Saving a machine from a phone may not make a new folder known: a new machine, or
+        // another folder, address, user or port for a saved one, must name a known folder.
+        // Saving a machine as it is (a new name) is fine.
+        let asked = crate::ssh::requested_target(request)?;
+        let label = crate::ssh_remote::workspace_label(&asked, &asked.cwd);
+        let saved = crate::ssh::load_targets(db)
+            .into_iter()
+            .find(|t| t.id == asked.id)
+            .map(|t| crate::ssh_remote::workspace_label(&t, &t.cwd));
+        return (saved.as_deref() != Some(label.as_str())).then(|| {
+            (
+                vec![(label, asked.cwd.clone())],
+                Some(asked),
+                known_folders(db),
+            )
+        });
     }
     // A scheduled task or a chat on an SSH machine names a folder there: it is checked as that
     // machine's folder, never as one on this computer.
@@ -330,7 +355,6 @@ fn folder_refusal(db: &Database, kind: &str, request: &Value) -> Option<Value> {
         .map(str::trim)
         .filter(|id| !id.is_empty());
     let target = match machine {
-        // An unknown machine is refused when the task is saved or the chat starts.
         Some(id) => Some(
             crate::ssh::load_targets(db)
                 .into_iter()
@@ -338,14 +362,17 @@ fn folder_refusal(db: &Database, kind: &str, request: &Value) -> Option<Value> {
         ),
         None => None,
     };
-    let named: Vec<String> = folder_fields(kind)
+    let named: Vec<Named> = folder_fields(kind)
         .iter()
         .filter_map(|field| request.get(*field).and_then(Value::as_str))
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(|path| match &target {
-            Some(target) => crate::ssh_remote::workspace_label(target, path),
-            None => path.to_owned(),
+            Some(target) => (
+                crate::ssh_remote::workspace_label(target, path),
+                path.to_owned(),
+            ),
+            None => (path.to_owned(), path.to_owned()),
         })
         .collect();
     if named.is_empty() {
@@ -358,24 +385,211 @@ fn folder_refusal(db: &Database, kind: &str, request: &Value) -> Option<Value> {
     {
         add_known(&mut known, &folder.to_string_lossy());
     }
+    Some((named, target, known))
+}
+
+/// Refuses a Remote command that names a folder outside every known project (see [`folder_known`]).
+fn folder_refusal(db: &Database, kind: &str, request: &Value) -> Option<Value> {
+    let (named, _, known) = named_folders(db, kind, request)?;
     named
         .iter()
-        .any(|path| !folder_known(&known, path))
+        .any(|(path, _)| !folder_known(&known, path))
         .then(|| refusal(kind, UNKNOWN_FOLDER))
 }
 
-/// Refuses a phone's SSH machine save that would make a new folder known: a new machine, or
-/// another folder, address, user or port for a saved one. The folder must already be a known
-/// project there; saving a machine as it is (a new name) is fine.
-fn machine_folder_refusal(db: &Database, request: &Value) -> Option<Value> {
-    let asked = crate::ssh::requested_target(request)?;
-    let label = crate::ssh_remote::workspace_label(&asked, &asked.cwd);
-    let saved = crate::ssh::load_targets(db)
+/// An SSH machine or a WSL distribution whose folders a phone names.
+#[derive(Debug, Clone)]
+pub(crate) enum Machine {
+    Ssh(crate::ssh::SshTarget),
+    Wsl(String),
+}
+
+/// A folder a phone names on an SSH machine or in WSL that is inside known projects there by its
+/// spelling, with those projects, all as paths on that machine (`~` or `/~` for its home, a
+/// relative folder inside it). A link inside
+/// a project can lead anywhere there, so it must also be inside one of them by its real path,
+/// read on that machine ([`machine_link_refusal`]). `machine` is `None` for an `ssh://` folder
+/// of no saved machine: it cannot be read, so it is refused.
+#[derive(Debug, Clone)]
+pub(crate) struct MachineFolder {
+    machine: Option<Machine>,
+    path: String,
+    roots: Vec<String>,
+}
+
+/// The folders a Remote command names on SSH machines or in WSL that [`folder_known`] accepts by
+/// their spelling inside a known project there (not at one: a known folder itself is fine).
+/// Folders on this computer are already compared by their real path. Blocking.
+pub(crate) fn machine_folders(db: &Database, request: &Value) -> Vec<MachineFolder> {
+    if crate::byovm::is_headless_mode() {
+        return Vec::new();
+    }
+    let kind = request
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let Some((named, target, known)) = named_folders(db, kind, request) else {
+        return Vec::new();
+    };
+    let given_on = target.is_some();
+    let targets: Vec<_> = target
         .into_iter()
-        .find(|t| t.id == asked.id)
-        .map(|t| crate::ssh_remote::workspace_label(&t, &t.cwd));
-    (saved.as_deref() != Some(label.as_str()) && !folder_known(&known_folders(db), &label))
-        .then(|| refusal("ssh_target_save", UNKNOWN_FOLDER))
+        .chain(crate::ssh::load_targets(db))
+        .collect();
+    let label = |t: &crate::ssh::SshTarget, folder: &str| {
+        crate::project_trust::normalize(&crate::ssh_remote::workspace_label(t, folder))
+    };
+    let home = home_spellings();
+    named
+        .into_iter()
+        .map(|(folder, given)| (crate::project_trust::normalize(&folder), given))
+        .filter(|(folder, _)| !known.contains(folder))
+        .filter_map(|(folder, given)| {
+            let (machine, prefix) = if let Some(rest) = folder.strip_prefix("wsl://") {
+                let distro = rest.split('/').next().unwrap_or_default();
+                (Machine::Wsl(distro.to_owned()), format!("wsl://{distro}"))
+            } else if folder.starts_with("ssh://") {
+                let Some(t) = targets
+                    .iter()
+                    .find(|t| folder.starts_with(&format!("{}/", label(t, "/"))))
+                else {
+                    return Some(MachineFolder {
+                        machine: None,
+                        path: folder,
+                        roots: Vec::new(),
+                    });
+                };
+                (Machine::Ssh(t.clone()), label(t, "/"))
+            } else {
+                return None;
+            };
+            let roots: Vec<String> = known
+                .iter()
+                .filter(|root| {
+                    !holds_everything(root, &home) && crate::project_trust::within(&folder, root)
+                })
+                .filter_map(|root| {
+                    // A machine's own folder is read as it was saved (it may be relative).
+                    let saved = match &machine {
+                        Machine::Ssh(t) => targets
+                            .iter()
+                            .find(|saved| saved.id == t.id && label(saved, &saved.cwd) == *root)
+                            .map(|saved| saved.cwd.clone()),
+                        Machine::Wsl(_) => None,
+                    };
+                    saved.or_else(|| root.strip_prefix(&prefix).map(str::to_owned))
+                })
+                .collect();
+            if roots.is_empty() {
+                // Not inside a known project even by its spelling: refused already.
+                return None;
+            }
+            // A folder given for a chosen SSH machine is read as given there: its label spells a
+            // relative folder (inside the home folder) as one at the root.
+            let path = if given_on {
+                given
+            } else {
+                folder.get(prefix.len()..).unwrap_or_default().to_owned()
+            };
+            Some(MachineFolder {
+                machine: Some(machine),
+                path,
+                roots,
+            })
+        })
+        .collect()
+}
+
+/// Prints the real path of each argument on that machine, one per line after a marker: links
+/// resolved through the nearest folder that exists (`cd -P`), `~` or `/~` for the home folder and
+/// a relative folder inside it, an empty line when a link there cannot be followed. POSIX `sh`,
+/// so it runs on any SSH machine and in WSL.
+const REAL_PATHS: &str = r#"printf '\036NOYCE-REAL\036\n'
+for a in "$@"; do
+  case $a in "~"|"/~") a=$HOME;; "~/"*) a=$HOME/${a#"~/"};; "/~/"*) a=$HOME/${a#"/~/"};; /*) ;; *) a=$HOME/$a;; esac
+  rest=
+  while :; do
+    if r=$(cd -P -- "$a" 2>/dev/null && pwd -P); then o=${r%/}$rest; printf '%s\n' "${o:-/}"; break; fi
+    if [ -L "$a" ]; then printf '\n'; break; fi
+    case $a in /*/*) ;; /?*) ;; *) printf '\n'; break;; esac
+    rest=/${a##*/}$rest
+    a=${a%/*}
+    [ -n "$a" ] || a=/
+  done
+done
+"#;
+
+/// The real paths [`REAL_PATHS`] printed for `count` folders, or `None` when its answer is not
+/// one absolute path per folder.
+fn real_paths(stdout: &[u8], count: usize) -> Option<Vec<String>> {
+    let text = std::str::from_utf8(stdout).ok()?;
+    let (_, answer) = text.split_once("\u{1e}NOYCE-REAL\u{1e}\n")?;
+    let lines: Vec<String> = answer
+        .lines()
+        .map(|line| crate::project_trust::normalize(line.trim_end_matches('\r')))
+        .collect();
+    (lines.len() == count && lines.iter().all(|line| line.starts_with('/'))).then_some(lines)
+}
+
+/// Whether the first of `real` (the folder) is inside one of the rest (its projects).
+fn inside_by_real_path(real: &[String]) -> bool {
+    real.split_first().is_some_and(|(folder, roots)| {
+        roots
+            .iter()
+            .any(|root| crate::project_trust::within(folder, root))
+    })
+}
+
+/// Said when Noyce could not read where a folder on an SSH machine or in WSL really is.
+pub(crate) const UNCHECKED_FOLDER: &str = "Noyce could not check where that folder really is on that machine, so it did not use it from your phone. Check that the machine is on and reachable, then try again, or start the chat from Noyce on your computer.";
+
+/// How long reading real paths on an SSH machine or in WSL may take.
+const REAL_PATH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Reads the real paths of `paths` on `machine`.
+async fn read_real_paths(machine: &Machine, paths: &[&str]) -> Option<Vec<String>> {
+    let stdout = match machine {
+        Machine::Ssh(target) => {
+            crate::ssh_remote::run_raw(target, REAL_PATHS, paths, None, REAL_PATH_TIMEOUT)
+                .await
+                .ok()
+                .filter(|ran| ran.code == 0)?
+                .stdout
+        }
+        Machine::Wsl(distro) => {
+            let args = crate::credential_sync::wsl_args(distro, REAL_PATHS, paths)?;
+            let command = tokio::process::Command::from(crate::credential_sync::wsl_exe(&args));
+            let work = crate::ssh_remote::run_piped(command, None, 64 * 1024, 64 * 1024);
+            let output = tokio::time::timeout(REAL_PATH_TIMEOUT, work)
+                .await
+                .ok()?
+                .ok()?;
+            output.status.success().then_some(output.stdout)?
+        }
+    };
+    real_paths(&stdout, paths.len())
+}
+
+/// Refuses a Remote command whose folder on an SSH machine or in WSL is inside a known project
+/// only by its spelling: a link there leads out of it. Fails closed: a machine that does not
+/// answer, or an answer Noyce cannot read, refuses the command.
+pub(crate) async fn machine_link_refusal(kind: &str, folders: Vec<MachineFolder>) -> Option<Value> {
+    for folder in folders {
+        let Some(machine) = &folder.machine else {
+            return Some(refusal(kind, UNCHECKED_FOLDER));
+        };
+        let paths: Vec<&str> = std::iter::once(folder.path.as_str())
+            .chain(folder.roots.iter().map(String::as_str))
+            .collect();
+        match read_real_paths(machine, &paths).await {
+            None => return Some(refusal(kind, UNCHECKED_FOLDER)),
+            Some(real) if !inside_by_real_path(&real) => {
+                return Some(refusal(kind, UNKNOWN_FOLDER));
+            }
+            Some(_) => {}
+        }
+    }
+    None
 }
 
 /// The real spelling of a folder on this computer: links, `/private/var` and Windows short
@@ -469,18 +683,26 @@ pub(crate) fn known_folders(db: &Database) -> Vec<String> {
     known
 }
 
-/// A folder that holds everything (a drive or WSL root, `/`, the home folder, an SSH machine's
-/// root or home): naming it is fine when it is known, but it does not make every folder under
-/// it a project.
-/// `home` holds the home folder's spellings ([`home_spellings`]).
+/// A folder that holds everything: a drive or filesystem root, a home folder or any folder above
+/// one (`/home`, `/Users`, `C:/Users`, and this computer's home and its parents), on this
+/// computer, in WSL or on an SSH machine. Naming it is fine when it is known, but it does not
+/// make every folder under it a project.
+/// `home` holds this computer's home folder spellings ([`home_spellings`]).
 fn holds_everything(folder: &str, home: &[String]) -> bool {
-    folder == "/"
-        || folder.ends_with(":/")
-        || folder
-            .strip_prefix("wsl://")
-            .is_some_and(|rest| !rest.trim_end_matches('/').contains('/'))
-        || folder.strip_prefix("ssh://").is_some_and(remote_home)
-        || home.iter().any(|home| folder == home)
+    if let Some(rest) = folder
+        .strip_prefix("wsl://")
+        .or_else(|| folder.strip_prefix("ssh://"))
+    {
+        return remote_home(rest);
+    }
+    let path = match folder.as_bytes() {
+        [drive, b':', ..] if drive.is_ascii_alphabetic() => &folder[2..],
+        _ => folder,
+    };
+    home_or_above(path)
+        || home
+            .iter()
+            .any(|home| crate::project_trust::within(home, folder))
 }
 
 /// This computer's home folder as written and by its real path.
@@ -493,24 +715,33 @@ fn home_spellings() -> Vec<String> {
     home
 }
 
-/// Whether the part of an `ssh://` label after the scheme is the machine's root or a home
-/// folder there (`~`, `/root`, `/home/<user>`, `/Users/<user>`, or the folder holding them).
+/// Whether the part of a `wsl://` or `ssh://` label after the distro or machine is the root or
+/// a home folder there (see [`home_or_above`]).
 fn remote_home(label: &str) -> bool {
-    let Some((_, path)) = label.split_once('/') else {
-        return true;
-    };
+    label
+        .split_once('/')
+        .is_none_or(|(_, path)| home_or_above(path))
+}
+
+/// Whether a path (without a drive) is the root, a home folder (`~`, `/root`,
+/// `/home/<user>`, `/Users/<user>`) or the folder holding them.
+fn home_or_above(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    matches!(
-        parts.as_slice(),
-        [] | ["~"] | ["root"] | ["home" | "Users"] | ["home" | "Users", _]
-    )
+    let homes =
+        |part: &str| part.eq_ignore_ascii_case("home") || part.eq_ignore_ascii_case("users");
+    match parts.as_slice() {
+        [] | ["~"] | ["root"] => true,
+        [first] | [first, _] => homes(first),
+        _ => false,
+    }
 }
 
 /// Whether `path` is a known folder (normalized, see [`known_folders`]) or inside one. A `..`
 /// step is refused outright. A folder on this computer is compared by its real path (see
 /// [`real_spelling`]), as the known folders also are: a project reached through a link, a short
 /// Windows name or `/var` for `/private/var` matches, and a link inside a project cannot lead
-/// out of it. WSL, network share and SSH folders are compared by their spelling. Blocking.
+/// out of it. WSL, network share and SSH folders are compared by their spelling (a WSL or SSH
+/// folder inside a project is then also read on its machine, see [`machine_folders`]). Blocking.
 pub(crate) fn folder_known(known: &[String], path: &str) -> bool {
     if path.split(['/', '\\']).any(|step| step == "..") {
         return false;
@@ -749,6 +980,56 @@ mod tests {
             &k,
             &std::path::Path::new(&home).join("other").to_string_lossy()
         ));
+    }
+
+    /// A chat once started in `/home`, `C:\Users`, another person's home or above this
+    /// computer's home folder does not make every folder under it known to a phone.
+    #[test]
+    fn a_folder_above_or_at_a_home_folder_is_no_project_root() {
+        let home = noyce_platform::user_home_dir();
+        let above: Vec<String> = home
+            .ancestors()
+            .skip(1)
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .collect();
+        let mut folders = vec![
+            "/home",
+            "/Users/",
+            r"C:\Users",
+            r"c:\users\bob",
+            "/home/bob",
+            "/root",
+            r"\\wsl$\Ubuntu\home",
+            r"\\wsl.localhost\Ubuntu\home\ada",
+            "ssh://dev@vm/home",
+        ];
+        folders.extend(above.iter().map(String::as_str));
+        let k = known(&folders);
+        for asked in [
+            "/home/bob/secrets",
+            "/home/alice",
+            "/Users/ada/.ssh",
+            r"C:\Users\Ada\AppData",
+            r"C:\Users\bob\.aws",
+            "/root/.ssh",
+            r"\\wsl$\Ubuntu\home\ada\.ssh",
+            r"\\wsl$\Ubuntu\home\eve",
+            "ssh://dev@vm/home/dev/.ssh",
+            &home.join(".ssh").to_string_lossy(),
+        ] {
+            assert!(!folder_known(&k, asked), "{asked}");
+        }
+        // Each is still known by itself, and real projects below a home folder still count.
+        assert!(folder_known(&k, "/home"));
+        assert!(folder_known(&k, r"C:\Users"));
+        let k = known(&[
+            "/home/bob/app",
+            r"C:\Users\Ada\src\site",
+            r"\\wsl$\Ubuntu\home\ada\api",
+        ]);
+        assert!(folder_known(&k, "/home/bob/app/src"));
+        assert!(folder_known(&k, r"C:\Users\Ada\src\site\docs"));
+        assert!(folder_known(&k, r"\\wsl$\Ubuntu\home\ada\api\src"));
     }
 
     #[cfg(unix)]
@@ -1008,5 +1289,144 @@ mod tests {
         assert!(!refused(
             json!({"type": "automation_job_create", "machine_id": "vm", "repo": "/opt/tools"})
         ));
+    }
+
+    /// Issue S9: SSH and WSL folders match their projects by spelling, so a link inside a known
+    /// project there could name a folder outside it. Each one inside a project (not at it) is
+    /// read on its machine with its projects, and a machine Noyce cannot read is refused.
+    #[test]
+    fn a_folder_inside_an_ssh_or_wsl_project_is_read_where_it_really_is() {
+        let db = Database::open_in_memory().expect("db");
+        db.conn_execute_pref(
+            "ssh_targets",
+            r#"[{"id":"vm","host":"vm.example","user":"dev","cwd":"/srv/site"},
+                {"id":"rel","host":"rel.example","user":"dev","cwd":"site"}]"#,
+        )
+        .expect("ssh targets");
+        db.save_conversation_launch(
+            "wsl-chat",
+            "codex",
+            r"\\wsl.localhost\Ubuntu\home\me\proj",
+            None,
+        )
+        .expect("wsl chat");
+        db.conn_execute_pref(
+            "ssh_cloned_folders",
+            &json!(["ssh://dev@gone.example/srv/app"]).to_string(),
+        )
+        .expect("clones");
+        let launch = |target: &str, folder: &str| json!({"type": "ssh_launch", "target_id": target, "agent": "codex", "folder": folder});
+        let trust =
+            |folder: &str| json!({"type": "set_project_trust", "folder": folder, "level": "full"});
+        let checked = |request: &Value| {
+            // By spelling, every one of these is inside a known project.
+            assert!(remote_refusal(&db, request).is_none(), "{request}");
+            machine_folders(&db, request)
+                .into_iter()
+                .map(|folder| {
+                    let machine = match folder.machine {
+                        Some(Machine::Ssh(t)) => t.id,
+                        Some(Machine::Wsl(distro)) => format!("wsl:{distro}"),
+                        None => "unknown".to_owned(),
+                    };
+                    (machine, folder.path, folder.roots)
+                })
+                .collect::<Vec<_>>()
+        };
+        let one = |machine: &str, path: &str, roots: &[&str]| {
+            vec![(
+                machine.to_owned(),
+                path.to_owned(),
+                roots.iter().map(|root| (*root).to_owned()).collect(),
+            )]
+        };
+        assert_eq!(
+            checked(&launch("vm", "/srv/site/link")),
+            one("vm", "/srv/site/link", &["/srv/site"])
+        );
+        assert_eq!(
+            checked(&trust("ssh://dev@vm.example/srv/site/link")),
+            one("vm", "/srv/site/link", &["/srv/site"])
+        );
+        // A relative folder there is inside the home folder, as the chat would start in it.
+        assert_eq!(
+            checked(&launch("rel", "site/app")),
+            one("rel", "site/app", &["site"])
+        );
+        assert_eq!(
+            checked(&trust(r"\\wsl.localhost\Ubuntu\home\me\proj\link")),
+            one("wsl:ubuntu", "/home/me/proj/link", &["/home/me/proj"])
+        );
+        // An SSH folder of no saved machine cannot be read there: it is refused.
+        assert_eq!(
+            checked(&trust("ssh://dev@gone.example/srv/app/x")),
+            one("unknown", "ssh://dev@gone.example/srv/app/x", &[])
+        );
+        // A known folder itself, and folders on this computer (compared by their real path
+        // here), are not read again.
+        assert!(checked(&launch("vm", "/srv/site")).is_empty());
+        assert!(checked(&json!({"type": "ssh_launch", "target_id": "vm"})).is_empty());
+        assert!(checked(&trust(r"\\wsl.localhost\Ubuntu\home\me\proj")).is_empty());
+    }
+
+    /// The script that reads real paths on an SSH machine or in WSL, run here by `sh`: a link out
+    /// of a project is outside it, a folder not made yet and a home-relative folder are inside,
+    /// and a broken link cannot be read.
+    #[cfg(unix)]
+    #[test]
+    fn real_paths_there_follow_links_out_of_a_project() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().canonicalize().expect("real");
+        let project = home.join("proj");
+        std::fs::create_dir_all(project.join("src")).expect("project");
+        std::fs::create_dir_all(home.join("outside")).expect("outside");
+        std::os::unix::fs::symlink(home.join("outside"), project.join("escape")).expect("link");
+        std::os::unix::fs::symlink(home.join("missing"), project.join("broken")).expect("link");
+        let read = |paths: &[&str]| {
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(REAL_PATHS)
+                .arg("sh")
+                .args(paths)
+                .env("HOME", &home)
+                .output()
+                .expect("sh");
+            real_paths(&out.stdout, paths.len())
+        };
+        let proj = project.to_string_lossy().into_owned();
+        let inside =
+            |path: &str, root: &str| inside_by_real_path(&read(&[path, root]).expect("read"));
+        assert!(inside(&format!("{proj}/src"), &proj));
+        assert!(inside(&format!("{proj}/new/deeper"), &proj));
+        assert!(inside("~/proj/src", "/~/proj"));
+        assert!(inside("proj/new", "~/proj"));
+        assert!(!inside(&format!("{proj}/escape"), &proj));
+        assert!(!inside(&format!("{proj}/escape/deeper"), &proj));
+        assert!(!inside("/~/proj/escape", "proj"));
+        assert_eq!(read(&[&format!("{proj}/broken/x"), &proj]), None);
+        // An answer that is not one absolute path per folder is not read.
+        assert_eq!(real_paths(b"\x1eNOYCE-REAL\x1e\n/a\n", 2), None);
+        assert_eq!(real_paths(b"/a\n/b\n", 2), None);
+    }
+
+    /// A machine Noyce cannot read refuses the command rather than letting it through.
+    #[tokio::test]
+    async fn an_ssh_or_wsl_folder_that_cannot_be_read_is_refused() {
+        let unread = |machine: Option<Machine>| MachineFolder {
+            machine,
+            path: "/srv/site/link".into(),
+            roots: vec!["/srv/site".into()],
+        };
+        for machine in [None, Some(Machine::Wsl("not a distro!".into()))] {
+            let reply = machine_link_refusal("ssh_launch", vec![unread(machine)])
+                .await
+                .expect("refused");
+            assert_eq!(reply["message"], UNCHECKED_FOLDER);
+        }
+        assert!(
+            machine_link_refusal("ssh_launch", Vec::new())
+                .await
+                .is_none()
+        );
     }
 }

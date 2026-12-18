@@ -24,7 +24,7 @@ use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -627,32 +627,37 @@ async fn broker_post(
     Err(BrokerError::Rejected { code, message })
 }
 
-/// Which providers the sign-in service can sign in to right now. Every Settings page reads the
-/// connections, so one answer (or failure) serves for a minute and one request is out at a time.
-async fn broker_config(endpoints: &Endpoints) -> Option<BTreeMap<String, bool>> {
-    type Answer = Option<BTreeMap<String, bool>>;
-    static LAST: Mutex<Option<(String, Instant, Answer)>> = Mutex::const_new(None);
-    let mut last = LAST.lock().await;
-    if let Some((broker, at, answer)) = last.as_ref()
-        && *broker == endpoints.broker
-        && at.elapsed() < Duration::from_secs(60)
-    {
-        return answer.clone();
+/// Providers the sign-in service said it cannot sign in to, when the person last pressed Sign in.
+/// Settings lists connections from this and the saved records only, so opening it contacts no
+/// service: the sign-in service is asked only when the person presses Sign in.
+static NOT_SET_UP: std::sync::Mutex<BTreeSet<&'static str>> =
+    std::sync::Mutex::new(BTreeSet::new());
+
+fn note_set_up(provider: Provider, set_up: bool) {
+    if let Ok(mut not_set_up) = NOT_SET_UP.lock() {
+        if set_up {
+            not_set_up.remove(provider.id());
+        } else {
+            not_set_up.insert(provider.id());
+        }
     }
-    let answer: Answer = async {
-        let reply: Value = http()
-            .get(format!("{}/api/oauth/config", endpoints.broker))
-            .send()
-            .await
-            .ok()?
-            .json()
-            .await
-            .ok()?;
-        serde_json::from_value(reply["providers"].clone()).ok()
-    }
-    .await;
-    *last = Some((endpoints.broker.clone(), Instant::now(), answer.clone()));
-    answer
+}
+
+/// The connections Settings lists for `records`: whether signing in can be offered (`false` only
+/// after the sign-in service said it is not set up for that provider). Reads nothing remote.
+fn listing(records: &BTreeMap<String, Connection>) -> Vec<Value> {
+    let not_set_up = NOT_SET_UP.lock().map(|n| n.clone()).unwrap_or_default();
+    Provider::ALL
+        .into_iter()
+        .map(|p| {
+            json!({
+                "provider": p.id(),
+                "name": p.name(),
+                "connection": records.get(p.id()),
+                "sign_in_available": !not_set_up.contains(p.id()),
+            })
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -728,7 +733,13 @@ pub(crate) async fn start(
         &json!({"challenge": pkce_challenge(&verifier), "port": port}),
     )
     .await
-    .map_err(|e| e.message(provider))?;
+    .map_err(|e| {
+        if matches!(&e, BrokerError::Rejected { code, .. } if code == "not_configured") {
+            note_set_up(provider, false);
+        }
+        e.message(provider)
+    })?;
+    note_set_up(provider, true);
     let (Some(url), Some(state)) = (reply["authorize_url"].as_str(), reply["state"].as_str())
     else {
         return Err(format!(
@@ -1144,7 +1155,7 @@ fn provider_or_404(id: &str) -> Result<Provider, (StatusCode, Json<Value>)> {
 }
 
 /// `GET /api/v1/connections`: every provider with its connection (if any) for the active
-/// profile, and whether the sign-in service can sign in to it.
+/// profile, and whether signing in can be offered (see [`listing`]).
 pub(crate) async fn list_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -1158,20 +1169,9 @@ pub(crate) async fn list_handler(
         let records = load_records(&guard, &profile);
         (profile, records)
     };
-    let available = broker_config(&Endpoints::live()).await;
-    let items: Vec<Value> = Provider::ALL
-        .into_iter()
-        .map(|p| {
-            json!({
-                "provider": p.id(),
-                "name": p.name(),
-                "connection": records.get(p.id()),
-                // null when the sign-in service could not be asked.
-                "sign_in_available": available.as_ref().map(|a| a.get(p.id()).copied().unwrap_or(false)),
-            })
-        })
-        .collect();
-    Ok(Json(json!({"profile_id": profile, "items": items})))
+    Ok(Json(
+        json!({"profile_id": profile, "items": listing(&records)}),
+    ))
 }
 
 /// `GET /api/v1/connections/github/installations`: `{installations, install_url}`, where

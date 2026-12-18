@@ -390,8 +390,9 @@ pub(crate) async fn project_trusted(
         // The project's trust level already answers what it covers (edits, commands). A
         // remembered project never answers a request to leave the agent's own sandbox.
         // A run nobody watches, or a chat Noyce restarted on its own, never gets Skip all.
-        let unattended = crate::automation_runs::unattended_session(&guard, &agent, &session_id)
-            || crate::project_trust::started_below_skip_all(&agent, &session_id);
+        let unattended =
+            crate::automation_runs::unattended_session(&guard, &agent, &session_id, Some(&path))
+                || crate::project_trust::started_below_skip_all(&agent, &session_id);
         crate::project_trust::covers(std::path::Path::new(&path), &agent, &tool, unattended)
             || (!crate::project_trust::leaves_sandbox(&agent, &tool)
                 && guard

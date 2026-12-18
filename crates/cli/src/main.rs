@@ -109,6 +109,9 @@ enum Commands {
         #[arg(long)]
         purge: bool,
     },
+    /// Print this machine's sign-in sync code. Type it on your other computer to approve this
+    /// machine there (for a VM or server you reach over SSH).
+    SignInCode,
     /// Add or remove the optional Claude Code hooks (guardrail and phone approvals).
     Integrate {
         /// Agent to integrate (currently `claude`).
@@ -354,6 +357,9 @@ async fn main() -> Result<()> {
         Commands::Open { port } => cmd_daemon(&db_path, port, true, false).await,
         Commands::Dashboard { port } => cmd_daemon(&db_path, port, true, false).await,
         Commands::Install => cmd_install(&db_path),
+        Commands::SignInCode => noyce_daemon::sign_in_sync_code()
+            .map(|code| println!("This machine's sign-in sync code: {code}\nType it on the computer that approves this machine, under Settings > Machines > Sign-in sync."))
+            .map_err(anyhow::Error::msg),
         Commands::Uninstall { purge } => cmd_uninstall(purge),
         Commands::Integrate {
             agent,
@@ -2445,6 +2451,13 @@ mod host_cli_tests {
             })
         ));
         assert!(Cli::try_parse_from(["noyce", "daemon", "--headless", "--open"]).is_err());
+        // A VM or server without a screen shows its sign-in sync code here.
+        assert!(matches!(
+            Cli::try_parse_from(["noyce", "sign-in-code"])
+                .expect("sign-in-code")
+                .command,
+            Some(Commands::SignInCode)
+        ));
 
         let doctor =
             Cli::try_parse_from(["noyce", "doctor", "--headless", "--json"]).expect("doctor");

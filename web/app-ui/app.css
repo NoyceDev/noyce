@@ -870,6 +870,15 @@ a.btn { text-decoration: none; cursor: pointer; }
 .set-form > button { margin-top: var(--s2); justify-self: start; }
 .money-input { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
 .money-input input { width: 110px; }
+/* Sign-in sync: a host's code, typed from that host's own screen. */
+.pair-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); flex: 0 0 auto; max-width: 100%; }
+.set-row .pair-form input.pair-code { box-sizing: border-box; width: 29ch; max-width: 100%; height: var(--h-sm); padding: 0 var(--s2); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: 500 13px/1 var(--mono); letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
+.pair-code::placeholder { color: var(--muted); opacity: 1; }
+.set-row .pair-form input.pair-code[aria-invalid='true'] { border-color: var(--danger); }
+/* Under the field, as wide as the form, without widening it. */
+.pair-error { flex-basis: 100%; width: 0; min-width: 100%; margin: 0; }
+.pair-own { font-size: 14px; letter-spacing: 0.02em; padding: 4px 8px; user-select: all; white-space: nowrap; }
+.pair-warn { color: var(--warn); }
 
 /* Pages (Insights, Automations) */
 .page { flex: 1; overflow-y: auto; }

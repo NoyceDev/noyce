@@ -1100,14 +1100,16 @@ mod tests {
             &json!({"type": "set_project_trust", "folder": trusted, "level": "edits"}),
         )
         .await;
+        // As the background watch sees a host: by its own id, with no chat open.
         let answers = |chat: &str, path: &str| {
             let db = Arc::clone(&db);
-            let mut record = host(chat, path);
+            let mut record = host(&format!("pty-{chat}"), path);
             record.agent = "codex".into();
-            let id = format!("codex:{chat}");
-            async move { crate::session_setup::answers_trust(&db, &id, &record).await }
+            async move { crate::session_setup::answers_trust(&db, &record).await }
         };
         assert_eq!(level_for(Path::new(&remembered)), Level::Ask);
+        // The level alone (what the background watch used to ask) misses a remembered project.
+        assert!(!answers_folder_question(&db, &host("pty-a", &remembered)).await);
         assert!(answers("a", &remembered).await, "remembered at Ask");
         assert!(!answers("b", &plain).await, "neither level nor remembered");
         assert!(answers("c", &trusted).await, "level above Ask");

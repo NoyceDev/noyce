@@ -58,7 +58,7 @@ fn panel_url(bearer: &str) -> impl Fn(&str, &str) -> String + '_ {
     }
 }
 
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() / 4 * 3);
     let mut acc = 0u32;
     let mut bits = 0u32;

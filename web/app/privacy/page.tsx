@@ -115,7 +115,8 @@ export default function Page() {
           noyce.dev at <code>/api/oauth</code>. It exists so the app does not have to carry the services&apos; app
           secrets. Your browser goes to the service you chose, approves there, and comes back through noyce.dev to
           Noyce on your computer. Noyce then trades the one-time code for tokens through the same service, and
-          renews them through it when they expire.
+          renews them through it when they expire. Noyce contacts the service only when you press Sign in, then to
+          renew or revoke that sign-in; opening Settings does not contact it.
         </p>
         <ul>
           <li>The sign-in service stores nothing. The tokens pass through it on their way to your computer and are not kept there.</li>

@@ -1,13 +1,14 @@
 // Settings > Machines > Sign-in sync: keeps each chosen agent's sign-in the same on your machines.
 // The desktop does the work (crates/daemon/src/credential_sync.rs); this shows it and changes it,
 // on the desktop or, for a VM, on the host picked over Remote.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Source } from '../data/source';
 import { loadMachines, machineName, type SshTarget } from '../data/machines';
 import { Group, Row, Switch } from './Settings';
 
 type Agent = { id: string; name: string; on: boolean; available: boolean; note?: string | null };
-type Host = { id: string; name: string; items: string[]; approved: boolean; fingerprint: string };
+/** Another host on the account. It carries no code: the person types the one that host shows. */
+type Host = { id: string; name: string; items: string[]; approved: boolean; since?: string; same_name?: boolean };
 type View = {
   enabled: boolean;
   /** Asked from a phone or browser for a computer with a screen: shown, not changed. */
@@ -26,6 +27,53 @@ type View = {
 };
 
 const POLL_MS = 20000;
+
+/** A host's code: 20 hex digits, read in groups of four. Paste, spaces, dashes and capitals are fine. */
+const CODE_DIGITS = 20;
+const codeDigits = (text: string) => text.toLowerCase().replace(/[^0-9a-f]/g, '').slice(0, CODE_DIGITS);
+const grouped = (digits: string) => digits.replace(/(.{4})(?=.)/g, '$1 ');
+
+function listed(since?: string) {
+  const at = since ? new Date(since) : null;
+  return at && !Number.isNaN(at.getTime()) ? `Added ${at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. ` : '';
+}
+
+/** Approving a host takes the code that host shows as its own, typed here; the desktop compares it. */
+function ApproveHost({ source, host, locked, onApproved }: { source: Source; host: Host; locked: boolean; onApproved: () => void }) {
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
+  const id = `pair-code-${host.id}`;
+  const complete = code.length === CODE_DIGITS;
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!complete || busy || locked) return;
+    setBusy(true);
+    setError('');
+    try {
+      await source.command({ type: 'credential_sync', action: 'approve', host_id: host.id, code }, 'credential_sync', 15000);
+      onApproved();
+    } catch (e) {
+      setError(e instanceof Error && e.message ? e.message : 'Noyce did not answer. Try again.');
+      field.current?.focus();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="pair-form" noValidate onSubmit={(e) => void submit(e)}>
+      <input
+        ref={field} id={id} className="pair-code" value={grouped(code)} readOnly={busy} disabled={locked}
+        onChange={(e) => { setCode(codeDigits(e.target.value)); setError(''); }}
+        aria-label={`Code shown on ${host.name}`} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-error` : undefined}
+        placeholder="0000 0000 0000 0000 0000" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+      />
+      <button type="submit" className="btn primary sm" disabled={locked || busy || !complete}>{busy ? 'Approving...' : 'Approve'}</button>
+      {error && <p id={`${id}-error`} className="error small pair-error" role="alert">{error}</p>}
+    </form>
+  );
+}
 
 /** `host` names the computer the phone or website is connected to; the desktop leaves it out. */
 export function SignInSync({ source, host }: { source: Source; host?: string }) {
@@ -86,7 +134,16 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
         </Row>
         {view.read_only && <p className="set-desc">Sign-in sync on a computer is changed in Noyce on that computer.</p>}
         {!view.enabled && view.withdrawing && <p className="set-desc">Turning off: this machine&apos;s key stays listed in your account until Noyce reaches it again.</p>}
-        {view.enabled && <p className="set-desc">{view.fingerprint ? <>This machine&apos;s code: <code>{view.fingerprint}</code></> : 'This machine gets its code after its first sync with your account.'}</p>}
+        {view.enabled && (
+          <Row
+            title="This machine's code"
+            desc={view.fingerprint
+              ? <>Type it on your other computers and VMs to approve this machine there. On a machine without a screen, run <code>noyce sign-in-code</code>.</>
+              : 'This machine gets its code after its first sync with your account.'}
+          >
+            {view.fingerprint && <code className="pair-own">{view.fingerprint}</code>}
+          </Row>
+        )}
         {view.enabled && view.agents.map((a) => (
           <Row key={a.id} title={a.name} desc={a.note || (a.on ? 'Waiting for the next sync.' : 'Not synced.')}>
             <Switch label={`Sync the ${a.name} sign-in`} disabled={locked || (!a.available && !a.on)} on={a.on} onChange={(on) => void send({ action: 'set', items: on ? [...chosen, a.id] : chosen.filter((id) => id !== a.id) })} />
@@ -98,15 +155,18 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
       {view.enabled && (
         <Group title="Noyce hosts on your account">
           {view.hosts.length === 0 && <p className="set-desc">Turn on sign-in sync in Settings &gt; Machines on your other computers and VMs; they appear here to approve.</p>}
-          {view.hosts.map((h) => (
-            <Row key={h.id} title={h.name} desc={h.approved
-              ? `Approved. Syncs ${names(h.items)}.`
-              : `Its code here: ${h.fingerprint}. Approve only if ${h.name} shows exactly this code as its own, then approve this machine there after checking this machine's code the same way. Wants ${names(h.items)}.`}>
-              <button type="button" className={h.approved ? 'btn outline sm' : 'btn primary sm'} disabled={locked} onClick={() => void send(h.approved ? { action: 'forget', host_id: h.id } : { action: 'approve', host_id: h.id, fingerprint: h.fingerprint })}>
-                {h.approved ? 'Stop syncing' : 'Approve'}
-              </button>
+          {view.hosts.map((h) => (h.approved ? (
+            <Row key={h.id} title={h.name} desc={`Approved. Syncs ${names(h.items)}.`}>
+              <button type="button" className="btn outline sm" disabled={locked} onClick={() => void send({ action: 'forget', host_id: h.id })}>Stop syncing</button>
             </Row>
-          ))}
+          ) : (
+            <Row key={h.id} title={h.name} desc={<>
+              {listed(h.since)}Wants {names(h.items)}. To approve it, type the code {h.name} shows as its own under Settings &gt; Machines &gt; Sign-in sync, or by running <code>noyce sign-in-code</code> on a machine without a screen.
+              {h.same_name && <span className="pair-warn"> Another host on your account has this name. Only the code on the machine itself tells them apart.</span>}
+            </>}>
+              <ApproveHost source={source} host={h} locked={locked} onApproved={() => void send()} />
+            </Row>
+          )))}
         </Group>
       )}
       {view.enabled && targets.length > 0 && (

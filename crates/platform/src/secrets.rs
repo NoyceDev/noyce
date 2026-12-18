@@ -1,6 +1,7 @@
-//! OS-protected secret storage for integration credentials (Windows DPAPI,
-//! macOS Keychain, Linux Secret Service). Secrets are never written in
-//! plaintext and never logged.
+//! OS-protected secret storage for integration credentials: Windows DPAPI, the macOS Keychain
+//! (a long secret split over several Keychain items), and the Linux Secret Service. Where Linux
+//! has no Secret Service (a server, WSL, `NOYCE_HEADLESS=1`), secrets are kept in owner-only
+//! `0600` files under `<NOYCE_HOME>/secrets/`, readable by that user. Secrets are never logged.
 
 use crate::{Error, noyce_home, write_private_file};
 use std::io;
@@ -44,6 +45,7 @@ fn file_secret_path_in(base: &Path, name: &str) -> PathBuf {
 }
 
 #[cfg(unix)]
+#[cfg_attr(target_os = "macos", allow(dead_code))] // macOS keeps secrets in the Keychain only
 fn restrict_secret_dir_700(dir: &Path) -> Result<(), Error> {
     use std::os::unix::fs::PermissionsExt as _;
     let meta = std::fs::symlink_metadata(dir)?;
@@ -60,7 +62,7 @@ fn restrict_secret_dir_700(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
 fn save_file_secret_at(path: &Path, value: &str) -> Result<(), Error> {
     if let Ok(meta) = std::fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
@@ -159,7 +161,7 @@ pub fn secret_backend_label() -> &'static str {
     }
     #[cfg(target_os = "macos")]
     {
-        "macOS Keychain, with an owner-only 0600 file fallback"
+        "macOS Keychain"
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -280,118 +282,214 @@ fn delete_secret_at(path: &std::path::Path) -> Result<(), Error> {
     }
 }
 
-/// The `security -i` command line that stores `value`, or `None` when it is too long for one.
-/// The secret goes in as hex (`-X`) on stdin, never in argv where process lists show it, so
-/// quotes, spaces, backslashes or newlines in it cannot break out of the command. `security -i`
-/// reads at most 4095 bytes a line and runs the rest as a new command, so a longer secret
-/// (over about 2,000 bytes) is kept in the owner-only file store instead.
+/// A Keychain item's service name: `com.gnomcode.<name>`, and for one piece of a long secret
+/// `com.gnomcode.<name>.<generation>.<index>` (names hold no `.`, so the two never meet).
 #[cfg(any(target_os = "macos", test))]
-fn keychain_add_line(name: &str, value: &str) -> Option<String> {
-    use std::fmt::Write as _;
-    let mut line = format!("add-generic-password -U -s com.gnomcode.{name} -a {KEYSTORE_ID} -X \"");
-    for byte in value.bytes() {
-        let _ = write!(line, "{byte:02x}");
+fn keychain_service(name: &str, piece: Option<(&str, usize)>) -> String {
+    match piece {
+        None => format!("com.gnomcode.{name}"),
+        Some((generation, index)) => format!("com.gnomcode.{name}.{generation}.{index}"),
     }
-    line.push_str("\"\n");
-    (line.len() <= 4095).then_some(line)
 }
 
-/// Whether a Keychain add of `value` holds, from what `security find-generic-password -w` read
-/// back: `true` as saved; `false` stored, but printed as hex (it does that for a secret with
-/// unprintable bytes), so loading it would not return it and the file store keeps it instead.
-/// Missing or different: the add failed, whatever `security -i` exited with.
+/// What the item `com.gnomcode.<name>` holds for a secret kept in pieces.
 #[cfg(any(target_os = "macos", test))]
-fn keychain_read_back(value: &str, read: Option<&str>) -> Result<bool, Error> {
+const KEYCHAIN_MANIFEST: &str = "noyce-pieces-v1:";
+/// Hex characters per piece: `security -i` reads at most 4095 bytes a line.
+#[cfg(any(target_os = "macos", test))]
+const KEYCHAIN_PIECE: usize = 3600;
+
+/// The `security -i` lines that store `value` in the Keychain: the secret as hex, in pieces that
+/// each fit on one line, under a new `generation`, then the manifest naming that generation and
+/// how many pieces it has. Hex keeps every piece printable, so `security -w` reads it back as
+/// saved, and keeps the secret out of argv, where process lists show it. The manifest goes
+/// last, so a save cut short leaves the previous secret readable.
+#[cfg(any(target_os = "macos", test))]
+fn keychain_save_lines(name: &str, value: &str, generation: &str) -> Vec<String> {
     use std::fmt::Write as _;
     let mut hex = String::with_capacity(value.len() * 2);
     for byte in value.bytes() {
         let _ = write!(hex, "{byte:02x}");
     }
-    match read {
-        Some(read) if read == value => Ok(true),
-        Some(read) if read.eq_ignore_ascii_case(&hex) => Ok(false),
-        _ => Err(io::Error::other("macOS Keychain save failed").into()),
-    }
+    let pieces: Vec<&str> = hex
+        .as_bytes()
+        .chunks(KEYCHAIN_PIECE)
+        .filter_map(|piece| std::str::from_utf8(piece).ok())
+        .collect();
+    let add = |service: String, text: &str| {
+        format!("add-generic-password -U -s {service} -a {KEYSTORE_ID} -w {text}\n")
+    };
+    let mut lines: Vec<String> = pieces
+        .iter()
+        .enumerate()
+        .map(|(index, piece)| add(keychain_service(name, Some((generation, index))), piece))
+        .collect();
+    lines.push(add(
+        keychain_service(name, None),
+        &format!("{KEYCHAIN_MANIFEST}{generation}:{}", pieces.len()),
+    ));
+    lines
 }
 
-/// Saves to the Keychain, or to the owner-only file store when the Keychain cannot hold it as
-/// it is (see [`keychain_add_line`] and [`keychain_read_back`]). Only one of them holds a name.
-#[cfg(target_os = "macos")]
-fn save_secret_os(name: &str, value: &str) -> Result<(), Error> {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-    let file = file_secret_path_in(&noyce_home(), name);
-    if let Some(line) = keychain_add_line(name, value) {
-        let mut child = Command::new("security")
-            .arg("-i")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let written = child
-            .stdin
-            .take()
-            .map(|mut stdin| stdin.write_all(line.as_bytes()));
-        let status = child.wait()?;
-        if !matches!(written, Some(Ok(()))) || !status.success() {
-            return Err(io::Error::other("macOS Keychain save failed").into());
+/// The generation and piece count a manifest names; `None` for an item saved whole by an
+/// earlier version.
+#[cfg(any(target_os = "macos", test))]
+fn keychain_manifest(text: &str) -> Option<(String, usize)> {
+    let (generation, count) = text.strip_prefix(KEYCHAIN_MANIFEST)?.split_once(':')?;
+    if generation.is_empty() || !generation.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some((generation.to_owned(), count.parse().ok()?))
+}
+
+/// The secret from its pieces in order. A missing or damaged piece fails the whole read.
+#[cfg(any(target_os = "macos", test))]
+fn keychain_assemble(pieces: &[Option<String>]) -> Result<String, Error> {
+    let damaged = || io::Error::other("A Keychain secret is incomplete; save it again");
+    let mut bytes = Vec::new();
+    for piece in pieces {
+        let piece = piece.as_deref().ok_or_else(damaged)?;
+        if piece.len() % 2 != 0 {
+            return Err(damaged().into());
         }
-        if keychain_read_back(value, keychain_load(name)?.as_deref())? {
-            // A file left from an earlier long secret would be read first.
-            return delete_file_secret_at(&file);
+        for pair in piece.as_bytes().chunks(2) {
+            let pair = std::str::from_utf8(pair).map_err(|_| damaged())?;
+            bytes.push(u8::from_str_radix(pair, 16).map_err(|_| damaged())?);
         }
     }
-    save_file_secret_at(&file, value)?;
-    keychain_delete(name);
+    String::from_utf8(bytes)
+        .map_err(|_| io::Error::other("Keychain secret is not valid UTF-8").into())
+}
+
+/// Runs `security -i` with `lines` on stdin.
+#[cfg(target_os = "macos")]
+fn keychain_run(lines: &[String]) -> Result<(), Error> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("security")
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let written = child
+        .stdin
+        .take()
+        .map(|mut stdin| stdin.write_all(lines.concat().as_bytes()));
+    let status = child.wait()?;
+    if !matches!(written, Some(Ok(()))) || !status.success() {
+        return Err(io::Error::other("macOS Keychain save failed").into());
+    }
     Ok(())
 }
 
-/// The file store first: it holds the name only when the Keychain could not.
+/// Saves to the Keychain in pieces (see [`keychain_save_lines`]) and counts the save only when
+/// the whole secret reads back, then removes the previous pieces and any copy an earlier
+/// version kept in the file store.
+#[cfg(target_os = "macos")]
+fn save_secret_os(name: &str, value: &str) -> Result<(), Error> {
+    let before = keychain_find(&keychain_service(name, None))
+        .as_deref()
+        .and_then(keychain_manifest);
+    let generation = format!(
+        "{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    keychain_run(&keychain_save_lines(name, value, &generation))?;
+    if keychain_load(name)?.as_deref() != Some(value) {
+        return Err(io::Error::other("macOS Keychain save failed").into());
+    }
+    if let Some((old, count)) = before.filter(|(old, _)| *old != generation) {
+        keychain_delete_pieces(name, &old, count);
+    }
+    delete_file_secret_at(&file_secret_path_in(&noyce_home(), name))
+}
+
+/// A secret an earlier version kept in the file store moves into the Keychain when read; the
+/// file is deleted once the Keychain holds it, and kept (and still read) if that fails.
 #[cfg(target_os = "macos")]
 fn load_secret_os(name: &str) -> Result<Option<String>, Error> {
     match load_file_secret_at(&file_secret_path_in(&noyce_home(), name))? {
-        Some(value) => Ok(Some(value)),
+        Some(value) => {
+            if save_secret_os(name, &value).is_err() {
+                tracing::warn!("could not move a stored secret into the macOS Keychain");
+            }
+            Ok(Some(value))
+        }
         None => keychain_load(name),
     }
 }
 
+/// One Keychain item's text, `None` when there is none.
 #[cfg(target_os = "macos")]
-fn keychain_load(name: &str) -> Result<Option<String>, Error> {
-    use std::process::Command;
-    let service = format!("com.gnomcode.{name}");
-    let output = Command::new("security")
+fn keychain_find(service: &str) -> Option<String> {
+    let output = std::process::Command::new("security")
         .args([
             "find-generic-password",
             "-w",
             "-s",
-            &service,
+            service,
             "-a",
             KEYSTORE_ID,
         ])
-        .output()?;
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
     if !output.status.success() {
-        return Ok(None);
+        return None;
     }
-    let text = String::from_utf8(output.stdout)
-        .map_err(|_| io::Error::other("Keychain secret is not valid UTF-8"))?;
-    Ok(Some(text.trim_end_matches(['\r', '\n']).to_owned()))
+    let text = String::from_utf8(output.stdout).ok()?;
+    Some(text.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// The secret: its pieces when the item holds a manifest, or the item itself when an earlier
+/// version saved it whole.
+#[cfg(target_os = "macos")]
+fn keychain_load(name: &str) -> Result<Option<String>, Error> {
+    let Some(text) = keychain_find(&keychain_service(name, None)) else {
+        return Ok(None);
+    };
+    let Some((generation, count)) = keychain_manifest(&text) else {
+        return Ok(Some(text));
+    };
+    let pieces: Vec<Option<String>> = (0..count)
+        .map(|index| keychain_find(&keychain_service(name, Some((&generation, index)))))
+        .collect();
+    keychain_assemble(&pieces).map(Some)
 }
 
 #[cfg(target_os = "macos")]
-fn keychain_delete(name: &str) {
+fn keychain_delete_pieces(name: &str, generation: &str, count: usize) {
+    for index in 0..count {
+        keychain_delete_service(&keychain_service(name, Some((generation, index))));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn keychain_delete_service(service: &str) {
     use std::process::Command;
-    let service = format!("com.gnomcode.{name}");
     let _ = Command::new("security")
-        .args(["delete-generic-password", "-s", &service, "-a", KEYSTORE_ID])
+        .args(["delete-generic-password", "-s", service, "-a", KEYSTORE_ID])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
 }
 
+/// Deletes the secret's pieces, its item, and any copy in the file store.
 #[cfg(target_os = "macos")]
 fn delete_secret_os(name: &str) -> Result<(), Error> {
-    keychain_delete(name);
+    let service = keychain_service(name, None);
+    if let Some((generation, count)) = keychain_find(&service)
+        .as_deref()
+        .and_then(keychain_manifest)
+    {
+        keychain_delete_pieces(name, &generation, count);
+    }
+    keychain_delete_service(&service);
     delete_file_secret_at(&file_secret_path_in(&noyce_home(), name))
 }
 
@@ -470,34 +568,69 @@ mod tests {
         assert!(delete_secret("a;b").is_err());
     }
 
+    /// A secret of any length and any bytes goes into the Keychain as printable hex pieces, each
+    /// on one `security -i` line, with the manifest last, and reads back as saved.
     #[test]
-    fn keychain_secret_goes_in_as_hex_on_one_stdin_line() {
-        let value = "a\" -w x\\\n'b c";
-        let line = keychain_add_line("discord-token", value).expect("line");
-        assert_eq!(
-            line,
-            "add-generic-password -U -s com.gnomcode.discord-token -a gnomcode \
-             -X \"6122202d7720785c0a27622063\"\n"
-        );
-        assert_eq!(line.matches('\n').count(), 1);
-        assert!(!line.contains(value));
-        // `security -i` reads at most 4095 bytes a line: a longer secret goes to the file store.
-        let fits = keychain_add_line("big", &"x".repeat(2000)).expect("fits");
-        assert!(fits.len() <= 4095);
-        assert_eq!(keychain_add_line("big", &"x".repeat(2100)), None);
+    fn keychain_secrets_of_any_length_go_in_as_pieces_and_read_back() {
+        let name = "a".repeat(64);
+        for value in [
+            String::new(),
+            "tok-1".to_owned(),
+            "a\" -w x\\\n'b c".to_owned(),
+            // An Atlassian OAuth token set is well over the 2,000 bytes one line could hold.
+            format!(
+                "{{\"access_token\":\"{}\",\"refresh_token\":\"r\u{e9}\"}}",
+                "x".repeat(9000)
+            ),
+        ] {
+            let lines = keychain_save_lines(&name, &value, "18c0ffee");
+            let (manifest, pieces) = lines.split_last().expect("manifest");
+            for line in &lines {
+                assert!(line.len() <= 4095, "one stdin line each");
+                assert_eq!(line.matches('\n').count(), 1);
+                assert!(line.ends_with('\n'));
+            }
+            assert!(manifest.starts_with(&format!("add-generic-password -U -s com.gnomcode.{name} -a gnomcode -w noyce-pieces-v1:18c0ffee:")));
+            let text = manifest.trim_end().rsplit(" -w ").next().expect("text");
+            assert_eq!(
+                keychain_manifest(text),
+                Some(("18c0ffee".to_owned(), pieces.len()))
+            );
+            let read: Vec<Option<String>> = pieces
+                .iter()
+                .enumerate()
+                .map(|(index, line)| {
+                    assert!(line.contains(&format!(" -s com.gnomcode.{name}.18c0ffee.{index} ")));
+                    let piece = line.trim_end().rsplit(" -w ").next().map(str::to_owned);
+                    assert!(
+                        piece
+                            .as_deref()
+                            .is_some_and(|p| p.bytes().all(|b| b.is_ascii_hexdigit()))
+                    );
+                    piece
+                })
+                .collect();
+            assert_eq!(keychain_assemble(&read).expect("read back"), value);
+            if !value.is_empty() {
+                assert!(!lines.concat().contains(&value), "never as plain text");
+            }
+        }
+        assert!(keychain_save_lines("big", &"x".repeat(9000), "g").len() > 3);
     }
 
     #[test]
-    fn a_keychain_save_counts_only_when_the_item_reads_back() {
-        // Read back as saved: kept in the Keychain.
-        assert!(keychain_read_back("tok-1", Some("tok-1")).expect("same"));
-        // `security -w` prints a secret with unprintable bytes as hex: loading it would return
-        // the hex, so the file store keeps it instead.
-        assert!(!keychain_read_back("{\n}", Some("7b0a7d")).expect("hex"));
-        assert!(!keychain_read_back("{\n}", Some("7B0A7D")).expect("hex"));
-        // Missing or different: the add failed, even when `security -i` exited 0.
-        assert!(keychain_read_back("tok-1", None).is_err());
-        assert!(keychain_read_back("tok-1", Some("tok-0")).is_err());
+    fn a_missing_or_damaged_piece_fails_the_whole_read() {
+        assert!(keychain_assemble(&[Some("7b".into()), None]).is_err());
+        assert!(keychain_assemble(&[Some("7".into())]).is_err());
+        assert!(keychain_assemble(&[Some("zz".into())]).is_err());
+        assert!(
+            keychain_assemble(&[Some("ff".into())]).is_err(),
+            "not UTF-8"
+        );
+        // A whole secret saved by an earlier version is no manifest.
+        assert_eq!(keychain_manifest("tok-1"), None);
+        assert_eq!(keychain_manifest("noyce-pieces-v1:../x:2"), None);
+        assert_eq!(keychain_manifest("noyce-pieces-v1:g:x"), None);
     }
 
     #[cfg(target_os = "windows")]

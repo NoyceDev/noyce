@@ -572,7 +572,9 @@ pub(crate) trait Machine {
 
 /// Keeps one SSH machine or WSL distro in step with this computer. `written`: item -> hash of
 /// the sign-in Noyce last wrote or took there. A sign-in that machine renewed after Noyce wrote it
-/// comes back here (and from here to the other hosts); otherwise this computer's wins. Signed out
+/// comes back here (and from here to the other hosts) only for the same account
+/// ([`account_of`]); a changed file for another or an unnamed account is left on both sides.
+/// Otherwise this computer's wins. Signed out
 /// on either side after a sync: neither is signed back in.
 pub(crate) async fn machine_round<M: Machine>(
     items: &BTreeSet<String>,
@@ -618,12 +620,22 @@ pub(crate) async fn machine_round<M: Machine>(
             (None, Some(_), Some(_)) => notes.push(format!(
                 "{name}: signed out on this computer, so Noyce leaves that machine as it is."
             )),
-            (Some(_), Some(remote), Some(last))
+            (Some(local), Some(remote), Some(last))
                 if remote_hash.as_ref() != Some(last) && remote_hash != local_hash =>
             {
-                match files.write(&item, remote) {
-                    Ok(()) => wrote = remote_hash.clone(),
-                    Err(note) => notes.push(format!("{name}: {note}")),
+                // A renewal there reaches every host from here, so only the same account's comes
+                // back. Neither side is written otherwise.
+                match (account_of(&item, local), account_of(&item, remote)) {
+                    (Some(here), Some(there)) if here == there => match files.write(&item, remote) {
+                        Ok(()) => wrote = remote_hash.clone(),
+                        Err(note) => notes.push(format!("{name}: {note}")),
+                    },
+                    (Some(_), Some(_)) => notes.push(format!(
+                        "{name}: the sign-in there is for another account, so Noyce did not take it. Both machines keep their own until you sign in there with the same account, or turn this machine off and on here to send this computer's sign-in."
+                    )),
+                    _ => notes.push(format!(
+                        "{name}: the sign-in there changed, but {name}'s sign-in file does not say which account it is for, so Noyce did not take it. Turn this machine off and on here to send this computer's sign-in there."
+                    )),
                 }
             }
             (Some(local), _, _) if local_hash != remote_hash => {
@@ -648,6 +660,29 @@ pub(crate) async fn machine_round<M: Machine>(
     } else {
         notes.join(" ")
     }
+}
+
+/// The account a sign-in file is for, when the agent writes it there: Codex names the ChatGPT
+/// account (`tokens.account_id`) and the user in it (`sub` of `tokens.id_token`; workspace members
+/// share the account). Claude Code's `.credentials.json` and OpenCode's `auth.json` name none.
+fn account_of(item: &str, bytes: &[u8]) -> Option<(String, String)> {
+    if item != "codex" {
+        return None;
+    }
+    let file: Value = serde_json::from_slice(bytes).ok()?;
+    let account = file
+        .pointer("/tokens/account_id")?
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    let payload = file
+        .pointer("/tokens/id_token")?
+        .as_str()?
+        .split('.')
+        .nth(1)?;
+    let payload = crate::plugins::decode_base64(&payload.replace('-', "+").replace('_', "/"))?;
+    let claims: Value = serde_json::from_slice(&payload).ok()?;
+    let user = claims["sub"].as_str().filter(|sub| !sub.is_empty())?;
+    Some((account.to_owned(), user.to_owned()))
 }
 
 /// The sign-in file of `item` on a POSIX machine, as `$f`. Exit 4: not kept in a file there.
@@ -754,7 +789,7 @@ impl Machine for Ssh {
 
 /// `wsl.exe` arguments that run `script` with `args` in `distro`, in a login `sh` as over SSH.
 /// `None` for an unsafe distro name.
-fn wsl_args(distro: &str, script: &str, args: &[&str]) -> Option<Vec<String>> {
+pub(crate) fn wsl_args(distro: &str, script: &str, args: &[&str]) -> Option<Vec<String>> {
     if !noyce_pty::wsl::valid_distro(distro) {
         return None;
     }
@@ -767,7 +802,7 @@ fn wsl_args(distro: &str, script: &str, args: &[&str]) -> Option<Vec<String>> {
 
 /// `wsl.exe` with `args`, no window, and none of this computer's variables passed in (`WSLENV`),
 /// so the distro's own `CODEX_HOME` and the like decide where its sign-ins are.
-fn wsl_exe(args: &[String]) -> std::process::Command {
+pub(crate) fn wsl_exe(args: &[String]) -> std::process::Command {
     let mut command = std::process::Command::new("wsl.exe");
     command.args(args).env_remove("WSLENV");
     #[cfg(windows)]
@@ -1160,32 +1195,67 @@ async fn once(
     });
 }
 
-/// Approves a listed host, only while its key is still the one whose fingerprint the person
-/// compared.
-fn approve(
-    state: &mut State,
-    hosts: &[HostRow],
-    host_id: &str,
-    fingerprint: &str,
-) -> Result<(), String> {
-    match hosts
+/// Approves a listed host, only with the code the person typed from that host's own screen. The
+/// code is never shown here for another host: a code read off this screen would only confirm the
+/// key the account handed out, so a key the account swapped in would pass.
+fn approve(state: &mut State, hosts: &[HostRow], host_id: &str, typed: &str) -> Result<(), String> {
+    let Some(h) = hosts
         .iter()
         .find(|h| h.id == host_id && h.id != state.host_id)
+    else {
+        return Err("That host is not in sign-in sync.".to_owned());
+    };
+    let digits = |code: &str| -> String {
+        code.chars()
+            .filter(char::is_ascii_hexdigit)
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    };
+    let expected = digits(&sealing::fingerprint(&state.owner, &h.id, &h.public_key));
+    let typed = digits(typed);
+    // The whole 20-digit (80-bit) code: a shorter part could be matched by a key made for it.
+    if typed.len() != expected.len()
+        || !noyce_core::spotify::constant_time_eq(typed.as_bytes(), expected.as_bytes())
     {
-        Some(h) if sealing::fingerprint(&state.owner, &h.id, &h.public_key) == fingerprint => {
-            state.peers.insert(h.id.clone(), h.pin());
-            Ok(())
-        }
-        Some(_) => Err(
-            "That host's key changed after you compared it. Compare the new code, then approve again."
-                .to_owned(),
-        ),
-        None => Err("That host is not in sign-in sync.".to_owned()),
+        return Err(format!(
+            "That code does not match {}. Type the code {} shows as its own under Sign-in sync. If it still does not match, do not approve it: the key your account lists for it is not that machine's.",
+            h.name, h.name
+        ));
     }
+    state.peers.insert(h.id.clone(), h.pin());
+    Ok(())
+}
+
+/// This host's own code, to type on the others: once it has a key, an account and a host id.
+fn own_code(state: &State) -> Option<String> {
+    private_key(state)
+        .filter(|_| !state.owner.is_empty() && sealing::valid_host_id(&state.host_id))
+        .map(|private| {
+            sealing::fingerprint(
+                &state.owner,
+                &state.host_id,
+                &sealing::public_key_hex(private),
+            )
+        })
+}
+
+/// `noyce sign-in-code`: this machine's sign-in sync code, or why it has none, in plain words.
+/// Reads the saved state only; for a VM or server without a screen.
+///
+/// # Errors
+/// Returns the plain-words reason when sign-in sync is off or this machine has no code yet.
+pub fn own_code_text() -> Result<String, String> {
+    let state = load(&state_path());
+    if !state.enabled {
+        return Err("Sign-in sync is off on this machine. Turn it on in Settings > Machines, or on a machine without a screen from your phone or the website under Settings > Account while connected to it.".to_owned());
+    }
+    own_code(&state).ok_or_else(|| {
+        "This machine gets its code after its first sync with your account. Check that Noyce is running and signed in here, then try again in a few minutes.".to_owned()
+    })
 }
 
 /// `{type:"credential_sync"}`: the view; with `action` `set` (`enabled`, `items`), `approve`
-/// (`host_id`, `fingerprint`) or `forget` (`host_id`), `machine` (`target_id`, `on`) or `distro`
+/// (`host_id`, `code` as typed from that host's screen) or `forget` (`host_id`), `machine` (`target_id`, `on`) or `distro`
 /// (`distro`, `on`), changes it first. `read_only`: asked from a phone or browser, which may only look (see `remote_scope`).
 pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value, read_only: bool) -> Value {
     let error = |message: &str| json!({"type": "error", "message": message});
@@ -1214,7 +1284,7 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value, read_onl
             &mut state,
             &status().hosts,
             host,
-            request["fingerprint"].as_str().unwrap_or_default(),
+            request["code"].as_str().unwrap_or_default(),
         ),
         Some("forget") => {
             state.peers.remove(host);
@@ -1264,19 +1334,9 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value, read_onl
     view(&state, &files, read_only)
 }
 
-fn view(state: &State, files: &Files, read_only: bool) -> Value {
-    let status = status();
-    let own = private_key(state)
-        .filter(|_| !state.owner.is_empty() && sealing::valid_host_id(&state.host_id))
-        .map(|private| {
-            sealing::fingerprint(
-                &state.owner,
-                &state.host_id,
-                &sealing::public_key_hex(private),
-            )
-        });
-    let hosts: Vec<Value> = status
-        .hosts
+/// The other hosts as Settings lists them. No code: the person types the one each host shows.
+fn host_rows(state: &State, hosts: &[HostRow]) -> Vec<Value> {
+    hosts
         .iter()
         .map(|h| {
             json!({
@@ -1284,10 +1344,19 @@ fn view(state: &State, files: &Files, read_only: bool) -> Value {
                 "name": h.name,
                 "items": h.items,
                 "approved": state.peers.get(&h.id) == Some(&h.pin()),
-                "fingerprint": sealing::fingerprint(&state.owner, &h.id, &h.public_key),
+                // When the account listed its key, to tell apart hosts with one name.
+                "since": h.since,
+                // Another listed host has this name: one of them may not be the machine it says.
+                "same_name": hosts.iter().filter(|o| o.name == h.name).count() > 1,
             })
         })
-        .collect();
+        .collect()
+}
+
+fn view(state: &State, files: &Files, read_only: bool) -> Value {
+    let status = status();
+    let own = own_code(state);
+    let hosts = host_rows(state, &status.hosts);
     let agents: Vec<Value> = ITEMS
         .iter()
         .map(|item| {

@@ -35,6 +35,8 @@ mod conflicts;
 pub(crate) mod connections;
 mod continue_here;
 mod credential_sync;
+/// This machine's sign-in sync code for `noyce sign-in-code` (see `credential_sync`).
+pub use credential_sync::own_code_text as sign_in_sync_code;
 mod desktop_control;
 mod device;
 
