@@ -241,3 +241,20 @@ for (const width of [1440, 390]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }
+
+test('in a short window the Folder menu opens past the panel up to the title bar', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 480 });
+  await world(page);
+  await page.route('**/api/v1/projects?**', (route) => route.fulfill({ json: Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, name: `project-${i}`, repo_root: `/work/p${i}`, last_active: new Date().toISOString(), archived: false, place: { kind: 'local' } })) }));
+  await openApp('#/');
+  await folderChip(page).click();
+  const menu = page.getByRole('menu', { name: 'Folder' });
+  await expect(menu).toBeVisible();
+  const [m, panel, bar, composer] = await Promise.all([box(menu), box(page.locator('main.home')), box(page.locator('.titlebar')), box(page.locator('.home .composer'))]);
+  // Not cut at the top of the panel around the box, and never over the title bar's window controls.
+  expect(m.y).toBeLessThan(panel.y);
+  expect(m.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+  expect(m.height).toBeGreaterThanOrEqual(180);
+  // The box stays whole in the window.
+  expect(composer.y + composer.height).toBeLessThanOrEqual(480);
+});

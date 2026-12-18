@@ -806,10 +806,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   useLayoutEffect(() => {
     const el = box.current;
     if (!el || (menu === null && !slash && !at)) return;
-    // Each menu is pinned by its bottom edge: the room is from there up to 8 px below the window's
-    // top, or below the top of a panel around the box that clips what overflows it.
+    // Each menu is pinned by its bottom edge: the room is from there up to 8 px below the title bar
+    // (a window drag area, with the window's own buttons), or below the top of a panel around the
+    // box that clips what overflows it.
     const fit = () => {
-      let top = 0;
+      let top = document.querySelector('.titlebar')?.getBoundingClientRect().bottom ?? 0;
       for (let up = el.parentElement; up; up = up.parentElement) {
         if (getComputedStyle(up).overflowY !== 'visible') top = Math.max(top, up.getBoundingClientRect().top);
       }
