@@ -39,6 +39,8 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
   const [folders, setFolders] = useState<string[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [trust, setTrust] = useState<Trust | null>(null);
+  // Plain words when Antigravity has no command sandbox where the project is (empty otherwise).
+  const [agySandbox, setAgySandbox] = useState('');
   const [models, setModels] = useState<Model[]>([]);
   const [now, setNow] = useState(() => new Date());
   const machines = useSshMachines(source);
@@ -73,11 +75,14 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
     // The project's trust setting, so the form can say what a run may do on its own.
     const repo = form.repo.trim();
     // A folder on an SSH machine has no trust setting here to read.
-    if (!editing || !repo || form.machine) { setTrust(null); return undefined; }
+    if (!editing || !repo || form.machine) { setTrust(null); setAgySandbox(''); return undefined; }
     const timer = window.setTimeout(() => {
       source.command({ type: 'project_trust_get', repo }, 'project_trust', 5000)
-        .then((reply) => setTrust(['ask', 'edits', 'full'].includes(String(reply.trust)) ? (reply.trust as Trust) : null))
-        .catch(() => setTrust(null));
+        .then((reply) => {
+          setTrust(['ask', 'edits', 'full'].includes(String(reply.trust)) ? (reply.trust as Trust) : null);
+          setAgySandbox(typeof reply.agy_sandbox === 'string' ? reply.agy_sandbox : '');
+        })
+        .catch(() => { setTrust(null); setAgySandbox(''); });
     }, 400);
     // The trust dialog says when a level changes, so the line follows at once.
     const changed = (event: Event) => {
@@ -237,6 +242,7 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
               {line.text}{' '}
               {source.kind === 'local' && form.repo.trim() && !form.machine && <button type="button" className="link-btn" onClick={() => openProjectTrust(form.repo.trim())}>Change</button>}
             </p>
+            {trust === 'full' && form.agent === 'antigravity' && agySandbox && <p className="auto-trust warn" role="note">{agySandbox}</p>}
             <div className="auto-switch-row">
               <div className="grow"><div id="sched-ask-label">Ask me before each run</div><div className="auto-hint">Off: each run starts on its own at its time. On: each run waits in Runs until you approve it.</div></div>
               <Switch on={form.askFirst} label="Ask me before each run" onChange={(on) => set('askFirst', on)} />

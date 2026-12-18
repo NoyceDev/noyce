@@ -321,16 +321,18 @@ fn nvm_default_bin() -> Option<std::path::PathBuf> {
     Some(versions.join(version).join("bin"))
 }
 
-/// PATH for an agent's child process: the CLI's own folder first, so an npm CLI's
-/// `#!/usr/bin/env node` finds the Node installed beside it, then this process's PATH.
-/// `None` when the CLI is not found or its folder already leads PATH.
+/// PATH for an agent's child process: `None` (this process's PATH as it is) when it already has
+/// the CLI's folder anywhere, so the person's own order (pyenv, nvm or asdf shims first) still
+/// wins; otherwise that folder first, so an npm CLI's `#!/usr/bin/env node` finds the Node
+/// installed beside it rather than an older one elsewhere on PATH. `None` too when the CLI is not
+/// found.
 #[must_use]
 pub fn agent_child_path(name: &str) -> Option<std::ffi::OsString> {
     let folder = locate_agent(name)?.parent()?.to_path_buf();
     let current: Vec<std::path::PathBuf> = std::env::var_os("PATH")
         .map(|paths| std::env::split_paths(&paths).collect())
         .unwrap_or_default();
-    if current.first() == Some(&folder) {
+    if current.contains(&folder) {
         return None;
     }
     std::env::join_paths(std::iter::once(folder).chain(current)).ok()
@@ -1193,8 +1195,13 @@ Add-Type -Name NoyceConsoleProbe -Namespace Tests -MemberDefinition '[System.Run
                 }
             }
         };
-        // "Installed": outside the temp folder, first on PATH, with both agents.
-        let installed = noyce_core::env::home_dir().join("installed-agents");
+        // "Installed": outside the temp folder (beside the build), first on PATH, with both agents.
+        let installed = std::env::current_exe()
+            .expect("exe")
+            .parent()
+            .and_then(Path::parent)
+            .expect("build folder")
+            .join(format!("installed-agents-{}", std::process::id()));
         write(&installed);
         let fake = tempfile::tempdir().expect("fake");
         write(fake.path());
@@ -1320,6 +1327,72 @@ Add-Type -Name NoyceConsoleProbe -Namespace Tests -MemberDefinition '[System.Run
             }
         }
         assert!(failed.is_empty(), "not resolved: {failed:?}");
+    }
+
+    /// Inside an agent session the person's PATH order wins (their pyenv, nvm or asdf shims
+    /// before a python or node installed elsewhere): a CLI whose folder is on PATH, even after
+    /// the shims, leaves PATH as it is; only an install folder off PATH is added.
+    #[test]
+    fn an_agent_keeps_the_persons_path_order() {
+        const CHILD: &str = "NOYCE_TEST_PATH_ORDER";
+        if let Some(expected) = std::env::var_os(CHILD) {
+            let got = agent_child_path("claude");
+            assert_eq!(got, (!expected.is_empty()).then_some(expected));
+            return;
+        }
+        let run = |root: &Path, path: &std::ffi::OsStr, expected: &std::ffi::OsStr| {
+            std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "executables::tests::an_agent_keeps_the_persons_path_order",
+                ])
+                .env(CHILD, expected)
+                .env("HOME", root)
+                .env("USERPROFILE", root)
+                .env("APPDATA", root.join("appdata"))
+                .env("LOCALAPPDATA", root.join("local"))
+                .env_remove("NVM_DIR")
+                .env("PATH", path)
+                .status()
+                .expect("isolated test")
+                .success()
+        };
+        let install = |folder: &Path| {
+            std::fs::create_dir_all(folder).expect("folder");
+            let binary = folder.join(if cfg!(windows) {
+                "claude.exe"
+            } else {
+                "claude"
+            });
+            std::fs::write(&binary, "fixture").expect("binary");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
+                    .expect("executable");
+            }
+        };
+        let root = tempfile::tempdir().expect("root");
+        let shims = root.path().join("shims");
+        let opt = root.path().join("opt").join("bin");
+        std::fs::create_dir_all(&shims).expect("shims");
+        install(&opt);
+        let on_path = std::env::join_paths([&shims, &opt]).expect("PATH");
+        assert!(
+            run(root.path(), &on_path, "".as_ref()),
+            "on PATH after shims"
+        );
+
+        let root = tempfile::tempdir().expect("root");
+        let shims = root.path().join("shims");
+        let local = root.path().join(".local").join("bin");
+        std::fs::create_dir_all(&shims).expect("shims");
+        install(&local);
+        let expected = std::env::join_paths([&local, &shims]).expect("PATH");
+        assert!(
+            run(root.path(), shims.as_os_str(), &expected),
+            "install folder off PATH"
+        );
     }
 
     /// An npm CLI is a `#!/usr/bin/env node` script beside its Node: started with only the

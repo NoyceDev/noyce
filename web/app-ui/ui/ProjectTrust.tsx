@@ -142,6 +142,7 @@ export function ProjectTrustDialog({ source, folder, name, mode, initial, chats 
               ))}
             </div>
             {selected?.warning && <p className="notice trust-warning" role="note"><Icon name="info" size={15} /><span className="grow">{selected.warning}</span></p>}
+            {choice === 'full' && state?.agySandbox && <p className="notice trust-warning" role="note"><Icon name="info" size={15} /><span className="grow">{state.agySandbox}</span></p>}
             {choice === 'skip_all' && state?.level !== 'skip_all' && (
               <label className="auto-choice">
                 <input className="control-check" type="checkbox" checked={confirmSkipAll} onChange={(e) => setConfirmSkipAll(e.target.checked)} />

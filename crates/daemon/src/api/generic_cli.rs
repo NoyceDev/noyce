@@ -178,7 +178,7 @@ pub(super) fn prepare(
 /// [`prepare`] with the distro lookup given, so a WSL launch can be tested without `wsl.exe`.
 /// In a WSL folder the profile runs inside the distro: its program is found there (by name or
 /// Linux path, in the login shell's PATH and the install folders) and started by absolute path
-/// with its folder first on PATH, in the profile's folder as a Linux path, with its arguments
+/// with its folder on PATH (first when the login PATH lacks it), in the profile's folder as a Linux path, with its arguments
 /// and environment.
 fn prepare_with(
     profile: Profile,

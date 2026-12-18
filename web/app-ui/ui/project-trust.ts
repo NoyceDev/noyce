@@ -59,6 +59,8 @@ export interface TrustState {
   /** The saved level; null when nobody chose one yet (the first-open question shows). */
   level: TrustLevel | null;
   running: TrustRunning[];
+  /** Plain words when Antigravity cannot use its command sandbox where this folder is; empty otherwise. */
+  agySandbox: string;
 }
 
 function isLevel(value: unknown): value is TrustLevel {
@@ -79,7 +81,8 @@ export function parseTrust(reply: Record<string, unknown>): TrustState {
         launched: item.launched as TrustLevel,
       }))
     : [];
-  return { folder, projectFolder, level: isLevel(reply.level) ? reply.level : null, running };
+  const agySandbox = typeof reply.agy_sandbox === 'string' ? reply.agy_sandbox : '';
+  return { folder, projectFolder, level: isLevel(reply.level) ? reply.level : null, running, agySandbox };
 }
 
 /** The short label for the chat header. */

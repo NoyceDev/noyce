@@ -324,12 +324,45 @@ noyce_find() {{
 pub const SCAN_MARKER: &str = "\u{1e}NOYCE-CLI\u{1e}";
 
 /// The scan run in a login shell: the marker, then `cli=<program>=<path>` for each program
-/// (`$@`) that is there, then `path=<the login PATH>`.
+/// (`$@`) that is there, then `path=<the login PATH>`, then [`USERNS_PROBE`]'s line.
 #[must_use]
 pub fn unix_scan_script() -> String {
     format!(
-        "{}\nprintf '\\036NOYCE-CLI\\036\\n'\nfor b in \"$@\"; do f=$(noyce_find \"$b\") && printf 'cli=%s=%s\\n' \"$b\" \"$f\"; done\nprintf 'path=%s\\n' \"$PATH\"\nexit 0",
+        "{}\nprintf '\\036NOYCE-CLI\\036\\n'\nfor b in \"$@\"; do f=$(noyce_find \"$b\") && printf 'cli=%s=%s\\n' \"$b\" \"$f\"; done\nprintf 'path=%s\\n' \"$PATH\"\n{USERNS_PROBE}\nexit 0",
         unix_find_function()
+    )
+}
+
+/// Prints `userns=<a>,<b>,<c>`: Linux's `unprivileged_userns_clone`, `max_user_namespaces` and
+/// `apparmor_restrict_unprivileged_userns` (empty where a file is missing, as on macOS), which
+/// decide whether Antigravity's command sandbox can run there. See [`userns_blocked`].
+pub const USERNS_PROBE: &str = r#"printf 'userns=%s,%s,%s\n' "$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null)" "$(cat /proc/sys/user/max_user_namespaces 2>/dev/null)" "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)""#;
+
+/// Whether Linux blocks the unprivileged user namespaces Antigravity's command sandbox
+/// (`agy --sandbox`) needs, from [`USERNS_PROBE`]'s value: user namespaces off
+/// (`unprivileged_userns_clone` 0), none allowed (`max_user_namespaces` 0), or restricted by
+/// AppArmor (`apparmor_restrict_unprivileged_userns` 1). A value that could not be read counts
+/// as allowed.
+#[must_use]
+pub fn userns_blocked(value: &str) -> bool {
+    let mut parts = value.split(',').map(str::trim);
+    let (clone, max, apparmor) = (parts.next(), parts.next(), parts.next());
+    clone == Some("0") || max == Some("0") || apparmor == Some("1")
+}
+
+/// Whether Antigravity's command sandbox runs on a Windows build: Windows 11 24H2 (build 26100)
+/// or later.
+#[must_use]
+pub const fn windows_has_agy_sandbox(build: u32) -> bool {
+    build >= 26100
+}
+
+/// The plain-words warning for a place (`on this computer`, `in Ubuntu`, `on build-box`) where
+/// Antigravity's command sandbox cannot run. Noyce never adds a bypass flag instead.
+#[must_use]
+pub fn agy_no_sandbox_warning(place: &str) -> String {
+    format!(
+        "Antigravity cannot use its command sandbox {place}, so at Trust fully it still asks before every command it runs there, and a scheduled task stops at the first one until you answer."
     )
 }
 
@@ -340,9 +373,17 @@ pub struct CliScan {
     pub found: Vec<(String, String)>,
     /// The login shell's PATH, if it printed one.
     pub path: Option<String>,
+    /// [`USERNS_PROBE`]'s value, if it printed one.
+    pub userns: Option<String>,
 }
 
 impl CliScan {
+    /// Whether this place blocks Antigravity's command sandbox ([`userns_blocked`]).
+    #[must_use]
+    pub fn agy_sandbox_blocked(&self) -> bool {
+        self.userns.as_deref().is_some_and(userns_blocked)
+    }
+
     /// Absolute path of `binary`, when found.
     #[must_use]
     pub fn get(&self, binary: &str) -> Option<&str> {
@@ -352,8 +393,10 @@ impl CliScan {
             .map(|(_, path)| path.as_str())
     }
 
-    /// The PATH to start `binary` with: its own folder first (so `#!/usr/bin/env node` finds
-    /// the Node beside it), then the login PATH (or a plain system PATH).
+    /// The PATH to start `binary` with: the login PATH (or a plain system PATH) as it is when
+    /// it already has the binary's folder, anywhere, so the person's own order (pyenv, nvm or
+    /// asdf shims first) still wins; otherwise that folder first, so an npm CLI's
+    /// `#!/usr/bin/env node` finds the Node installed beside it rather than an older system one.
     #[must_use]
     pub fn path_for(&self, binary: &str) -> Option<String> {
         let found = self.get(binary)?;
@@ -363,11 +406,31 @@ impl CliScan {
             .as_deref()
             .filter(|p| !p.is_empty())
             .unwrap_or("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
-        Some(if folder.is_empty() {
-            rest.to_owned()
-        } else {
-            format!("{folder}:{rest}")
-        })
+        Some(
+            if folder.is_empty() || rest.split(':').any(|dir| dir == folder) {
+                rest.to_owned()
+            } else {
+                format!("{folder}:{rest}")
+            },
+        )
+    }
+}
+
+impl std::fmt::Display for CliScan {
+    /// The scan as [`unix_scan_script`] prints it, so [`parse_scan`] reads it back: how a
+    /// launch hands what it found to the session host instead of the host scanning again.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(f, "{SCAN_MARKER}")?;
+        for (name, path) in &self.found {
+            writeln!(f, "cli={name}={path}")?;
+        }
+        if let Some(path) = &self.path {
+            writeln!(f, "path={path}")?;
+        }
+        match &self.userns {
+            Some(userns) => writeln!(f, "userns={userns}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -388,6 +451,8 @@ pub fn parse_scan(stdout: &str) -> Option<CliScan> {
             scan.found.push((name.to_owned(), path.to_owned()));
         } else if let Some(path) = line.strip_prefix("path=") {
             scan.path = Some(path.to_owned());
+        } else if let Some(userns) = line.strip_prefix("userns=") {
+            scan.userns = Some(userns.to_owned());
         }
     }
     Some(scan)
@@ -511,6 +576,68 @@ mod tests {
             Some("/home/a/.nvm/versions/node/v22.4.1/bin:/usr/bin:/bin")
         );
         assert!(parse_scan("no marker").is_none());
+    }
+
+    /// Inside an agent session the person's PATH order wins (pyenv, nvm or asdf shims before
+    /// Homebrew's python or node): a login PATH that has the agent's folder anywhere is kept as
+    /// it is, and only a missing folder is added (first, for the Node beside an npm CLI).
+    #[test]
+    fn an_agent_path_keeps_the_login_order() {
+        let scan = CliScan {
+            found: vec![("codex".into(), "/opt/bin/codex".into())],
+            path: Some("/home/a/.pyenv/shims:/opt/bin:/usr/bin".into()),
+            userns: None,
+        };
+        assert_eq!(
+            scan.path_for("codex").as_deref(),
+            Some("/home/a/.pyenv/shims:/opt/bin:/usr/bin")
+        );
+        let elsewhere = CliScan {
+            path: Some("/home/a/.pyenv/shims:/usr/bin".into()),
+            ..scan.clone()
+        };
+        assert_eq!(
+            elsewhere.path_for("codex").as_deref(),
+            Some("/opt/bin:/home/a/.pyenv/shims:/usr/bin")
+        );
+    }
+
+    /// Antigravity's command sandbox needs unprivileged user namespaces on Linux and Windows 11
+    /// 24H2 or later; a place without them is named, and nothing unreadable counts against it.
+    #[test]
+    fn where_antigravitys_sandbox_cannot_run() {
+        for blocked in ["0,,", "1,0,", ",15000,1", "0,0,1"] {
+            assert!(userns_blocked(blocked), "{blocked}");
+        }
+        for allowed in ["1,15000,0", ",63000,", ",,", "", "garbage"] {
+            assert!(!userns_blocked(allowed), "{allowed}");
+        }
+        assert!(!windows_has_agy_sandbox(22631));
+        assert!(windows_has_agy_sandbox(26100));
+        let scan =
+            parse_scan("\u{1e}NOYCE-CLI\u{1e}\npath=/usr/bin\nuserns=,15000,1\n").expect("scan");
+        assert!(scan.agy_sandbox_blocked());
+        assert!(!CliScan::default().agy_sandbox_blocked());
+        assert!(unix_scan_script().contains(USERNS_PROBE));
+        assert!(agy_no_sandbox_warning("in Ubuntu").contains("in Ubuntu"));
+    }
+
+    /// A launch hands its scan to the session host as text, which reads back the same.
+    #[test]
+    fn a_scan_reads_back_as_printed() {
+        let scan = CliScan {
+            found: vec![
+                ("claude".into(), "/home/a/.local/bin/claude".into()),
+                ("mytool".into(), "/opt/my tool/bin/mytool".into()),
+            ],
+            path: Some("/usr/bin:/bin".into()),
+            userns: Some("1,0,".into()),
+        };
+        assert_eq!(parse_scan(&scan.to_string()), Some(scan));
+        assert_eq!(
+            parse_scan(&CliScan::default().to_string()),
+            Some(CliScan::default())
+        );
     }
 
     #[test]

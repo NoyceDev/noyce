@@ -920,6 +920,7 @@ mod tests {
                     .map(|(n, p)| ((*n).to_owned(), (*p).to_owned()))
                     .collect(),
                 path: None,
+                userns: None,
             }))
         };
         assert_eq!(distro_terminal(true, false, || unreachable!()), None);

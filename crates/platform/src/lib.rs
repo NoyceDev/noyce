@@ -8,6 +8,7 @@ pub mod home_migration;
 pub mod keepawake;
 pub mod listening_ports;
 pub mod media;
+pub mod sandbox;
 pub mod secrets;
 pub mod shells;
 pub mod workspaces;
@@ -939,13 +940,25 @@ pub fn silence_stderr() {
         use std::os::windows::io::IntoRawHandle as _;
         #[link(name = "kernel32")]
         unsafe extern "system" {
+            fn GetStdHandle(std_handle: u32) -> isize;
             fn SetStdHandle(std_handle: u32, handle: isize) -> i32;
+            fn CloseHandle(handle: isize) -> i32;
         }
         const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4; // (DWORD)-12
-        // SAFETY: the handle is open and owned from here on (never closed, as standard handles
-        // are not); Rust looks the standard error handle up on every write.
+        const INVALID_HANDLE_VALUE: isize = -1;
+        // SAFETY: GetStdHandle only reads this process's standard error handle. The null device
+        // handle is open and owned from here on (never closed, as standard handles are not); Rust
+        // looks the standard error handle up on every write. Once the swap succeeded nothing in
+        // this process uses the old handle (the startup log), so it is closed: otherwise the log
+        // stays open, and on a volume without POSIX deletes cannot be removed, for the host's life.
         unsafe {
-            SetStdHandle(STD_ERROR_HANDLE, null.into_raw_handle() as isize);
+            let old = GetStdHandle(STD_ERROR_HANDLE);
+            if SetStdHandle(STD_ERROR_HANDLE, null.into_raw_handle() as isize) != 0
+                && old != 0
+                && old != INVALID_HANDLE_VALUE
+            {
+                CloseHandle(old);
+            }
         }
     }
 }
@@ -1301,6 +1314,47 @@ mod tests {
         let text = std::fs::read_to_string(&log).expect("read");
         assert!(text.contains("before"), "{text}");
         assert!(!text.contains("after"), "{text}");
+    }
+
+    /// Once silenced, a Windows host no longer holds its startup log open: the log can be opened
+    /// without sharing, which fails while any handle to it is open.
+    #[cfg(windows)]
+    #[test]
+    fn silencing_stderr_lets_go_of_the_startup_log() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const CHILD: &str = "NOYCE_SILENCE_CLOSE_TEST";
+        if let Some(log) = std::env::var_os(CHILD) {
+            super::silence_stderr();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                match std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&log)
+                {
+                    Ok(_) => return,
+                    Err(error) if std::time::Instant::now() > deadline => {
+                        panic!("the startup log is still open: {error}")
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                }
+            }
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        let log = dir.path().join("start.log");
+        // The command (and this process's copy of the log handle) is dropped once started.
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "tests::silencing_stderr_lets_go_of_the_startup_log",
+                "--nocapture",
+            ])
+            .env(CHILD, &log)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&log).expect("log"))
+            .spawn()
+            .expect("child");
+        assert!(child.wait().expect("wait").success());
     }
 
     #[test]

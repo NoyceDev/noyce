@@ -73,37 +73,51 @@ pub enum Error {
     NotInstalled(String),
 }
 
-/// Why `agent` cannot start for `repo`: its CLI is not installed on this computer, or in the
-/// WSL distro that holds the folder (found by the shared scan, which may start the distro).
-/// `None` when it is there, when the agent has no CLI of its own (a shell, a terminal agent),
-/// or when a distro could not be checked, so the launch itself reports what happened. Blocking.
+/// Why `agent` cannot start for `repo`: its CLI (or terminal agent) is not installed on this
+/// computer, or in the WSL distro that holds the folder (found by a scan, which may start the
+/// distro). `None` when it is there, when the agent has no CLI of its own (a shell), or when a
+/// distro could not be checked, so the launch itself reports what happened. Blocking.
 #[must_use]
 pub fn missing_cli(agent: &str, repo: &Path) -> Option<String> {
-    // A terminal agent in a WSL folder is looked for in that distro; on this computer its
-    // launch command already checks PATH.
-    if let (Some(program), Some((distro, _))) =
-        (agent.strip_prefix("generic-cli:"), wsl::target(repo))
-    {
-        let scan = noyce_platform::wsl::agent_clis(&distro, true)?;
-        return scan
-            .get(program)
-            .is_none()
-            .then(|| wsl::install_hint(program, &distro));
-    }
-    let cli = noyce_core::agent_cli::find(agent)?;
+    check_cli(agent, repo).err()
+}
+
+/// [`missing_cli`], keeping on success the distro scan that found the program, so the session
+/// host starts it from there without scanning again.
+fn check_cli(
+    agent: &str,
+    repo: &Path,
+) -> Result<Option<std::sync::Arc<noyce_core::agent_cli::CliScan>>, String> {
+    let Some(program) = agent
+        .strip_prefix("generic-cli:")
+        .or_else(|| noyce_core::agent_cli::find(agent).map(|cli| cli.binary))
+    else {
+        return Ok(None);
+    };
     if let Some((distro, _)) = wsl::target(repo) {
-        let scan = noyce_platform::wsl::agent_clis(&distro, true)?;
-        return scan
-            .get(cli.binary)
-            .is_none()
-            .then(|| wsl::install_hint(cli.binary, &distro));
+        return match noyce_platform::wsl::cli_scan(&distro, program) {
+            Some(scan) if scan.get(program).is_none() => Err(wsl::install_hint(program, &distro)),
+            scan => Ok(scan),
+        };
     }
-    (!noyce_platform::executables::executable_available(cli.binary)).then(|| {
-        cli.missing_message(
-            "on this computer",
-            noyce_platform::executables::current_os(),
-        )
-    })
+    if binary_on_path(program) {
+        Ok(None)
+    } else {
+        Err(not_installed_here(program))
+    }
+}
+
+/// "<program> is not installed on this computer", with its install command when Noyce knows it.
+fn not_installed_here(program: &str) -> String {
+    noyce_core::agent_cli::find(program).map_or_else(
+        || format!("{program} is not installed on this computer. Install it, then try again."),
+        |cli| {
+            cli.missing_message(
+                "on this computer",
+                noyce_platform::executables::current_os(),
+            )
+        },
+    )
 }
 
 /// A validated agent executable and its arguments.
@@ -742,8 +756,8 @@ pub fn remove_session_record(session_id: &str) {
     remove_session_files(&path);
 }
 
-/// PATH for an agent CLI's terminal: its own folder first, so an npm CLI's `#!/usr/bin/env node`
-/// finds its Node. `None` for shells, terminal agents, overrides, or when the launch sets PATH.
+/// PATH for an agent CLI's terminal: its own folder first when PATH lacks it, so an npm CLI's
+/// `#!/usr/bin/env node` finds its Node. `None` for shells, terminal agents, overrides, or when the launch sets PATH.
 fn agent_path(
     is_agent: bool,
     agent: &str,
@@ -1593,6 +1607,8 @@ pub async fn run_pty_host_with_env(
                 command.env(key, value);
             }
         }
+        // The launch's scan was for this host only.
+        command.env_remove(wsl::HOST_SCAN_ENV);
         // wsl.exe itself carries the inherited `WSLENV` variables across: path ones need `/p`.
         // A token in this host's environment was the distro's own (see `launch_session_with_env`),
         // so it is named there too, for this launch only.
@@ -3392,14 +3408,14 @@ async fn launch_session_with_resume_and_env(
     }
     // Every launch checks the agent's CLI is installed where the chat runs, and says how to
     // install it, instead of starting a host that cannot start the agent.
-    {
+    let found = {
         let (agent, folder) = (agent.to_owned(), repo.to_owned());
-        if let Ok(Some(message)) =
-            tokio::task::spawn_blocking(move || missing_cli(&agent, &folder)).await
-        {
-            return Err(Error::NotInstalled(message));
+        match tokio::task::spawn_blocking(move || check_cli(&agent, &folder)).await {
+            Ok(Err(message)) => return Err(Error::NotInstalled(message)),
+            Ok(Ok(scan)) => scan,
+            Err(_) => None,
         }
-    }
+    };
     if matches!(agent, "terminal" | "shell") {
         let requested = env_overrides
             .iter()
@@ -3476,6 +3492,10 @@ async fn launch_session_with_resume_and_env(
     if let Some(token) = claude_token::for_launch(session_id, agent, &own, distro.as_deref()) {
         cmd.env(claude_token::ENV, token);
     }
+    // What the check above found in the distro: the host starts the agent from it, no rescan.
+    if let Some(scan) = found {
+        cmd.env(wsl::HOST_SCAN_ENV, scan.to_string());
+    }
     // The host's startup error goes to a file beside the session, so a host that exits says why
     // (for example the agent could not be started) instead of the launch waiting out its deadline.
     let sessions = sessions_dir();
@@ -3517,7 +3537,15 @@ async fn wait_for_host(
             noyce_platform::reap_in_background(child);
             return Ok(record);
         }
-        if child.try_wait()?.is_some() {
+        // A host that can no longer be waited for is treated as gone, so its files go too.
+        let exited = child.try_wait().map_or_else(
+            |_| {
+                let _ = child.kill();
+                true
+            },
+            |status| status.is_some(),
+        );
+        if exited {
             let reason = startup_error(&fs::read_to_string(&startup_log).unwrap_or_default());
             discard_failed_launch(sessions, session_id);
             return Err(Error::Process(reason.unwrap_or_else(|| {
@@ -3534,9 +3562,13 @@ async fn wait_for_host(
     ))
 }
 
-/// The last thing a host that failed to start printed, without the CLI's `Error:` wrapping.
+/// The last thing a host that failed to start printed, without the CLI's `Error:` wrapping. Rust's
+/// `note:` lines after a panic (about backtraces) are skipped, so the panic message shows.
 fn startup_error(log: &str) -> Option<String> {
-    let line = log.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+    let line = log
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty() && !line.starts_with("note:"))?;
     let mut text = line.strip_prefix("Error: ").unwrap_or(line);
     for prefix in [
         "Session host failed: ",
@@ -6931,10 +6963,7 @@ fn binary_on_path(binary: &str) -> bool {
 pub fn validate_generic_argv(program: &str, args: &[&str]) -> Result<Vec<String>, Error> {
     let validated = check_generic_argv(program, args)?;
     if !binary_on_path(&validated[0]) {
-        return Err(Error::Process(format!(
-            "CLI binary \"{}\" is not installed or not on PATH.",
-            validated[0]
-        )));
+        return Err(Error::NotInstalled(not_installed_here(&validated[0])));
     }
     Ok(validated)
 }
@@ -7053,6 +7082,65 @@ mod startup_tests {
             assert!(!file(ext).exists(), "{ext} left behind");
         }
     }
+
+    /// A host that panicked while starting reports the panic, not Rust's closing note about
+    /// backtraces.
+    #[test]
+    fn a_host_that_panicked_reports_the_panic() {
+        let log = "starting\nthread 'main' panicked at crates/pty/src/lib.rs:1:1:\nthe agent could not be started\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n";
+        assert_eq!(
+            startup_error(log).as_deref(),
+            Some("the agent could not be started")
+        );
+    }
+
+    /// When the host can no longer be waited for (here: already reaped, because this process
+    /// ignores SIGCHLD), the failed launch still leaves nothing behind.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_host_that_cannot_be_waited_for_leaves_nothing_behind() {
+        const CHILD: &str = "NOYCE_TEST_UNWAITABLE_HOST";
+        if std::env::var_os(CHILD).is_some() {
+            let sessions = tempfile::tempdir().expect("sessions");
+            let id = "startup-test-unwaitable";
+            let file = |ext: &str| sessions.path().join(format!("{id}.{ext}"));
+            fs::write(file("trust"), "workspace-write").expect("trust");
+            let mut probe = std::process::Command::new("sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .expect("probe");
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(probe.try_wait().is_err(), "waiting still works here");
+            let child = std::process::Command::new("sh")
+                .args(["-c", "exit 1"])
+                .stdin(std::process::Stdio::null())
+                .stderr(fs::File::create(file("start.log")).expect("log"))
+                .spawn()
+                .expect("host");
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(wait_for_host(child, id, sessions.path()));
+            assert!(result.is_err(), "{result:?}");
+            for ext in ["start.log", "trust"] {
+                assert!(!file(ext).exists(), "{ext} left behind");
+            }
+            return;
+        }
+        // bash's `trap '' CHLD` makes the test binary ignore SIGCHLD (kept across `exec`), so
+        // its children are reaped by the system and waiting for them fails.
+        let status = std::process::Command::new("bash")
+            .args([
+                "-c",
+                r#"trap '' CHLD; exec "$0" --exact startup_tests::a_host_that_cannot_be_waited_for_leaves_nothing_behind --nocapture"#,
+            ])
+            .arg(std::env::current_exe().expect("test binary"))
+            .env(CHILD, "1")
+            .status()
+            .expect("child");
+        assert!(status.success());
+    }
 }
 
 #[cfg(test)]
@@ -7075,8 +7163,23 @@ mod generic_cli_tests {
         ));
         assert!(matches!(
             validate_generic_argv("definitely-missing-cli-xyz-123", &["--help"]),
-            Err(Error::Process(_))
+            Err(Error::NotInstalled(message)) if message.contains("definitely-missing-cli-xyz-123")
         ));
+    }
+
+    /// A terminal agent missing on this computer is refused like every other agent: with the
+    /// "not installed" message (a 422 with how to install it), before any host starts.
+    #[test]
+    fn a_missing_local_terminal_agent_is_not_installed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let message = missing_cli("generic-cli:noyce-missing-tool-xyz", dir.path())
+            .expect("refused before launch");
+        assert!(
+            message.contains("noyce-missing-tool-xyz") && message.contains("on this computer"),
+            "{message}"
+        );
+        let opencode = missing_cli("generic-cli:opencode", dir.path()).expect("refused");
+        assert!(opencode.contains("Install it with"), "{opencode}");
     }
 
     #[test]

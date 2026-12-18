@@ -283,8 +283,10 @@ p=$(command -v tmux 2>/dev/null) && printf 'tmux=%s\n' "$p"
 command -v git >/dev/null 2>&1 && echo git=yes
 if [ -d "$d" ]; then echo folder_exists=yes; git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1 && echo git_repo=yes; fi
 printf 'system=%s\n' "$(uname -sm 2>/dev/null)"
+{userns}
 exit 0"#,
         find = noyce_core::agent_cli::unix_find_function(),
+        userns = noyce_core::agent_cli::USERNS_PROBE,
         agents = AGENTS.iter().map(|a| a.cli).collect::<Vec<_>>().join(" "),
         checks = sign_in_checks(),
     )
@@ -573,6 +575,9 @@ pub(crate) struct TargetCheck {
     pub git_repo: bool,
     #[serde(default)]
     pub system: Option<String>,
+    /// Linux there blocks the user namespaces Antigravity's command sandbox needs.
+    #[serde(default)]
+    pub agy_sandbox_blocked: bool,
     #[serde(default)]
     pub error_code: Option<String>,
     #[serde(default)]
@@ -654,6 +659,7 @@ pub(crate) fn parse_check(stdout: &str, checked_at: &str) -> Option<TargetCheck>
             "folder_exists" => check.folder_exists = value == "yes",
             "git_repo" => check.git_repo = value == "yes",
             "system" if !value.trim().is_empty() => check.system = Some(value.trim().to_owned()),
+            "userns" => check.agy_sandbox_blocked = noyce_core::agent_cli::userns_blocked(value),
             _ => {}
         }
     }
@@ -717,12 +723,19 @@ pub(crate) fn parse_worktrees(stdout: &str) -> Vec<WorktreeEntry> {
     out
 }
 
-/// The agent's command line for the launch script: its folder goes first on PATH, so an npm
-/// CLI found in an nvm folder starts with the Node beside it.
+/// The agent's command line for the launch script. The host's PATH is kept as it is when it
+/// already has the agent's folder anywhere, so its own order (pyenv, nvm or asdf shims first)
+/// still wins; otherwise the folder goes first, so an npm CLI found in an nvm folder starts
+/// with the Node beside it rather than an older system one.
 fn launch_line(path: &str, args: &[String]) -> String {
     let line = agent_command_line(path, args);
     match path.rsplit_once('/') {
-        Some((dir, _)) if !dir.is_empty() => format!("env PATH={}:\"$PATH\" {line}", sh_quote(dir)),
+        Some((dir, _)) if !dir.is_empty() => {
+            let dir = sh_quote(dir);
+            format!(
+                r#"env PATH="$(case ":$PATH:" in *:{dir}:*) printf %s "$PATH";; *) printf %s {dir}"${{PATH:+:$PATH}}";; esac)" {line}"#
+            )
+        }
         _ => line,
     }
 }
@@ -3058,6 +3071,38 @@ mod tests {
         let line = launch_line(&codex.path, &["go".to_owned()]);
         let out = run(&remote_sh(&launch_script(), &["~", "", &line]));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "started go");
+    }
+
+    /// Inside an SSH chat the host's PATH order wins (its pyenv, nvm or asdf shims before a
+    /// python or node installed elsewhere): a PATH that has the agent's folder anywhere is kept
+    /// as it is; only a missing folder is added.
+    #[cfg(unix)]
+    #[test]
+    fn an_ssh_agent_keeps_the_hosts_path_order() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("root");
+        let shims = root.path().join("shims");
+        let bin = root.path().join("opt").join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let agent = bin.join("agent");
+        std::fs::write(&agent, "#!/bin/sh\nprintf '%s\\n' \"$PATH\"\n").expect("agent");
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let (shims, bin) = (shims.display(), bin.display());
+        let line = launch_line(&agent.to_string_lossy(), &[]);
+        let path_in_agent = |path: &str| {
+            let out = std::process::Command::new("sh")
+                .args(["-c", &line])
+                .env("PATH", path)
+                .output()
+                .expect("sh");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let on_path = format!("{shims}:{bin}:/usr/bin:/bin");
+        assert_eq!(path_in_agent(&on_path), on_path);
+        assert_eq!(
+            path_in_agent(&format!("{shims}:/usr/bin:/bin")),
+            format!("{bin}:{shims}:/usr/bin:/bin")
+        );
     }
 
     /// The machine check against a real host: `NOYCE_LIVE_SSH` (default `oracle-vm`) through

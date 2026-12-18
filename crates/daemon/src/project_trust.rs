@@ -434,7 +434,38 @@ fn report(db: &Database, path: &str) -> Value {
         "trust": level.as_str(),
         "projects": entries,
         "running": if path.is_empty() { Vec::new() } else { needing_restart(db, &project, level) },
+        "agy_sandbox": agy_sandbox_note(db, path),
     })
+}
+
+/// Plain words when Antigravity cannot use its command sandbox where `folder` is (this computer,
+/// the folder's WSL distro or SSH machine, as last checked), so at Trust fully it still asks
+/// before each of its commands there and a scheduled task stops at the first one. Noyce never
+/// passes a bypass flag instead.
+fn agy_sandbox_note(db: &Database, folder: &str) -> Option<String> {
+    let place = if folder.is_empty() {
+        return None;
+    } else if folder.starts_with("ssh://") {
+        let checks = crate::ssh_remote::load_checks(db);
+        let target = crate::ssh::load_targets(db).into_iter().find(|target| {
+            let root = crate::ssh_remote::workspace_label(target, "/");
+            folder.starts_with(&root) || root.strip_suffix('/') == Some(folder)
+        })?;
+        checks.get(&target.id)?.agy_sandbox_blocked.then(|| {
+            format!(
+                "on {}",
+                target.name.as_deref().unwrap_or(target.host.as_str())
+            )
+        })?
+    } else if let Some(distro) = noyce_core::wsl::distro_of(folder) {
+        noyce_platform::wsl::last_scan(distro)?
+            .agy_sandbox_blocked()
+            .then(|| format!("in {distro}"))?
+    } else {
+        (!noyce_platform::sandbox::agy_sandbox_available())
+            .then(|| "on this computer".to_owned())?
+    };
+    Some(noyce_core::agent_cli::agy_no_sandbox_warning(&place))
 }
 
 fn folder_of(db: &Database, request: &Value) -> Result<String, Value> {
@@ -596,6 +627,45 @@ mod tests {
             folder: folder.to_owned(),
             level,
         }
+    }
+
+    /// Where Antigravity's command sandbox cannot run (here: an SSH machine whose last check
+    /// found user namespaces blocked), the trust reply says so in plain words, for that machine
+    /// only.
+    #[test]
+    fn the_reply_says_where_antigravity_has_no_sandbox() {
+        let db = Database::open_in_memory().expect("db");
+        db.conn_execute_pref(
+            "ssh_targets",
+            &json!([
+                {"id": "a", "host": "box", "cwd": "~", "name": "Build box"},
+                {"id": "b", "host": "other", "cwd": "~"},
+            ])
+            .to_string(),
+        )
+        .expect("targets");
+        let checked = |userns: &str| {
+            crate::ssh_remote::parse_check(
+                &format!("\u{1e}NOYCE-CHECK\u{1e}\nsystem=Linux x86_64\nuserns={userns}\n"),
+                "now",
+            )
+            .expect("check")
+        };
+        db.conn_execute_pref(
+            "ssh_target_checks",
+            &json!({"a": checked(",15000,1"), "b": checked("1,15000,0")}).to_string(),
+        )
+        .expect("checks");
+        let note = |folder: &str| report(&db, folder)["agy_sandbox"].clone();
+        let warning = note("ssh://box/srv/app");
+        assert!(
+            warning
+                .as_str()
+                .is_some_and(|text| text.contains("on Build box") && text.contains("asks")),
+            "{warning}"
+        );
+        assert_eq!(note("ssh://other/srv/app"), Value::Null);
+        assert_eq!(note(""), Value::Null);
     }
 
     #[test]

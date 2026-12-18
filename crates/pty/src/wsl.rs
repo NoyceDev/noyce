@@ -22,6 +22,10 @@ pub fn valid_distro(distro: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
+/// Environment key of the session host holding what the launch found in the distro (a
+/// [`noyce_core::agent_cli::CliScan`] as text), so the host does not scan again.
+pub(crate) const HOST_SCAN_ENV: &str = "NOYCE_INTERNAL_WSL_SCAN";
+
 /// Wraps an agent command so it runs inside `distro` at `linux_cwd`.
 ///
 /// # Errors
@@ -31,10 +35,11 @@ pub fn wrap(distro: &str, linux_cwd: &str, inner: &LaunchCommand) -> Result<Laun
 }
 
 /// Wraps an agent command with explicit environment overrides inside `distro` at `linux_cwd`.
-/// An agent CLI or terminal agent starts by the absolute path the shared scan found
-/// (`noyce_platform::wsl::agent_clis`), with its folder first on PATH; when the scan cannot run,
-/// it starts by name as before. Never starts a stopped distro (an explicit launch has already
-/// scanned it, so the scan is cached), but may scan a running one: call it off the async workers.
+/// An agent CLI or terminal agent starts by the absolute path a scan found, with its folder on
+/// PATH: in a session host, the scan its launch handed over ([`HOST_SCAN_ENV`]); elsewhere the
+/// shared scan (`noyce_platform::wsl::agent_clis`). When no scan answers, it starts by name as
+/// before. Never starts a stopped distro, but may scan a running one: call it off the async
+/// workers.
 ///
 /// # Errors
 /// Returns [`Error::WorkspaceNotFound`] for an unsafe distro name or folder.
@@ -44,11 +49,17 @@ pub fn wrap_with_env(
     inner: &LaunchCommand,
     env: &[(String, String)],
 ) -> Result<LaunchCommand, Error> {
-    let scan = (valid_distro(distro)
-        && linux_cwd.starts_with('/')
-        && noyce_core::agent_cli::scan_programs().any(|program| program == inner.executable))
-    .then(|| noyce_platform::wsl::agent_clis(distro, false))
-    .flatten();
+    let handed = std::env::var(HOST_SCAN_ENV)
+        .ok()
+        .and_then(|text| noyce_core::agent_cli::parse_scan(&text))
+        .map(std::sync::Arc::new);
+    let scan = handed.or_else(|| {
+        (valid_distro(distro)
+            && linux_cwd.starts_with('/')
+            && noyce_core::agent_cli::scan_programs().any(|program| program == inner.executable))
+        .then(|| noyce_platform::wsl::agent_clis(distro, false))
+        .flatten()
+    });
     wrap_resolved(distro, linux_cwd, inner, env, scan.as_deref())
 }
 
@@ -270,6 +281,43 @@ mod tests {
         assert!(status.success());
     }
 
+    /// The session host starts the agent from what the launch already found in the distro
+    /// (handed over in its environment), so a WSL launch scans once, before the host starts.
+    #[test]
+    fn a_session_host_starts_what_the_launch_found() {
+        const CHILD: &str = "NOYCE_TEST_HOST_SCAN";
+        if std::env::var_os(CHILD).is_some() {
+            let cmd =
+                wrap_with_env("Ubuntu", "/w", &agent("mytool", &["--x"]), &[]).expect("wrapped");
+            assert_eq!(
+                cmd.arguments[5..],
+                [
+                    "env".to_owned(),
+                    "PATH=/opt/t/bin:/usr/bin:/bin".to_owned(),
+                    "/opt/t/bin/mytool".to_owned(),
+                    "--x".to_owned(),
+                ]
+            );
+            return;
+        }
+        let scan = noyce_core::agent_cli::CliScan {
+            found: vec![("mytool".into(), "/opt/t/bin/mytool".into())],
+            path: Some("/usr/bin:/bin".into()),
+            userns: None,
+        };
+        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "wsl::tests::a_session_host_starts_what_the_launch_found",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env(HOST_SCAN_ENV, scan.to_string())
+            .status()
+            .expect("child");
+        assert!(status.success());
+    }
+
     #[test]
     fn the_claude_token_is_named_for_wsl_only_when_it_is_set() {
         let name = crate::claude_token::ENV;
@@ -347,13 +395,15 @@ mod tests {
         assert_eq!(starting_message("Ubuntu"), "Starting Ubuntu...");
     }
 
-    /// Every agent found by the scan starts by its absolute path with its folder first on PATH
-    /// (so an nvm or `~/.local/bin` install runs), and profile env still reaches it.
+    /// Every agent found by the scan starts by its absolute path with its folder on PATH (first
+    /// when the login PATH lacks it, so an nvm or `~/.local/bin` install runs), and profile env
+    /// still reaches it.
     #[test]
     fn found_agents_start_by_absolute_path_with_their_folder_on_path() {
         let mut scan = noyce_core::agent_cli::CliScan {
             found: Vec::new(),
             path: Some("/usr/bin:/bin".into()),
+            userns: None,
         };
         for cli in &noyce_core::agent_cli::AGENT_CLIS {
             scan.found.push((

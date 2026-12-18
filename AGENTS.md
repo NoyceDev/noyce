@@ -94,7 +94,7 @@ CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: r
 - **Ingest:** tests for truncation, rotation, partial lines, crash between read and commit (no double counting), and duplicate lines across resumed sessions.
 - **Store:** migration tests start from an empty DB and from every previous schema version.
 - **Platform code:** unit-test the pure parts; mark OS-only tests with `#[cfg(target_os = "...")]`. CI runs on all three OSes.
-- Tests must not touch the real `~/.claude`, `~/.codex` etc. Use temp dirs (`tempfile`) and env overrides. Product code reads per-user folder variables (`HOME`, `APPDATA`, `CODEX_HOME`, `NOYCE_HOME`, ...) only through `noyce_core::env::user_dir` and `home_dir`: in a cargo test binary they ignore folders outside the temp folder (the home becomes `target/<profile>/noyce-test-home`), and agent CLIs are found only in temp folders. Integration tests start the `noyce` binary only through `tests/common::noyce`, which points every per-user folder into a temp home. A test in `crates/core/src/env.rs` enforces both.
+- Tests must not touch the real `~/.claude`, `~/.codex` etc. Use temp dirs (`tempfile`) and env overrides. Product code reads per-user folder variables (`HOME`, `APPDATA`, `CODEX_HOME`, `NOYCE_HOME`, ...) only through `noyce_core::env::user_dir` and `home_dir`: in a cargo test binary they ignore folders outside the temp folder (the home becomes `target/<profile>/noyce-test-home-<process id>`, one per test process), and agent CLIs are found only in temp folders. Integration tests start the `noyce` binary only through `tests/common::noyce`, which points every per-user folder into a temp home. A test in `crates/core/src/env.rs` enforces both.
 
 ## 7. Cross-platform rules
 
