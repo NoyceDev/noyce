@@ -381,6 +381,33 @@ fn the_helper_hands_the_token_only_to_its_own_host_over_https() {
     }
 }
 
+/// Issue 695: a clone the person made themselves, found where Noyce would clone, is reused but
+/// never noted, so its agents' folder question is never answered for the person.
+#[tokio::test]
+async fn a_folder_already_there_is_reused_but_never_noted_as_noyces_clone() {
+    let fx = Fixture::new();
+    let first = Arc::new(FakeHost::default());
+    let env = env_in(fx.dir.path(), Arc::clone(&first));
+    let done = wait(&env, &start(&env, spec(&fx.url, None)).id).await;
+    assert_eq!(done.phase, Phase::Done, "{:?}", done.error);
+    let path = PathBuf::from(done.clone_path.expect("clone"));
+    // The person's own clone in that place, made without Noyce.
+    std::fs::remove_dir_all(&path).expect("remove");
+    git(
+        path.parent().expect("parent"),
+        &["clone", &fx.url, &path.to_string_lossy()],
+    );
+    let host = Arc::new(FakeHost::default());
+    let env = env_in(fx.dir.path(), Arc::clone(&host));
+    let again = wait(&env, &start(&env, spec(&fx.url, None)).id).await;
+    assert_eq!(again.phase, Phase::Done, "{:?}", again.error);
+    assert_eq!(
+        again.clone_path.as_deref(),
+        Some(path.to_string_lossy().as_ref())
+    );
+    assert!(host.cloned.lock().expect("lock").is_empty());
+}
+
 #[tokio::test]
 async fn reuses_a_matching_clone_and_keeps_dirty_work_and_branches() {
     let fx = Fixture::new();
@@ -420,10 +447,11 @@ async fn reuses_a_matching_clone_and_keeps_dirty_work_and_branches() {
     assert!(clone.join("scratch.txt").is_file());
     assert_eq!(git(&clone, &["rev-parse", "HEAD"]), head_before);
     assert_eq!(git(&clone, &["rev-parse", "mine"]), mine_before);
-    // A reused clone is noted too (one made before Noyce kept the list).
+    // Issue 695: a folder Noyce found and reused is never noted as its clone (only the first
+    // run, which cloned it, noted it).
     assert_eq!(
         *host.cloned.lock().expect("lock"),
-        [clone.clone(), clone.clone()]
+        std::slice::from_ref(&clone)
     );
     let launched = host.launched.lock().expect("lock").clone();
     assert!(

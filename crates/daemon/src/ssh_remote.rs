@@ -1558,9 +1558,16 @@ async fn clone_repo(db: &Db, request: &Value) -> Value {
     .await;
     match ran {
         Ok(ran) if ran.code == 0 => {
-            let folder = String::from_utf8_lossy(&ran.stdout).trim().to_owned();
-            // The person picked this repository: its agents need not ask to trust the folder.
-            crate::project_trust::note_clone(&*db.lock().await, &workspace_label(&target, &folder));
+            let (folder, fresh) = cloned_folder(&String::from_utf8_lossy(&ran.stdout));
+            let label = workspace_label(&target, &folder);
+            let guard = db.lock().await;
+            // The folder a phone may start the chat in, whether it was cloned or updated.
+            remember_clone(&guard, &label);
+            // Only a folder Noyce just cloned answers the agent's folder question, and only at
+            // a trusted level; one that was already there is the person's to trust.
+            if fresh {
+                crate::project_trust::note_clone(&guard, &label);
+            }
             json!({"type": "ssh_cloned", "target_id": target.id, "folder": folder})
         }
         Ok(ran) => {
@@ -1595,7 +1602,8 @@ async fn clone_repo(db: &Db, request: &Value) -> Value {
 }
 
 /// `$1` destination, `$2` clone URL, `$3` branch or empty, `$4` git username or empty; the token,
-/// when there is one, is the first line of stdin. Prints the folder.
+/// when there is one, is the first line of stdin. Prints the folder, then `cloned` when it was
+/// cloned now rather than updated.
 fn clone_script() -> String {
     format!(
         r#"{RESOLVE_DIR}
@@ -1608,18 +1616,53 @@ g() {{
     git -c credential.helper= -c 'credential.helper=!f() {{ echo "username=$NOYCE_GIT_USER"; echo "password=$NOYCE_GIT_TOKEN"; }}; f' "$@"
   else git "$@"; fi
 }}
+c=
 if [ -d "$d/.git" ]; then
   g -C "$d" fetch -q origin 1>&2 || exit 92
 else
   mkdir -p "$(dirname "$d")" || exit 91
   g clone -q "$2" "$d" 1>&2 || exit 91
+  c=cloned
 fi
 if [ -n "$3" ]; then
   git -C "$d" checkout -q "$3" 1>&2 2>/dev/null || git -C "$d" checkout -q -b "$3" "origin/$3" 1>&2 || exit 93
 fi
 printf '%s
-' "$d""#
+%s
+' "$d" "$c""#
     )
+}
+
+/// The folder [`clone_script`] printed, and whether it cloned the repository just now.
+fn cloned_folder(stdout: &str) -> (String, bool) {
+    let mut lines = stdout.lines().map(str::trim);
+    let folder = lines.next().unwrap_or_default().to_owned();
+    (folder, lines.next() == Some("cloned"))
+}
+
+const CLONES_KEY: &str = "ssh_cloned_folders";
+
+/// Folders Noyce cloned or updated on SSH machines, as `ssh://` labels: known projects, so a
+/// phone may start a chat there (`remote_scope::known_folders`).
+pub(crate) fn clone_folders(db: &Database) -> Vec<String> {
+    db.conn_query_pref(CLONES_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn remember_clone(db: &Database, label: &str) {
+    let mut folders = clone_folders(db);
+    if folders.iter().any(|folder| folder == label) {
+        return;
+    }
+    folders.push(label.to_owned());
+    if let Ok(json) = serde_json::to_string(&folders)
+        && db.conn_execute_pref(CLONES_KEY, &json).is_err()
+    {
+        tracing::warn!("could not note a folder Noyce cloned on an SSH machine");
+    }
 }
 
 pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
@@ -3794,5 +3837,57 @@ mod tests {
         .await;
         assert!(timed_out.is_err());
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Issue 695: the clone script says whether it cloned the repository just now, so a folder
+    /// that was already on the machine is never noted as Noyce's clone.
+    #[cfg(unix)]
+    #[test]
+    fn the_clone_script_tells_a_new_clone_from_a_folder_already_there() {
+        let dir = tempfile::tempdir().expect("dir");
+        let source = dir.path().join("source");
+        let run = |args: &[&str], cwd: &Path| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "{args:?}");
+        };
+        std::fs::create_dir_all(&source).expect("source");
+        run(&["init", "-q"], &source);
+        run(
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
+            &source,
+        );
+        let dest = dir.path().join("repos").join("acme").join("widgets");
+        let clone = || {
+            let out = std::process::Command::new("sh")
+                .args(["-c", &clone_script(), "sh"])
+                .arg(&dest)
+                .arg(&source)
+                .args(["", ""])
+                .output()
+                .expect("sh");
+            assert!(out.status.success(), "{out:?}");
+            cloned_folder(&String::from_utf8_lossy(&out.stdout))
+        };
+        let folder = dest.to_string_lossy().into_owned();
+        assert_eq!(clone(), (folder.clone(), true));
+        assert_eq!(
+            clone(),
+            (folder, false),
+            "already there: updated, not cloned"
+        );
     }
 }

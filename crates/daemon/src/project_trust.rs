@@ -8,10 +8,13 @@
 //! Every launch Noyce makes looks the level up here (`noyce_pty` calls [`launch_level`]) and
 //! starts the agent with its own flags for it (`noyce_pty::project_trust_args`). A host keeps the
 //! mode it started with, so the setting reports which running agents need a restart.
-//! At any trusted level, the agent's "do you trust this folder" screen is answered for you. It is
-//! also answered, at every level, in a folder Noyce cloned because the person picked that
-//! repository (on this computer, in WSL, on an SSH machine or on a VM); the level still decides
-//! what the agent may do there. Clones are kept in Noyce's settings, never in an agent's config.
+//! The agent's "do you trust this folder" screen guards against code a repository runs by itself
+//! (Claude Code hooks and project MCP servers, a Codex project config). Noyce answers it only in
+//! a folder Noyce cloned because the person picked that repository (on this computer, in WSL,
+//! on an SSH machine or on a VM) and whose project the person trusted (any level above Ask).
+//! Anywhere else, and at Ask, the agent asks the person itself. A folder Noyce found already
+//! there and reused is not a clone. Clones are kept in Noyce's settings, never in an agent's
+//! config.
 
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
@@ -113,9 +116,10 @@ pub(crate) fn init(db: &Database) {
     noyce_pty::set_project_trust_resolver(launch_level);
 }
 
-/// Remembers that Noyce cloned `folder` because the person picked that repository, so the
-/// agent's folder question is answered there. It grants nothing else: the project's level
-/// (Ask until the person chooses) still decides what the agent may do. Fails open.
+/// Remembers that Noyce cloned `folder` because the person picked that repository. The
+/// agent's folder question is answered there only once the person trusts the project (any level
+/// above Ask), because answering it lets the repository's own hooks and config run. Call it only
+/// for a folder Noyce just cloned, never for one it found and reused. Fails open.
 pub(crate) fn note_clone(db: &Database, folder: &str) {
     let mut entries = read_key(db, CLONED_KEY);
     if entries
@@ -305,11 +309,12 @@ pub(crate) fn leaves_sandbox(agent: &str, tool: &str) -> bool {
 }
 
 /// Whether a request `agent` holds for approval in `path` is already covered by the project's
-/// level: the folder-trust screen at any trusted level, edits at `edits`, edits and Claude
-/// Code's commands at `full` (its `full` options already allow `Bash` and `PowerShell`), and
-/// everything at an attended `skip_all`. Codex and Antigravity commands ([`leaves_sandbox`]),
-/// other agents' commands and anything else (web, other tools, asking for more access) still
-/// ask. A run nobody watches (`unattended`) never gets Skip all: it is covered as at `full`.
+/// level: edits at `edits`, edits and Claude Code's commands at `full` (its `full` options
+/// already allow `Bash` and `PowerShell`), and everything at an attended `skip_all`. Codex and
+/// Antigravity commands ([`leaves_sandbox`]), other agents' commands and anything else (web,
+/// other tools, asking for more access) still ask. A run nobody watches (`unattended`) never
+/// gets Skip all: it is covered as at `full`. The folder-trust screen is not covered here: see
+/// [`answers_folder_question`].
 pub(crate) fn covers(path: &Path, agent: &str, tool: &str, unattended: bool) -> bool {
     let level = match level_for(path) {
         Level::SkipAll if unattended => Level::Full,
@@ -318,7 +323,6 @@ pub(crate) fn covers(path: &Path, agent: &str, tool: &str, unattended: bool) -> 
     let edit = EDIT_TOOLS.contains(&tool.to_ascii_lowercase().as_str());
     match level {
         Level::Ask => false,
-        _ if tool.eq_ignore_ascii_case("trustfolder") => true,
         Level::Edits => edit,
         Level::Full => {
             edit || (noyce_core::canonical_agent(agent) == "claude-code"
@@ -341,10 +345,10 @@ pub(crate) fn unattended_access(path: &Path) -> Option<&'static str> {
 }
 
 /// Whether the agent's "do you trust this folder" screen may be answered for the person in
-/// `folder`: the project has a trusted level, or Noyce cloned it for them.
+/// `folder`: Noyce cloned it for them AND they trusted its project (a level above Ask).
 fn answers_in(folder: &str) -> bool {
     let path = Path::new(folder);
-    level_for(path).trusted() || find_in(&get(cloned_cache()), path).is_some()
+    level_for(path).trusted() && find_in(&get(cloned_cache()), path).is_some()
 }
 
 /// [`answers_in`] for a hosted chat. An SSH chat in a worktree reads its repository's folder.
@@ -763,11 +767,11 @@ mod tests {
         let path = Path::new;
         let covers = |folder, agent, tool| covers(path(folder), agent, tool, false);
         assert!(!covers("/p/ask", "claude", "Edit"));
-        assert!(!covers("/p/ask", "claude", "TrustFolder"));
-        assert!(!answers_in("/p/ask"));
-        assert!(!covers("/elsewhere", "claude", "TrustFolder"));
-        assert!(covers("/p/edits/src", "codex", "TrustFolder"));
-        assert!(answers_in("/p/edits"));
+        // A trusted level alone never answers the folder-trust screen: only a clone does.
+        for folder in ["/p/ask", "/p/edits", "/p/full", "/elsewhere"] {
+            assert!(!answers_in(folder), "{folder}");
+            assert!(!covers(folder, "codex", "TrustFolder"), "{folder}");
+        }
         assert!(covers("/p/edits", "codex", "Write"));
         assert!(covers("/p/edits", "antigravity", "edit"));
         assert!(!covers("/p/edits", "claude-code", "Bash"));
@@ -886,15 +890,19 @@ mod tests {
         }
     }
 
-    /// Issue 695: a folder Noyce cloned answers the folder question at every level, on this
-    /// computer and on an SSH machine (worktrees included), and grants nothing else.
+    /// Issue 695: the agent's folder question is answered only in a folder Noyce cloned AND
+    /// whose project the person trusted (above Ask), on this computer and on an SSH machine
+    /// (worktrees included). Answering lets the repository's own hooks and config run, so a
+    /// clone at Ask, or a trusted folder Noyce did not clone, still asks.
     #[tokio::test]
-    async fn a_folder_noyce_cloned_answers_the_folder_question_and_nothing_more() {
+    async fn the_folder_question_is_answered_only_in_a_trusted_clone() {
         let _turn = SHARED.lock().await;
         let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
         let dir = tempfile::tempdir().expect("dir");
         let clone = dir.path().join("acme").join("widgets");
+        let mine = dir.path().join("mine");
         std::fs::create_dir_all(clone.join("src")).expect("clone");
+        std::fs::create_dir_all(&mine).expect("mine");
         let local = clone.to_string_lossy().into_owned();
         let ssh = "ssh://dev@box/home/dev/noyce/repos/github.com/acme/widgets";
         let answers = |path: &str| {
@@ -902,10 +910,6 @@ mod tests {
             let record = host("ssh-1", path);
             async move { answers_folder_question(&db, &record).await }
         };
-        assert!(
-            !answers(&local).await,
-            "a folder Noyce did not clone still asks"
-        );
         {
             let guard = db.lock().await;
             note_clone(&guard, &local);
@@ -913,16 +917,9 @@ mod tests {
             note_clone(&guard, &local);
             assert_eq!(read_key(&guard, CLONED_KEY).len(), 2, "noted once");
         }
-        assert!(answers(&local).await);
-        assert!(answers(&clone.join("src").to_string_lossy()).await);
-        assert!(answers(ssh).await);
-        assert!(!answers("ssh://dev@other/home/dev/noyce/repos/github.com/acme/widgets").await);
-        assert!(
-            !answers(&dir.path().to_string_lossy()).await,
-            "not the parent"
-        );
-        // Nothing else changes: the level is still Ask, so no agent gets permission flags and
-        // the new-project question still shows.
+        // A clone at Ask (the default): the agent asks, and nothing else changes either.
+        assert!(!answers(&local).await, "a clone at Ask still asks");
+        assert!(!answers(ssh).await, "a clone at Ask still asks over SSH");
         assert_eq!(level_for(&clone), Level::Ask);
         assert!(!chosen(&clone));
         for agent in ["claude-code", "codex", "antigravity", "opencode"] {
@@ -931,6 +928,31 @@ mod tests {
         }
         assert!(
             !covers(&clone, "claude", "Edit", false) && !covers(&clone, "claude", "Bash", false)
+        );
+        // Trusted at every level above Ask: answered in the clone and its subfolders.
+        let mine_text = mine.to_string_lossy().into_owned();
+        for level in ["edits", "full", "skip_all"] {
+            for folder in [local.as_str(), ssh, mine_text.as_str()] {
+                let set = remote_command(
+                    &db,
+                    &json!({"type": "set_project_trust", "folder": folder, "level": level}),
+                )
+                .await;
+                assert_eq!(set["level"], level, "{set}");
+            }
+            assert!(answers(&local).await, "{level}");
+            assert!(
+                answers(&clone.join("src").to_string_lossy()).await,
+                "{level}"
+            );
+            assert!(answers(ssh).await, "{level}");
+            // A trusted folder Noyce did not clone still asks.
+            assert!(!answers(&mine_text).await, "{level}");
+        }
+        assert!(!answers("ssh://dev@other/home/dev/noyce/repos/github.com/acme/widgets").await);
+        assert!(
+            !answers(&dir.path().to_string_lossy()).await,
+            "not the parent"
         );
         // An SSH chat in a worktree Noyce cut reads the repository it was cut from.
         let tree = "/home/dev/.noyce/worktrees/checkouts/ssh-1/widgets";
@@ -956,6 +978,14 @@ mod tests {
         // A new start reads the saved list.
         init(&*db.lock().await);
         assert!(answers(ssh).await);
+        // Back to Ask: asked again.
+        remote_command(
+            &db,
+            &json!({"type": "set_project_trust", "folder": ssh, "level": "ask"}),
+        )
+        .await;
+        assert!(!answers(ssh).await);
         put(cloned_cache(), Vec::new());
+        cache().write().unwrap().clear();
     }
 }

@@ -47,10 +47,9 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
         return json!({"type": "setup", "session_id": id, "blocker": null, "hosted": false});
     };
     let mut blocker = noyce_pty::setup_blocker(&record).await;
-    // A project trusted at any level (Project trust) answers the folder question itself.
+    // A trusted project in a folder Noyce cloned answers the folder question itself.
     if blocker == Some(SetupBlocker::TrustFolder)
-        && (crate::project_trust::answers_folder_question(db, &record).await
-            || crate::approvals::project_trusted(db, id, &record.agent, "TrustFolder").await)
+        && crate::project_trust::answers_folder_question(db, &record).await
         && noyce_pty::confirm_trust(&record).await.unwrap_or(false)
     {
         blocker = None;

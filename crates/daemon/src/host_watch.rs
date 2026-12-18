@@ -83,7 +83,7 @@ pub(crate) async fn poll(db: &Arc<Mutex<Database>>) {
             Ok(blocker) => blocker,
             Err(_) => previous.get(&record.session_id).copied(),
         };
-        // A trusted project already answered the agent's folder question (Project trust).
+        // A trusted project in a folder Noyce cloned answered the folder question (Project trust).
         if blocker == Some(SetupBlocker::TrustFolder)
             && crate::project_trust::answers_folder_question(db, record).await
             && noyce_pty::confirm_trust(record).await.unwrap_or(false)
