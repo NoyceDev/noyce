@@ -20,6 +20,7 @@ try {
     assert.ok(!descriptions.has(description), `duplicate description: ${route}`); descriptions.add(description);
     assert.equal(await page.locator('link[rel="canonical"]').getAttribute('href'), `https://noyce.dev${route === '/' ? '' : route}`);
     assert.equal(await page.locator('meta[property="og:image"]').getAttribute('content'), 'https://noyce.dev/og-image.png');
+    assert.equal(await page.locator('meta[property="og:type"]').getAttribute('content'), route.startsWith('/docs/') ? 'article' : 'website', `og:type: ${route}`);
     for (const script of await page.locator('script[type="application/ld+json"]').allTextContents()) JSON.parse(script);
     const text = await page.locator('body').innerText();
     assert.ok(!/\bTODO\b|\bTBD\b|\bplaceholder\b|coming soon|\p{Emoji_Presentation}/iu.test(text), `unfinished copy: ${route}`);
