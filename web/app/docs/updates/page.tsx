@@ -21,10 +21,11 @@ export default function Page() {
         <h2>{"Check for an update"}</h2>
         <p>{"Open Settings > About. The first row shows your version and where updates stand. Select Check now to look again. Noyce says You have the latest version only after a check found nothing newer; before the first check it says Not checked yet."}</p>
         <ul>
-          <li>{"Windows desktop app (from setup, Scoop or winget): Noyce N is ready. Restart Noyce to install it, with a Restart to update button. The tray menu offers the same."}</li>
+          <li>{"Windows desktop app (from setup or Scoop): Noyce N is ready. Restart Noyce to install it, with a Restart to update button. The tray menu offers the same."}</li>
           <li>{"macOS and Linux desktop app: Noyce N is available, with Open downloads page. Download the new version from noyce.dev/downloads and install it over this one; your chats and settings stay."}</li>
           <li>{"CLI installed from npm: Noyce N is available, with the command npm install -g @noycedev/cli@latest and a Copy button. Run it in a terminal, then restart Noyce."}</li>
           <li>{"CLI installed with Homebrew: the same, with the command brew upgrade noyce."}</li>
+          <li>{"Noyce installed from the AUR package noyce-bin: the same, with the command yay -S noyce-bin."}</li>
           <li>{"CLI downloaded on its own (a release archive or noyce.exe): Noyce N is available, with Open downloads page."}</li>
         </ul>
         <p>{"If the check fails, Noyce says Could not check for updates with the reason. Check your internet connection, then select Check now again."}</p>
@@ -35,7 +36,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Which systems update automatically?"}</h2>
-        <p>{`${facts.updates} The update list carries only the two Windows setups, Noyce-Setup.exe for x64 and Noyce-Setup-arm64.exe for Windows on ARM, and each Windows app downloads the one built for its processor. Every other install reads the same version number: macOS and Linux point you to the downloads page, and a CLI from npm or Homebrew gives you its update command. Scoop and winget run the same Windows setup, so those installs update in the app like any other. Noyce never downloads an installer your system cannot run. The Android app updates by installing the new APK.`}</p>
+        <p>{`${facts.updates} The update list carries only the two Windows setups, Noyce-Setup.exe for x64 and Noyce-Setup-arm64.exe for Windows on ARM, and each Windows app downloads the one built for its processor. Every other install reads the same version number: macOS and Linux point you to the downloads page, and a CLI from npm or Homebrew, or the AUR package, gives you its update command. Scoop runs the same Windows setup, so a Scoop install updates in the app like any other. Noyce never downloads an installer your system cannot run. The Android app updates by installing the new APK.`}</p>
       </section>
       <section>
         <h2>{"How is a download checked?"}</h2>

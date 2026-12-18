@@ -117,7 +117,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Diagnostics and About"}</h2>
-        <p>{"Diagnostics runs the same checks as noyce doctor, problems first, each marked OK, Needs attention or Problem with its To fix line, plus Check again and Handoff evals. About shows the version and where updates stand: Check now, Restart to update on Windows, Open downloads page on macOS and Linux, or the update command to copy for an npm or Homebrew install. The switch below is Update automatically on Windows and Check for updates automatically elsewhere."}</p>
+        <p>{"Diagnostics runs the same checks as noyce doctor, problems first, each marked OK, Needs attention or Problem with its To fix line, plus Check again and Handoff evals. About shows the version and where updates stand: Check now, Restart to update on Windows, Open downloads page on macOS and Linux, or the update command to copy for an npm, Homebrew or AUR install. The switch below is Update automatically on Windows and Check for updates automatically elsewhere."}</p>
       </section>
       <section>
         <h2>{"Report a problem"}</h2>
