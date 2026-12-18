@@ -604,9 +604,10 @@ async fn ssh_machines_get_this_computers_sign_in_and_send_back_their_renewals() 
     assert_eq!(machine.files.lock().unwrap()["codex"], b"{\"tok");
 }
 
-/// Claude Code's `.claude.json` beside its sign-in, naming the account it is for.
-fn claude_profile(account: &str) -> String {
-    json!({"numStartups": 3, "oauthAccount": {"accountUuid": account, "emailAddress": "dev@example.com"}}).to_string()
+/// Claude Code's `.claude.json` beside its sign-in, naming the account (and organization) it is
+/// for.
+fn claude_profile(account: &str, org: Option<&str>) -> String {
+    json!({"numStartups": 3, "oauthAccount": {"accountUuid": account, "emailAddress": "dev@example.com", "organizationUuid": org}}).to_string()
 }
 
 /// A changed sign-in on an SSH machine or WSL distro reaches every host from here, so it comes
@@ -631,7 +632,18 @@ async fn a_machines_renewal_comes_back_only_for_the_same_account() {
     a.sign_in("claude-code", claude);
     a.sign_in("opencode", opencode);
     let claude_dir = a.path("claude-code").parent().expect("dir").to_owned();
-    std::fs::write(claude_dir.join(".claude.json"), claude_profile("acct-c1")).expect("profile");
+    std::fs::write(
+        claude_dir.join(".claude.json"),
+        claude_profile("acct-c1", None),
+    )
+    .expect("profile");
+    let profile_there = |account: &str| {
+        machine.profiles.lock().unwrap().insert(
+            "claude-code".into(),
+            claude_profile(account, None).into_bytes(),
+        );
+    };
+    profile_there("acct-c1");
     assert_eq!(ssh_round(&mut a, "vm", &machine).await, "In step.");
     let there = |item: &str| machine.files.lock().unwrap()[item].clone();
     let put = |item: &str, text: &str| {
@@ -640,13 +652,6 @@ async fn a_machines_renewal_comes_back_only_for_the_same_account() {
             .lock()
             .unwrap()
             .insert(item.into(), text.as_bytes().to_vec());
-    };
-    let profile_there = |account: &str| {
-        machine
-            .profiles
-            .lock()
-            .unwrap()
-            .insert("claude-code".into(), claude_profile(account).into_bytes());
     };
     // Someone else signs in there: another user in the same workspace, another account, or a
     // file that does not say.
@@ -728,27 +733,173 @@ async fn a_machines_renewal_comes_back_only_for_the_same_account() {
     assert_eq!(a.sign_in_text("codex"), Some(renewed));
 }
 
+/// One Claude account can sign in for itself or for a Team or Enterprise organization, which
+/// then pays: a renewal there comes back only for the same account in the same organization.
+#[tokio::test]
+async fn a_claude_renewal_for_another_organization_is_not_taken_back() {
+    let mut a = Host::new(A);
+    apply_settings(&mut a.state, None, Some(&[json!("claude-code")])).expect("items");
+    let claude = r#"{"claudeAiOauth":{"refreshToken":"rt-1"}}"#;
+    a.sign_in("claude-code", claude);
+    let dir = a.path("claude-code").parent().expect("dir").to_owned();
+    let machine = FakeMachine::default();
+    let profiles = |here: Option<&str>, there: Option<&str>| {
+        std::fs::write(dir.join(".claude.json"), claude_profile("acct-1", here)).expect("here");
+        machine.profiles.lock().unwrap().insert(
+            "claude-code".into(),
+            claude_profile("acct-1", there).into_bytes(),
+        );
+    };
+    profiles(Some("org-1"), Some("org-1"));
+    ssh_round(&mut a, "vm", &machine).await;
+    for (n, (here, there)) in [
+        (Some("org-1"), Some("org-2")),
+        (Some("org-1"), None),
+        (None, Some("org-1")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        profiles(here, there);
+        let renewed = format!(r#"{{"claudeAiOauth":{{"refreshToken":"rt-x{n}"}}}}"#);
+        machine
+            .files
+            .lock()
+            .unwrap()
+            .insert("claude-code".into(), renewed.into_bytes());
+        let note = ssh_round(&mut a, "vm", &machine).await;
+        assert!(
+            note.contains("another account"),
+            "{here:?} {there:?}: {note}"
+        );
+        assert_eq!(a.sign_in_text("claude-code").as_deref(), Some(claude));
+    }
+    profiles(Some("org-1"), Some("org-1"));
+    ssh_round(&mut a, "vm", &machine).await;
+    assert_ne!(
+        a.sign_in_text("claude-code").as_deref(),
+        Some(claude),
+        "same org: taken"
+    );
+}
+
+/// Claude Code names its account in `.claude.json`, which it does not rewrite when it renews, so
+/// after Noyce writes this computer's sign-in to a machine whose `.claude.json` names another
+/// account (or that has none), a renewal there is still this computer's account while that file
+/// stays as it was. A sign-in made there since (the file changed) is judged by the file.
+#[tokio::test]
+async fn a_claude_sign_in_noyce_wrote_comes_back_while_the_profile_there_is_out_of_date() {
+    let mut a = Host::new(A);
+    apply_settings(&mut a.state, None, Some(&[json!("claude-code")])).expect("items");
+    let mine = r#"{"claudeAiOauth":{"refreshToken":"rt-1"}}"#;
+    a.sign_in("claude-code", mine);
+    let dir = a.path("claude-code").parent().expect("dir").to_owned();
+    std::fs::write(
+        dir.join(".claude.json"),
+        claude_profile("acct-a", Some("org-a")),
+    )
+    .expect("profile");
+    let stale = FakeMachine::default();
+    stale.files.lock().unwrap().insert(
+        "claude-code".into(),
+        br#"{"claudeAiOauth":{"refreshToken":"rt-b"}}"#.to_vec(),
+    );
+    stale.profiles.lock().unwrap().insert(
+        "claude-code".into(),
+        claude_profile("acct-b", Some("org-b")).into_bytes(),
+    );
+    let none = FakeMachine::default();
+    for (id, machine) in [("stale", &stale), ("none", &none)] {
+        a.sign_in("claude-code", mine);
+        ssh_round(&mut a, id, machine).await;
+        assert_eq!(
+            machine.files.lock().unwrap()["claude-code"],
+            mine.as_bytes()
+        );
+        let renewed = format!(r#"{{"claudeAiOauth":{{"refreshToken":"rt-2-{id}"}}}}"#);
+        machine
+            .files
+            .lock()
+            .unwrap()
+            .insert("claude-code".into(), renewed.clone().into_bytes());
+        let note = ssh_round(&mut a, id, machine).await;
+        assert_eq!(note, "In step.", "{id}");
+        assert_eq!(a.sign_in_text("claude-code"), Some(renewed), "{id}");
+    }
+    // This computer's (renewed since) goes there; then someone signs in there to another
+    // account: `.claude.json` changes, so it is left there.
+    ssh_round(&mut a, "stale", &stale).await;
+    let theirs = r#"{"claudeAiOauth":{"refreshToken":"rt-c"}}"#;
+    stale
+        .files
+        .lock()
+        .unwrap()
+        .insert("claude-code".into(), theirs.as_bytes().to_vec());
+    stale.profiles.lock().unwrap().insert(
+        "claude-code".into(),
+        claude_profile("acct-c", Some("org-c")).into_bytes(),
+    );
+    let kept = a.sign_in_text("claude-code");
+    let note = ssh_round(&mut a, "stale", &stale).await;
+    assert!(note.contains("another account"), "{note}");
+    assert_eq!(a.sign_in_text("claude-code"), kept);
+}
+
+/// The state file of the previous version (machines hold only hashes) loads as it was.
+#[test]
+fn a_state_file_from_the_previous_version_loads_its_machines() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join(STATE_FILE);
+    std::fs::write(
+        &path,
+        json!({"owner": USER, "enabled": true, "items": ["claude-code"], "private": "ab", "ssh": {"vm": {"claude-code": "h1"}}, "ssh_to": {"vm": "u@vm:"}, "wsl": {"Ubuntu": {"claude-code": "h2"}}}).to_string(),
+    )
+    .expect("old state");
+    let state = load(&path);
+    assert_eq!((state.owner.as_str(), state.private.as_str()), (USER, "ab"));
+    assert_eq!(state.ssh["vm"]["claude-code"], "h1");
+    assert_eq!(state.wsl["Ubuntu"]["claude-code"], "h2");
+}
+
 /// The account script reads Claude Code's `.claude.json` where Claude Code does: in
-/// `CLAUDE_CONFIG_DIR` when set, else in the home folder, and prints only the account id.
+/// `CLAUDE_CONFIG_DIR` when set, else in the home folder, and prints only the account and
+/// organization ids of its `oauthAccount`, each only when it is shaped like an id.
 #[cfg(unix)]
 #[test]
 fn the_profile_script_names_only_claude_codes_account() {
     let home = tempfile::tempdir().expect("home");
     let (code, _) = run_script(home.path(), &profile_script("claude-code"), &[], b"");
     assert_eq!(code, 3, "no .claude.json");
-    std::fs::write(
-        home.path().join(".claude.json"),
-        serde_json::to_string_pretty(&json!({"projects": {"/x": {"history": ["secret prompt"]}}, "oauthAccount": {"accountUuid": "acct-9", "emailAddress": "dev@example.com"}})).expect("json"),
-    )
-    .expect("profile");
-    let (code, out) = run_script(home.path(), &profile_script("claude-code"), &[], b"");
-    assert_eq!(code, 0);
-    let profile = between_marks(&out).expect("marks");
-    assert!(!String::from_utf8_lossy(profile).contains("secret prompt"));
+    let account = "0b6c1f4e-9a7d-4c1e-8f2a-3d5e6f708192";
+    let org = "5e2d8c7b-1a3f-4e6d-9b0c-7f8e9d0a1b2c";
+    let run = |file: Value| {
+        std::fs::write(
+            home.path().join(".claude.json"),
+            serde_json::to_string_pretty(&file).expect("json"),
+        )
+        .expect("profile");
+        let (code, out) = run_script(home.path(), &profile_script("claude-code"), &[], b"");
+        assert_eq!(code, 0);
+        let profile = between_marks(&out).expect("marks").to_vec();
+        assert!(!String::from_utf8_lossy(&profile).contains("secret"));
+        account_of("claude-code", b"{}", Some(&profile))
+    };
+    // Another object's ids before `oauthAccount` are not its.
+    let other = json!({"accountUuid": "ffffffff-0000-4000-8000-000000000000", "organizationUuid": "eeeeeeee-0000-4000-8000-000000000000"});
+    let file = |oauth: Value| json!({"cache": other, "projects": {"/x": {"history": ["secret prompt"]}}, "oauthAccount": oauth});
     assert_eq!(
-        account_of("claude-code", b"{}", Some(profile)).as_deref(),
-        Some("acct-9")
+        run(file(
+            json!({"accountUuid": account, "emailAddress": "secret@example.com", "organizationUuid": org})
+        )),
+        Some(format!("{account} {org}"))
     );
+    assert_eq!(
+        run(file(
+            json!({"accountUuid": account, "organizationUuid": null})
+        )),
+        Some(format!("{account} "))
+    );
+    assert_eq!(run(file(json!({"accountUuid": "secret\"x"}))), None);
     for item in ["codex", "opencode", "antigravity"] {
         assert_eq!(
             run_script(home.path(), &profile_script(item), &[], b"").0,
