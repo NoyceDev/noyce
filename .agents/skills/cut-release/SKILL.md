@@ -65,10 +65,10 @@ node .agents/skills/cut-release/scripts/bump-version.mjs major
 
 1. Runs the checksum, packaging and tray icon regressions (`scripts/test-package-checksums.py`, `scripts/check-release-packaging.py`, `scripts/check-tray.ps1`).
 2. Builds `noyce`, `noyce-hook` and the 1.x forwarder launchers with `cargo build --locked -p noyce --release`, with `NOYCE_UPDATE_PUBLIC_KEY` from the repository variable (the job stops unless it is 64 hex), and checks `noyce --version` against the release version.
-3. Runs the console browser tests (`npm run test:e2e` in `web/`) against the release binary.
-4. Generates `THIRD_PARTY_NOTICES.html` (`scripts/release/third-party-notices.mjs`: cargo-about plus the bundled web licenses) and stages the desktop inputs.
-5. Packages the Electron app and compiles the Inno Setup wizard, then runs the installer migration test and an install, reinstall and uninstall on the clean runner.
-6. Runs `scripts/package-artifacts.py` for the zip, `noyce.exe` and `SHA256SUMS-vX.Y.Z.txt`, and uploads them with the setup and the notices as the `release-windows-x64` artifact.
+3. Generates `THIRD_PARTY_NOTICES.html` (`scripts/release/third-party-notices.mjs`: cargo-about plus the bundled web licenses) and stages the desktop inputs.
+4. Packages the Electron app and compiles the Inno Setup wizard, then runs the installer migration test and an install, reinstall and uninstall on the clean runner.
+5. Runs `scripts/package-artifacts.py` for the zip, `noyce.exe` and `SHA256SUMS-vX.Y.Z.txt`, and uploads them with the setup and the notices as the `release-windows-x64` artifact.
+6. Runs the console browser tests (`npm run test:e2e` in `web/`) against the release binary. They come last, after the job uploads its artifacts, so the web dependencies they install cannot change the uploaded files; a failure still fails the job, and prepare stops.
 
 The Windows on ARM job does the same packaging and installer checks natively on `windows-11-arm`.
 

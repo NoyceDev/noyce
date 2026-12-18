@@ -459,23 +459,6 @@ jobs:
           bin=target/release/noyce
           [[ -f "$bin.exe" ]] && bin="$bin.exe"
           test "$("$bin" --version)" = "noyce $(node -p "require('./apps/desktop/package.json').version")"
-      - name: Console e2e against the release binary
-        if: matrix.os == 'windows-latest'
-        working-directory: web
-        shell: bash
-        env:
-          NOYCE_BINARY: ${{ github.workspace }}/target/release/noyce.exe
-        run: |
-          npm ci
-          npx playwright install chromium
-          npm run test:e2e
-      - uses: actions/upload-artifact@v7
-        if: failure() && matrix.os == 'windows-latest'
-        with:
-          name: console-e2e-traces-release-windows
-          overwrite: true
-          path: web/test-results
-          if-no-files-found: ignore
       - name: Stage desktop release inputs
         shell: bash
         run: |
@@ -588,6 +571,25 @@ jobs:
           overwrite: true
           path: target/release-windows/*
           if-no-files-found: error
+      # Last, after both uploads above: web's npm dependencies run here and must not reach the release files.
+      # A failure still fails the job, so prepare-windows-release.mjs stops.
+      - name: Console e2e against the release binary
+        if: matrix.os == 'windows-latest'
+        working-directory: web
+        shell: bash
+        env:
+          NOYCE_BINARY: ${{ github.workspace }}/target/release/noyce.exe
+        run: |
+          npm ci
+          npx playwright install chromium
+          npm run test:e2e
+      - uses: actions/upload-artifact@v7
+        if: failure() && matrix.os == 'windows-latest'
+        with:
+          name: console-e2e-traces-release-windows
+          overwrite: true
+          path: web/test-results
+          if-no-files-found: ignore
 
   desktop-mac-smoke:
     if: inputs.package
