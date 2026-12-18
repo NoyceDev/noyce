@@ -59,10 +59,19 @@ export function machineName(t: SshTarget): string {
   return t.name?.trim() || targetLabel(t);
 }
 
-/** Remote agents this target can start, from its last Test. */
-export function startable(check: SshCheck | undefined): string[] {
-  if (!check?.reachable || !check.folder_exists) return [];
-  return REMOTE_AGENTS.filter((a) => check.agents.some((found) => found.id === a.cli)).map((a) => a.agent);
+/**
+ * Whether a new chat may start on a target, as the daemon decided from its last Test
+ * (ssh_remote.rs launch_view): the agents it can start there and otherwise why not.
+ */
+export interface SshLaunch { agents: string[]; blocked: string | null }
+
+/** What a desktop too old to decide says: no agent is offered there, and why. */
+const UNDECIDED: SshLaunch = { agents: [], blocked: 'Update Noyce on the computer it runs on to start chats on this machine.' };
+
+function launchOf(value: unknown): SshLaunch {
+  const v = value as Partial<SshLaunch> | null | undefined;
+  if (!v || !Array.isArray(v.agents) || !v.agents.every((a) => typeof a === 'string') || !(v.blocked === null || typeof v.blocked === 'string')) return UNDECIDED;
+  return { agents: v.agents, blocked: v.blocked };
 }
 
 export type MachineStatus = 'online' | 'offline' | 'untested';
@@ -70,15 +79,6 @@ export const STATUS_TEXT: Record<MachineStatus, string> = { online: 'Online', of
 
 export function machineStatus(check: SshCheck | undefined): MachineStatus {
   return !check ? 'untested' : check.reachable ? 'online' : 'offline';
-}
-
-/** Why a new chat cannot start on this target now, in plain words; null when it can. */
-export function launchBlock(check: SshCheck | undefined): string | null {
-  if (!check) return 'Not tested yet. Press Test in Settings, Machines.';
-  if (!check.reachable) return 'Offline at the last Test. Press Test in Settings, Machines once it is back.';
-  if (!check.folder_exists) return 'Its project folder was not found. Edit the machine in Settings, Machines.';
-  if (startable(check).length === 0) return 'No supported agent was found there. Install one, then press Test.';
-  return null;
 }
 
 export const LOCAL_MACHINE_ID = 'local';
@@ -114,10 +114,11 @@ export function localMachine(): Machine {
 }
 
 /** This computer first, then the saved SSH targets in the order they were added. */
-export function buildInventory(targets: SshTarget[], checks: Record<string, SshCheck>): Machine[] {
+export function buildInventory(targets: SshTarget[], checks: Record<string, SshCheck>, launch: Record<string, unknown> = {}): Machine[] {
   return [localMachine(), ...targets.map((t): Machine => {
     const check = checks[t.id];
     const status = machineStatus(check);
+    const { agents, blocked } = launchOf(launch[t.id]);
     return {
       id: t.id,
       kind: 'ssh',
@@ -127,8 +128,8 @@ export function buildInventory(targets: SshTarget[], checks: Record<string, SshC
       status,
       statusText: STATUS_TEXT[status],
       checkedAt: check?.checked_at ?? null,
-      agents: startable(check),
-      blocked: launchBlock(check),
+      agents,
+      blocked,
       target: t,
       check,
     };
@@ -142,9 +143,10 @@ export function parseInventory(reply: Record<string, unknown>): MachineInventory
   const targets = Array.isArray(reply.targets) ? reply.targets as SshTarget[] : [];
   const checks = reply.checks && typeof reply.checks === 'object' ? reply.checks as Record<string, SshCheck> : {};
   const tunnels = Array.isArray(reply.tunnels) ? reply.tunnels as SshTunnel[] : [];
+  const launch = reply.launch && typeof reply.launch === 'object' ? reply.launch as Record<string, unknown> : {};
   const sessions = (Array.isArray(reply.sessions) ? reply.sessions : [])
     .filter((s): s is RemoteSessionSummary => Boolean(s) && typeof s.session_id === 'string' && typeof s.target_id === 'string' && STATES.has(s.state));
-  return { targets, checks, tunnels, sessions, machines: buildInventory(targets, checks) };
+  return { targets, checks, tunnels, sessions, machines: buildInventory(targets, checks, launch) };
 }
 
 export async function loadMachines(source: Pick<Source, 'command'>): Promise<ReturnType<typeof parseInventory>> {

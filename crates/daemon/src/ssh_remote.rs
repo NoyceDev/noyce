@@ -1082,6 +1082,36 @@ pub(crate) fn check_view(check: &TargetCheck) -> Value {
     view
 }
 
+/// Whether a new chat may start on a target, from its last Test (`None`: never tested): the
+/// agents Noyce can start there, by app id, and otherwise why not in plain words. The console
+/// shows this as it is; `launch` still looks again right before starting.
+pub(crate) fn launch_view(check: Option<&TargetCheck>) -> Value {
+    let agents: Vec<&str> = check
+        .filter(|c| c.reachable && c.folder_exists)
+        .map(|c| {
+            AGENTS
+                .iter()
+                .filter(|a| c.agent_path(a.cli).is_some())
+                .map(|a| a.id)
+                .collect()
+        })
+        .unwrap_or_default();
+    let blocked = match check {
+        None => Some("Not tested yet. Press Test in Settings, Machines."),
+        Some(c) if !c.reachable => {
+            Some("Offline at the last Test. Press Test in Settings, Machines once it is back.")
+        }
+        Some(c) if !c.folder_exists => {
+            Some("Its project folder was not found. Edit the machine in Settings, Machines.")
+        }
+        Some(_) if agents.is_empty() => {
+            Some("No supported agent was found there. Install one, then press Test.")
+        }
+        Some(_) => None,
+    };
+    json!({"agents": agents, "blocked": blocked})
+}
+
 pub(crate) fn load_checks(db: &Database) -> BTreeMap<String, TargetCheck> {
     db.conn_query_pref(CHECKS_KEY)
         .ok()
@@ -2878,6 +2908,47 @@ async fn watch(db: &Db, id: &str) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_new_chat_starts_only_where_the_last_test_found_the_folder_and_an_agent() {
+        let found = |cli: &str| FoundAgent {
+            id: cli.into(),
+            path: format!("/usr/bin/{cli}"),
+            signed_in: None,
+        };
+        let ready = TargetCheck {
+            reachable: true,
+            folder_exists: true,
+            agents: vec![found("codex"), found("claude"), found("unknown-tool")],
+            ..TargetCheck::default()
+        };
+        // Agents in Noyce's order, by app id; a CLI Noyce cannot start is not offered.
+        assert_eq!(
+            launch_view(Some(&ready)),
+            json!({"agents": ["claude-code", "codex"], "blocked": null})
+        );
+        let blocked = |check: Option<&TargetCheck>| {
+            let view = launch_view(check);
+            assert_eq!(view["agents"], json!([]));
+            view["blocked"].as_str().unwrap_or_default().to_owned()
+        };
+        assert!(blocked(None).starts_with("Not tested yet"));
+        let offline = TargetCheck {
+            reachable: false,
+            ..ready.clone()
+        };
+        assert!(blocked(Some(&offline)).starts_with("Offline"));
+        let no_folder = TargetCheck {
+            folder_exists: false,
+            ..ready.clone()
+        };
+        assert!(blocked(Some(&no_folder)).contains("folder was not found"));
+        let no_agent = TargetCheck {
+            agents: vec![found("unknown-tool")],
+            ..ready
+        };
+        assert!(blocked(Some(&no_agent)).starts_with("No supported agent"));
+    }
 
     #[tokio::test]
     async fn a_target_with_open_chats_keeps_its_machine() {

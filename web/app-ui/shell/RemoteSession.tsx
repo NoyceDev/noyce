@@ -16,7 +16,7 @@ import { XTermView } from '../screens/ChatTools';
 
 import { loadMachines, machineName, machineStatus, REMOTE_AGENTS, STATUS_TEXT, targetLabel, type RemoteState, type AgentSetupRow, type AgentSetupState, type SshCheck, type SshTarget, type SshTunnel } from '../data/machines';
 
-export { REMOTE_AGENTS, isRemoteChat, machineName, startable, targetLabel } from '../data/machines';
+export { REMOTE_AGENTS, isRemoteChat, machineName, targetLabel } from '../data/machines';
 export type { SshCheck, SshTarget } from '../data/machines';
 export interface RemoteChat {
   session_id: string;

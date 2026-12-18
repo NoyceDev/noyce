@@ -49,6 +49,10 @@ async function world(page: Page, setup: World) {
           reachable: !m.blocked, checked_at: new Date().toISOString(), git: true, folder: '/home/ubuntu', folder_exists: true, git_repo: true, tmux: '/usr/bin/tmux',
           agents: [{ id: 'claude', path: '/home/ubuntu/.local/bin/claude' }, { id: 'codex', path: '/home/ubuntu/.local/bin/codex' }],
         }])),
+        // What the daemon decides from that check (ssh_remote.rs launch_view).
+        launch: Object.fromEntries(machines.map((m) => [m.id, m.blocked
+          ? { agents: [], blocked: 'Offline at the last Test. Press Test in Settings, Machines once it is back.' }
+          : { agents: ['claude-code', 'codex'], blocked: null }])),
       } });
     }
     if (body.type === 'project_trust_get' || body.type === 'project_trust') return route.fulfill({ json: { type: 'project_trust', level: 'ask', projects: [] } });

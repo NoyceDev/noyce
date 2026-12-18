@@ -105,9 +105,9 @@ function targetOf(place: Place, distros: readonly Distro[] | null, machines: rea
 
 /**
  * Why a new chat cannot start where the target runs, in words; null when it can. A distro that is
- * not registered (or WSL is off) cannot, nor can an SSH machine that was removed or whose last
- * Test says no (machines.ts launchBlock). A stopped distro can: the launch starts it. A list not
- * read yet (null) never counts against it.
+ * not registered (or WSL is off) cannot, nor can an SSH machine that was removed or that the
+ * daemon says cannot start one now (ssh_remote.rs launch_view). A stopped distro can: the
+ * launch starts it. A list not read yet (null) never counts against it.
  */
 export function placeBlock(target: Target, distros: readonly Distro[] | null, machines: readonly Machine[] | null): string | null {
   const other = 'To run somewhere else, choose another place in the folder menu.';
