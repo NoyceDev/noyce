@@ -10,7 +10,7 @@ description: >-
 
 Follow this runbook when cutting any release. Publishing steps (the GitHub release, npm, the website deploy) run only with the owner's go-ahead.
 
-What ships: the Windows setup wizards (`Noyce-Setup.exe` and `Noyce-Setup-arm64.exe`, Inno Setup), macOS (`.dmg`, `.zip`), Linux (`.deb`, `.zip`) and the CLI archives come from CI, built from the release tag; the Android APK is built locally; npm packages and the website follow. The owner signs the update manifest locally: the private key never goes to CI. Sign the Android APK with the consistent release keystore (kept outside the repo, passed through `NOYCE_ANDROID_SIGNING`) so it updates in place instead of reinstalling.
+What ships: the Windows setup wizards (`Noyce-Setup.exe` and `Noyce-Setup-arm64.exe`, Inno Setup), macOS (`.dmg`, `.zip`), Linux (`.deb`, `.zip`) and the CLI archives come from CI, built from the merged release commit before it is tagged; the Android APK is built locally; npm packages and the website follow. The owner signs the update manifest locally: the private key never goes to CI. Sign the Android APK with the consistent release keystore (kept outside the repo, passed through `NOYCE_ANDROID_SIGNING`) so it updates in place instead of reinstalling.
 
 ## Release inputs on the release machine
 
@@ -69,7 +69,7 @@ node .agents/skills/cut-release/scripts/bump-version.mjs major
 
 The Windows on ARM job does the same packaging and installer checks natively on `windows-11-arm`.
 
-`node scripts/release/prepare-windows-release.mjs`, run from a checkout of the release tag, starts that run and `npm-release-build.yml` on the tag (or reuses them with `--package-run <id> --npm-run <id>`), waits for the packaging jobs, downloads the Windows files into `web/public/downloads` and writes the unsigned `latest.json` with the `win32-x64` and `win32-arm64` entries. `--dry-run` checks the preconditions only. It prints the two run ids for `finish-cross-platform-release.mjs`. Signing `latest.json` is a separate owner step (`docs/release-signing.md`).
+`node scripts/release/prepare-windows-release.mjs`, run on `main` at the merged release commit, starts that run and `npm-release-build.yml` on `main` (`--ref` picks another branch) and checks each run builds that commit (`--commit` overrides the default, HEAD); it stops if `main` has moved past it. `--package-run <id> --npm-run <id>` reuses runs after the same check. These dispatches have their own concurrency group, so a later merge cannot cancel them. It waits for the packaging jobs, downloads the Windows files into `web/public/downloads` and writes the unsigned `latest.json` with the `win32-x64` and `win32-arm64` entries. `--dry-run` checks the preconditions only. It creates no tag. It prints the two run ids for `finish-cross-platform-release.mjs`. Signing `latest.json` is a separate owner step (`docs/release-signing.md`).
 
 ---
 
@@ -85,9 +85,9 @@ The Windows on ARM job does the same packaging and installer checks natively on 
    ```
 
 3. **Changelog**:
-   - Update `CHANGELOG.md` with Conventional Commits. Third-party notices are generated in CI and committed with the checksums in step 6.
+   - Update `CHANGELOG.md` with Conventional Commits. Third-party notices are generated in CI and committed with the checksums in step 7.
 
-4. **Commit & Tag** (never commit or push straight to `main`; branch, PR, merge, same as any other change):
+4. **Commit & merge** (never commit or push straight to `main`; branch, PR, merge, same as any other change; no tag yet):
    ```sh
    git checkout -b chore/vX.Y.Z-release
    git add -A
@@ -97,29 +97,33 @@ The Windows on ARM job does the same packaging and installer checks natively on 
    # once CI is green:
    gh pr merge --squash --delete-branch=false
    git checkout main && git pull --ff-only origin main
-   git tag -a vX.Y.Z -m "Noyce vX.Y.Z"
-   git push origin vX.Y.Z
    ```
 
 5. **Windows from CI, smoke test and sign**:
    ```sh
    node scripts/release/prepare-windows-release.mjs
    ```
-   Run it on `main` right after tagging (HEAD must be the tag's commit). It builds from the tag in CI (about 30 minutes) and leaves `Noyce-Setup.exe`, `Noyce-Setup-arm64.exe`, `noyce.exe`, the Windows zip and an unsigned `latest.json` in `web/public/downloads`. Then, on a Windows machine:
+   Run it on `main` right after the merge, before anything else lands on `main`. It builds that commit in CI (about 30 minutes) and leaves `Noyce-Setup.exe`, `Noyce-Setup-arm64.exe`, `noyce.exe`, the Windows zip and an unsigned `latest.json` in `web/public/downloads`. Then, on a Windows machine:
    - Smoke-test the installer: `web/public/downloads/Noyce-Setup.exe`.
    - Verify Windows Settings -> "Installed apps" displays `Noyce` version `X.Y.Z`.
    - Uninstall from Settings > Apps and check the shortcuts, sign-in entry and PATH entry are gone and `~/.noyce` is untouched.
 
-   Then the owner signs `web/public/downloads/latest.json` with `node scripts/release/sign-update-manifest.mjs` (`docs/release-signing.md`).
+   Then the owner signs `web/public/downloads/latest.json` with `node scripts/release/sign-update-manifest.mjs` (`docs/release-signing.md`). If the build or the smoke test fails, fix it in a new PR and prepare again; no version tag has been used.
 
-6. **Finish the cross-platform release** (macOS/Linux binaries, npm packages, GitHub release, website, npm publish: everything that needs no secret, only an authenticated `gh`/`npm`/`vercel`):
+6. **Tag** the commit the runs built, only after the smoke test and signing:
+   ```sh
+   git tag -a vX.Y.Z <release-commit> -m "Noyce vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+7. **Finish the cross-platform release** (macOS/Linux binaries, npm packages, GitHub release, website, npm publish: everything that needs no secret, only an authenticated `gh`/`npm`/`vercel`):
    ```sh
    node scripts/release/finish-cross-platform-release.mjs --package-run <id> --npm-run <id>
    ```
-   Run this only after step 5's smoke test and signing, with the two run ids `prepare-windows-release.mjs` printed. It refuses to run unless `web/public/downloads/` already holds a *signed* `latest.json`, and it stops if the manifest's Windows installers are not the ones from that `ci.yml` run; it never touches the private signing key itself. It reuses both runs (it starts none), checks they built the release tag, downloads every platform's binaries, assembles all 7 `npm/platform/*` packages plus the two supplementary assets those workflows don't produce (`Noyce-vX.Y.Z-windows-arm64-cli.zip`, `noyce-vX.Y.Z-linux-x86_64-musl.tar.gz`), regenerates `SHA256SUMS`/`SHA256SUMS-vX.Y.Z.txt` over the complete set, builds the site and runs the repo's own release gates (`check-release-versions.mjs --artifacts`, `npm/check-release.cjs`, `npm/smoke-release.cjs`) and aborts on any failure, opens and merges the checksums PR (checksums, third-party notices and the Android console bundle), creates the GitHub release with every asset, deploys the website (`vercel deploy --prod`), checks every README download link, updates the Scoop bucket (`NoyceDev/scoop-noyce`) and Homebrew tap (`NoyceDev/homebrew-noyce`) from the new checksums with `scripts/release/package-managers.mjs`, and publishes all 8 npm packages (platform packages first, `noyce` shim last). Pass `--dry-run` to validate preconditions only, or `--no-publish` to stop before `npm publish` (e.g. to review the GitHub release and website first). It is safe to re-run after a partial failure: every step checks what already exists before acting.
+   Run this only after step 6's tag, with the two run ids `prepare-windows-release.mjs` printed. It refuses to run unless `web/public/downloads/` already holds a *signed* `latest.json`, and it stops if the manifest's Windows installers are not the ones from that `ci.yml` run; it never touches the private signing key itself. It reuses both runs (it starts none), checks they built the commit the tag points at, downloads every platform's binaries, assembles all 7 `npm/platform/*` packages plus the two supplementary assets those workflows don't produce (`Noyce-vX.Y.Z-windows-arm64-cli.zip`, `noyce-vX.Y.Z-linux-x86_64-musl.tar.gz`), regenerates `SHA256SUMS`/`SHA256SUMS-vX.Y.Z.txt` over the complete set, builds the site and runs the repo's own release gates (`check-release-versions.mjs --artifacts`, `npm/check-release.cjs`, `npm/smoke-release.cjs`) and aborts on any failure, opens and merges the checksums PR (checksums, third-party notices and the Android console bundle), creates the GitHub release with every asset, deploys the website (`vercel deploy --prod`), checks every README download link, updates the Scoop bucket (`NoyceDev/scoop-noyce`) and Homebrew tap (`NoyceDev/homebrew-noyce`) from the new checksums with `scripts/release/package-managers.mjs`, and publishes all 8 npm packages (platform packages first, `noyce` shim last). Pass `--dry-run` to validate preconditions only, or `--no-publish` to stop before `npm publish` (e.g. to review the GitHub release and website first). It is safe to re-run after a partial failure: every step checks what already exists before acting.
    npm's own web/2FA publish approval (when the account requires it) cannot be clicked through by a script or an agent: it waits on each `npm publish`, same as it would for a person, and a human must approve it in their browser.
 
-7. **Android app (ADR 0066)**: build the signed APK and attach it to the GitHub release.
+8. **Android app (ADR 0066)**: build the signed APK and attach it to the GitHub release.
    ```sh
    cd mobile && npm ci
    # JAVA_HOME = JDK 21, ANDROID_HOME = Android SDK (platform 36),
@@ -136,8 +140,8 @@ For a test build that must not reach stable users (the v2.2.2 and v2.3.0 pattern
 
 1. Deploy the website first, from the commit before the version bump. `web/app/downloads/[asset]` redirects to the release named by `web/package.json`'s version, so a site deployed after the bump would send every download link to the pre-release.
 2. Bump with `bump-version.mjs` and commit on the working branch (never on `main`).
-3. Push the branch and the tag `vX.Y.Z` (on the bump commit), then build Windows in CI from the tag: `gh workflow run ci.yml --ref vX.Y.Z -f package=true`, wait for it (`gh run watch <run-id>`; the `desktop package (windows-latest / x64)` job must pass), and `gh run download <run-id> -n desktop-windows-latest-x64` for `inno/x64/Noyce-Setup.exe`. Build Android locally with `mobile/scripts/build-apk.mjs`; the local driver named in `localdocs/release-local.md` checks versions and the APK signer.
-4. Name the files `Noyce-Setup-X.Y.Z.exe` and `noyce-android-X.Y.Z.apk`, write `SHA256SUMS.txt` for both, then `gh release create vX.Y.Z --prerelease --target <bump commit> --title "Noyce vX.Y.Z pre-release"` with those three files.
+3. Push the branch and build Windows in CI from it: `gh workflow run ci.yml --ref <working-branch> -f package=true`, find the run (`gh run list --workflow ci.yml --event workflow_dispatch --limit 1`), check `gh run view <run-id> --json headSha` is the bump commit, wait for it (`gh run watch <run-id>`; the `desktop package (windows-latest / x64)` job must pass), and `gh run download <run-id> -n desktop-windows-latest-x64` for `inno/x64/Noyce-Setup.exe`. Build Android locally with `mobile/scripts/build-apk.mjs`; the local driver named in `localdocs/release-local.md` checks versions and the APK signer.
+4. Smoke-test both. Only then tag the bump commit `vX.Y.Z` and push the tag, name the files `Noyce-Setup-X.Y.Z.exe` and `noyce-android-X.Y.Z.apk`, write `SHA256SUMS.txt` for both, and `gh release create vX.Y.Z --prerelease --target <bump commit> --title "Noyce vX.Y.Z pre-release"` with those three files.
 5. Do not touch `latest.json`, npm or the download page. After upload, compare each GitHub asset digest with the local file.
 
 The Android version code is `major*10000+minor*100+patch`, so a pre-release installs over the last stable APK. The stable release after it takes the next patch version.

@@ -2,19 +2,19 @@
 // End-to-end cross-platform release finisher for an agent to execute.
 //
 // Preconditions (see the cut-release skill and docs/release-signing.md): the
-// version bump is merged on `main` and tagged vX.Y.Z, prepare-windows-release.mjs
-// has started ci.yml (package=true) and npm-release-build.yml on that tag and
-// brought the Windows files down, and the owner has signed
-// web/public/downloads/latest.json. Pass the two run ids it printed; this script
-// reuses those runs, so the Windows installers it ships are the ones in the
-// signed manifest (it checks their SHA-256). It never reads or asks for the
-// private signing key.
+// version bump is merged on `main`, prepare-windows-release.mjs has built it in
+// CI (ci.yml with package=true, npm-release-build.yml) and brought the Windows
+// files down, the owner has smoke-tested the setup and signed
+// web/public/downloads/latest.json, and only then tagged that commit vX.Y.Z.
+// Pass the two run ids prepare printed; this script reuses those runs, checks
+// they built the commit the tag points at, and checks the signed manifest names
+// their installers (SHA-256). It never reads or asks for the private signing key.
 //
 // What this script DOES automate (everything that needs no secret, only a
 // GitHub-authenticated `gh` and an npm/vercel login already present in the
 // environment — see README below for the full contract):
 //   1. Waits for the two GitHub Actions runs (ci.yml with package=true,
-//      npm-release-build.yml) and checks they built the release tag.
+//      npm-release-build.yml) and checks they built the commit the tag points at.
 //   2. Downloads every artifact, extracts the raw binaries, and assembles
 //      all 7 npm/platform/* packages (binary + LICENSE + THIRD_PARTY_NOTICES).
 //   3. Rebuilds the two supplementary assets that have no dedicated script
@@ -53,7 +53,7 @@ import { assertRunBuilt, waitForPackaging, waitForRun } from './release-runs.mjs
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dryRun = process.argv.includes('--dry-run');
 const skipPublish = process.argv.includes('--no-publish');
-// --package-run <id> --npm-run <id>: the runs prepare-windows-release.mjs started on the tag.
+// --package-run <id> --npm-run <id>: the runs prepare-windows-release.mjs started on the release commit.
 const argValue = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
 const packageRunId = argValue('--package-run');
 const npmRunId = argValue('--npm-run');
@@ -147,7 +147,7 @@ export function assertSignedManifest(manifest, expectedVersion) {
 
 async function main() {
 if (!packageRunId || !npmRunId) {
-  throw new Error('Pass --package-run <id> --npm-run <id>: the runs prepare-windows-release.mjs started on the release tag.');
+  throw new Error('Pass --package-run <id> --npm-run <id>: the runs prepare-windows-release.mjs started on the release commit.');
 }
 version = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
@@ -182,7 +182,7 @@ if (run('git', ['rev-parse', 'HEAD']).trim() !== run('git', ['rev-parse', 'origi
 run('git', ['fetch', '--tags', 'origin']);
 let tagExists = true;
 try { run('git', ['rev-parse', `v${version}`]); } catch { tagExists = false; }
-if (!tagExists) throw new Error(`Tag v${version} not found. The version-bump commit should already be tagged.`);
+if (!tagExists) throw new Error(`Tag v${version} not found. Tag the release commit after the smoke test and signing.`);
 const tagCommit = run('git', ['rev-parse', `v${version}^{commit}`]).trim();
 log('setup', 'preconditions OK: signed manifest present, main up to date, tag exists');
 
@@ -192,7 +192,7 @@ const final = path.join(stage, 'final');
 mkdirSync(artifacts, { recursive: true });
 mkdirSync(final, { recursive: true });
 
-// --- Step 1: wait for the two build runs on the release tag ---
+// --- Step 1: wait for the two build runs; they must have built the tagged commit ---
 if (!dryRun) {
   assertRunBuilt(packageRunId, tagCommit);
   assertRunBuilt(npmRunId, tagCommit);

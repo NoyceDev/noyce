@@ -14,7 +14,8 @@ on:
         default: false
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A release build (package=true) gets a group of its own, so a later push to the same branch cannot cancel it.
+  group: ci-${{ inputs.package && format('package-{0}', github.run_id) || github.ref }}
   cancel-in-progress: true
 
 env:
