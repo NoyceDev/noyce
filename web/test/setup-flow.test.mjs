@@ -57,11 +57,14 @@ test('setup opens on a fresh install only, resumes unfinished progress, and neve
   assert.equal(decideGate({ saved: { ...saved, finished: true }, noyceUsed: false, legacy: false }).open, false);
 });
 
-test('setup opens while it was never finished and no agent can start a chat, whatever data is left over', () => {
+test('setup opens while it was never saved and no agent can start a chat, whatever data is left over', () => {
   const saved = { ...freshState(), step: 'project' };
-  // Gnomcode or older-build data, earlier chats, or a closed setup no longer keep it shut.
+  // Gnomcode or older-build data or earlier chats no longer keep it shut.
   assert.deepEqual(decideGate({ saved: null, noyceUsed: true, legacy: true, usable: false }), { open: true, mode: 'new' });
-  assert.deepEqual(decideGate({ saved: { ...saved, closed: true }, noyceUsed: true, legacy: false, usable: false }), { open: true, mode: 'returning' });
+  // Unfinished and not closed: it resumes.
+  assert.deepEqual(decideGate({ saved, noyceUsed: true, legacy: false, usable: false }), { open: true, mode: 'returning' });
+  // Closed: it stays closed on launch; only the daily nudge reopens it (issue #719).
+  assert.deepEqual(decideGate({ saved: { ...saved, closed: true }, noyceUsed: true, legacy: false, usable: false }), { open: false, mode: 'returning' });
   // Finished once: only the daily nudge reopens it.
   assert.equal(decideGate({ saved: { ...saved, finished: true }, noyceUsed: true, legacy: false, usable: false }).open, false);
   // One agent usable, or no answer: the usual rules.

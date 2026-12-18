@@ -231,7 +231,8 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
 
   useEffect(() => { heading.current?.focus(); }, [step]);
 
-  const close = useCallback(() => { changeRef.current({ ...stateRef.current, closed: true }); onClose(); }, [onClose]);
+  // Closing counts as today's reminder: the once-a-day nudge waits a day from now.
+  const close = useCallback(() => { changeRef.current({ ...stateRef.current, closed: true, nudgedAt: Date.now() }); onClose(); }, [onClose]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || !dialog.current?.contains(document.activeElement)) return;

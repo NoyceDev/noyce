@@ -192,6 +192,13 @@ test.describe('an existing user', () => {
     await page.goto(daemon.consoleUrl);
     const dialog = page.getByRole('dialog', { name: 'Set up Noyce' });
     await expect(dialog.getByRole('heading', { name: 'Which agents do you use?' })).toBeFocused({ timeout: 20000 });
+    // Closed: it stays closed on the next launch (#719); the daily nudge is what reopens it.
+    await page.getByRole('button', { name: /^Close setup/ }).click();
+    await expect(dialog).toBeHidden();
+    await page.reload();
+    await expect(page.locator('.home')).toBeVisible();
+    await page.waitForTimeout(2500);
+    await expect(dialog).toHaveCount(0);
   });
 
   test('with no agent installed gets setup on the agents step, at most once a day', async ({ page }) => {
