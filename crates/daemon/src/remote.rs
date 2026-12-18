@@ -2857,6 +2857,8 @@ pub(crate) fn record_model_change(
         &target.repo_path,
         target.model.as_deref(),
     )?;
+    // Every switch (desktop, phone, handoff, routing rule) is a pick; a plain launch is not.
+    db.record_model_pick(&target.session_id)?;
     let source = source_native.unwrap_or(db.conversation_source(source)?);
     let last = db.get_session_chat(&source, Some(1))?;
     let event = noyce_core::ChatEvent {
@@ -5701,6 +5703,8 @@ mod tests {
             native_id: Some("antigravity:conv-1".into()),
             first_input_at: None,
         };
+        // Apart from the transcript's ingest time on a coarse clock.
+        std::thread::sleep(std::time::Duration::from_millis(5));
         record_model_change(&db, "old-host", &resumed).expect("reattach same native resume");
         assert_eq!(
             db.conversation_id("resume-456").expect("shared root"),
@@ -5728,6 +5732,14 @@ mod tests {
             .expect("launch lookup")
             .expect("launch present");
         assert_eq!(launch.model.as_deref(), Some("gemini-4-neon-high"));
+        // The switch is a pick: it shows before the agent's next turn reports it.
+        for id in ["old-host", "resume-456", "antigravity:conv-1"] {
+            assert_eq!(
+                db.shown_model(id, None).expect("shown").as_deref(),
+                Some("gemini-4-neon-high"),
+                "{id}"
+            );
+        }
     }
 
     #[test]
