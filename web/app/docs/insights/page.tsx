@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/insights"
+      updated="2026-12-19"
       published="2026-12-05"
       title="Insights: Usage, Spend and Plan Value"
       answer="Insights shows how much your agents did and what that work would have cost at API prices: total tokens, cache savings, a daily activity heatmap, a table per agent that compares the spend with your plan price, a table per project, and every agent's limits. Numbers that are estimates carry a ~."

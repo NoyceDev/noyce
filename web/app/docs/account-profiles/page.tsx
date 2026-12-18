@@ -18,6 +18,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/account-profiles"
+      updated="2026-12-18"
       published="2026-12-05"
       title="Use Several Claude Code or Codex Accounts"
       answer="An account profile tells Noyce to start an agent with a different config folder, so you can use multiple Claude Code accounts on one machine, such as work and personal, and the same for Codex. You add profiles from the Profile button in the message box on the new chat screen. Noyce stores only the label and the folder path, never your credentials."

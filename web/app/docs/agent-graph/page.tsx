@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/agent-graph"
+      updated="2026-12-19"
       published="2026-12-05"
       title="Agent Graph: Big-Picture View of Every Agent"
       answer="The Agent graph shows a chat as big-picture cards from left to right: what started it, the chat, each agent session it ran in (with rolled-up turns, tool, skill and MCP counts, files changed, duration and cost), subagents, workers, permission requests and confirmed results. Clicking a session or subagent opens a side panel listing its turns and steps. Cards that need you or failed are marked in plain words, and the graph is built from the history Noyce stores, so it reads the same after a restart or a handoff."
