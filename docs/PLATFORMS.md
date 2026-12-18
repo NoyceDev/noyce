@@ -20,7 +20,7 @@ Agent habits use the shared Noyce MCP server on all three operating systems. Cla
 | Linux arm64 | Verified: native archive on an arm64 runner | None | None |
 | Linux x64 musl | Verified: static binary, packaged smoke | None | None |
 
-Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. The update manifest carries the two Windows installers only; macOS, Linux, npm, Homebrew and AUR installs are told a new version exists and how to get it (the downloads page, `npm install -g @noycedev/cli@latest`, `brew upgrade noyce` or `yay -S noyce-bin`). A Scoop install runs the Windows setup, so it updates in the app. A standalone CLI (release archive or `noyce.exe`) is pointed at the downloads page.
+Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. The update manifest carries the two Windows installers and `android-console`, the console the Android app downloads to stay current between APK updates; macOS, Linux, npm and Homebrew installs are told a new version exists and how to get it (the downloads page, `npm install -g @noycedev/cli@latest` or `brew upgrade noyce`). A Scoop install runs the Windows setup, so it updates in the app. A standalone CLI (release archive or `noyce.exe`) is pointed at the downloads page.
 
 ## Windows (x64 and ARM64)
 
