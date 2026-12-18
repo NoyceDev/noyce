@@ -2852,9 +2852,11 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let record = worked(repo.path(), root.path(), "claude-7").await;
         let tools = tempfile::tempdir().expect("tools");
-        // gh missing or signed out: clear error, nothing pushed, nothing committed.
+        // gh missing or signed out: clear error, nothing pushed, nothing committed. A full
+        // path, so a PATH entry the machine cannot read (a dead WSL `/mnt/c`) cannot change it.
+        let missing = tools.path().join("noyce-no-such-gh-binary");
         assert!(matches!(
-            open_pr(&record, "noyce-no-such-gh-binary").await,
+            open_pr(&record, &missing.to_string_lossy()).await,
             Err(WorktreeError::GhUnavailable)
         ));
         let signed_out = fake_gh(tools.path(), false);
