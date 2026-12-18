@@ -23,6 +23,7 @@ import { Confirm } from '../ui/Confirm';
 import { AgentMark } from '../ui/AgentMark';
 import { loadTrust, openProjectTrust } from '../ui/ProjectTrust';
 import { TRUST_CHANGED_EVENT, trustTitle, type TrustState } from '../ui/project-trust';
+import { drafts } from '../ui/drafts';
 
 export function effortLabel(value: string): string {
   return ({ low: 'Light', xhigh: 'Extra high' } as Record<string, string>)[value]
@@ -119,14 +120,12 @@ export interface Target {
 
 export interface SendOptions { files: File[]; sendNow?: boolean; shell?: boolean; dueAt?: number; effort?: string; profileId?: string; signal?: AbortSignal }
 
-// Unsent text per chat. It outlives the box, so a list refresh that rebuilds the chat never loses a draft.
-const drafts = new Map<string, string>();
 // Boxes that take the focus, with the cursor after their draft, as soon as they appear.
 const focusOnOpen = new Set<string>();
 
 /** Starts a chat's box with this text (e.g. a side chat's quote) and focuses it when it appears. */
 export function seedComposer(draftKey: string, text: string): void {
-  if (text) drafts.set(draftKey, text); else drafts.delete(draftKey);
+  drafts.set(draftKey, text);
   focusOnOpen.add(draftKey);
 }
 
@@ -195,12 +194,20 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   /** The open chat, so the "/" menu can list its project's skills and commands. */
   sessionId?: string;
 }) {
-  const [text, setTextState] = useState(() => drafts.get(draftKey) ?? '');
+  const [text, setTextState] = useState(() => drafts.get(draftKey));
   const [sending, setSending] = useState(false);
   const setText = (value: string) => {
-    if (value) drafts.set(draftKey, value); else drafts.delete(draftKey);
+    drafts.set(draftKey, value);
     setTextState(value);
   };
+  // The chat now goes by another key while the box is open: its text (and attachments, which stay
+  // in the box) move with it, and the old key no longer holds a copy that could come back.
+  const shownKey = useRef(draftKey);
+  useEffect(() => {
+    if (shownKey.current === draftKey) return;
+    drafts.move(shownKey.current, draftKey, area.current?.value ?? text);
+    shownKey.current = draftKey;
+  }, [draftKey, text]);
   // A restored draft goes in once, by hand. React 19 re-sets a textarea's default value on every render
   // when it is given one (value or defaultValue), replacing the text inside the box on every key.
   useEffect(() => {
