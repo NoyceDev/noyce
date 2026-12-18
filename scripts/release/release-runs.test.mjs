@@ -58,9 +58,9 @@ test('assertEmbedsKey finds the key in a binary in either case', () => {
 test('pollForRun throws when no run appears, so nothing merges unwatched', () => {
   let tries = 0;
   const waits = [];
-  assert.throws(() => pollForRun(() => { tries++; return undefined; }, 'ci.yml on chore/v9.9.9-checksums', (ms) => waits.push(ms)), /No run appeared for ci\.yml on chore\/v9\.9\.9-checksums/);
-  assert.equal(tries, 30);
+  assert.throws(() => pollForRun(() => { tries++; return undefined; }, 'ci.yml on chore/v9.9.9-checksums', 150, (ms) => waits.push(ms)), /No run appeared for ci\.yml on chore\/v9\.9\.9-checksums/);
+  assert.equal(tries, 150);
   assert.ok(waits.every((ms) => ms === 2000));
   let calls = 0;
-  assert.deepEqual(pollForRun(() => (++calls === 3 ? { databaseId: 5 } : undefined), 'x', () => {}), { databaseId: 5 });
+  assert.deepEqual(pollForRun(() => (++calls === 3 ? { databaseId: 5 } : undefined), 'x', 30, () => {}), { databaseId: 5 });
 });

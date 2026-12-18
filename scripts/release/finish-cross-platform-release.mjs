@@ -125,6 +125,13 @@ export function assertManifestInstallers(manifest, sha256ByPlatform) {
   }
 }
 
+// Throws when npm/ in the checkout at `cwd` differs from `tagCommit`.
+export function assertNpmUnchanged(tagCommit, cwd) {
+  const diff = spawnSync('git', ['diff', '--quiet', tagCommit, 'HEAD', '--', 'npm'], { cwd });
+  if (diff.status === 1) throw new Error('npm/ changed after the tag; release from the tag commit.');
+  if (diff.status !== 0) throw new Error(`git diff ${tagCommit} HEAD -- npm failed: ${diff.stderr}`);
+}
+
 export function assertSignedManifest(manifest, expectedVersion) {
   const entries = manifest?.platforms ? Object.values(manifest.platforms) : [];
   if (
@@ -179,6 +186,8 @@ if (!tagExists) throw new Error(`Tag v${version} not found. Tag the release comm
 const tagCommit = run('git', ['rev-parse', `v${version}^{commit}`]).trim();
 // Only a commit on main ships (main was fetched above).
 try { run('git', ['merge-base', '--is-ancestor', tagCommit, 'origin/main']); } catch { throw new Error(`Tag v${version} (${tagCommit}) is not on origin/main.`); }
+// npm packages are assembled from this checkout, so it must match the tag there.
+assertNpmUnchanged(tagCommit, root);
 log('setup', 'preconditions OK: signed manifest present, main up to date, tag exists');
 
 // --- Step 1: wait for the two build runs; they must have built the tagged commit ---
@@ -203,10 +212,9 @@ if (!dryRun) {
   run('gh', ['run', 'download', String(packageRunId), '--dir', artifacts]);
   run('gh', ['run', 'download', String(npmRunId), '--dir', artifacts]);
 
-  // The Windows x64 files come from this run too, and must be the installers the owner signed.
-  for (const name of ['Noyce-Setup.exe', 'noyce.exe', `Noyce-v${version}-windows-x64.zip`, 'THIRD_PARTY_NOTICES.html']) {
-    cpSync(path.join(artifacts, 'release-windows-x64', name), path.join(downloads, name));
-  }
+  // The Windows x64 files come from this run too (ci.yml lists them), and must be the installers the owner signed.
+  const windowsX64 = path.join(artifacts, 'release-windows-x64');
+  cpSync(windowsX64, downloads, { recursive: true });
   const crypto = await import('node:crypto');
   const sha256 = (file) => crypto.createHash('sha256').update(readFileSync(file)).digest('hex');
   assertManifestInstallers(manifest, {
@@ -313,9 +321,8 @@ if (!dryRun) {
   for (const [artifactDir, [, tarName]] of Object.entries(nativeTargets)) {
     cpSync(path.join(artifacts, artifactDir, tarName), path.join(final, tarName));
   }
-  for (const name of ['latest.json', 'LICENSE', 'THIRD_PARTY_NOTICES.html', 'Noyce-Setup.exe', 'noyce.exe', `Noyce-v${version}-windows-x64.zip`]) {
-    cpSync(path.join(downloads, name), path.join(final, name));
-  }
+  cpSync(windowsX64, final, { recursive: true }); // its Windows-only SHA256SUMS-vX.Y.Z.txt is rewritten below
+  for (const name of ['latest.json', 'LICENSE']) cpSync(path.join(downloads, name), path.join(final, name));
   if (androidApk) cpSync(androidApk, path.join(final, androidName));
   mkdirSync(path.join(stage, 'npm-tarballs'), { recursive: true });
   for (const dir of ['noyce', ...readdirSync(path.join(root, 'npm/platform')).map((p) => `platform/${p}`)]) {
@@ -361,9 +368,10 @@ if (!dryRun) {
     '--body', 'Record SHA-256 checksums for all release assets.'], { mutates: true }).trim();
   log('release', `checksums PR: ${prUrl}`);
   const prNumber = prUrl.split('/').pop();
-  // Never merge without a watched, green CI run of this exact commit.
-  waitForBranchCi(branch, run('git', ['rev-parse', 'HEAD']).trim());
-  run('gh', ['pr', 'merge', prNumber, '--squash', '--delete-branch=false'], { mutates: true });
+  // Never merge without a watched, green CI run of this exact commit, and merge only that commit.
+  const checkedHead = run('git', ['rev-parse', 'HEAD']).trim();
+  waitForBranchCi(branch, checkedHead);
+  run('gh', ['pr', 'merge', prNumber, '--squash', '--delete-branch=false', '--match-head-commit', checkedHead], { mutates: true });
   run('git', ['checkout', 'main']);
   run('git', ['pull', '--ff-only', 'origin', 'main']);
   log('release', 'checksums PR merged');

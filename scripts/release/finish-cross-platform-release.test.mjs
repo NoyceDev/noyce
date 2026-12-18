@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
-const { assertManifestInstallers, assertSignedManifest } = await import('./finish-cross-platform-release.mjs');
+const { assertManifestInstallers, assertNpmUnchanged, assertSignedManifest } = await import('./finish-cross-platform-release.mjs');
 
 test('assertSignedManifest requires version_signature plus signature and asset_signature on every platform', () => {
   const valid = {
@@ -42,4 +46,26 @@ test('assertManifestInstallers requires the signed installers to be the ones fro
   assert.doesNotThrow(() => assertManifestInstallers(manifest, { 'win32-x64': 'aa'.repeat(32), 'win32-arm64': 'bb'.repeat(32) }));
   assert.throws(() => assertManifestInstallers(manifest, { 'win32-x64': 'cc'.repeat(32), 'win32-arm64': 'bb'.repeat(32) }), /win32-x64/);
   assert.throws(() => assertManifestInstallers({ platforms: { 'win32-x64': manifest.platforms['win32-x64'] } }, { 'win32-arm64': 'bb'.repeat(32) }), /win32-arm64/);
+});
+
+test('assertNpmUnchanged refuses an npm/ that changed after the tag', () => {
+  const repo = mkdtempSync(path.join(tmpdir(), 'noyce-npm-tag-'));
+  try {
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    mkdirSync(path.join(repo, 'npm'));
+    writeFileSync(path.join(repo, 'npm', 'package.json'), '{"version":"1.0.0"}');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'release');
+    const tag = git('rev-parse', 'HEAD');
+    writeFileSync(path.join(repo, 'README'), 'later, outside npm/');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'docs');
+    assert.doesNotThrow(() => assertNpmUnchanged(tag, repo));
+    writeFileSync(path.join(repo, 'npm', 'package.json'), '{"version":"1.0.1"}');
+    git('commit', '-q', '-am', 'npm');
+    assert.throws(() => assertNpmUnchanged(tag, repo), /npm\/ changed after the tag/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });

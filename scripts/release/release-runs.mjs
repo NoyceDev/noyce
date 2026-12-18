@@ -15,8 +15,8 @@ function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function dispatchedRuns(workflow) {
-  return JSON.parse(gh(['run', 'list', '--workflow', workflow, '--event', 'workflow_dispatch', '--limit', '20', '--json', 'databaseId,headSha']));
+function dispatchedRuns(workflow, ref) {
+  return JSON.parse(gh(['run', 'list', '--workflow', workflow, '--branch', ref, '--event', 'workflow_dispatch', '--limit', '20', '--json', 'databaseId,headSha']));
 }
 
 /** The release update public key from NOYCE_UPDATE_PUBLIC_KEY, lowercase; throws unless it is 64 hex. */
@@ -51,9 +51,9 @@ export function newRun(before, after) {
   return after.find((run) => !known.has(run.databaseId));
 }
 
-/** Calls `find` about 30 times, 2 s apart, until it returns a run; throws if none appears. */
-export function pollForRun(find, what, wait = sleep) {
-  for (let attempt = 0; attempt < 30; attempt++) {
+/** Calls `find` up to `attempts` times, 2 s apart, until it returns a run; throws if none appears. */
+export function pollForRun(find, what, attempts = 30, wait = sleep) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const run = find();
     if (run) return run;
     wait(2000);
@@ -63,17 +63,17 @@ export function pollForRun(find, what, wait = sleep) {
 
 /** Starts `workflow` on `ref`, checks the new run builds `commit`, and returns its id. */
 export function startRun(workflow, ref, commit, fields = []) {
-  const before = dispatchedRuns(workflow);
+  const before = dispatchedRuns(workflow, ref);
   gh(['workflow', 'run', workflow, '--ref', ref, ...fields.flatMap((field) => ['-f', field])]);
-  const run = pollForRun(() => newRun(before, dispatchedRuns(workflow)), `${workflow} on ${ref}`);
+  const run = pollForRun(() => newRun(before, dispatchedRuns(workflow, ref)), `${workflow} on ${ref}`);
   assertBuiltCommit(run, commit);
   return String(run.databaseId);
 }
 
-/** Waits for the ci.yml run of `headSha` on `branch` to appear, then for it to pass. */
+/** Waits up to 5 minutes for the ci.yml run of `headSha` on `branch` to appear, then for it to pass. */
 export function waitForBranchCi(branch, headSha) {
   const run = pollForRun(() => JSON.parse(gh(['run', 'list', '--workflow', 'ci.yml', '--branch', branch, '--limit', '20', '--json', 'databaseId,headSha']))
-    .find((candidate) => candidate.headSha === headSha), `ci.yml on ${branch} at ${headSha}`);
+    .find((candidate) => candidate.headSha === headSha), `ci.yml on ${branch} at ${headSha}`, 150);
   waitForRun(run.databaseId);
 }
 

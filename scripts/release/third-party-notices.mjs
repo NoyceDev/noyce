@@ -13,15 +13,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
-// Same output as .NET's WebUtility.HtmlEncode, which produced the notices before this script.
-export function htmlEncode(text) {
-  const named = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-  return Array.from(text, (char) => {
-    if (named[char]) return named[char];
-    const code = char.codePointAt(0);
-    return (code >= 0xa0 && code <= 0xff) || code > 0xffff ? `&#${code};` : char;
-  }).join('');
-}
+// The same escape as apps/desktop/desktop-notices.cjs; the page is UTF-8.
+export const htmlEncode = (text) => String(text).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
 const trimLines = (text) => text.split('\n').map((line) => line.trimEnd()).join('\n');
 
@@ -31,7 +24,7 @@ export function releaseNotices(rustNotices, repoRoot = root) {
   const fonts = readdirSync(path.join(repoRoot, 'web/public/fonts'))
     .filter((name) => name.endsWith('-LICENSE.txt'))
     .sort()
-    .map((name) => `<h2>${path.basename(name, '.txt')}</h2><pre>${htmlEncode(trimLines(read('fonts', name)))}</pre>`);
+    .map((name) => `<h2>${path.basename(name, '.txt')}</h2><pre>${htmlEncode(read('fonts', name))}</pre>`);
   return trimLines(rustNotices
     + `<h2>xterm.js 6.0.0 (MIT)</h2><pre>${htmlEncode(read('vendor', 'XTERM-LICENSE.txt'))}</pre>`
     + `<h2>xterm addon-fit 0.11.0 (MIT)</h2><pre>${htmlEncode(read('vendor', 'XTERM-FIT-LICENSE.txt'))}</pre>`

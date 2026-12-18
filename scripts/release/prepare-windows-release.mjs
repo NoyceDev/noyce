@@ -72,9 +72,8 @@ try {
       // Each setup is built in the same job as the noyce.exe beside it, which check-inputs.cjs ties to the staged copy.
       assertEmbedsKey(path.join(work, 'release-windows-x64', 'noyce.exe'), key);
       assertEmbedsKey(path.join(work, 'release-windows-arm64', 'noyce.exe'), key);
-      for (const name of ['Noyce-Setup.exe', 'noyce.exe', `Noyce-v${version}-windows-x64.zip`, 'THIRD_PARTY_NOTICES.html', `SHA256SUMS-v${version}.txt`]) {
-        cpSync(path.join(work, 'release-windows-x64', name), path.join(downloads, name));
-      }
+      // ci.yml lists the Windows x64 files; take the whole artifact.
+      cpSync(path.join(work, 'release-windows-x64'), downloads, { recursive: true });
       cpSync(path.join(work, 'desktop-windows-11-arm-arm64', 'inno', 'arm64', 'Noyce-Setup-arm64.exe'), path.join(downloads, 'Noyce-Setup-arm64.exe'));
     } finally {
       rmSync(work, { recursive: true, force: true });
