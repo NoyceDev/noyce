@@ -3,7 +3,7 @@ import { pageMetadata, buildHowToJsonLd } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/pull-requests",
-  "Open and Review Pull Requests from Noyce | Noyce",
+  "Open and Review Pull Requests from Noyce",
   "Open a pull request from the Git pane, read and resolve review threads, send them to the agent, then approve, mark ready and merge."
 );
 

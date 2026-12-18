@@ -7,7 +7,7 @@ const howTo = buildHowToJsonLd("How to install Noyce", "Install Noyce for Claude
   { name: "Start your first chat", text: "Finish setup to open the message box in your project with a ready agent picked, then send your first message." },
 ]);
 import { CopyCommand } from "../../components/CopyCommand";
-export const metadata = pageMetadata("/docs/getting-started", "Getting Started with Noyce | Noyce", "Install Noyce, let setup check your agents, pick a first project and its trust level, then start your first chat.");
+export const metadata = pageMetadata("/docs/getting-started", "Getting Started with Noyce", "Install Noyce, let setup check your agents, pick a first project and its trust level, then start your first chat.");
 export default function Page() { return <DocPage path="/docs/getting-started" title={"Getting Started with Noyce"} answer={"Install Noyce with one command (PowerShell on Windows, curl on macOS and Linux, or npm anywhere), install and sign into an official agent CLI, then choose a workspace and launch it from Noyce. Local features require no Noyce account; each agent keeps its own provider account and permissions."}>
 <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howTo).replace(/</g, "\\u003c") }} />
 <section><h2>{"How do I install Noyce?"}</h2><p>{"Noyce is open source (Apache-2.0). Pick the command for your system, or download an installer or archive from the downloads page and compare it with the published SHA-256 checksums. Windows installers are not Authenticode-signed and macOS apps are not notarized, so your OS may ask you to confirm the first launch."}</p>

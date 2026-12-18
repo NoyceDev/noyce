@@ -3,7 +3,7 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/composer",
-  "The Message Box: Models, Effort, Attachments and Send Later | Noyce",
+  "Message Box: Models, Effort, Attachments, Send Later | Noyce",
   "Pick the agent, model and thinking effort, choose where a chat runs, mention files, attach images and documents, queue messages and send later."
 );
 

@@ -3,7 +3,7 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/install-unsigned",
-  "Open Noyce the first time: macOS damaged or unverified, Windows SmartScreen | Noyce",
+  "Fix \"Noyce is damaged\" on macOS and Windows SmartScreen",
   "Check the download, then open it once: Open Anyway or xattr on macOS, More info and Run anyway on Windows, and the Linux package steps."
 );
 

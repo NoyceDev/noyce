@@ -3,7 +3,7 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/insights",
-  "Insights: Agent Usage, API-Equivalent Spend and Plan Value | Noyce",
+  "Agent Usage, API-Equivalent Spend and Plan Value | Noyce",
   "Read the Insights screen: tokens and spend at API prices, the activity heatmap, value per agent against your plan price, projects and live limits."
 );
 

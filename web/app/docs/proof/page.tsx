@@ -3,7 +3,7 @@ import { pageMetadata, buildHowToJsonLd } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/proof",
-  "Attach Proof to a Chat: Screenshots, Test Output and Logs | Noyce",
+  "Proof: Attach Screenshots, Test Output and Logs | Noyce",
   "Attach screenshots, test output, logs and traces to a chat as proof, review each item, and let agents add proof with noyce proof add."
 );
 

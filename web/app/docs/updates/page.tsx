@@ -3,7 +3,7 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/updates",
-  "Update Noyce: Automatic Updates and Checking by Hand | Noyce",
+  "Update Noyce: Automatic Updates and Checking by Hand",
   "How Noyce checks for new versions on Windows, macOS, Linux and npm, verifies Windows downloads, and how to turn automatic updates off."
 );
 

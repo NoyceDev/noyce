@@ -4,7 +4,7 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/cli-reference",
-  "Noyce CLI Reference: Every noyce Command | Noyce",
+  "Noyce CLI Reference: Every noyce Command",
   "Every noyce command with its options: console, daemon, status, report, limits, integrate, worktree, session, worker, proof, host, doctor and more."
 );
 

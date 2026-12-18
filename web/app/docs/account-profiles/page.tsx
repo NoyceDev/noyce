@@ -3,7 +3,7 @@ import { pageMetadata, buildHowToJsonLd } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/account-profiles",
-  "Use Several Claude Code or Codex Accounts with Account Profiles | Noyce",
+  "Use Multiple Claude Code Accounts on One Machine | Noyce",
   "Add account profiles to start Claude Code, Codex or Antigravity under a second sign-in, such as separate work and personal accounts."
 );
 
@@ -19,7 +19,7 @@ export default function Page() {
     <DocPage
       path="/docs/account-profiles"
       title="Use Several Claude Code or Codex Accounts"
-      answer="An account profile tells Noyce to start an agent with a different config folder, so one computer can run a work and a personal Claude Code or Codex account side by side. You add profiles from the Profile button in the message box on the new chat screen. Noyce stores only the label and the folder path, never your credentials."
+      answer="An account profile tells Noyce to start an agent with a different config folder, so you can use multiple Claude Code accounts on one machine, such as work and personal, and the same for Codex. You add profiles from the Profile button in the message box on the new chat screen. Noyce stores only the label and the folder path, never your credentials."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
       <section>

@@ -3,7 +3,7 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/mcp-tools",
-  "Noyce Tools for Agents: the noyce MCP Server | Noyce",
+  "Noyce Tools for Agents: the noyce MCP Server",
   "The MCP tools Noyce gives Claude Code, Codex and Antigravity: session status, quota, proof, browser and device actions, handoffs, and their limits."
 );
 

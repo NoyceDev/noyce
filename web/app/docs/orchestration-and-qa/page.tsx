@@ -3,7 +3,7 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/orchestration-and-qa",
-  "Tasks, DAG Orchestration & Embedded Browser | Noyce",
+  "Multi-Agent Orchestration: Tasks, Workers and QA | Noyce",
   "Run parallel agent workers from GitHub, Linear and Jira tasks, add outside agents as workers, and drive Noyce from the CLI and the Browser pane."
 );
 
