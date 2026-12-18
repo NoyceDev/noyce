@@ -1125,3 +1125,16 @@ async fn worker_transition_pings_spawner_once_per_state() {
     );
     rig.cleanup(&worker).await;
 }
+
+/// The picker is built from installs found before the database read: the WSL scans run a login
+/// shell per distro, so they never hold a pooled read connection.
+#[test]
+fn agent_choices_use_installs_found_before_the_read() {
+    let db = Database::open_in_memory().expect("db");
+    let installs = vec![(noyce_core::AgentId::Codex, true, vec!["Ubuntu".to_owned()])];
+    let choices = agent_choices(&db, &installs);
+    let ids: Vec<&str> = choices.iter().filter_map(|c| c["id"].as_str()).collect();
+    assert_eq!(ids, ["codex", "codex@wsl:Ubuntu"]);
+    assert_eq!(choices[0]["installed"], true);
+    assert_eq!(choices[1]["origin"], "wsl:Ubuntu");
+}

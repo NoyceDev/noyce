@@ -1555,3 +1555,26 @@ async fn a_policy_save_finishes_when_the_window_goes_away_while_it_waits() {
     .await;
     assert!(saved.is_ok(), "the save was dropped with the request");
 }
+
+/// A policy that cannot be saved leaves a lapsed Allow lapsed: the writes an Allow covers are
+/// noted only once the policy itself is saved, never before.
+#[test]
+fn a_failed_save_never_turns_a_lapsed_allow_into_a_full_one() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("noyce.db");
+    let db = Database::open(&path).expect("db");
+    db.set_profile_pref("work", POLICY_PREF, &json!({"github": "allow"}).to_string())
+        .expect("old policy");
+    assert_eq!(policies(&db, "work")["github"], Policy::Ask);
+    rusqlite::Connection::open(&path)
+        .expect("conn")
+        .execute_batch(
+            "CREATE TRIGGER no_policy_insert BEFORE INSERT ON desktop_preferences
+               WHEN NEW.key LIKE '%agent_tool_policy' BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+             CREATE TRIGGER no_policy_update BEFORE UPDATE ON desktop_preferences
+               WHEN NEW.key LIKE '%agent_tool_policy' BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .expect("trigger");
+    assert!(set_policy(&db, "work", Tool::Github, Policy::Off).is_err());
+    assert_eq!(policies(&db, "work")["github"], Policy::Ask);
+}

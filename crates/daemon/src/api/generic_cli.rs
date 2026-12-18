@@ -117,14 +117,22 @@ pub(super) async fn save_profile(
     validate(&profile).map_err(|error| message(StatusCode::BAD_REQUEST, error))?;
     // Without WSL the program must be on this computer. With WSL distros it may be installed in
     // one of them instead; each launch looks for it where its folder is.
-    if noyce_platform::wsl::registered_distros().is_empty() {
-        command(&profile.command, &profile.args)
-            .and_then(|_| match profile.resume.split_first() {
+    // Blocking: `reg.exe` and PATH lookups, so off the async workers.
+    let checking = profile.clone();
+    tokio::task::spawn_blocking(move || {
+        if !noyce_platform::wsl::registered_distros().is_empty() {
+            return Ok(());
+        }
+        command(&checking.command, &checking.args).and_then(|_| {
+            match checking.resume.split_first() {
                 Some((program, args)) => command(program, args).map(|_| ()),
                 None => Ok(()),
-            })
-            .map_err(|error| message(StatusCode::BAD_REQUEST, error))?;
-    }
+            }
+        })
+    })
+    .await
+    .map_err(|_| message(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?
+    .map_err(|error| message(StatusCode::BAD_REQUEST, error))?;
     let db = state.db.lock().await;
     let mut rows = db
         .generic_cli_profiles()

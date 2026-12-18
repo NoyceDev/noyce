@@ -273,6 +273,12 @@ pub(crate) fn set_policy(
             "Noyce could not save the Agent tools setting ({e}). Check disk space and try again."
         )
     };
+    // The policy first: a save that stops between the two leaves a lapsed `allow` lapsed.
+    let mut all = saved_policies(db, profile);
+    all.insert(tool.id().to_owned(), policy);
+    let raw = serde_json::to_string(&all).map_err(|e| failed(&e))?;
+    db.set_profile_pref(profile, POLICY_PREF, &raw)
+        .map_err(|e| failed(&e))?;
     // An `allow` covers the writes the tool has now, and no write added later.
     let mut covered: BTreeMap<String, Vec<String>> = read_pref(db, profile, ALLOWED_PREF);
     covered.insert(
@@ -281,11 +287,6 @@ pub(crate) fn set_policy(
     );
     let raw = serde_json::to_string(&covered).map_err(|e| failed(&e))?;
     db.set_profile_pref(profile, ALLOWED_PREF, &raw)
-        .map_err(|e| failed(&e))?;
-    let mut all = saved_policies(db, profile);
-    all.insert(tool.id().to_owned(), policy);
-    let raw = serde_json::to_string(&all).map_err(|e| failed(&e))?;
-    db.set_profile_pref(profile, POLICY_PREF, &raw)
         .map_err(|e| failed(&e))
 }
 
