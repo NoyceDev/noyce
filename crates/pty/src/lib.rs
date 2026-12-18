@@ -682,6 +682,8 @@ fn remove_session_files(path: &Path) {
     let _ = fs::remove_file(path);
     let _ = fs::remove_file(path.with_extension("pty.log"));
     let _ = fs::remove_file(path.with_extension("attachments"));
+    // The trust level the daemon noted the host started with.
+    let _ = fs::remove_file(path.with_extension("trust"));
     // The launch's Noyce tools config sits beside the sessions folder, in Noyce's data folder.
     let sessions = path.parent().filter(|dir| dir.ends_with("sessions"));
     if let (Some(home), Some(id)) = (
@@ -2259,9 +2261,20 @@ fn permission_marks(agent: &str) -> &'static [&'static str] {
     }
 }
 
+/// A terminal host (`generic-cli`, how every agent on an SSH machine runs) does not know which
+/// agent it shows. It knows the folder questions of Claude Code, Codex and Antigravity, in words
+/// no other screen uses (Gemini's "Do you trust this folder?" menu is left alone).
+const TERMINAL_TRUST_MARKS: &[&str] = &[
+    "yes, i trust this folder",
+    "do you trust the contents of this directory",
+    "trust this folder? codex",
+    "do you trust the contents of this project?",
+];
+
 /// The question each agent asks before first working in a folder (lower-cased screen text).
 fn trust_marks(agent: &str) -> &'static [&'static str] {
     match agent {
+        "generic-cli" => TERMINAL_TRUST_MARKS,
         "claude" | "claude-code" => &["yes, i trust this folder"],
         // Codex 0.172 and later: "Folder access ... Trust this folder? ... 1. Trust and continue".
         "codex" => &[
@@ -2317,6 +2330,7 @@ fn setup_marks(agent: &str) -> (&'static [&'static str], &'static [&'static str]
             &["? for shortcuts"],
             true,
         ),
+        "generic-cli" => (TERMINAL_TRUST_MARKS, &["? for shortcuts"], false),
         _ => (
             &["do you trust the contents of this project?"],
             &["? for shortcuts"],
@@ -5080,6 +5094,19 @@ mod tests {
         assert_eq!(
             blocker("codex", codex.as_bytes()),
             Some(SetupBlocker::TrustFolder)
+        );
+        // Over SSH every agent runs in a terminal host, which knows each of these questions.
+        assert_eq!(trust("generic-cli", CLAUDE_TRUST), Some(false));
+        assert_eq!(trust("generic-cli", moved), Some(true));
+        assert_eq!(trust("generic-cli", folder_access.as_bytes()), Some(true));
+        assert_eq!(trust("generic-cli", codex.as_bytes()), Some(true));
+        assert_eq!(trust("generic-cli", agy), Some(true));
+        assert_eq!(blocker("generic-cli", CLAUDE_READY), None);
+        let gemini = b"Do you trust this folder?\r\n> 1. Trust folder\r\n  2. Trust parent folder\r\n  3. Don't trust";
+        assert_eq!(
+            trust("generic-cli", gemini),
+            None,
+            "another agent's menu is not answered"
         );
         assert_eq!(
             blocker("claude", b"Select login method:\r\n> 1. Claude account"),
