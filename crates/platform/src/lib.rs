@@ -793,6 +793,94 @@ pub fn attach_parent_console() {
 #[cfg(not(target_os = "windows"))]
 pub fn attach_parent_console() {}
 
+/// Reads one line from standard input without showing what is typed, for a password. Piped
+/// input is read as is. The Enter key is not echoed either, so callers print the line break.
+///
+/// # Errors
+/// Reading standard input failed.
+pub fn read_hidden_line() -> std::io::Result<String> {
+    let _echo_off = echo::Off::new();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// Turns terminal echo off until dropped; does nothing when standard input is not a terminal.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+mod echo {
+    pub(super) struct Off(Option<libc::termios>);
+
+    impl Off {
+        pub(super) fn new() -> Self {
+            // SAFETY: termios is plain data; tcgetattr fills it for fd 0 or fails without writing.
+            let mut term: libc::termios = unsafe { std::mem::zeroed() };
+            // SAFETY: fd 0 is this process's stdin; `term` is a valid, writable termios.
+            if unsafe { libc::tcgetattr(0, &raw mut term) } != 0 {
+                return Self(None);
+            }
+            let saved = term;
+            term.c_lflag &= !libc::ECHO;
+            // SAFETY: applies a copy of the settings just read, with echo cleared.
+            let applied = unsafe { libc::tcsetattr(0, libc::TCSANOW, &raw const term) } == 0;
+            Self(applied.then_some(saved))
+        }
+    }
+
+    impl Drop for Off {
+        fn drop(&mut self) {
+            if let Some(saved) = self.0 {
+                // SAFETY: restores the settings read from fd 0 in `new`.
+                unsafe {
+                    let _ = libc::tcsetattr(0, libc::TCSANOW, &raw const saved);
+                }
+            }
+        }
+    }
+}
+
+/// Turns console echo off until dropped; does nothing when standard input is not a console.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod echo {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(std_handle: u32) -> isize;
+        fn GetConsoleMode(handle: isize, mode: *mut u32) -> i32;
+        fn SetConsoleMode(handle: isize, mode: u32) -> i32;
+    }
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    const ENABLE_ECHO_INPUT: u32 = 0x4;
+
+    pub(super) struct Off(Option<(isize, u32)>);
+
+    impl Off {
+        pub(super) fn new() -> Self {
+            // SAFETY: GetStdHandle only reads this process's standard handle table.
+            let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+            let mut mode = 0u32;
+            // SAFETY: `mode` is a valid u32 to write; a non-console handle makes the call fail.
+            if unsafe { GetConsoleMode(handle, &raw mut mode) } == 0 {
+                return Self(None);
+            }
+            // SAFETY: sets the mode just read on the same console handle, with echo cleared.
+            let applied = unsafe { SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) } != 0;
+            Self(applied.then_some((handle, mode)))
+        }
+    }
+
+    impl Drop for Off {
+        fn drop(&mut self) {
+            if let Some((handle, mode)) = self.0 {
+                // SAFETY: restores the mode read from this console handle in `new`.
+                unsafe {
+                    let _ = SetConsoleMode(handle, mode);
+                }
+            }
+        }
+    }
+}
+
 /// Stops programs Noyce starts from inheriting its own stdin, stdout and stderr on Windows.
 ///
 /// Windows hands every inheritable handle to a child, not only the ones set as its standard

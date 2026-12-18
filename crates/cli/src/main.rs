@@ -252,6 +252,11 @@ enum Commands {
         #[command(flatten)]
         opts: ctl::CtlGlobalOpts,
     },
+    /// Sign this machine in to or out of your Noyce account, without the desktop app.
+    Account {
+        #[command(subcommand)]
+        action: AccountAction,
+    },
     /// Manage headless remote host identity, explicit enrollment, and revocation.
     Host {
         #[command(subcommand)]
@@ -396,6 +401,7 @@ async fn main() -> Result<()> {
         Commands::Browser { args, opts } => {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Browser(args), opts).await)
         }
+        Commands::Account { action } => cmd_account(action).await,
         Commands::Host { action } => cmd_host(action).await,
         Commands::Remote { action } => cmd_remote(action).await,
         Commands::Profile { action } => cmd_profile(&db_path, action),
@@ -2045,6 +2051,18 @@ async fn cmd_pty_host(
 }
 
 #[derive(Subcommand, Debug)]
+enum AccountAction {
+    /// Sign in with GitHub: open the printed link on any device, then paste the code it shows.
+    Login {
+        /// Sign in with this email address and its password instead.
+        #[arg(long)]
+        email: Option<String>,
+    },
+    /// Sign out, which also turns off phone access to this machine.
+    Logout,
+}
+
+#[derive(Subcommand, Debug)]
 enum HostAction {
     /// Show host identity, version, capabilities, and paired devices.
     Status,
@@ -2130,6 +2148,76 @@ async fn daemon_reply(response: reqwest::Response) -> Result<serde_json::Value> 
     anyhow::bail!(
         "The Noyce daemon refused the request (HTTP {status}). Run `noyce doctor` to check the setup, then retry."
     )
+}
+
+/// `noyce account`: the desktop's Settings > Account sign-in for a machine with no desktop. The
+/// daemon does the work and saves the session exactly as the app does (ADR 0068).
+async fn cmd_account(action: AccountAction) -> Result<()> {
+    let endpoint = noyce_daemon::approvals::client::Endpoint::from_daemon_info()
+        .context(ctl::DAEMON_NOT_RUNNING)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+    let base = format!("http://127.0.0.1:{}", endpoint.port);
+    let request = |method: reqwest::Method, path: &str| {
+        client
+            .request(method, format!("{base}{path}"))
+            .bearer_auth(&endpoint.token)
+    };
+    let prompt = |text: &str| {
+        print!("{text}");
+        std::io::Write::flush(&mut std::io::stdout())
+    };
+    match action {
+        AccountAction::Logout => {
+            let reply = request(reqwest::Method::DELETE, "/api/v1/auth/session").send();
+            daemon_reply(reply.await.context(HOST_UNREACHABLE)?).await?;
+            println!("Signed out. Phones can no longer reach this machine.");
+            return Ok(());
+        }
+        AccountAction::Login { email: Some(email) } => {
+            prompt(&format!("Password for {email}: "))?;
+            let password = noyce_platform::read_hidden_line()?;
+            println!();
+            let response = request(reqwest::Method::POST, "/api/v1/auth/signin")
+                .json(&serde_json::json!({"email": email, "password": password}))
+                .send()
+                .await
+                .context(HOST_UNREACHABLE)?;
+            match response.status() {
+                reqwest::StatusCode::BAD_REQUEST => {
+                    anyhow::bail!("Enter a full email address and a password, then retry.")
+                }
+                reqwest::StatusCode::UNAUTHORIZED => anyhow::bail!(
+                    "That email and password did not sign in. Check them, or confirm the address from the email Noyce sent, then retry. A GitHub account signs in with `noyce account login` alone."
+                ),
+                _ => daemon_reply(response).await?,
+            };
+        }
+        AccountAction::Login { email: None } => {
+            let reply = request(reqwest::Method::POST, "/api/v1/auth/oauth/start")
+                .json(&serde_json::json!({"provider": "github", "out_of_band": true}))
+                .send();
+            let start = daemon_reply(reply.await.context(HOST_UNREACHABLE)?).await?;
+            let url = start["url"].as_str().context(
+                "The Noyce daemon sent no sign-in link. Update Noyce so the CLI and app match, then retry.",
+            )?;
+            println!("Open this link on any device and sign in with GitHub:\n\n{url}\n");
+            prompt("Paste the code the page shows, then press Enter: ")?;
+            let mut code = String::new();
+            std::io::stdin().read_line(&mut code)?;
+            let reply = request(reqwest::Method::POST, "/api/v1/auth/oauth/finish")
+                .json(&serde_json::json!({"code": code.trim()}))
+                .send();
+            daemon_reply(reply.await.context(HOST_UNREACHABLE)?).await?;
+        }
+    }
+    let reply = request(reqwest::Method::GET, "/api/v1/auth/session").send();
+    let session = daemon_reply(reply.await.context(HOST_UNREACHABLE)?).await?;
+    let who = session["email"].as_str().unwrap_or("your Noyce account");
+    println!("Signed in as {who}.");
+    println!("To reach this machine from your phone, run `noyce host enroll --confirm`.");
+    Ok(())
 }
 
 async fn cmd_host(action: HostAction) -> Result<()> {
@@ -2276,7 +2364,7 @@ async fn cmd_remote(action: RemoteAction) -> Result<()> {
             println!();
             if !account_access {
                 println!(
-                    "Remote access is currently disabled on this host. Re-run `noyce remote pair --confirm` after signing in to Noyce Account Sync."
+                    "Remote access is currently disabled on this host. Sign in with `noyce account login`, then re-run `noyce remote pair --confirm`."
                 );
             } else {
                 println!(
@@ -2421,6 +2509,33 @@ mod host_cli_tests {
             revoke.command,
             Some(Commands::Host {
                 action: HostAction::Revoke { device: Some(_) }
+            })
+        ));
+    }
+
+    #[test]
+    fn account_subcommand_parses_login_and_logout() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from([&["noyce", "account"], args].concat())
+                .expect("parse")
+                .command
+        };
+        assert!(matches!(
+            parse(&["login"]),
+            Some(Commands::Account {
+                action: AccountAction::Login { email: None }
+            })
+        ));
+        assert!(matches!(
+            parse(&["login", "--email", "me@example.com"]),
+            Some(Commands::Account {
+                action: AccountAction::Login { email: Some(e) }
+            }) if e == "me@example.com"
+        ));
+        assert!(matches!(
+            parse(&["logout"]),
+            Some(Commands::Account {
+                action: AccountAction::Logout
             })
         ));
     }

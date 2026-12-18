@@ -162,6 +162,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/callback", get(auth_callback_handler))
         .route("/api/v1/auth/signin", post(auth_signin_handler))
         .route("/api/v1/auth/oauth/start", post(auth_oauth_start_handler))
+        .route("/api/v1/auth/oauth/finish", post(auth_oauth_finish_handler))
         .route("/health", get(health_handler))
         .route("/api/v1/doctor", get(doctor_handler))
         .route(
