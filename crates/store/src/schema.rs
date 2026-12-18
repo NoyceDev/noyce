@@ -512,6 +512,7 @@ impl Database {
         crate::profiles::migrate_v20(&mut self.conn)?;
         migrate_v21(&mut self.conn)?;
         migrate_v22(&mut self.conn)?;
+        migrate_v23(&mut self.conn)?;
         // Chats Noyce hosted before their Codex threads were read as terminal sessions were
         // stored as IDE chats and asked to be resumed: put back every one Noyce owns.
         self.conn.execute_batch(
@@ -522,6 +523,34 @@ impl Database {
         )?;
         Ok(())
     }
+}
+
+/// Applies schema v23: when a chat's model was last picked (`conversation_member.requested_at`)
+/// and when its transcript's model last changed (`session.model_changed_at`), so a chat shows
+/// whichever is newer.
+pub(crate) fn migrate_v23(conn: &mut Connection) -> Result<(), Error> {
+    let has = |table: &str, column: &str| -> Result<bool, Error> {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+            [table, column],
+            |row| row.get(0),
+        )?)
+    };
+    let picked = has("conversation_member", "requested_at")?;
+    let changed = has("session", "model_changed_at")?;
+    let tx = conn.transaction()?;
+    if !picked {
+        tx.execute_batch("ALTER TABLE conversation_member ADD COLUMN requested_at TEXT;")?;
+    }
+    if !changed {
+        tx.execute_batch("ALTER TABLE session ADD COLUMN model_changed_at TEXT;")?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (23, datetime('now'))",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Applies schema v22: partitions `browser_visit` and `browser_bookmark` by `profile_id` and
