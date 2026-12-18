@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.4.0 - 2026-12-19
+
+A new mark, chats that pick up by themselves when a limit resets, honest costs everywhere, sign-in from a terminal, agent sign-ins you can copy to your other machines, and Docker and Kubernetes on the Running page.
+
+### New
+
+- The Lanes mark replaces the old N in the app, the tray, the installers, the Android app and its widgets, and the website.
+- Auto-resume continues the work: when the limit of a Claude Code or Codex chat you queued resets, Noyce reopens it and sends one message, "The usage limit has reset. Continue the task from where you stopped." It never sends it while the agent is working or waiting for an approval. Noyce queues a chat only when it has a recent reading at the limit.
+- `noyce account login` signs in from a terminal, including on a server with no desktop: open the link, then paste the code from noyce.dev/auth/cli. `--email` signs in with a password instead, and `noyce account logout` signs out.
+- Sign-in sync: agent sign-ins are sealed end to end and copied only to machines you approve with a pairing code, SSH machines included.
+- The Running page shows Docker containers (Docker Desktop, a plain engine, Podman and engines inside WSL) and Kubernetes pods, on this computer and on SSH machines your chats ran on. Containers a project started can be stopped.
+- Scheduled automations can run on SSH machines, chosen with the Tasks picker.
+- Agent tools can change an issue's state and create issues in Linear and Jira, behind each integration's Agent tools choice.
+- The new chat screen opens on the message box. Folder, place and repository are one chip, the repository picker is a dialog, and compare, worktree and account options sit next to Send.
+- Settings shows the Homebrew and AUR update command. Noyce installs with Scoop and Homebrew.
+- Turning on Exact limits, in the app or with `noyce limits enable`, now says plainly what it can risk.
+
+### Permissions
+
+- Nothing Noyce starts on its own gets an agent's skip-permissions flag: auto-resume, an automatic switch at a limit, a restart after a crash, scheduled tasks and bot runs. In a project set to Skip all permissions they start at Trust fully, and a run's chat keeps the run's own access. Project trust lists such a chat, and Restart agent starts it again at the project's level.
+- Antigravity uses its scoped options (accept edits, in its sandbox) at Trust fully and in unattended runs. Only Skip all permissions passes its skip flag.
+- Edits outside the project, to files that can run code, from WSL or SSH chats, or that name no file always go to you, even at Trust edits or Trust fully.
+
+### Fixes
+
+- A cost with no known price is never shown as $0.00. Usage with no known price shows Cost not known, or + unpriced next to the priced part, in the status bar, Insights, the phone, the Android widgets and `noyce report`. Every estimated amount carries a ~, and the Android widgets no longer show EST badges.
+- Custom prices count in project totals.
+- WSL finds agents installed in `~/.local/bin`, nvm and other folders; SSH machines use the same lookup.
+- The agent picker lists only installed agents, and a missing CLI is refused before launch with a clear message.
+- A new chat runs where its folder lives: this computer, a WSL distro or an SSH machine.
+- Drafts survive navigation and reload, a model switch in an idle chat shows at once, and panels no longer flicker while they refresh.
+- Noyce answers the agent's "Trust this folder?" question in repositories it cloned, on SSH machines and VMs too.
+- `noyce doctor` never starts an adb server, and nothing Noyce starts holds the folder it was started from.
+- Notification launches leave nothing behind, and a problem report includes the daemon's and the desktop app's logs.
+- Exact limits are read every minute, as the docs now say.
+- Docs, the website and the README describe costs, limits and permissions the way the app shows them.
+
 ## 2.3.2 - 2026-12-16
 
 The stable release of everything since 2.2.3: the Petrol & Copper look, agents on your own machines over SSH, chats that start from a repository, and one Tasks page for GitHub, Linear and Jira.
