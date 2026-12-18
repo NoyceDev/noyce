@@ -358,6 +358,17 @@ async fn git_succeeds(dir: &Path, args: &[&str]) -> Result<bool, WorktreeError> 
     Ok(run("git", dir, args).await?.ok)
 }
 
+/// The top folder of the git repository holding `dir`.
+pub(crate) async fn repo_top(dir: &Path) -> Result<PathBuf, WorktreeError> {
+    git(dir, &["rev-parse", "--show-toplevel"])
+        .await
+        .map(PathBuf::from)
+        .map_err(|error| match error {
+            WorktreeError::GitMissing => error,
+            _ => WorktreeError::NotGit,
+        })
+}
+
 /// Creates a worktree for `session_id` from the current branch of the repository at `repo_path`.
 pub(crate) async fn create(
     root: &Path,
@@ -391,13 +402,7 @@ pub(crate) async fn create_from(
     if load_record(root, session_id).is_some() {
         return Err(WorktreeError::AlreadyExists(session_id.to_owned()));
     }
-    let top = git(repo_path, &["rev-parse", "--show-toplevel"])
-        .await
-        .map_err(|error| match error {
-            WorktreeError::GitMissing => error,
-            _ => WorktreeError::NotGit,
-        })?;
-    let top = PathBuf::from(top);
+    let top = repo_top(repo_path).await?;
     let (base_commit, base_branch) = match base {
         Some(base) => {
             let commit = git(
