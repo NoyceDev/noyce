@@ -37,7 +37,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Machines"}</h2>
-        <p>{"Add a machine you reach over SSH and test it. Each machine's card shows its status, its agents (Ready, Sign-in required or Not installed, with the command to fix it and Run in terminal), a Terminal button for a full shell there, and the agents, worktrees and port forwards Noyce started on it. See Agents on a remote machine over SSH, and its first-time SSH guide."}</p>
+        <p>{"Add a machine you reach over SSH and test it. Each machine's card shows its status, its agents (Ready, Sign-in required or Not installed, with the command to fix it and Run in terminal), a Terminal button for a full shell there, and the agents, worktrees and port forwards Noyce started on it. Sign-in sync, below the machines, keeps the agent sign-ins you pick the same on your SSH machines and on the computers and VMs you approve; on the website and phone it is under Account, for the computer you are connected to. See Agents on a remote machine over SSH, and its first-time SSH guide."}</p>
       </section>
       <section>
         <h2>{"Agent habits"}</h2>

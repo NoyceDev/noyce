@@ -48,7 +48,18 @@ export default function Page() {
       <section id="terminal">
         <h2>{"Open a terminal, install and sign in"}</h2>
         <p>{"Terminal on the machine's card opens a full shell on that machine, starting in its project folder. Hide terminal keeps it running so you can come back to it; End shell closes it."}</p>
-        <p>{"Next to an install or sign-in command, Run in terminal opens that terminal and types the command for you. Finish any browser step or prompt the agent shows, then press Test. Agent sign-ins are kept per machine: sign in once on each machine, because Noyce never copies the sign-ins from this computer."}</p>
+        <p>{"Next to an install or sign-in command, Run in terminal opens that terminal and types the command for you. Finish any browser step or prompt the agent shows, then press Test. Agent sign-ins are kept per machine: sign in once on each machine, or turn on sign-in sync below so Noyce copies them for you."}</p>
+      </section>
+      <section id="sign-in-sync">
+        <h2>{"Keep sign-ins the same on your machines"}</h2>
+        <p>{"Sign-in sync, under Settings > Machines, is off until you turn it on. Pick the agents (Claude Code, Codex, Antigravity, OpenCode) whose sign-ins it keeps the same. Turning it on is your request for Noyce to write those agents' sign-in files; each file it replaces is kept beside it with .noyce-backup added to its name."}</p>
+        <ul>
+          <li>{"SSH machines: turn on each machine under SSH machines. This computer writes its sign-in there over SSH, and when an agent on that machine renews it, the new one comes back here."}</li>
+          <li>{"Other computers and VMs that run Noyce: turn sign-in sync on in each one too (on a VM or server without a screen, from your phone or the website under Settings > Account while connected to it). Each lists the others under Noyce hosts with a six-digit code. Approve a host only when it shows the same code for this machine, and approve this machine there too. Sign-ins then travel through your Noyce account end-to-end encrypted: the account keeps only ciphertext and a version number, and only the hosts you approved can open it."}</li>
+          <li>{"A renewed sign-in reaches the other hosts within about two minutes. When two hosts renew at the same moment, the first to reach the account wins and the other takes it. Restart running chats of that agent to use a new sign-in."}</li>
+          <li>{"Signing out of an agent on one machine leaves it signed out there; Noyce does not sign it back in. Stop syncing on a host to stop sending to it and taking from it. Turn sync off on that host, or remove the computer under Devices, to revoke it everywhere: its copies are deleted from the account and it has to be approved again."}</li>
+          <li>{"Not synced: Claude Code on a Mac (it keeps its sign-in in the Keychain; use a long-lived token from claude setup-token under Settings > Agents instead), and Antigravity where it keeps its sign-in in the system keyring rather than a file. Settings says which."}</li>
+        </ul>
       </section>
       <section>
         <h2>{"Start an agent there"}</h2>
