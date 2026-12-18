@@ -17,7 +17,7 @@
 //
 // Usage: node scripts/release/prepare-windows-release.mjs [--package-run <id> --npm-run <id>] [--dry-run]
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunBuilt, prepareFailureHint, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, npmState, releaseState } from './release-runs.mjs';
@@ -89,7 +89,6 @@ try {
     // The Windows artifacts land here; a run killed before its finally left it, so clear it now.
     // Cleared only here, so a --dry-run never empties a download another prepare is making.
     const work = tempDir(`noyce-windows-release-v${version}`);
-    mkdirSync(work, { recursive: true });
     try {
       execFileSync('gh', downloadArgs(packageRun, ARTIFACTS.windows, work), { cwd: root, stdio: 'inherit' });
       // Each setup is built in the same job as the noyce.exe beside it, which check-inputs.cjs ties to the staged copy.

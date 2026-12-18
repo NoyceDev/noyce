@@ -2,7 +2,7 @@
 // release commit; finish-cross-platform-release.mjs reuses the same runs, so the installers the
 // owner smoke-tested and signed are the ones that ship.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,12 +66,14 @@ function dispatchedRuns(workflow, ref) {
 }
 
 /**
- * A fixed-name folder under the system temp folder, with any copy a stopped run left removed. Ctrl-C or a
- * closed terminal skips `finally`, so a killed run's folder lasts only until the next run calls this.
+ * A new, empty fixed-name folder under the system temp folder, with any copy a stopped run left removed. Ctrl-C
+ * or a closed terminal skips `finally`, so a killed run's folder lasts only until the next run calls this.
  */
 export function tempDir(name) {
   const dir = path.join(os.tmpdir(), name);
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  // Not recursive, and private: a folder another user of a shared temp folder made after the clear throws EEXIST.
+  mkdirSync(dir, { mode: 0o700 });
   return dir;
 }
 

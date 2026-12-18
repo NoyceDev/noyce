@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, cmdArgs, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, releaseState } from './release-runs.mjs';
+import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, cmdArgs, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, tempDir, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, releaseState } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 const packaged = [
@@ -296,4 +297,29 @@ test('prepareFailureHint offers to reuse the runs only while they may still be r
   assert.doesNotMatch(done, /still be running/);
   assert.match(done, /passed/);
   assert.match(done, /--package-run 11 --npm-run 22/);
+});
+
+test('tempDir clears a stopped run\'s folder and creates its own, refusing one another user made first', () => {
+  const base = mkdtempSync(path.join(tmpdir(), 'noyce-tempdir-'));
+  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+  const { rmSync: realRm } = fs;
+  Object.assign(process.env, { TMPDIR: base, TMP: base, TEMP: base });
+  try {
+    mkdirSync(path.join(base, 'stage'));
+    writeFileSync(path.join(base, 'stage', 'stale'), 'left by a killed run');
+    const dir = tempDir('stage');
+    assert.equal(dir, path.join(base, 'stage'));
+    assert.deepEqual(readdirSync(dir), []);
+    if (process.platform !== 'win32') assert.equal(statSync(dir).mode & 0o777, 0o700);
+    // Someone creates the folder between the clear and the create: tempDir must not adopt it.
+    fs.rmSync = (target, options) => { realRm(target, options); mkdirSync(target); };
+    syncBuiltinESMExports();
+    assert.throws(() => tempDir('stage'), { code: 'EEXIST' });
+  } finally {
+    fs.rmSync = realRm;
+    syncBuiltinESMExports();
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    rmSync(base, { recursive: true, force: true });
+  }
+  assert.equal(existsSync(base), false);
 });

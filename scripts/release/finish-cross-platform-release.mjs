@@ -88,7 +88,6 @@ function npmTarballName(name) {
 // machine. Rebuild the tarball with explicit modes, then check the result.
 function restoreExecBit(tgzPath) {
   const work = tempDir(`noyce-npm-repack-v${version}`);
-  mkdirSync(work, { recursive: true });
   const binary = 'package/bin/noyce';
   try {
     run(TAR, [...TAR_LOCAL, '-xzf', tgzPath], { cwd: work });
@@ -447,8 +446,8 @@ const stage = tempDir(`noyce-release-v${version}`);
 const managers = tempDir(`noyce-package-managers-v${version}`);
 const artifacts = path.join(stage, 'artifacts');
 const final = path.join(stage, 'final');
-mkdirSync(artifacts, { recursive: true });
-mkdirSync(final, { recursive: true });
+mkdirSync(artifacts);
+mkdirSync(final);
 
 // --- Step 2: download and assemble npm platform packages ---
 try {
@@ -601,7 +600,6 @@ try {
 
   // --- Step 7b: Scoop bucket and Homebrew tap ---
   // Both point at this release's assets by URL and SHA-256, so they follow the upload.
-  mkdirSync(managers, { recursive: true });
   try {
     const scoopDir = path.join(managers, 'scoop-noyce');
     const brewDir = path.join(managers, 'homebrew-noyce');
@@ -654,7 +652,7 @@ try {
   }
 }
  finally {
-  rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  for (const dir of [stage, managers]) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 }
 log('done', `v${version} release finished`);
 }
