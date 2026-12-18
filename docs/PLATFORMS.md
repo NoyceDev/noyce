@@ -32,7 +32,7 @@ Windows (x64 and ARM64) is the only platform whose desktop app installs updates 
 
 ### Known gaps
 - No Authenticode signature, so SmartScreen may warn.
-- Windows ARM64 is CLI only; the desktop installer targets x64.
+- Windows ARM64 has a desktop installer (`Noyce-Setup-arm64.exe`), built and install-tested in CI on `windows-11-arm`. The Rust test suite and console e2e run on Windows x64 only.
 - Media controls in the status bar use the system media sessions through one PowerShell helper that stays open while the player is shown. System media sessions do not offer volume, so OS fallback has no volume slider; connecting Spotify in Settings > Integrations > Spotify enables Spotify Connect playback, volume, devices, queue, and library browsing. With nothing playing, Play starts the Spotify app on this computer and plays there; its window comes to the front.
 
 ## WSL on Windows
