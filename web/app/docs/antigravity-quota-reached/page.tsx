@@ -12,7 +12,7 @@ export const metadata = pageMetadata(
 const faq = [
   {
     question: "When does the Antigravity quota reset?",
-    answer: "Antigravity groups its models into pools, and each pool has its own 5-hour and weekly windows that depend on your plan. Turn on Exact limits for Antigravity in Settings, Agents and Noyce reads those windows from Antigravity on your own machine, then shows the share used and the reset time for each pool in the status bar and in Insights. A reading can be out of date, and Noyce says so when it is. Antigravity itself is the authority on your account.",
+    answer: "Antigravity groups its models into pools, and each pool has its own 5-hour and weekly windows that depend on your plan. Exact limits for Antigravity, in Settings, Agents, is off until you turn it on. When on, Noyce asks Antigravity on your own computer for those windows, under your own sign-in, and shows the share used and the reset time for each pool in the status bar and in Insights. Google may not allow that, and it could affect your account. A reading can be out of date, and Noyce says so when it is. Antigravity itself is the authority on your account.",
   },
   {
     question: "Is another Antigravity model still available?",

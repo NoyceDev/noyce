@@ -20,7 +20,7 @@ const faq = [
   },
   {
     question: "How does Noyce know the limit has reset?",
-    answer: "It acts only on a limit reading it can trust. To queue a chat it needs a reading from the last five minutes that shows the limit used up, and to reopen the session it needs a newer reading below 100 percent taken after the reset time. Exact limits, in Settings, Agents, gives Noyce those readings even while the agent is idle. With no fresh reading, the chat stays queued and nothing happens.",
+    answer: "It acts only on a limit reading it can trust. From the chat, queuing needs a reading from the last five minutes that shows the limit used up, and reopening the session needs a newer reading below 100 percent taken after the reset time. Exact limits, in Settings, Agents, is off until you turn it on. When on, Noyce uses the agent's own sign-in on your computer to ask the provider for your limits, which gives it those readings even while the agent is idle. The provider may not allow that, and it could affect your account. With no fresh reading, the chat stays queued and nothing happens.",
   },
   {
     question: "Does it resume more than once?",
@@ -28,7 +28,7 @@ const faq = [
   },
   {
     question: "Does resuming change the agent's permissions?",
-    answer: "No. Noyce never adds a flag that skips the agent's permission checks when it resumes a session or sends a scheduled message. If the agent then asks to run something, it waits for your answer, which you can give from your phone.",
+    answer: "Noyce reopens the session with the Project trust setting that project already has, and resuming never raises it. In a project left on Ask, the agent follows its own permission settings and waits for your answer when it asks, which you can give from your phone.",
   },
   {
     question: "What can it not do?",
