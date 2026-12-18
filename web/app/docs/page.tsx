@@ -337,13 +337,13 @@ export default function DocsPage() {
             <dl className="sp-docs-label-list">
               <div><dt>Frontier</dt><dd>A model family or capability tier label. It is not a price or a measurement-confidence level.</dd></div>
               <div><dt>Tiered</dt><dd>The provider rate depends on a tier or request conditions such as context length, volume, or service level. A rate-based cost remains estimated unless usage is reconciled against an API or invoice.</dd></div>
-              <div><dt>Exact</dt><dd>In a provider pricing catalog, the rate is listed by the provider for the named model and conditions. In Noyce&apos;s live views, <code>EXACT</code> separately means the measurement came directly from an exact local record or provider limit response.</dd></div>
+              <div><dt>Exact</dt><dd>In a provider pricing catalog, the rate is listed by the provider for the named model and conditions. In Noyce&apos;s live views, a plain number separately means the measurement came directly from an exact local record or provider limit response.</dd></div>
             </dl>
             <div className="sp-docs-trust-grid" aria-label="Measurement trust levels">
-              <div><strong>EXACT</strong><p>Measured from local usage records or an exact provider limit response.</p></div>
-              <div><strong>EST</strong><p>Calculated from a rate catalog when provider usage is not an invoice.</p></div>
-              <div><strong>API</strong><p>Reported directly by an opted-in provider API.</p></div>
-              <div><strong>UNKNOWN</strong><p>Shown when a value cannot be measured reliably; it is never replaced with zero.</p></div>
+              <div><strong>Measured</strong><p>Shown as a plain number: counted from local usage records or an exact provider limit response.</p></div>
+              <div><strong>Estimated</strong><p>Marked with ~ or about, as in ~$1.20: calculated from a rate catalog when provider usage is not an invoice.</p></div>
+              <div><strong>From the provider</strong><p>Reported directly by an opted-in provider API.</p></div>
+              <div><strong>Not known</strong><p>Said in words, as in Cost not known, when a value cannot be measured reliably; it is never replaced with zero.</p></div>
             </div>
             <p>API-equivalent cost estimates public model rates; it is not a subscription invoice. Unknown model prices remain unknown. Any remote pricing refresh is opt-in; normal local collection does not contact the pricing registry.</p>
           </section>
