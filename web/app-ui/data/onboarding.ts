@@ -1,8 +1,8 @@
 // Where first-run setup reads its live checks and keeps its progress. The desktop answers every
 // check; the demo answers with fixed sample results and says so, because it checks nothing.
 import type { Source } from './source';
-import { LEGACY_KEYS, parseState, projectPlaces, type OnboardingState, type PhoneStatus, type ProviderStatus, type TerminalAgent } from '../ui/setup-flow';
-import { isRemoteProject } from './new-chat-place';
+import { LEGACY_KEYS, parseState, type OnboardingState, type PhoneStatus, type ProviderStatus, type TerminalAgent } from '../ui/setup-flow';
+import { isRemoteProject, placeOf, type Place } from './new-chat-place';
 
 export interface OnboardingBackend {
   /** True for the website demo: results are samples and nothing is checked or changed. */
@@ -13,6 +13,8 @@ export interface OnboardingBackend {
   terminalAgents(distro?: string | null): Promise<TerminalAgent[]>;
   /** Where this desktop's projects live, most recent first: a WSL distro, or null for this computer. */
   projectPlaces(): Promise<(string | null)[]>;
+  /** The WSL distro a folder lives in, as the desktop names it; null for this computer or when it cannot say. */
+  distroOf(folder: string): Promise<string | null>;
   /** Calls `fn` when chats, projects or their messages change (history read late, say). */
   onProjectsMayChange(fn: () => void): () => void;
   /**
@@ -31,6 +33,10 @@ export interface OnboardingBackend {
 }
 
 const LOCAL_KEY = 'noyce-onboarding-v3';
+
+function distroIn(place: Place): string | null {
+  return place.kind === 'wsl' ? place.distro : null;
+}
 
 function legacyFlag(): boolean {
   try { return LEGACY_KEYS.some((key) => localStorage.getItem(key) !== null); } catch { return false; }
@@ -62,8 +68,13 @@ export function desktopBackend(source: Source): OnboardingBackend | null {
       return Array.isArray(reply.providers) ? reply.providers : [];
     },
     async projectPlaces() {
+      // The daemon names each project's place (noyce_core::place); most recent first, each once.
       const projects = await source.projects();
-      return projectPlaces(projects.filter((p) => !p.archived && !isRemoteProject(p)).map((p) => p.folder));
+      return [...new Set(projects.filter((p) => !p.archived && !isRemoteProject(p)).map((p) => distroIn(placeOf(p))))];
+    },
+    async distroOf(folder) {
+      const reply = await source.command({ type: 'folder_place', folder }, 'folder_place').catch(() => null);
+      return reply?.place ? distroIn(reply.place as Place) : null;
     },
     onProjectsMayChange(fn) {
       // A fresh install reads the agents' history (WSL included) after it starts; new history
@@ -176,6 +187,9 @@ export function demoBackend(source?: Source, options: { wsl?: boolean } = {}): O
     },
     async projectPlaces() {
       return options.wsl ? [distro, null] : [null];
+    },
+    async distroOf() {
+      return null;
     },
     onProjectsMayChange() {
       return () => undefined;

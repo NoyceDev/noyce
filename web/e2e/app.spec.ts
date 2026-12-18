@@ -3023,6 +3023,7 @@ test('a scheduled task can run on an SSH machine, chosen with the same Runs on p
       type: 'ssh_targets', tunnels: [], sessions: [],
       targets: [{ id: 'vm1', name: 'My VM', host: 'vm.example', user: 'ubuntu', cwd: '~' }],
       checks: { vm1: { reachable: true, checked_at: new Date().toISOString(), agents: [{ id: 'codex', path: '/usr/bin/codex' }], git: true, folder: '/home/ubuntu/app', folder_exists: true, git_repo: true, tmux: '/usr/bin/tmux' } },
+      launch: { vm1: { agents: ['codex'], blocked: null } },
     } });
     if (body.type === 'automation_jobs_list') return route.fulfill({ json: { type: 'automation_jobs_list', jobs } });
     if (body.type === 'automation_job_create') {

@@ -377,24 +377,33 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
             crate::ssh_remote::remote_command(db, request).await
         }
         Some("ssh_targets") => {
-            let (targets, checks, sessions) = {
+            let (targets, found, sessions) = {
                 let guard = db.lock().await;
                 (
                     load_targets(&guard),
-                    crate::ssh_remote::load_checks(&guard)
-                        .iter()
-                        .map(|(id, check)| (id.clone(), crate::ssh_remote::check_view(check)))
-                        .collect::<std::collections::BTreeMap<_, _>>(),
+                    crate::ssh_remote::load_checks(&guard),
                     crate::ssh_remote::session_summaries(&guard),
                 )
             };
+            let checks = found
+                .iter()
+                .map(|(id, check)| (id.clone(), crate::ssh_remote::check_view(check)))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            // Whether a new chat may start on each target: decided here, shown by the console.
+            let launch = targets
+                .iter()
+                .map(|t| {
+                    let view = crate::ssh_remote::launch_view(found.get(&t.id));
+                    (t.id.clone(), view)
+                })
+                .collect::<std::collections::BTreeMap<_, _>>();
             let tunnels = registry()
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .views();
             // Opening the app lists targets: remote agents left running reconnect from here.
             crate::ssh_remote::resume_watchers(db).await;
-            json!({"type": "ssh_targets", "targets": targets, "tunnels": tunnels, "checks": checks, "sessions": sessions})
+            json!({"type": "ssh_targets", "targets": targets, "tunnels": tunnels, "checks": checks, "launch": launch, "sessions": sessions})
         }
         Some("ssh_target_save") => {
             let (host, user, port, cwd) = target_fields(request);
@@ -760,6 +769,13 @@ mod tests {
         let listed = remote_command(&db, &json!({"type": "ssh_targets"})).await;
         assert_eq!(listed["targets"].as_array().expect("arr").len(), 1);
         assert_eq!(listed["sessions"], json!([]));
+        // Whether a new chat may start there is the daemon's answer, for untested targets too.
+        assert_eq!(listed["launch"]["t1"]["agents"], json!([]));
+        assert!(
+            listed["launch"]["t1"]["blocked"]
+                .as_str()
+                .is_some_and(|why| why.starts_with("Not tested yet"))
+        );
     }
 
     #[tokio::test]

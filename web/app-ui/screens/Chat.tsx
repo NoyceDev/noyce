@@ -14,7 +14,7 @@ import MarkdownIt from 'markdown-it';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { limitsForOrigin, originOfWorkspace } from '../data/limits-origin';
-import { CHAT_PAGE, type QuestionAnswer, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source, type HandoffPrepare } from '../data/source';
+import { CHAT_PAGE, isBusyRefusal, type QuestionAnswer, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source, type HandoffPrepare } from '../data/source';
 import { HandoffSummaryDialog } from '../ui/HandoffSummaryDialog';
 import { ago, agentName, stamp, when, reason } from '../ui/format';
 import { QuestionCard } from '../ui/QuestionCard';
@@ -563,10 +563,12 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   const [endingApprovalSession, setEndingApprovalSession] = useState(false);
   const visibleScope = approveScope && approvals.some((approval) => approval.id === approveScope.id) ? approveScope : null;
   const [error, setError] = useState('');
-  // A refusal while the agent worked ("wait for the current response") is stale once the turn ends.
+  // A refusal because the agent was working ("wait for the current response") is stale once the
+  // turn ends; every other problem stays until dismissed.
+  const busyError = useRef('');
   const wasRunning = useRef(chat.state === 'running');
   useEffect(() => {
-    if (wasRunning.current && chat.state !== 'running') setError('');
+    if (wasRunning.current && chat.state !== 'running' && busyError.current) setError((shown) => (shown === busyError.current ? '' : shown));
     wasRunning.current = chat.state === 'running';
   }, [chat.state]);
   const scroller = useRef<HTMLDivElement>(null);
@@ -818,7 +820,9 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     const run = () => {
       setError('');
       return fn().then(() => { load(true); onChanged?.(); return true; }).catch((e: Error) => {
-        setError(e.message || 'That did not work. Try again.');
+        const text = e.message || 'That did not work. Try again.';
+        busyError.current = isBusyRefusal(e) ? text : '';
+        setError(text);
         return false;
       });
     };
