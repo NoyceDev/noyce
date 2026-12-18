@@ -1,3 +1,4 @@
+import Link from "next/link";
 import DocPage from "../../../components/DocPage";
 import { buildHowToJsonLd, pageMetadata } from "../../../lib/seo";
 
@@ -41,7 +42,7 @@ export default function Page() {
         <h2>Set up a Linux desktop</h2>
         <ol>
           <li>Install the Codex CLI and run <code>codex login</code>. Noyce uses your own Codex sign-in and plan.</li>
-          <li>Install Noyce from the <a href="/downloads">downloads page</a> (a <code>.deb</code> package for x64) and open it.</li>
+          <li>Install Noyce from the <Link href="/downloads">downloads page</Link> (a <code>.deb</code> package for x64) and open it.</li>
           <li>Open Settings, Account and sign in to a Noyce account.</li>
           <li>Open Settings, Devices and phone and turn on Use this desktop from your phone. Signing in does not turn it on by itself.</li>
           <li>On the phone, install the <a href="/docs/android-app">Android app</a> or open the <a href="/console">web app</a> in a browser, and sign in with the same account.</li>

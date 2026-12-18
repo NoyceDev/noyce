@@ -21,6 +21,8 @@ const pages: Array<[string, number]> = [
   ["/docs/agent-questions", 0.6], ["/docs/slash-commands", 0.6], ["/docs/effort-and-compact", 0.5], ["/docs/running", 0.5],
   ["/docs/agent-habits", 0.5], ["/docs/offline-chats", 0.5], ["/docs/media-player", 0.4],
   ["/docs/codex-remote-linux-phone", 0.7], ["/docs/auto-resume-after-limit-reset", 0.7], ["/docs/codex-limit-reached", 0.7], ["/docs/antigravity-quota-reached", 0.7],
+  ["/docs/alternatives", 0.8], ["/docs/paradev-alternative-windows", 0.7], ["/docs/cmux-alternative-windows-linux", 0.7], ["/docs/conductor-alternative-windows-linux", 0.7],
+  ["/docs/vibe-kanban-alternative", 0.7], ["/docs/agentic-development-environment", 0.7],
   ["/changelog", 0.6], ["/docs/privacy", 0.4], ["/privacy", 0.3], ["/terms", 0.3],
 ];
 

@@ -8,7 +8,7 @@ const title = "How to connect Slack to Claude Code and Codex";
 export const metadata = pageMetadata(
   path,
   "Claude Code Slack Integration: Alerts and Posts | Noyce",
-  "How to connect Slack to Claude Code, Codex and Antigravity: add a bot token in Noyce to get agent alerts in a channel and let agents post with approval.",
+  "How to connect Slack to Claude Code, Codex and Antigravity: add a bot token in Noyce for agent alerts in a channel and agent posts you approve.",
 );
 
 const howto = buildHowToJsonLd(

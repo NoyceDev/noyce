@@ -45,6 +45,8 @@ Noyce supports exactly three agents: Anthropic Claude Code, OpenAI Codex and Goo
 - [Quota and cost](https://noyce.dev/docs/quota-and-cost), [quota limits explained](https://noyce.dev/docs/quota-limits-explained) and [model pricing](https://noyce.dev/docs/model-pricing).
 - [Workspace, Git and pull requests](https://noyce.dev/docs/workspace-ide), [tasks, orchestration and QA](https://noyce.dev/docs/orchestration-and-qa), and [remote hosts, MCP and automations](https://noyce.dev/docs/remote-and-extensibility).
 - [Automate multiple agents](https://noyce.dev/docs/automate-multiple-agents).
+- [Alternatives](https://noyce.dev/docs/alternatives): one table of similar tools, with pages on [Paradev](https://noyce.dev/docs/paradev-alternative-windows), [cmux](https://noyce.dev/docs/cmux-alternative-windows-linux), [Conductor](https://noyce.dev/docs/conductor-alternative-windows-linux) and [Vibe Kanban](https://noyce.dev/docs/vibe-kanban-alternative).
+- [What is an agentic development environment?](https://noyce.dev/docs/agentic-development-environment): the term, other names for it and the open-source tools.
 - [FAQ](https://noyce.dev/docs/faq) and [changelog](https://noyce.dev/changelog).
 
 ## Optional
