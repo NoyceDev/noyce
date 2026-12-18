@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { assertBuiltCommit, assertEmbedsKey, newRun, pollForRun, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
+import { assertBuiltCommit, assertNotReleased, assertEmbedsKey, newRun, pollForRun, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 const packaged = [
@@ -141,4 +141,10 @@ test('staleTagMessage gives the tag-moving command only when nothing is publishe
     assert.ok(!message.includes(move));
   }
   assert.match(staleTagMessage({ ...base, release: 'unknown', npm: 'no' }), /Could not check whether v2\.3\.3 is published\. Only if/);
+});
+
+test('assertNotReleased stops prepare once the version has a GitHub release', () => {
+  assert.doesNotThrow(() => assertNotReleased('2.3.3', 'no'));
+  assert.throws(() => assertNotReleased('2.3.2', 'yes'), /v2\.3\.2 is already released; prepare would replace its signed latest\.json/);
+  assert.throws(() => assertNotReleased('2.3.2', 'unknown'), /Could not check whether v2\.3\.2 is already released/);
 });

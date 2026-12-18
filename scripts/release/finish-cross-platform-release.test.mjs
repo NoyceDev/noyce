@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-const { assertManifestInstallers, assertNpmUnchanged, assertSignedManifest } = await import('./finish-cross-platform-release.mjs');
+const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertSignedManifest } = await import('./finish-cross-platform-release.mjs');
 const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
 
 test('assertSignedManifest requires version_signature plus signature and asset_signature on every platform', () => {
@@ -99,4 +100,35 @@ test('consoleBundleAt rebuilds the bundle prepare wrote from the tag commit', ()
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
+});
+
+test('assertManifestSignatures accepts only a manifest signed with the update public key', () => {
+  const pair = () => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    return { privateKey, hex: Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toString('hex') };
+  };
+  const release = pair();
+  const other = pair();
+  const signed = (key) => {
+    const manifest = { version: '2.3.3', platforms: { 'win32-x64': { sha256: 'ab'.repeat(32) }, 'android-console': { sha256: 'cd'.repeat(32) } } };
+    for (const [platform, asset] of Object.entries(manifest.platforms)) {
+      asset.signature = 'ee'.repeat(64);
+      asset.asset_signature = sign(null, Buffer.from(`noyce-update-asset:v1\n2.3.3\n${platform}\n${asset.sha256}`), key).toString('hex');
+    }
+    manifest.version_signature = sign(null, Buffer.from('noyce-update-version:2.3.3'), key).toString('hex');
+    return manifest;
+  };
+  assert.doesNotThrow(() => assertManifestSignatures(signed(release.privateKey), release.hex));
+  // Signed with another key, unsigned, or changed after signing: never deployed.
+  assert.throws(() => assertManifestSignatures(signed(other.privateKey), release.hex), /version_signature, win32-x64, android-console/);
+  const unsigned = signed(release.privateKey);
+  delete unsigned.version_signature;
+  delete unsigned.platforms['win32-x64'].asset_signature;
+  assert.throws(() => assertManifestSignatures(unsigned, release.hex), /\(version_signature, win32-x64\)/);
+  const swapped = signed(release.privateKey);
+  swapped.platforms['android-console'].sha256 = 'ff'.repeat(32);
+  assert.throws(() => assertManifestSignatures(swapped, release.hex), /\(android-console\)/);
+  const bumped = signed(release.privateKey);
+  bumped.version = '2.3.4';
+  assert.throws(() => assertManifestSignatures(bumped, release.hex), /version_signature, win32-x64, android-console/);
 });

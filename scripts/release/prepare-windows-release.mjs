@@ -17,11 +17,10 @@
 //
 // Usage: node scripts/release/prepare-windows-release.mjs [--package-run <id> --npm-run <id>] [--dry-run]
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import os from 'node:os';
+import { cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertEmbedsKey, assertRunBuilt, publishedState, RunFailedError, staleTagMessage, startRun, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun, waitForRun } from './release-runs.mjs';
+import { assertEmbedsKey, assertNotReleased, assertRunBuilt, publishedState, RunFailedError, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const downloads = path.join(root, 'web/public/downloads');
@@ -31,10 +30,12 @@ const node = (script) => execFileSync(process.execPath, [path.join(root, 'script
 const log = (message) => console.log(`[prepare-windows] ${message}`);
 
 // A gate after the tag failed and the fix is a new commit: the old tag can move only while nothing for it is published.
+const check = (command, args) => spawnSync(command, args, { encoding: 'utf8', shell: process.platform === 'win32' && command === 'npm' });
+const releaseState = (version) => publishedState(check('gh', ['release', 'view', `v${version}`, '--json', 'tagName']), /release not found/i);
+
 function staleTagError(version, tagCommit, commit) {
   const { name } = JSON.parse(readFileSync(path.join(root, 'npm/noyce/package.json'), 'utf8'));
-  const check = (command, args) => spawnSync(command, args, { encoding: 'utf8', shell: process.platform === 'win32' && command === 'npm' });
-  const release = publishedState(check('gh', ['release', 'view', `v${version}`, '--json', 'tagName']), /release not found/i);
+  const release = releaseState(version);
   const npm = publishedState(check('npm', ['view', `${name}@${version}`, 'version']), /E404/);
   return new Error(staleTagMessage({ version, tagCommit, commit, name, release, npm }));
 }
@@ -49,6 +50,8 @@ try {
   const key = updatePublicKey();
   const { version } = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8'));
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
+  // The Windows artifacts land here; a run killed before its finally left it, so clear it now.
+  const work = tempDir(`noyce-windows-release-v${version}`);
   // latest.json and the Android console bundle are made from this checkout, so it must be the commit CI builds.
   const commit = git(['rev-parse', 'HEAD']);
   // finish rewrites the npm shim's tracked notices copy; a finish that stopped early leaves it changed.
@@ -56,6 +59,8 @@ try {
   // The tag comes after the smoke test and signing; one that already exists must name this commit.
   const tagCommit = tagCommitFromLsRemote(git(['ls-remote', 'origin', `refs/tags/v${version}`, `refs/tags/v${version}^{}`]));
   if (tagCommit && tagCommit !== commit) throw staleTagError(version, tagCommit, commit);
+  // Even at this commit: once released, rewriting latest.json unsigned would break Windows updates on the next deploy.
+  assertNotReleased(version, releaseState(version));
   if (packageRun) {
     git(['fetch', 'origin', 'main']);
     try { git(['merge-base', '--is-ancestor', commit, 'origin/main']); } catch { throw new Error(`HEAD (${commit}) is not on origin/main; only a commit on main can be released.`); }
@@ -85,7 +90,7 @@ try {
     // Its key checks and builds must pass before the tag too: finish runs after the tag is pushed.
     waitForRun(npmRun);
 
-    const work = mkdtempSync(path.join(os.tmpdir(), 'noyce-windows-release-'));
+    mkdirSync(work, { recursive: true });
     try {
       execFileSync('gh', ['run', 'download', packageRun, '-n', 'release-windows-x64', '-n', 'release-windows-arm64', '-n', 'desktop-windows-11-arm-arm64', '--dir', work], { stdio: 'inherit' });
       // Each setup is built in the same job as the noyce.exe beside it, which check-inputs.cjs ties to the staged copy.

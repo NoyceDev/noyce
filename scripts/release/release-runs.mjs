@@ -2,7 +2,9 @@
 // release commit; finish-cross-platform-release.mjs reuses the same runs, so the installers the
 // owner smoke-tested and signed are the ones that ship.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 // Every ci.yml job gates a release except those with continue-on-error, which cannot fail the run.
 const NON_GATING_JOB = /^handoff evals/;
@@ -19,6 +21,16 @@ function sleep(ms) {
 
 function dispatchedRuns(workflow, ref) {
   return JSON.parse(gh(['run', 'list', '--workflow', workflow, '--branch', ref, '--event', 'workflow_dispatch', '--limit', '20', '--json', 'databaseId,headSha,url']));
+}
+
+/**
+ * A fixed-name folder under the system temp folder, with any copy a stopped run left removed. Ctrl-C or a
+ * closed terminal skips `finally`, so a killed run's folder lasts only until the next run calls this.
+ */
+export function tempDir(name) {
+  const dir = path.join(os.tmpdir(), name);
+  rmSync(dir, { recursive: true, force: true });
+  return dir;
 }
 
 /** The commit a tag names in `git ls-remote origin refs/tags/<t> refs/tags/<t>^{}` output; '' when absent. */
@@ -44,6 +56,15 @@ export function staleTagMessage({ version, tagCommit, commit, name, release, npm
   if (release === 'yes' || npm === 'yes') return `${stop} v${version} is already published; release the fix as a new version.`;
   if (release === 'no' && npm === 'no') return `${stop} Nothing is published for v${version} (no GitHub release, no ${name}@${version}), so move the tag: ${move}`;
   return `${stop} Could not check whether v${version} is published. Only if there is no GitHub release and no ${name}@${version}: ${move}`;
+}
+
+/**
+ * Throws unless the GitHub release for `version` is known to be absent (`release` from publishedState):
+ * prepare rewrites latest.json unsigned, and a later deploy would then break Windows updates.
+ */
+export function assertNotReleased(version, release) {
+  if (release === 'yes') throw new Error(`v${version} is already released; prepare would replace its signed latest.json with an unsigned one. Bump the version for a new release.`);
+  if (release !== 'no') throw new Error(`Could not check whether v${version} is already released (gh release view v${version}); try again.`);
 }
 
 /** The release update public key from NOYCE_UPDATE_PUBLIC_KEY, lowercase; throws unless it is 64 hex. */

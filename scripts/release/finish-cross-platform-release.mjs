@@ -38,9 +38,10 @@
 //
 // Usage: node scripts/release/finish-cross-platform-release.mjs --package-run <id> --npm-run <id> [--android-apk <file>] [--no-publish] [--dry-run]
 //
-// Re-running after a failure: temporary folders are removed however a run ends, and a run stopped
-// during step 5 leaves a checksums branch the next run leaves for main by itself. Steps 1-4 start
-// again in a fresh temporary folder. Step 5 is skipped
+// Re-running after a failure: the temporary folders have fixed names per version, cleared when a run
+// starts and removed when it ends (Ctrl-C skips that, so a killed run's folders last until the next
+// run). A run stopped during step 5 leaves a checksums branch the next run leaves for main by itself.
+// Steps 1-4 start again from scratch. Step 5 is skipped
 // once its files are on main, pushes onto an open checksums PR for this version rather than opening
 // a second one, and on failure returns to main and closes its PR. Step 6 uploads every asset again
 // over the existing release (they are byte-identical on a re-run). Step 7 skips the deploy when the
@@ -48,12 +49,12 @@
 // steps skip what is already at this version.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, existsSync, readdirSync, chmodSync, rmSync, statSync } from 'node:fs';
-import os from 'node:os';
+import { createPublicKey, verify } from 'node:crypto';
+import { mkdirSync, cpSync, readFileSync, writeFileSync, existsSync, readdirSync, chmodSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { consoleBundleAt } from './android-console-bundle.mjs';
-import { assertEmbedsKey, assertRunBuilt, updatePublicKey, waitForBranchCi, waitForReleaseRun, waitForRun } from './release-runs.mjs';
+import { assertEmbedsKey, tempDir, assertRunBuilt, updatePublicKey, waitForBranchCi, waitForReleaseRun, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dryRun = process.argv.includes('--dry-run');
@@ -83,7 +84,8 @@ function npmTarballName(name) {
 // directly, so a Unix binary without its execute bit fails with EACCES on every Mac and Linux
 // machine. Rebuild the tarball with explicit modes, then check the result.
 function restoreExecBit(tgzPath) {
-  const work = mkdtempSync(path.join(os.tmpdir(), 'noyce-npm-repack-'));
+  const work = tempDir(`noyce-npm-repack-v${version}`);
+  mkdirSync(work, { recursive: true });
   const binary = 'package/bin/noyce';
   try {
     run(TAR, [...TAR_LOCAL, '-xzf', tgzPath], { cwd: work });
@@ -133,8 +135,24 @@ export function assertManifestInstallers(manifest, sha256ByPlatform) {
 // the checksums PR commits it after the tag, and a re-run must still pass.
 export function assertNpmUnchanged(tagCommit, cwd) {
   const diff = spawnSync('git', ['diff', '--quiet', tagCommit, 'HEAD', '--', 'npm', ':!npm/noyce/THIRD_PARTY_NOTICES.html'], { cwd });
-  if (diff.status === 1) throw new Error('npm/ changed after the tag; release from the tag commit.');
+  if (diff.status === 1) throw new Error('npm/ changed after the tag, so these packages would not match the tagged commit. Move the tag to the new commit and prepare again (cut-release, "Moving the tag").');
   if (diff.status !== 0) throw new Error(`git diff ${tagCommit} HEAD -- npm failed: ${diff.stderr}`);
+}
+
+/**
+ * Throws unless `version_signature` and every `asset_signature` in the manifest verify with the update
+ * public key (64 hex). Each asset's sha256 is tied to its file by assertManifestInstallers.
+ */
+export function assertManifestSignatures(manifest, keyHex) {
+  const publicKey = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(keyHex, 'hex').toString('base64url') }, format: 'jwk' });
+  const valid = (message, signature) => /^[0-9a-f]{128}$/i.test(signature ?? '') && verify(null, Buffer.from(message), publicKey, Buffer.from(signature, 'hex'));
+  const unsigned = [
+    ...(valid(`noyce-update-version:${manifest?.version}`, manifest?.version_signature) ? [] : ['version_signature']),
+    ...Object.entries(manifest?.platforms ?? {})
+      .filter(([platform, asset]) => !valid(`noyce-update-asset:v1\n${manifest.version}\n${platform}\n${asset?.sha256?.toLowerCase()}`, asset?.asset_signature))
+      .map(([platform]) => platform),
+  ];
+  if (unsigned.length) throw new Error(`latest.json does not verify with NOYCE_UPDATE_PUBLIC_KEY (${unsigned.join(', ')}); sign it again before releasing.`);
 }
 
 export function assertSignedManifest(manifest, expectedVersion) {
@@ -173,6 +191,7 @@ if (!existsSync(path.join(downloads, 'latest.json'))) {
 }
 const manifest = JSON.parse(readFileSync(path.join(downloads, 'latest.json'), 'utf8'));
 assertSignedManifest(manifest, version);
+assertManifestSignatures(manifest, key);
 // A run stopped during step 5 can leave the checkout on its checksums branch: go back to main, so this
 // run reaches step 5 again and pushes onto that PR instead of stopping here.
 if (!dryRun && run('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim().startsWith(`chore/v${version}-checksums-`)) {
@@ -215,8 +234,11 @@ if (!dryRun) {
   return;
 }
 
-// Several gigabytes of artifacts: removed however the run ends.
-const stage = mkdtempSync(path.join(os.tmpdir(), 'noyce-release-'));
+// Several gigabytes of artifacts. Fixed names, cleared now and removed in finally: a run killed
+// outright (Ctrl-C skips finally) leaves its folders only until the next run reaches this point.
+const stage = tempDir(`noyce-release-v${version}`);
+const managers = tempDir(`noyce-package-managers-v${version}`);
+tempDir(`noyce-npm-repack-v${version}`);
 const artifacts = path.join(stage, 'artifacts');
 const final = path.join(stage, 'final');
 mkdirSync(artifacts, { recursive: true });
@@ -358,7 +380,7 @@ try {
   } else {
     const title = `chore(release): v${version} checksums`;
     // A run that was stopped mid-way can leave its PR open: push onto that branch instead of opening a second one.
-    const open = JSON.parse(run('gh', ['pr', 'list', '--state', 'open', '--base', 'main', '--json', 'number,title,headRefName,url']))
+    const open = JSON.parse(run('gh', ['pr', 'list', '--state', 'open', '--base', 'main', '--search', `"${title}" in:title`, '--limit', '100', '--json', 'number,title,headRefName,url']))
       .find((pr) => pr.title === title);
     // A fresh branch otherwise, named uniquely so it never collides with a closed PR's branch.
     const branch = open?.headRefName ?? `chore/v${version}-checksums-${Date.now().toString(36)}`;
@@ -425,6 +447,10 @@ try {
       return false;
     }
   };
+  // Never deploy a manifest that would break Windows updates: read it again and check its signatures.
+  const deployed = JSON.parse(readFileSync(path.join(downloads, 'latest.json'), 'utf8'));
+  assertSignedManifest(deployed, version);
+  assertManifestSignatures(deployed, key);
   if (await siteServes('latest.json') && await siteServes('SHA256SUMS')) {
     log('release', 'website already serves this release; skipping the deploy');
   } else {
@@ -437,7 +463,7 @@ try {
 
   // --- Step 7b: Scoop bucket and Homebrew tap ---
   // Both point at this release's assets by URL and SHA-256, so they follow the upload.
-  const managers = mkdtempSync(path.join(os.tmpdir(), 'noyce-package-managers-'));
+  mkdirSync(managers, { recursive: true });
   try {
     const scoopDir = path.join(managers, 'scoop-noyce');
     const brewDir = path.join(managers, 'homebrew-noyce');
