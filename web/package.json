@@ -1,6 +1,6 @@
 {
   "name": "noyce-web",
-  "version": "2.3.2",
+  "version": "2.4.0",
   "private": true,
   "scripts": {
     "prebuild": "node ../scripts/build-chat-markdown.mjs --check && node ../scripts/build-local-console.mjs --check",

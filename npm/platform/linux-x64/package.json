@@ -1,6 +1,6 @@
 {
   "name": "@noycedev/cli-linux-x64",
-  "version": "2.3.2",
+  "version": "2.4.0",
   "license": "Apache-2.0",
   "os": [
     "linux"
