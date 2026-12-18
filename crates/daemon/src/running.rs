@@ -909,6 +909,8 @@ mod tests {
             tool(
                 "podman",
                 r#"if [ "$1" = stop ]; then echo "$@" > "$0.stopped"; exit 0; fi
+# This computer falls back to podman too: it has no containers and answers at once.
+if [ -z "$ON_MACHINE" ]; then echo '[]'; exit 0; fi
 # A slow machine: this computer's snapshot must not wait for it.
 /bin/sleep 2
 echo '[{"Id":"5e6f7a8b9c0d1e2f","Names":["shop_web_1"],"Image":"node:22","State":"running","Status":"Up 2 minutes","Labels":{"com.docker.compose.project":"shop","com.docker.compose.project.working_dir":"/srv/shop"}},{"Id":"0a1b2c3d4e5f","Names":["by_hand"],"Image":"redis","State":"running","Status":"Up 1 hour"}]'
@@ -922,6 +924,11 @@ echo '{"kind":"List","items":[{"metadata":{"name":"api-1","namespace":"shop"},"s
             );
             // Only these tools: never this computer's own docker or kubectl.
             crate::ssh::test_ssh::local_ssh_path(&bin).unwrap();
+            // What runs over ssh runs on the machine, so the fake podman can tell it apart.
+            tool(
+                "ssh",
+                "for a; do last=$a; done\nON_MACHINE=1 exec /bin/sh -c \"$last\"\n",
+            );
             std::os::unix::fs::symlink("/bin/sh", bin.join("sh")).unwrap();
             let path = bin.display().to_string();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
