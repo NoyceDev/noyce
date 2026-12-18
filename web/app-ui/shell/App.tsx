@@ -41,6 +41,7 @@ import { ActivityPane } from './ActivityPane';
 import { activityBadge, activityButtonLabel } from '../ui/activity-feed';
 import { ChatActions } from '../ui/ChatActions';
 import { hostSwitchRows } from '../data/host-selection';
+import { projectHere } from '../data/new-chat-place';
 import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { useDismissMenus } from '../ui/dismiss';
 import { OPEN_SETUP_EVENT, SetupChecklist, SetupWizard, focusWhenShown, useSetup } from '../ui/Onboarding';
@@ -1142,7 +1143,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             // A real first chat: the message box, in the chosen project, with the chosen agent. Nothing is sent.
             if (picked) setAgent(picked);
             // The listed project brings where it lives, so the new chat runs there too.
-            if (project) setStartIn(projects.find((p) => p.folder === project.folder) ?? { id: project.folder, name: project.name, folder: project.folder, archived: false });
+            if (project) setStartIn(projectHere(projects, project.folder) ?? { id: project.folder, name: project.name, folder: project.folder, archived: false });
             go('home');
             if (picked) focusWhenShown('composer-input');
           }} />

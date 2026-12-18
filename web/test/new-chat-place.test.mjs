@@ -5,7 +5,7 @@ import { register } from 'node:module';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
 const {
-  THIS_COMPUTER, belongsTo, foldersFor, isRemoteProject, pickFolder, pickTarget, placeBlock, placeOf, projectsChanged,
+  THIS_COMPUTER, belongsTo, foldersFor, isRemoteProject, pickFolder, pickTarget, placeBlock, placeOf, projectHere, projectsChanged,
   projectsFromRows, seedPlace, settlePlace, stoppedDistro, targetFor, trustFolder,
 } = await import(new URL('../app-ui/data/new-chat-place.ts', import.meta.url));
 
@@ -52,6 +52,15 @@ test('each target lists only its own folders', () => {
   assert.deepEqual(foldersFor(all, { distro: 'Debian', label: 'WSL: Debian' }), []);
   assert.deepEqual(foldersFor(all, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev', agents: [] } }), [remote]);
   assert.equal(belongsTo(remote, { distro: null, label: 'x', ssh: { id: 't2', folder: '', agents: [] } }), false);
+});
+
+test('setup\'s first project is the one on this computer or in WSL, never an SSH folder with the same path (#719)', () => {
+  // Setup picks folders here; a VM's /home/dev/api is another computer's folder.
+  const here = project('api-here', '/home/dev/api', { kind: 'local' });
+  assert.equal(projectHere([remote, here], '/home/dev/api'), here);
+  assert.equal(projectHere([remote], '/home/dev/api'), undefined);
+  assert.equal(projectHere([remote, wsl, local], UNC), wsl);
+  assert.equal(projectHere([local], 'C:\\work\\site'), local);
 });
 
 test('the last project picks the place it lives in, for every place', () => {

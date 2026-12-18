@@ -59,6 +59,12 @@ export function isRemoteProject(project: { folder: string; place?: Place | null 
   return placeOf(project).kind === 'ssh';
 }
 
+/** The listed project for a folder on this computer or in WSL (setup's first project): a folder on
+ * an SSH machine can have the same path, but it is that machine's. */
+export function projectHere<T extends { folder: string; place?: Place | null }>(projects: readonly T[], folder: string): T | undefined {
+  return projects.find((p) => p.folder === folder && !isRemoteProject(p));
+}
+
 function placeKey(place: Place): string {
   if (place.kind === 'wsl') return `wsl:${place.distro.toLowerCase()}`;
   if (place.kind === 'ssh') return `ssh:${place.machine_id}`;
