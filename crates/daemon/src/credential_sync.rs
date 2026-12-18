@@ -133,6 +133,9 @@ const CODEX_KEYRING: &str = "Not available here: Codex is set to keep its sign-i
 const NOT_A_FILE_THERE: &str =
     "not available there: that machine keeps this sign-in in its system keychain.";
 const REPOINTED: &str = "Its address changed after you turned it on, so Noyce stopped syncing sign-ins with it. Turn it on again on this computer to sync with the machine it points to now.";
+/// Which account Claude Code's `.claude.json` names could not be read, here or there.
+const ACCOUNT_UNREAD: &str =
+    "could not read which account the sign-in there is for; trying again next round.";
 const DISTRO_STOPPED: &str =
     "Not running. Noyce syncs it while it runs and never starts it for this.";
 
@@ -184,12 +187,20 @@ impl Files {
 
     /// Claude Code's `.claude.json`, which names the account its sign-in is for: beside the
     /// sign-in when `CLAUDE_CONFIG_DIR` is set, else in the home folder (`~/.claude/..`).
-    fn profile(&self, item: &str) -> Option<Vec<u8>> {
-        let dir = self.path(item).ok()?.parent()?;
-        [Some(dir), dir.parent()]
-            .into_iter()
-            .flatten()
-            .find_map(|dir| std::fs::read(dir.join(".claude.json")).ok())
+    /// `None`: there is none. Err: it could not be read, which is not the same.
+    fn profile(&self, item: &str) -> Result<Option<Vec<u8>>, ()> {
+        let Some(dir) = self.path(item).ok().and_then(|path| path.parent()) else {
+            return Ok(None);
+        };
+        for dir in [Some(dir), dir.parent()].into_iter().flatten() {
+            let path = dir.join(".claude.json");
+            match noyce_platform::read_from_offset(&path, 0) {
+                Ok(chunk) => return Ok(Some(chunk.bytes)),
+                Err(_) if !path.exists() => {}
+                Err(_) => return Err(()),
+            }
+        }
+        Ok(None)
     }
 
     /// Replaces the sign-in. The first file it replaces is kept as `<name>.noyce-backup`.
@@ -582,8 +593,8 @@ pub(crate) trait Machine {
     async fn read(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError>;
     async fn write(&self, item: &str, bytes: &[u8]) -> Result<(), MachineError>;
     /// The file that names the account `item` is signed in to there, when it is not the sign-in
-    /// file itself (Claude Code's `.claude.json`).
-    async fn profile(&self, item: &str) -> Option<Vec<u8>>;
+    /// file itself (Claude Code's `.claude.json`). `None`: there is none.
+    async fn profile(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError>;
 }
 
 /// Keeps one SSH machine or WSL distro in step with this computer. `written`: item -> hash of
@@ -648,7 +659,13 @@ pub(crate) async fn machine_round<M: Machine>(
                 // A renewal there reaches every host from here, so only the same account's comes
                 // back. Neither side is written otherwise, until this computer's renews.
                 let (here, there) = if item == "claude-code" {
-                    (files.profile(&item), machine.profile(&item).await)
+                    match (files.profile(&item), machine.profile(&item).await) {
+                        (Ok(here), Ok(there)) => (here, there),
+                        _ => {
+                            notes.push(format!("{name}: {ACCOUNT_UNREAD}"));
+                            continue;
+                        }
+                    }
                 } else {
                     (None, None)
                 };
@@ -675,18 +692,19 @@ pub(crate) async fn machine_round<M: Machine>(
                 }
             }
             (Some(local), _, _) if local_hash != remote_hash => {
+                // Read first: a machine whose account cannot be read gets nothing this round.
+                let Ok(named) = profile_record(&item, local, files, machine).await else {
+                    notes.push(format!("{name}: {ACCOUNT_UNREAD}"));
+                    continue;
+                };
                 match machine.write(&item, local).await {
-                    Ok(()) if item == "claude-code" => {
+                    Ok(()) => {
                         wrote = local_hash.clone();
-                        let there = machine.profile(&item).await;
-                        let named = account_of(&item, local, there.as_deref());
-                        if named == account_of(&item, local, files.profile(&item).as_deref()) {
-                            written.remove(&record);
-                        } else {
-                            written.insert(record, named.unwrap_or_default());
-                        }
+                        match named {
+                            Some(named) => written.insert(record, named),
+                            None => written.remove(&record),
+                        };
                     }
-                    Ok(()) => wrote = local_hash.clone(),
                     Err(MachineError::Item(note)) => notes.push(format!("{name}: {note}")),
                     Err(MachineError::Unreachable(note)) => {
                         notes.push(note);
@@ -706,6 +724,24 @@ pub(crate) async fn machine_round<M: Machine>(
     } else {
         notes.join(" ")
     }
+}
+
+/// What `written` keeps as `<item> profile` once `local` is there: for Claude Code, the account
+/// its `.claude.json` there names (empty: none) when it is not the one this computer's names;
+/// `None` otherwise. Err: either `.claude.json` could not be read.
+async fn profile_record<M: Machine>(
+    item: &str,
+    local: &[u8],
+    files: &Files,
+    machine: &M,
+) -> Result<Option<String>, ()> {
+    if item != "claude-code" {
+        return Ok(None);
+    }
+    let here = files.profile(item)?;
+    let there = machine.profile(item).await.map_err(drop)?;
+    let named = account_of(item, local, there.as_deref());
+    Ok((named != account_of(item, local, here.as_deref())).then(|| named.unwrap_or_default()))
 }
 
 /// The account a sign-in is for, when the agent names it: Codex names the ChatGPT account
@@ -837,12 +873,13 @@ fn write_answer(code: i32) -> Result<(), MachineError> {
 }
 
 impl Machine for Ssh {
-    async fn profile(&self, item: &str) -> Option<Vec<u8>> {
-        let ran =
-            crate::ssh_remote::run_raw(&self.0, &profile_script(item), &[], None, SSH_TIMEOUT)
-                .await
-                .ok()?;
-        read_answer(ran.code, &ran.stdout).ok().flatten()
+    async fn profile(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {
+        match crate::ssh_remote::run_raw(&self.0, &profile_script(item), &[], None, SSH_TIMEOUT)
+            .await
+        {
+            Ok(ran) => read_answer(ran.code, &ran.stdout),
+            Err(error) => Err(unreachable(&error)),
+        }
     }
 
     async fn read(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {
@@ -933,9 +970,9 @@ impl Wsl {
 }
 
 impl Machine for Wsl {
-    async fn profile(&self, item: &str) -> Option<Vec<u8>> {
-        let (code, stdout) = self.run(&profile_script(item), &[], None).await.ok()?;
-        read_answer(code, &stdout).ok().flatten()
+    async fn profile(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {
+        let (code, stdout) = self.run(&profile_script(item), &[], None).await?;
+        read_answer(code, &stdout)
     }
 
     async fn read(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {

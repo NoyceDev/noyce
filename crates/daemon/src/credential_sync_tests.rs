@@ -405,6 +405,8 @@ struct FakeMachine {
     profiles: Shared<BTreeMap<String, Vec<u8>>>,
     backups: Shared<BTreeMap<String, Vec<u8>>>,
     offline: bool,
+    /// Reading the profile fails (a dropped connection, a timeout), unlike a missing file.
+    profile_fails: std::sync::atomic::AtomicBool,
     reads: std::sync::atomic::AtomicU64,
 }
 
@@ -432,8 +434,14 @@ impl Machine for FakeMachine {
         }
         Ok(())
     }
-    async fn profile(&self, item: &str) -> Option<Vec<u8>> {
-        self.profiles.lock().unwrap().get(item).cloned()
+    async fn profile(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {
+        if self
+            .profile_fails
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(MachineError::Unreachable("not reachable.".into()));
+        }
+        Ok(self.profiles.lock().unwrap().get(item).cloned())
     }
 }
 
@@ -843,6 +851,65 @@ async fn a_claude_sign_in_noyce_wrote_comes_back_while_the_profile_there_is_out_
     let note = ssh_round(&mut a, "stale", &stale).await;
     assert!(note.contains("another account"), "{note}");
     assert_eq!(a.sign_in_text("claude-code"), kept);
+}
+
+/// Not reading which account Claude Code's `.claude.json` names (the machine dropped the
+/// connection, WSL timed out, this computer's file could not be opened) is not the same as having
+/// none: nothing is taken back or written that round, and nothing is recorded.
+#[tokio::test]
+async fn a_claude_account_that_could_not_be_read_is_never_taken_as_none() {
+    let mut a = Host::new(A);
+    apply_settings(&mut a.state, None, Some(&[json!("claude-code")])).expect("items");
+    let mine = r#"{"claudeAiOauth":{"refreshToken":"rt-a"}}"#;
+    a.sign_in("claude-code", mine);
+    let dir = a.path("claude-code").parent().expect("dir").to_owned();
+    std::fs::write(dir.join(".claude.json"), claude_profile("acct-a", None)).expect("profile");
+    let fails = |machine: &FakeMachine, on: bool| {
+        machine
+            .profile_fails
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    };
+    // A fresh machine with no `.claude.json`: this computer's sign-in goes there.
+    let machine = FakeMachine::default();
+    assert_eq!(ssh_round(&mut a, "vm", &machine).await, "In step.");
+    // Someone signs in there to another account; the next round cannot read which one.
+    let theirs = r#"{"claudeAiOauth":{"refreshToken":"rt-b"}}"#;
+    machine
+        .files
+        .lock()
+        .unwrap()
+        .insert("claude-code".into(), theirs.as_bytes().to_vec());
+    machine.profiles.lock().unwrap().insert(
+        "claude-code".into(),
+        claude_profile("acct-b", None).into_bytes(),
+    );
+    fails(&machine, true);
+    let note = ssh_round(&mut a, "vm", &machine).await;
+    assert!(note.contains("could not read which account"), "{note}");
+    assert_eq!(
+        a.sign_in_text("claude-code").as_deref(),
+        Some(mine),
+        "not taken"
+    );
+    // Read again: another account, so still not taken.
+    fails(&machine, false);
+    let note = ssh_round(&mut a, "vm", &machine).await;
+    assert!(note.contains("another account"), "{note}");
+    assert_eq!(a.sign_in_text("claude-code").as_deref(), Some(mine));
+    // A machine whose account cannot be read gets nothing written, and no record of "none".
+    let unread = FakeMachine::default();
+    fails(&unread, true);
+    let note = ssh_round(&mut a, "unread", &unread).await;
+    assert!(note.contains("could not read which account"), "{note}");
+    assert!(unread.files.lock().unwrap().is_empty(), "not written");
+    assert!(a.state.ssh["unread"].is_empty(), "nothing recorded");
+    // The same when this computer's own `.claude.json` cannot be read.
+    fails(&unread, false);
+    std::fs::remove_file(dir.join(".claude.json")).expect("remove");
+    std::fs::create_dir(dir.join(".claude.json")).expect("unreadable");
+    let note = ssh_round(&mut a, "unread", &unread).await;
+    assert!(note.contains("could not read which account"), "{note}");
+    assert!(unread.files.lock().unwrap().is_empty(), "not written");
 }
 
 /// The state file of the previous version (machines hold only hashes) loads as it was.
