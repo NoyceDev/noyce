@@ -8,6 +8,7 @@ const PRECACHE_ASSETS = [
   '/offline.html',
   '/manifest.webmanifest',
   '/noyce-mark.svg',
+  '/noyce-mark-small.svg',
   '/icons/noyce-192.png',
   '/icons/noyce-512.png',
   '/fonts/inter-variable.woff2',

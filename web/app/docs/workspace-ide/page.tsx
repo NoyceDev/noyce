@@ -3,7 +3,7 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/workspace-ide",
-  "Claude Code Worktrees, Editor and Diff Review in One Workspace | Noyce",
+  "Claude Code Worktrees, Editor and Diff Review | Noyce",
   "Noyce's workspace grid, editor, Quick Open, isolated Git worktrees, the Git pane, pull request review, diff review and the browser pane in one place."
 );
 

@@ -10,7 +10,8 @@ const { chromium } = createRequire(new URL('../web/package.json', import.meta.ur
 const pub = fileURLToPath(new URL('../web/public/', import.meta.url));
 const display = readFileSync(path.join(pub, 'fonts', 'geist-variable.woff2')).toString('base64');
 const body = readFileSync(path.join(pub, 'fonts', 'inter-variable.woff2')).toString('base64');
-const mark = readFileSync(path.join(pub, 'noyce-mark.svg')).toString('base64');
+// The brand row draws the mark at 40 px, below the lanes' legible size, so it uses the solid cut.
+const mark = readFileSync(path.join(pub, 'noyce-mark-small.svg')).toString('base64');
 const name = JSON.parse(readFileSync(new URL('../web/branding.json', import.meta.url), 'utf8')).productName;
 const html = `<!doctype html><meta charset="utf-8"><style>
 @font-face{font-family:Geist;src:url(data:font/woff2;base64,${display});font-weight:100 900}

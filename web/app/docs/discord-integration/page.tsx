@@ -8,7 +8,7 @@ const title = "Discord integration: ask an agent for work from Discord";
 export const metadata = pageMetadata(
   path,
   "Discord Bot for Claude Code, Codex and Other Agents | Noyce",
-  "Add a Discord bot to Noyce: people mention it, message it or use /noyce run, an agent works in its own branch, and the bot replies in a thread with Approve and Deny buttons.",
+  "Add a Discord bot to Noyce: mention it or use /noyce run, an agent works in its own branch, and the bot replies in a thread with approval buttons.",
 );
 
 const howto = buildHowToJsonLd(

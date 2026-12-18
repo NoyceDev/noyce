@@ -3,7 +3,7 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/workspace-layout",
-  "Arrange the Noyce Workspace: Panes, Overview and Activity | Noyce",
+  "Arrange the Noyce Workspace: Panes, Overview and Activity",
   "Dock and move panes in a grid of up to nine, save layout presets, use Overview, follow and clear the Activity feed and open anything with Quick open."
 );
 

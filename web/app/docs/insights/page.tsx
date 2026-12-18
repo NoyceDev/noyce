@@ -3,7 +3,7 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/insights",
-  "Insights: Agent Usage, API-Equivalent Spend and Plan Value | Noyce",
+  "Agent Usage, API-Equivalent Spend and Plan Value | Noyce",
   "Read the Insights screen: tokens and spend at API prices, the activity heatmap, value per agent against your plan price, projects and live limits."
 );
 
@@ -12,7 +12,7 @@ export default function Page() {
     <DocPage
       path="/docs/insights"
       title="Insights: Usage, Spend and Plan Value"
-      answer="Insights shows how much your agents did and what that work would have cost at API prices: total tokens, cache savings, a daily activity heatmap, a table per agent that compares the spend with your plan price, a table per project, and every agent's limits. Numbers that are estimates carry a ~ or an Estimated label."
+      answer="Insights shows how much your agents did and what that work would have cost at API prices: total tokens, cache savings, a daily activity heatmap, a table per agent that compares the spend with your plan price, a table per project, and every agent's limits. Numbers that are estimates carry a ~."
     >
       <section>
         <h2>{"Where is it?"}</h2>
@@ -34,7 +34,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Can I trust these numbers?"}</h2>
-        <p>{"Spend is what the same tokens would cost at public API prices. It is not your subscription bill. A dollar amount with ~ in front is an estimate; one without is exact. When none of the usage in a period has a known price, Spend says Cost not known instead of a number; when only part of it does, the amount counts the priced part and says + unpriced (the status bar shows today's spend the same way). In Limits, Estimated marks a reading that is not exact and Stale marks one that is old. A reset that has passed shows Reset passed, waiting for a new reading, and a missing value shows Not reported rather than zero. The quota and cost guide explains the trust levels."}</p>
+        <p>{"Spend is what the same tokens would cost at public API prices. It is not your subscription bill. Every dollar amount is an estimate and carries a ~. When none of the usage in a period has a known price, Spend says Cost not known instead of a number; when only part of it does, the amount counts the priced part and says + unpriced (the status bar shows today's spend the same way). In Limits, a reading that may be old says Last reading may be out of date. A reset that has passed shows Reset passed, waiting for a new reading, and a missing value shows Not reported rather than zero. The quota and cost guide explains where each number comes from."}</p>
       </section>
       <section>
         <h2>{"Why does an agent show no limits?"}</h2>

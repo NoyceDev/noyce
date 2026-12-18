@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
+import { readdirSync } from 'node:fs';
 const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('@playwright/test');
 const base = process.argv[2] || 'http://127.0.0.1:43915';
-const guides = ['getting-started', 'model-switching', 'remote-access', 'supported-agents', 'quota-and-cost', 'model-pricing', 'automate-multiple-agents', 'prompt-from-phone', 'faq', 'quota-limits-explained', 'privacy', 'claude-code-vs-codex', 'switch-when-limit-reached', 'approve-from-phone', 'project-trust', 'search-ai-coding-history', 'compare-ai-coding-agents', 'android-app', 'github-integration', 'gitlab-integration', 'bitbucket-integration', 'jira-integration', 'slack-integration', 'account-profiles', 'workers', 'tasks', 'pull-requests', 'git-pane', 'worktrees', 'workspace-layout', 'editor-and-diff', 'terminals', 'browser-pane', 'devices-and-targets', 'remote-ssh', 'proof', 'composer', 'quick-actions', 'plugins', 'writing-plugins', 'automations', 'bots', 'insights', 'notifications', 'settings-reference', 'cli-reference', 'mcp-tools', 'mcp-servers', 'diagnostics', 'handoff-evals', 'export-chat', 'agent-graph', 'updates', 'install-unsigned'];
+// Every folder under web/app/docs is a public page, so a new page is checked without being listed here.
+const guides = readdirSync(new URL('../web/app/docs', import.meta.url), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name);
 const routes = ['/', '/downloads', '/docs', '/changelog', '/privacy', '/terms', ...guides.map(slug => `/docs/${slug}`)];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.NOYCE_TEST_BROWSER });
 const titles = new Set();
@@ -15,11 +17,14 @@ try {
     assert.equal(response.status(), 200, route);
     const title = await page.title();
     assert.ok(!titles.has(title), `duplicate title: ${title}`); titles.add(title);
+    assert.ok(title.length <= 60, `title over 60 characters: ${route}`);
+    assert.ok((title.match(/\bNoyce\b/g) || []).length <= 1, `brand repeated in title: ${route}`);
     const description = await page.locator('meta[name="description"]').getAttribute('content');
     assert.ok(description && description.length <= 150, `description: ${route}`);
     assert.ok(!descriptions.has(description), `duplicate description: ${route}`); descriptions.add(description);
     assert.equal(await page.locator('link[rel="canonical"]').getAttribute('href'), `https://noyce.dev${route === '/' ? '' : route}`);
     assert.equal(await page.locator('meta[property="og:image"]').getAttribute('content'), 'https://noyce.dev/og-image.png');
+    assert.equal(await page.locator('meta[property="og:type"]').getAttribute('content'), route.startsWith('/docs/') ? 'article' : 'website', `og:type: ${route}`);
     for (const script of await page.locator('script[type="application/ld+json"]').allTextContents()) JSON.parse(script);
     const text = await page.locator('body').innerText();
     assert.ok(!/\bTODO\b|\bTBD\b|\bplaceholder\b|coming soon|\p{Emoji_Presentation}/iu.test(text), `unfinished copy: ${route}`);
@@ -50,8 +55,12 @@ try {
   const sitemap = await (await page.request.get(base + '/sitemap.xml')).text();
   for (const route of routes) assert.ok(sitemap.includes(`<loc>https://noyce.dev${route === '/' ? '' : route}</loc>`), `sitemap: ${route}`);
   assert.ok(!/\/console<|\/auth<|\/settings</.test(sitemap));
+  // Every address in the sitemap is one of the routes loaded above, so none can point at a missing page.
+  for (const [, path] of sitemap.matchAll(/<loc>https:\/\/noyce\.dev([^<]*)<\/loc>/g)) assert.ok(routes.includes(path || '/'), `sitemap lists an unchecked page: ${path}`);
   const robots = await (await page.request.get(base + '/robots.txt')).text();
-  for (const rule of ['Disallow: /api/', 'Disallow: /_next/', 'Disallow: /console', 'User-Agent: GPTBot', 'User-Agent: PerplexityBot', 'User-Agent: ClaudeBot']) assert.ok(robots.toLowerCase().includes(rule.toLowerCase()), rule);
+  for (const rule of ['Disallow: /api/', 'Disallow: /console', 'User-Agent: GPTBot', 'User-Agent: PerplexityBot', 'User-Agent: ClaudeBot']) assert.ok(robots.toLowerCase().includes(rule.toLowerCase()), rule);
+  // Crawlers need the stylesheets and scripts under /_next/ to render a page.
+  assert.ok(!/disallow: \/_next/i.test(robots), 'robots.txt must not block /_next/');
   // Old addresses redirect to the one app route, and every page carries the security headers.
   for (const [from, to] of [['/remote', '/console'], ['/app', '/console'], ['/settings', '/console#settings']]) {
     const moved = await page.request.get(base + from, { maxRedirects: 0 });

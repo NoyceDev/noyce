@@ -3,7 +3,7 @@ import { pageMetadata, buildHowToJsonLd } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/notifications",
-  "Notifications: Approvals, Errors, Finished Work and Limits | Noyce",
+  "Agent Notifications: Approvals, Errors and Limits | Noyce",
   "Choose which agent events Noyce notifies you about, turn on alerts on a phone or browser, and send a test notification."
 );
 

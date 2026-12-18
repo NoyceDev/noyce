@@ -3,7 +3,7 @@ import { pageMetadata, buildHowToJsonLd } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/worktrees",
-  "Git Worktrees for Each Agent: Isolate, Merge or Discard | Noyce",
+  "Git Worktrees per Agent: Isolate, Merge or Discard | Noyce",
   "Run each agent in its own Git worktree, set it up with a recipe, see predicted merge conflicts, then merge, open a pull request or discard it."
 );
 

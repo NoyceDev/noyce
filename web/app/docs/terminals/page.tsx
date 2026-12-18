@@ -3,7 +3,7 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/terminals",
-  "Agent Terminal and Workspace Terminals in Noyce | Noyce",
+  "Agent Terminal and Workspace Terminals in Noyce",
   "Use the agent terminal for sign-in and prompts, open workspace shells in the chat folder, and use terminal keys on a phone."
 );
 

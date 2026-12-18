@@ -167,3 +167,5 @@ npx vercel@69.5.0 login          # once, by the owner
 npx vercel@69.5.0 link           # once, pick the existing project
 npx vercel@69.5.0 deploy --prod
 ```
+
+After any production deploy that changed pages, including the one Release Checklist step 6 runs and the pre-release deploy, run `node scripts/indexnow.mjs` so Bing and the other IndexNow search engines fetch the changed pages (`--dry-run` prints the request and sends nothing; Google ignores IndexNow).
