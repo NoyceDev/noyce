@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { setTheme } from './fixtures';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -614,9 +615,7 @@ async function mountApp(
   await page.goto(`${origin}${hash}`);
   await expect(page.locator('.app')).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
-  await page.evaluate((mode) => {
-    document.documentElement.dataset.theme = mode;
-  }, theme);
+  await setTheme(page, theme);
 }
 
 async function openPrimaryChat(page: Page, width: number, scenario: Scenario) {

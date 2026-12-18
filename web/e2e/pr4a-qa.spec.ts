@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { setTheme } from './fixtures';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -451,7 +452,7 @@ async function mountPr4aApp(page: Page, scenario: Scenario, theme: Theme, hash =
   await page.goto(`${origin}${hash}`);
   await expect(page.locator('.app')).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
-  await page.evaluate((mode) => { document.documentElement.dataset.theme = mode; }, theme);
+  await setTheme(page, theme);
 }
 
 async function assertCleanLayout(page: Page, width: number, label: string) {
@@ -507,7 +508,7 @@ test('PR 4A QA: desktop Settings > Profiles list & Create Wizard', async ({ page
   await assertCleanLayout(page, 1440, 'desktop-profiles-settings');
   await page.screenshot({ path: path.join(screenshotDir, 'desktop-profiles-settings-1440-dark.png') });
 
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+  await setTheme(page, 'light');
   await page.getByRole('button', { name: 'New profile' }).click();
   await expect(page.locator('.profile-copy-panel')).toBeVisible();
   await page.waitForTimeout(200);
