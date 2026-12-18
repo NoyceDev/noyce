@@ -100,12 +100,16 @@ pub(super) async fn get_profiles(
         .await
         .generic_cli_profiles()
         .map_err(|_| message(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?;
-    Ok(Json(
-        json!({"profiles": profiles, "presets": noyce_pty::discover_generic_clis().into_iter().map(|preset| {
-        json!({"id": preset.id, "name": preset.name, "binary": preset.binary,
-            "installed": noyce_platform::executables::resolve_terminal_executable(&preset.binary).is_some()})
-    }).collect::<Vec<_>>()}),
-    ))
+    // Blocking: PATH lookups, so off the async workers.
+    let presets = tokio::task::spawn_blocking(|| {
+        noyce_pty::discover_generic_clis().into_iter().map(|preset| {
+            json!({"id": preset.id, "name": preset.name, "binary": preset.binary,
+                "installed": noyce_platform::executables::resolve_terminal_executable(&preset.binary).is_some()})
+        }).collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|_| message(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?;
+    Ok(Json(json!({"profiles": profiles, "presets": presets})))
 }
 
 pub(super) async fn save_profile(
