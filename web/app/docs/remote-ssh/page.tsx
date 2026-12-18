@@ -111,7 +111,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Limits in this version"}</h2>
-        <p>{"Archive and Recover worktree, Open in IDE, diagnostics and the browser preview work with folders on this computer, so they are hidden for a remote chat. Usage limits shown in Noyce are for agents on this computer. Automations run on this computer or in WSL only, not on SSH machines yet. For Claude Code and Codex your first message is passed as a command argument, so other users on that machine could see it in the process list while the agent runs."}</p>
+        <p>{"Archive and Recover worktree, Open in IDE, diagnostics and the browser preview work with folders on this computer, so they are hidden for a remote chat. Usage limits shown in Noyce are for agents on this computer. Scheduled tasks can run on a machine (see Automations); bots run on this computer or in WSL. For Claude Code and Codex your first message is passed as a command argument, so other users on that machine could see it in the process list while the agent runs."}</p>
       </section>
       <section>
         <h2>Related reading</h2>
