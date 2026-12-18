@@ -113,12 +113,25 @@ pub struct DockerContainer {
     /// Compose project label (`com.docker.compose.project`) when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// Redacted container command line when reported (`None` if empty).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
-    /// Docker creation timestamp when reported.
+    /// When the engine created the container, RFC 3339 UTC, when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    /// Whole seconds from `created_at` to the snapshot, when both are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age_seconds: Option<u64>,
+    /// Which engine reported it: empty for this computer's `docker`, `wsl:<distro>` for a distro's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub engine: String,
+    /// Whether Noyce may stop it; see [`stop_refusal`].
+    #[serde(default)]
+    pub stoppable: bool,
+    /// The folder it was started from (Compose, Dev Containers or Supabase CLI label). Used by the
+    /// stop rule and never sent to a console.
+    #[serde(skip)]
+    pub workdir: Option<String>,
+    /// Labels or name mark it as Kubernetes or Docker Desktop machinery. Never sent.
+    #[serde(skip)]
+    pub system: bool,
     /// Declared trust level (`"exact"` from Docker CLI output).
     pub trust: &'static str,
 }
@@ -173,6 +186,9 @@ pub struct K8sPod {
     /// Pod start time or creation timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
+    /// Whole seconds from `started_at` to the snapshot, when both are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age_seconds: Option<u64>,
     /// Declared trust level (`"exact"` from Kubernetes API/CLI output).
     pub trust: &'static str,
 }
@@ -249,33 +265,74 @@ fn extract_docker_health(raw_health: Option<&str>, status: &str) -> Option<Strin
     }
 }
 
-fn extract_compose_project(labels: Option<&Value>) -> Option<String> {
-    let value = labels?;
+/// Labels from `docker ps` JSON: an object, or the CLI's `k=v,k=v` string, where a value may
+/// itself hold commas (Compose lists several config files that way).
+fn parse_labels(value: Option<&Value>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
     match value {
-        Value::Object(map) => non_empty_redacted(
-            map.get("com.docker.compose.project")
-                .and_then(Value::as_str),
-        ),
-        Value::String(raw) => {
-            for pair in raw.split(',') {
-                if let Some((k, v)) = pair.split_once('=')
-                    && k.trim() == "com.docker.compose.project"
-                {
-                    return non_empty_redacted(Some(v));
+        Some(Value::Object(map)) => {
+            for (k, v) in map {
+                if let Some(v) = v.as_str() {
+                    out.push((k.clone(), v.to_owned()));
                 }
             }
-            None
         }
-        _ => None,
+        Some(Value::String(raw)) => {
+            for part in raw.split(',') {
+                match part.split_once('=') {
+                    Some((k, v))
+                        if !k.is_empty()
+                            && k.chars().all(|c| {
+                                c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/')
+                            }) =>
+                    {
+                        out.push((k.to_owned(), v.to_owned()));
+                    }
+                    _ => {
+                        if let Some(last) = out.last_mut() {
+                            last.1.push(',');
+                            last.1.push_str(part);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
     }
+    out
 }
 
+fn label<'a>(labels: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    labels
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
+}
+
+/// Labels that record the folder a container was started from.
+const WORKDIR_LABELS: [&str; 3] = [
+    "com.docker.compose.project.working_dir",
+    "devcontainer.local_folder",
+    "com.supabase.cli.workdir",
+];
+
+/// Label prefixes of Kubernetes nodes and pods (Docker Desktop, kind, minikube, k3d) and of
+/// Docker Desktop's own containers.
+const SYSTEM_LABEL_PREFIXES: [&str; 6] = [
+    "io.kubernetes.",
+    "io.x-k8s.",
+    "name.minikube.sigs.k8s.io",
+    "k3d.",
+    "com.docker.desktop.",
+    "desktop.docker.io",
+];
+
 fn parse_docker_ports(value: Option<&Value>) -> Vec<String> {
-    match value {
+    let ports: Vec<String> = match value {
         Some(Value::String(raw)) => raw
             .split(',')
             .filter_map(|p| non_empty_redacted(Some(p)))
-            .take(32)
             .collect(),
         Some(Value::Array(items)) => items
             .iter()
@@ -292,10 +349,46 @@ fn parse_docker_ports(value: Option<&Value>) -> Vec<String> {
                     non_empty_redacted(Some(&format!("{private}/{kind}")))
                 }
             })
-            .take(32)
             .collect(),
         _ => Vec::new(),
-    }
+    };
+    // Docker lists an IPv6 twin of every published port; one line per mapping is enough.
+    ports
+        .iter()
+        .filter(|p| {
+            let twin = p
+                .strip_prefix("[::]:")
+                .or_else(|| p.strip_prefix(":::"))
+                .map(|rest| format!("0.0.0.0:{rest}"));
+            twin.is_none_or(|v4| !ports.contains(&v4))
+        })
+        .take(32)
+        .cloned()
+        .collect()
+}
+
+/// Docker's `2026-12-15 17:51:10 +0500 PKT`, RFC 3339, or the API's Unix seconds, as RFC 3339 UTC.
+fn docker_created_at(obj: &serde_json::Map<String, Value>) -> Option<String> {
+    let at = if let Some(secs) = obj.get("Created").and_then(Value::as_i64) {
+        chrono::DateTime::from_timestamp(secs, 0)
+    } else {
+        let raw = obj.get("CreatedAt").and_then(Value::as_str)?.trim();
+        chrono::DateTime::parse_from_rfc3339(raw)
+            .or_else(|_| {
+                let fields: Vec<&str> = raw.split_whitespace().take(3).collect();
+                chrono::DateTime::parse_from_str(&fields.join(" "), "%Y-%m-%d %H:%M:%S %z")
+            })
+            .ok()
+            .map(|t| t.to_utc())
+    }?;
+    Some(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// Seconds from an RFC 3339 time to `now`; `None` when unreadable or in the future.
+#[must_use]
+pub fn age_seconds(at: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> Option<u64> {
+    let at = chrono::DateTime::parse_from_rfc3339(at?).ok()?;
+    u64::try_from((now - at.to_utc()).num_seconds()).ok()
 }
 
 fn parse_docker_entry(entry: &Value) -> Option<DockerContainer> {
@@ -332,16 +425,23 @@ fn parse_docker_entry(entry: &Value) -> Option<DockerContainer> {
         .and_then(Value::as_str)
         .unwrap_or_else(|| status.split_whitespace().next().unwrap_or_default());
     let state = normalize_docker_state(raw_state).to_owned();
-    let health = extract_docker_health(obj.get("Health").and_then(Value::as_str), &status);
+    let health = extract_docker_health(
+        obj.get("HealthStatus")
+            .or_else(|| obj.get("Health"))
+            .and_then(Value::as_str),
+        &status,
+    );
     let ports = parse_docker_ports(obj.get("Ports"));
-    let project = extract_compose_project(obj.get("Labels"));
-    let command = non_empty_redacted(obj.get("Command").and_then(Value::as_str));
-    let created_at = obj
-        .get("CreatedAt")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let labels = parse_labels(obj.get("Labels"));
+    let project = non_empty_redacted(label(&labels, "com.docker.compose.project"));
+    let workdir = WORKDIR_LABELS
+        .iter()
+        .find_map(|key| label(&labels, key))
         .map(str::to_owned);
+    let system = stripped_name.starts_with("k8s_")
+        || labels
+            .iter()
+            .any(|(k, _)| SYSTEM_LABEL_PREFIXES.iter().any(|p| k.starts_with(p)));
 
     Some(DockerContainer {
         id,
@@ -352,10 +452,76 @@ fn parse_docker_entry(entry: &Value) -> Option<DockerContainer> {
         health,
         ports,
         project,
-        command,
-        created_at,
+        created_at: docker_created_at(obj),
+        age_seconds: None,
+        engine: String::new(),
+        stoppable: false,
+        workdir,
+        system,
         trust: "exact",
     })
+}
+
+/// One comparable spelling of a folder: a WSL share as its Linux path, and a Windows drive as
+/// lowercase `/mnt/<drive>/...` (the same folder seen from WSL), so labels written on either
+/// side of WSL match a project stored on the other.
+fn folder_key(path: &str) -> String {
+    let path = path.trim();
+    let key = if let Some((_, linux)) = crate::wsl::unc_to_linux(path) {
+        linux
+    } else if let Some(mnt) = crate::wsl::drive_to_mnt(path) {
+        mnt.to_ascii_lowercase()
+    } else if path.len() > 6
+        && path.starts_with("/mnt/")
+        && path.as_bytes()[5].is_ascii_alphabetic()
+        && path.as_bytes()[6] == b'/'
+    {
+        path.to_ascii_lowercase()
+    } else {
+        path.to_owned()
+    };
+    key.trim_end_matches('/').to_owned()
+}
+
+/// Why Noyce will not stop this container, or `None` when it may.
+///
+/// Only a running container that a project of the user's started is stoppable: its Compose, Dev
+/// Containers or Supabase CLI label names a folder inside one of `project_folders`. That keeps
+/// everything else on the machine out of reach: Kubernetes nodes and pods, Docker Desktop's
+/// own containers, and anything started by hand or by another tool.
+#[must_use]
+pub fn stop_refusal(
+    container: &DockerContainer,
+    project_folders: &[String],
+) -> Option<&'static str> {
+    if !matches!(
+        container.state.as_str(),
+        "running" | "paused" | "restarting"
+    ) {
+        return Some("This container is not running.");
+    }
+    if container.system {
+        return Some(
+            "This container belongs to Kubernetes or Docker Desktop, so Noyce leaves it alone.",
+        );
+    }
+    let Some(workdir) = container.workdir.as_deref() else {
+        return Some(
+            "Noyce stops only containers started from one of your projects, and this one does not say where it was started.",
+        );
+    };
+    let child = folder_key(workdir);
+    let inside = project_folders.iter().any(|root| {
+        let root = folder_key(root);
+        !root.is_empty()
+            && (child == root
+                || child
+                    .strip_prefix(&root)
+                    .is_some_and(|rest| rest.starts_with('/')))
+    });
+    (!inside).then_some(
+        "This container was started from a folder that is not one of your projects in Noyce.",
+    )
 }
 
 /// Parses `docker ps --no-trunc --format json` NDJSON lines or a Docker API JSON array.
@@ -546,8 +712,51 @@ fn parse_pod_entry(entry: &Value) -> Option<K8sPod> {
         status_text,
         node,
         started_at,
+        age_seconds: None,
         trust: "exact",
     })
+}
+
+/// Plain words for a `docker` call that failed, from the first line it printed.
+#[must_use]
+pub fn docker_failure_notice(detail: &str) -> String {
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("permission denied") {
+        "Docker is running, but this account is not allowed to use it. On Linux, add your user to the docker group, then refresh.".to_owned()
+    } else if [
+        "cannot connect to the docker daemon",
+        "is the docker daemon running",
+        "error during connect",
+        "docker_engine",
+        "docker desktop is not running",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        "Docker is installed but not running. Start Docker Desktop or the Docker service, then refresh.".to_owned()
+    } else {
+        format!("Docker did not answer: {detail}")
+    }
+}
+
+/// Plain words for a `kubectl get pods` call that failed, from the first line it printed.
+#[must_use]
+pub fn kubectl_failure_notice(detail: &str) -> String {
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("localhost:8080") || lower.contains("current-context") {
+        // kubectl with no kubeconfig falls back to localhost:8080.
+        "kubectl has no cluster set up, so there are no pods to show.".to_owned()
+    } else if lower.contains("forbidden") {
+        "Your Kubernetes account is not allowed to list pods in this context.".to_owned()
+    } else if lower.contains("unable to connect")
+        || lower.contains("connection refused")
+        || lower.contains("no such host")
+        || lower.contains("timeout")
+    {
+        "The Kubernetes cluster in kubectl's current context did not answer. Start it or switch context, then refresh.".to_owned()
+    } else {
+        format!("kubectl could not list pods: {detail}")
+    }
 }
 
 /// Parses `kubectl get pods -o json` (`PodList` or single `Pod`) output.
@@ -656,15 +865,18 @@ mod tests {
         assert_eq!(parsed[0].health.as_deref(), Some("healthy"));
         assert_eq!(parsed[0].project.as_deref(), Some("noyce-stack"));
         assert_eq!(parsed[0].ports, vec!["0.0.0.0:8080->8080/tcp", "9090/tcp"]);
-        let cmd = parsed[0].command.as_deref().expect("redacted command");
-        assert!(!cmd.contains("supersecret123"), "{cmd}");
-        assert!(!cmd.contains("sk_live_abc123456"), "{cmd}");
-        assert!(cmd.contains("<REDACTED>"), "{cmd}");
+        // Command lines are never read, so their secrets cannot reach a console.
+        let sent = serde_json::to_string(&parsed).expect("serialize");
+        assert!(!sent.contains("supersecret123"), "{sent}");
+        assert!(!sent.contains("sk_live_abc123456"), "{sent}");
+        assert_eq!(
+            parsed[0].created_at.as_deref(),
+            Some("2026-12-13T10:00:00Z")
+        );
         assert_eq!(parsed[0].trust, "exact");
 
         assert_eq!(parsed[1].state, "exited");
         assert_eq!(parsed[1].health.as_deref(), Some("unhealthy"));
-        assert_eq!(parsed[1].command, None);
         assert!(parsed[1].ports.is_empty());
     }
 
@@ -680,6 +892,133 @@ mod tests {
 
         assert!(parse_docker_ps_json("").expect("empty").is_empty());
         assert!(parse_docker_ps_json("garbage\nstill-bad").is_err());
+    }
+
+    fn fixture(name: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/containers")
+            .join(name);
+        std::fs::read_to_string(path).expect("fixture")
+    }
+
+    /// Docker 29 `docker ps --no-trunc --format json` output, anonymized.
+    #[test]
+    fn parses_real_docker_ps_output() {
+        let parsed = parse_docker_ps_json(&fixture("docker-29/ps.ndjson")).expect("docker 29");
+        assert_eq!(parsed.len(), 7);
+        let api = &parsed[0];
+        assert_eq!(
+            (api.id.as_str(), api.name.as_str()),
+            ("b0e74ecf17b4", "shop-api-1")
+        );
+        assert_eq!(api.health.as_deref(), Some("healthy"));
+        assert_eq!(api.project.as_deref(), Some("shop"));
+        // The IPv6 twin of a published port is folded into its IPv4 line.
+        assert_eq!(api.ports, ["0.0.0.0:8080->8080/tcp"]);
+        assert_eq!(api.created_at.as_deref(), Some("2026-12-15T12:51:10Z"));
+        assert_eq!(api.workdir.as_deref(), Some("/home/dev/code/shop"));
+        assert!(!api.system);
+        assert_eq!(parsed[1].health.as_deref(), Some("unhealthy"));
+        assert_eq!(
+            parsed[2].workdir.as_deref(),
+            Some("/home/dev/code/notes/frontend")
+        );
+        assert_eq!(
+            parsed[3].workdir.as_deref(),
+            Some(r"C:\Users\dev\code\notes")
+        );
+        assert!(parsed[4].system, "Docker Desktop Kubernetes container");
+        assert!(parsed[5].system, "kind node");
+        assert_eq!(parsed[6].state, "paused");
+        assert_eq!(parsed[6].ports, ["0.0.0.0:6379->6379/tcp"]);
+        assert_eq!(parsed[6].workdir, None);
+        let sent = serde_json::to_string(&parsed).expect("serialize");
+        for private in [
+            "sk_live_fixture_secret_123",
+            "/home/dev/code",
+            "\"workdir\"",
+            "\"system\"",
+        ] {
+            assert!(!sent.contains(private), "{private} reached the console");
+        }
+    }
+
+    #[test]
+    fn only_running_project_containers_may_be_stopped() {
+        let parsed = parse_docker_ps_json(&fixture("docker-29/ps.ndjson")).expect("docker 29");
+        let projects = [
+            r"\\wsl.localhost\Ubuntu\home\dev\code\shop".to_owned(),
+            "/home/dev/code/notes".to_owned(),
+            "/mnt/c/Users/Dev/Code/Notes/".to_owned(),
+        ];
+        let refusal = |i: usize| stop_refusal(&parsed[i], &projects);
+        assert_eq!(refusal(0), None, "Compose project in a WSL project folder");
+        assert_eq!(refusal(1), None);
+        assert_eq!(refusal(2), None, "Supabase CLI run in a project subfolder");
+        assert_eq!(
+            refusal(3),
+            None,
+            "Dev Container on a Windows drive, project seen from WSL"
+        );
+        assert!(refusal(4).unwrap().contains("Kubernetes"));
+        assert!(refusal(5).unwrap().contains("Kubernetes"));
+        assert!(refusal(6).unwrap().contains("does not say"));
+        // A sibling folder that shares a prefix is not inside the project.
+        assert!(stop_refusal(&parsed[0], &["/home/dev/code/sho".to_owned()]).is_some());
+        assert!(
+            stop_refusal(&parsed[0], &[])
+                .unwrap()
+                .contains("not one of your projects")
+        );
+        let mut exited = parsed[0].clone();
+        exited.state = "exited".into();
+        assert!(
+            stop_refusal(&exited, &projects)
+                .unwrap()
+                .contains("not running")
+        );
+    }
+
+    #[test]
+    fn failures_are_said_in_plain_words_and_ages_are_never_guessed() {
+        assert!(docker_failure_notice("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?").contains("not running"));
+        assert!(docker_failure_notice("error during connect: open //./pipe/docker_engine: The system cannot find the file specified.").contains("not running"));
+        assert!(
+            docker_failure_notice(
+                "permission denied while trying to connect to the Docker daemon socket"
+            )
+            .contains("not allowed")
+        );
+        assert!(kubectl_failure_notice("The connection to the server localhost:8080 was refused - did you specify the right host or port?").contains("no cluster"));
+        assert!(kubectl_failure_notice("Unable to connect to the server: dial tcp 127.0.0.1:41235: connect: connection refused").contains("did not answer"));
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-18T02:00:00Z")
+            .unwrap()
+            .to_utc();
+        assert_eq!(age_seconds(Some("2026-12-18T01:00:00Z"), now), Some(3600));
+        assert_eq!(age_seconds(Some("2026-12-18T03:00:00Z"), now), None);
+        assert_eq!(age_seconds(Some("2 minutes ago"), now), None);
+        assert_eq!(age_seconds(None, now), None);
+    }
+
+    /// kubectl 1.31 `get pods -A -o json`, anonymized.
+    #[test]
+    fn parses_real_kubectl_output() {
+        let pods = parse_kubectl_pods_json(&fixture("kubectl-1.31/pods.json")).expect("pods");
+        assert_eq!(pods.len(), 5);
+        assert_eq!(
+            (pods[0].namespace.as_str(), pods[0].status_text.as_str()),
+            ("shop", "Running")
+        );
+        assert_eq!((pods[0].ready_containers, pods[0].total_containers), (1, 1));
+        assert_eq!(
+            (pods[1].status_text.as_str(), pods[1].restarts),
+            ("CrashLoopBackOff", 12)
+        );
+        assert_eq!(pods[2].phase, "Pending");
+        assert_eq!(pods[2].started_at.as_deref(), Some("2026-12-18T01:30:00Z"));
+        assert_eq!(pods[3].namespace, "kube-system");
+        let sent = serde_json::to_string(&pods).expect("serialize");
+        assert!(!sent.contains("fixture-password"));
     }
 
     #[test]
