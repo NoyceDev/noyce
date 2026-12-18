@@ -4,7 +4,7 @@
 // Run on main right after the release PR merges, with an authenticated gh and
 // NOYCE_UPDATE_PUBLIC_KEY set. It starts ci.yml (package=true) and npm-release-build.yml on main
 // and checks each run builds HEAD, so origin/main must still be at HEAD; or it reuses the runs
-// given with --package-run and --npm-run, after the same check. It waits for the packaging jobs,
+// given with --package-run and --npm-run, after the same check. It waits for the ci.yml run to pass,
 // checks the Windows x64 and arm64 noyce.exe embed the update public key, and copies the Windows
 // files from the ci.yml run into web/public/downloads: Noyce-Setup.exe, Noyce-Setup-arm64.exe,
 // noyce.exe, Noyce-vX.Y.Z-windows-x64.zip, THIRD_PARTY_NOTICES.html and SHA256SUMS-vX.Y.Z.txt.
@@ -21,7 +21,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertEmbedsKey, assertRunBuilt, startRun, tagCommitFromLsRemote, updatePublicKey, waitForPackaging } from './release-runs.mjs';
+import { assertEmbedsKey, assertRunBuilt, startRun, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const downloads = path.join(root, 'web/public/downloads');
@@ -70,8 +70,8 @@ try {
       npmRun = npm.id;
       log(`started npm-release-build.yml run ${npmRun}: ${npm.url}`);
     }
-    log(`ci.yml run ${packageRun}, npm-release-build.yml run ${npmRun} build ${commit}; waiting for packaging (about 30 minutes)`);
-    waitForPackaging(packageRun);
+    log(`ci.yml run ${packageRun}, npm-release-build.yml run ${npmRun} build ${commit}; waiting for the ci.yml run to pass (about 45 minutes)`);
+    waitForReleaseRun(packageRun);
 
     const work = mkdtempSync(path.join(os.tmpdir(), 'noyce-windows-release-'));
     try {

@@ -41,9 +41,11 @@ test('assertManifestInstallers requires the signed installers to be the ones fro
     platforms: {
       'win32-x64': { sha256: 'aa'.repeat(32) },
       'win32-arm64': { sha256: 'bb'.repeat(32) },
+      'android-console': { sha256: 'dd'.repeat(32) },
     },
   };
-  assert.doesNotThrow(() => assertManifestInstallers(manifest, { 'win32-x64': 'aa'.repeat(32), 'win32-arm64': 'bb'.repeat(32) }));
+  assert.doesNotThrow(() => assertManifestInstallers(manifest, { 'win32-x64': 'aa'.repeat(32), 'win32-arm64': 'bb'.repeat(32), 'android-console': 'dd'.repeat(32) }));
+  assert.throws(() => assertManifestInstallers(manifest, { 'android-console': 'ee'.repeat(32) }), /android-console entry is not the file this release ships/);
   assert.throws(() => assertManifestInstallers(manifest, { 'win32-x64': 'cc'.repeat(32), 'win32-arm64': 'bb'.repeat(32) }), /win32-x64/);
   assert.throws(() => assertManifestInstallers({ platforms: { 'win32-x64': manifest.platforms['win32-x64'] } }, { 'win32-arm64': 'bb'.repeat(32) }), /win32-arm64/);
 });
@@ -61,6 +63,12 @@ test('assertNpmUnchanged refuses an npm/ that changed after the tag', () => {
     writeFileSync(path.join(repo, 'README'), 'later, outside npm/');
     git('add', '-A');
     git('commit', '-q', '-m', 'docs');
+    assert.doesNotThrow(() => assertNpmUnchanged(tag, repo));
+    // The checksums PR commits the shim's notices after the tag.
+    mkdirSync(path.join(repo, 'npm', 'noyce'));
+    writeFileSync(path.join(repo, 'npm', 'noyce', 'THIRD_PARTY_NOTICES.html'), 'notices');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'checksums');
     assert.doesNotThrow(() => assertNpmUnchanged(tag, repo));
     writeFileSync(path.join(repo, 'npm', 'package.json'), '{"version":"1.0.1"}');
     git('commit', '-q', '-am', 'npm');

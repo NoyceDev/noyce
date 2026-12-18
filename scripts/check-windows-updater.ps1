@@ -30,10 +30,8 @@ function Start-Process {
 }
 $Errors = $null
 $Tokens = $null
-foreach ($Path in @("$Root/scripts/install.ps1")) {
-    [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$Tokens, [ref]$Errors) | Out-Null
-    if ($Errors.Count) { throw ($Errors | Out-String) }
-}
+[Management.Automation.Language.Parser]::ParseFile("$Root/scripts/install.ps1", [ref]$Tokens, [ref]$Errors) | Out-Null
+if ($Errors.Count) { throw ($Errors | Out-String) }
 & "$Root/scripts/install.ps1"
 if ($global:NoyceCheckLaunchCount -ne 1) { throw "Verified installer was not launched once" }
 $global:NoyceCheckCorruptArchive = $true

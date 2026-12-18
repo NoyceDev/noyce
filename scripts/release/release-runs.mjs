@@ -4,8 +4,10 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
-// Only these jobs gate a release: a package=true run also carries unrelated jobs (device e2e).
-const PACKAGING_JOB = /^(desktop package|native archive|packaged smoke|desktop smoke)/;
+// Every ci.yml job gates a release except those with continue-on-error, which cannot fail the run.
+const NON_GATING_JOB = /^handoff evals/;
+// A package=true run has all four; the two smoke jobs are listed only once the jobs they need finish.
+const PACKAGE_JOBS = ['native archive', 'desktop package', 'packaged smoke', 'desktop smoke'];
 
 function gh(args) {
   return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
@@ -39,19 +41,19 @@ export function assertEmbedsKey(file, key) {
   }
 }
 
+/** The run's gating jobs that finished without passing (a skipped job counts: it did not run). */
+export function failedJobs(jobs) {
+  return jobs.filter((job) => !NON_GATING_JOB.test(job.name) && job.status === 'completed' && job.conclusion !== 'success');
+}
+
 /**
- * 'done', 'failed' or 'pending' for a package=true run, from `gh run view --json status,conclusion,jobs`.
- * The smoke jobs only appear once the jobs they need finish, so a run with archives or desktop
- * packages but no smoke jobs yet is still pending.
+ * 'done', 'failed' or 'pending' for a package=true ci.yml run, from `gh run view --json status,conclusion,jobs`.
+ * Fails as soon as a gating job fails; done only once the whole run has finished with every package job listed.
  */
-export function packagingState({ status, jobs }) {
-  const packaging = jobs.filter((job) => PACKAGING_JOB.test(job.name));
-  const has = (prefix) => packaging.some((job) => job.name.startsWith(prefix));
-  if (packaging.some((job) => job.status === 'completed' && job.conclusion !== 'success')) return 'failed';
-  const complete = packaging.length > 0 && packaging.every((job) => job.status === 'completed')
-    && (!has('native archive') || has('packaged smoke')) && (!has('desktop package') || has('desktop smoke'));
-  if (complete) return 'done';
-  return status === 'completed' ? 'failed' : 'pending';
+export function releaseRunState({ status, jobs }) {
+  if (failedJobs(jobs).length) return 'failed';
+  if (status !== 'completed') return 'pending';
+  return PACKAGE_JOBS.every((prefix) => jobs.some((job) => job.name.startsWith(prefix))) ? 'done' : 'failed';
 }
 
 /** Throws unless the run built `commit`. */
@@ -110,21 +112,21 @@ export function assertRunBuilt(runId, commit) {
 }
 
 /**
- * Polls a package=true ci.yml run every 30 s, for up to 2 hours, until its packaging jobs are done.
- * Throws as soon as one fails; the run's other jobs (device e2e) are not waited for.
+ * Polls a package=true ci.yml run every 30 s, for up to 2 hours, until every job but the report-only
+ * ones has passed. Throws as soon as one fails. gh run view lists all of a run's jobs, past one API page.
  */
-export function waitForPackaging(runId, attempts = 240, wait = sleep, view = () => JSON.parse(gh(['run', 'view', String(runId), '--json', 'status,conclusion,jobs']))) {
+export function waitForReleaseRun(runId, attempts = 240, wait = sleep, view = () => JSON.parse(gh(['run', 'view', String(runId), '--json', 'status,conclusion,jobs']))) {
   for (let attempt = 0; attempt < attempts; attempt++) {
     const run = view();
-    const state = packagingState(run);
+    const state = releaseRunState(run);
     if (state === 'done') return;
     if (state === 'failed') {
-      const failed = run.jobs.filter((job) => PACKAGING_JOB.test(job.name) && job.status === 'completed' && job.conclusion !== 'success');
-      throw new Error(`Packaging jobs in run ${runId} did not all pass: ${failed.map((job) => `${job.name} (${job.conclusion})`).join(', ') || `the run ended as ${run.conclusion || run.status}`}`);
+      const failed = failedJobs(run.jobs).map((job) => `${job.name} (${job.conclusion})`).join(', ');
+      throw new Error(`Run ${runId} did not pass: ${failed || `it ended as ${run.conclusion || run.status} without the package jobs; start it with package=true`}`);
     }
     wait(30_000);
   }
-  throw new Error(`Run ${runId}'s packaging jobs had not finished after 2 hours; check it with: gh run view ${runId}`);
+  throw new Error(`Run ${runId} had not finished after 2 hours; check it with: gh run view ${runId}`);
 }
 
 /** Waits for a run and throws unless it succeeded. */

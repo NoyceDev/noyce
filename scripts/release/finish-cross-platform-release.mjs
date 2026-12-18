@@ -48,7 +48,7 @@ import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, existsSync
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertEmbedsKey, assertRunBuilt, updatePublicKey, waitForBranchCi, waitForPackaging, waitForRun } from './release-runs.mjs';
+import { assertEmbedsKey, assertRunBuilt, updatePublicKey, waitForBranchCi, waitForReleaseRun, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dryRun = process.argv.includes('--dry-run');
@@ -116,18 +116,19 @@ function run(command, args, options = {}) {
 
 let version = '';
 
-// The signed manifest must name the exact installers this run ships.
+// The signed manifest must name the exact installers and console bundle this release ships.
 export function assertManifestInstallers(manifest, sha256ByPlatform) {
   for (const [platform, sha256] of Object.entries(sha256ByPlatform)) {
     if (manifest?.platforms?.[platform]?.sha256 !== sha256) {
-      throw new Error(`latest.json's ${platform} installer is not the one in this CI run. Sign the manifest prepare-windows-release.mjs wrote for this run.`);
+      throw new Error(`latest.json's ${platform} entry is not the file this release ships. Sign the manifest prepare-windows-release.mjs wrote for this run.`);
     }
   }
 }
 
-// Throws when npm/ in the checkout at `cwd` differs from `tagCommit`.
+// Throws when npm/ in the checkout at `cwd` differs from `tagCommit`. The shim's notices copy is left out:
+// the checksums PR commits it after the tag, and a re-run must still pass.
 export function assertNpmUnchanged(tagCommit, cwd) {
-  const diff = spawnSync('git', ['diff', '--quiet', tagCommit, 'HEAD', '--', 'npm'], { cwd });
+  const diff = spawnSync('git', ['diff', '--quiet', tagCommit, 'HEAD', '--', 'npm', ':!npm/noyce/THIRD_PARTY_NOTICES.html'], { cwd });
   if (diff.status === 1) throw new Error('npm/ changed after the tag; release from the tag commit.');
   if (diff.status !== 0) throw new Error(`git diff ${tagCommit} HEAD -- npm failed: ${diff.stderr}`);
 }
@@ -195,7 +196,7 @@ assertRunBuilt(packageRunId, tagCommit);
 assertRunBuilt(npmRunId, tagCommit);
 if (!dryRun) {
   log('build', `waiting on ci.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
-  waitForPackaging(packageRunId);
+  waitForReleaseRun(packageRunId);
   waitForRun(npmRunId);
 } else {
   log('dry-run', `would reuse ci.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
@@ -217,9 +218,12 @@ if (!dryRun) {
   cpSync(windowsX64, downloads, { recursive: true });
   const crypto = await import('node:crypto');
   const sha256 = (file) => crypto.createHash('sha256').update(readFileSync(file)).digest('hex');
+  const consoleBundle = path.join(downloads, `noyce-android-console-v${version}.json`);
+  if (!existsSync(consoleBundle)) throw new Error(`${path.basename(consoleBundle)} is missing from web/public/downloads; prepare-windows-release.mjs writes it.`);
   assertManifestInstallers(manifest, {
     'win32-x64': sha256(path.join(downloads, 'Noyce-Setup.exe')),
     'win32-arm64': sha256(path.join(artifacts, 'desktop-windows-11-arm-arm64', 'inno', 'arm64', 'Noyce-Setup-arm64.exe')),
+    'android-console': sha256(consoleBundle),
   });
 
   const extracted = path.join(stage, 'extract');
@@ -356,25 +360,32 @@ if (!dryRun) {
   log('verify', 'all release gates passed');
 
   // --- Step 5: checksums PR ---
-  // A release finished in stages (Windows first) already used the plain branch name.
-  const branch = `chore/v${version}-checksums-${Date.now().toString(36)}`;
-  run('git', ['checkout', '-b', branch]);
-  // The notices and the Android console bundle come from the Windows preparation (prepare-windows-release.mjs).
-  run('git', ['add', 'web/public/downloads/SHA256SUMS', `web/public/downloads/SHA256SUMS-v${version}.txt`,
-    'web/public/downloads/THIRD_PARTY_NOTICES.html', `web/public/downloads/noyce-android-console-v${version}.json`]);
-  run('git', ['commit', '-s', '-m', `chore(release): v${version} checksums\n\nRecord SHA-256 checksums for all release assets, the third-party notices and the Android console bundle.`], { mutates: true });
-  run('git', ['push', 'origin', branch], { mutates: true });
-  const prUrl = run('gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', `chore(release): v${version} checksums`,
-    '--body', 'Record SHA-256 checksums for all release assets.'], { mutates: true }).trim();
-  log('release', `checksums PR: ${prUrl}`);
-  const prNumber = prUrl.split('/').pop();
-  // Never merge without a watched, green CI run of this exact commit, and merge only that commit.
-  const checkedHead = run('git', ['rev-parse', 'HEAD']).trim();
-  waitForBranchCi(branch, checkedHead);
-  run('gh', ['pr', 'merge', prNumber, '--squash', '--delete-branch=false', '--match-head-commit', checkedHead], { mutates: true });
-  run('git', ['checkout', 'main']);
-  run('git', ['pull', '--ff-only', 'origin', 'main']);
-  log('release', 'checksums PR merged');
+  // The notices and the Android console bundle come from the Windows preparation (prepare-windows-release.mjs);
+  // the npm shim's tracked notices copy is written in step 2. Leaving any of them out would stop the next run's clean-tree check.
+  const recorded = ['web/public/downloads/SHA256SUMS', `web/public/downloads/SHA256SUMS-v${version}.txt`,
+    'web/public/downloads/THIRD_PARTY_NOTICES.html', `web/public/downloads/noyce-android-console-v${version}.json`,
+    'npm/noyce/THIRD_PARTY_NOTICES.html'];
+  if (!run('git', ['status', '--porcelain', '--', ...recorded]).trim()) {
+    log('release', 'checksums, notices and console bundle already on main (re-run)');
+  } else {
+    // A unique name, so a re-run after a failed or closed checksums PR does not collide with its branch.
+    const branch = `chore/v${version}-checksums-${Date.now().toString(36)}`;
+    run('git', ['checkout', '-b', branch]);
+    run('git', ['add', ...recorded]);
+    run('git', ['commit', '-s', '-m', `chore(release): v${version} checksums\n\nRecord SHA-256 checksums for all release assets, the third-party notices and the Android console bundle.`], { mutates: true });
+    run('git', ['push', 'origin', branch], { mutates: true });
+    const prUrl = run('gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', `chore(release): v${version} checksums`,
+      '--body', 'Record SHA-256 checksums for all release assets.'], { mutates: true }).trim();
+    log('release', `checksums PR: ${prUrl}`);
+    const prNumber = prUrl.split('/').pop();
+    // Never merge without a watched, green CI run of this exact commit, and merge only that commit.
+    const checkedHead = run('git', ['rev-parse', 'HEAD']).trim();
+    waitForBranchCi(branch, checkedHead);
+    run('gh', ['pr', 'merge', prNumber, '--squash', '--delete-branch=false', '--match-head-commit', checkedHead], { mutates: true });
+    run('git', ['checkout', 'main']);
+    run('git', ['pull', '--ff-only', 'origin', 'main']);
+    log('release', 'checksums PR merged');
+  }
 
   // --- Step 6: GitHub release ---
   // --target is the commit the tag points to (tagCommit, above): an annotated tag's own object id makes the
@@ -387,7 +398,7 @@ if (!dryRun) {
   let releaseExists = true;
   try { run('gh', ['release', 'view', `v${version}`, '--json', 'tagName']); } catch { releaseExists = false; }
   if (releaseExists) {
-    // Windows shipped first: add the other platforms to the same release, replacing files that changed (checksums, manifest).
+    // A re-run after a partial failure: upload every asset again, replacing files that changed (checksums, manifest).
     run('gh', ['release', 'upload', `v${version}`, '--clobber', ...readdirSync(final).map((name) => path.join(final, name))], { mutates: true });
     run('gh', ['release', 'edit', `v${version}`, '--notes-file', notesPath], { mutates: true });
     log('release', `GitHub release v${version} updated with ${readdirSync(final).length} assets`);
