@@ -90,7 +90,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/orchestration-and-qa">Orchestration and QA</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/pull-requests">Pull requests</a> · <a href="/docs/quota-limits-explained">Quota limits explained</a></p>
+        <p><a href="/docs/orchestration-and-qa">Orchestration and QA</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/pull-requests">Pull requests</a> · <a href="/docs/quota-limits-explained">Quota limits explained</a> · <a href="/docs/agent-graph">Agent graph</a> · <a href="/docs/automate-multiple-agents">Run Claude Code and Codex sessions in parallel</a></p>
       </section>
     </DocPage>
   );

@@ -129,7 +129,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/switch-when-limit-reached">When a limit runs out</a> · <a href="/docs/notifications">Notifications</a> · <a href="/docs/diagnostics">Diagnostics</a> · <a href="/docs/updates">Updates</a> · <a href="/docs/supported-agents">Supported agents</a></p>
+        <p><a href="/docs/switch-when-limit-reached">When a limit runs out</a> · <a href="/docs/notifications">Notifications</a> · <a href="/docs/diagnostics">Diagnostics</a> · <a href="/docs/updates">Updates</a> · <a href="/docs/supported-agents">Supported agents</a> · <a href="/docs/media-player">Media player</a></p>
       </section>
     </DocPage>
   );

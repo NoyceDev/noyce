@@ -68,7 +68,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/workspace-layout">Workspace layout</a> · <a href="/docs/supported-agents">Supported agents</a> · <a href="/docs/remote-access">Remote access</a> · <a href="/docs/worktrees">Worktrees</a></p>
+        <p><a href="/docs/workspace-layout">Workspace layout</a> · <a href="/docs/supported-agents">Supported agents</a> · <a href="/docs/remote-access">Remote access</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/running">Running tasks, processes and ports</a></p>
       </section>
     </DocPage>
   );

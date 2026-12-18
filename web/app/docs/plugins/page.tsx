@@ -61,7 +61,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/writing-plugins">Writing a plugin</a> · <a href="/docs/quick-actions">Quick actions</a> · <a href="/docs/workspace-layout">Workspace layout</a> · <a href="/docs/settings-reference">Settings reference</a></p>
+        <p><a href="/docs/writing-plugins">Writing a plugin</a> · <a href="/docs/quick-actions">Quick actions</a> · <a href="/docs/workspace-layout">Workspace layout</a> · <a href="/docs/settings-reference">Settings reference</a> · <a href="/docs/mcp-servers">MCP servers</a></p>
       </section>
     </DocPage>
   );

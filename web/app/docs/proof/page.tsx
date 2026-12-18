@@ -57,7 +57,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/pull-requests">Pull requests</a> · <a href="/docs/mcp-tools">Noyce tools for agents</a> · <a href="/docs/cli-reference">CLI reference</a> · <a href="/docs/browser-pane">Browser pane</a></p>
+        <p><a href="/docs/pull-requests">Pull requests</a> · <a href="/docs/mcp-tools">Noyce tools for agents</a> · <a href="/docs/cli-reference">CLI reference</a> · <a href="/docs/browser-pane">Browser pane</a> · <a href="/docs/agent-habits">Agent habits</a></p>
       </section>
     </DocPage>
   );

@@ -68,7 +68,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/proof">Proof</a> · <a href="/docs/github-integration">GitHub integration</a> · <a href="/docs/browser-pane">Browser pane</a> · <a href="/docs/cli-reference">CLI reference</a> · <a href="/docs/remote-and-extensibility">Remote, MCP, plugins and bots</a></p>
+        <p><a href="/docs/proof">Proof</a> · <a href="/docs/github-integration">GitHub integration</a> · <a href="/docs/browser-pane">Browser pane</a> · <a href="/docs/cli-reference">CLI reference</a> · <a href="/docs/remote-and-extensibility">Remote, MCP, plugins and bots</a> · <a href="/docs/agent-habits">Agent habits</a> · <a href="/docs/mcp-servers">MCP servers</a></p>
       </section>
     </DocPage>
   );

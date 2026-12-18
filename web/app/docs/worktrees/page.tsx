@@ -87,7 +87,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/compare-ai-coding-agents">Compare two agents</a> · <a href="/docs/project-trust">Project trust</a> · <a href="/docs/git-pane">Git pane</a> · <a href="/docs/pull-requests">Pull requests</a> · <a href="/docs/browser-pane">Browser pane and preview ports</a></p>
+        <p><a href="/docs/compare-ai-coding-agents">Compare two agents</a> · <a href="/docs/project-trust">Project trust</a> · <a href="/docs/git-pane">Git pane</a> · <a href="/docs/pull-requests">Pull requests</a> · <a href="/docs/browser-pane">Browser pane and preview ports</a> · <a href="/docs/running">Running tasks, processes and ports</a></p>
       </section>
     </DocPage>
   );
