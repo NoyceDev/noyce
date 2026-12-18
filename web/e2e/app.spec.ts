@@ -2913,8 +2913,9 @@ test('ssh workspaces: save target in Settings > Machines against real daemon and
   const overview = page.getByRole('complementary', { name: 'Overview' });
   // The Overview names the machine and links to Settings; it no longer administers machines.
   await expect(overview.getByRole('group', { name: 'Machine' })).toContainText('Runs on This computer');
-  await overview.getByRole('button', { name: /^Devices/ }).click();
-  await expect(overview.getByRole('tab', { name: 'SSH', exact: true })).toHaveCount(0);
+  // Machines are not devices: the Device pane offers no SSH tab.
+  await overview.getByRole('button', { name: /^Device\b/ }).click();
+  await expect(page.getByRole('region', { name: 'Device' }).getByRole('tab', { name: 'SSH', exact: true })).toHaveCount(0);
   await overview.getByRole('button', { name: 'Manage machine' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { level: 1, name: 'Machines', exact: true })).toBeVisible();
@@ -2945,20 +2946,22 @@ test('devices: no cloud sandbox tab is offered, since none can be started', asyn
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /^Devices/ }).click();
-  await expect(overview.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
-  await expect(overview.getByRole('tab', { name: 'Cloud', exact: true })).toHaveCount(0);
-  await expect(overview.getByRole('button', { name: 'Start sandbox' })).toHaveCount(0);
-  await expect(overview.getByText(/Estimated \$/)).toHaveCount(0);
+  await overview.getByRole('button', { name: /^Device\b/ }).click();
+  const pane = page.getByRole('region', { name: 'Device' });
+  await expect(pane.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
+  await expect(pane.getByRole('tab', { name: 'Cloud', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Start sandbox' })).toHaveCount(0);
+  await expect(page.getByText(/Estimated \$/)).toHaveCount(0);
 });
 
 test('devices: no MCP approvals tab, MCP servers live in Settings', async ({ page, openApp }) => {
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /^Devices/ }).click();
-  await expect(overview.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
-  await expect(overview.getByRole('tab', { name: 'MCP', exact: true })).toHaveCount(0);
+  await overview.getByRole('button', { name: /^Device\b/ }).click();
+  const pane = page.getByRole('region', { name: 'Device' });
+  await expect(pane.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
+  await expect(pane.getByRole('tab', { name: 'MCP', exact: true })).toHaveCount(0);
 });
 
 test('plugins: add the example theme from a folder, review, turn on, remove, axe pass', async ({ page, openApp }) => {
