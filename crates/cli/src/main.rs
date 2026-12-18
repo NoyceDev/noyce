@@ -1147,7 +1147,7 @@ fn cost_cell(usd: f64, unpriced: u64, turns: u64) -> String {
     if unpriced > 0 && unpriced == turns {
         "not known".to_owned()
     } else {
-        format!("{usd:.2}")
+        format!("~{usd:.2}")
     }
 }
 
@@ -1274,7 +1274,7 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
         unpriced += r.unpriced_turns;
         turns += r.turn_count;
         println!(
-            "{:<20} {:<12} {:<22} {:>10} {:>10} {:>10} {:>10} {:>10.2}",
+            "{:<20} {:<12} {:<22} {:>10} {:>10} {:>10} {:>10} {:>10}",
             truncate_str(&r.project_name, 20),
             r.agent.as_str(),
             truncate_str(&r.model, 22),
@@ -1282,7 +1282,7 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
             format_tokens(r.cache_read_tokens),
             format_tokens(r.output_tokens),
             cost_cell(r.total_cost_usd, r.unpriced_turns, r.turn_count),
-            r.total_cache_savings_usd
+            format!("~{:.2}", r.total_cache_savings_usd)
         );
     }
     println!("{}", "-".repeat(110));
@@ -2399,7 +2399,7 @@ mod host_cli_tests {
             "~$1.50, not counting 1 calls with no known price"
         );
         assert_eq!(cost_cell(0.0, 2, 2), "not known");
-        assert_eq!(cost_cell(1.5, 1, 2), "1.50");
+        assert_eq!(cost_cell(1.5, 1, 2), "~1.50");
     }
 
     #[test]

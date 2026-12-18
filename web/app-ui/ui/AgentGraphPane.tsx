@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import type { Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { Icon } from './Icon';
-import { agentName, ago } from './format';
+import { agentName, ago, money } from './format';
 import {
   CARD_H, KIND_ICON, KIND_LABEL, STATUS_LABEL, edgePath, expandAfter, fitTransform, formatDuration, formatStatsLine, handoffLabel,
   inputLabel, layoutGraph, moreLabel, parseGraph, parseSessionDetail, revealTransform, summaryLine, treeRows, treeTrunk,
@@ -524,7 +524,7 @@ function Detail({ source, node, graph, busy, narrow, onClose, onDecide, onLink }
           {node.updated_at && node.updated_at !== node.started_at && <><dt>{node.kind === 'permission' ? 'Expires' : 'Last update'}</dt><dd>{fullTime(node.updated_at)}</dd></>}
           {stats && stats.duration_ms != null && <><dt>Duration</dt><dd>{formatDuration(stats.duration_ms)}</dd></>}
           {stats && stats.cost_usd != null && stats.cost_trust !== 'unknown' && (
-            <><dt>Cost</dt><dd>{stats.cost_trust === 'exact' ? '' : 'About '}${stats.cost_usd.toFixed(2)}</dd></>
+            <><dt>Cost</dt><dd>{money(stats.cost_usd, stats.cost_trust)}</dd></>
           )}
           {stats && <><dt>Activity</dt><dd>{[
             `${stats.turns} ${stats.turns === 1 ? 'turn' : 'turns'}`,
