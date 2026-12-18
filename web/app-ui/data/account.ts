@@ -18,7 +18,7 @@ import {
   type OfflineScope,
 } from './offline-history';
 import { attachmentPreviewKind } from '../shell/sources';
-import { ReadFailure, CHAT_PAGE, catalogModels, catalogNotes, type ModelCatalog, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { diffStats } from './local';
 import { mergeSnapshotChats } from './snapshot-chats';
 
@@ -663,10 +663,9 @@ export class AccountSource implements Source {
     return (await this.modelCatalog(origin)).models;
   }
 
-  async modelCatalog(origin?: string): Promise<ModelCatalog> {
-    const reply = await this.link.request({ type: 'models', ...(origin?.startsWith('wsl:') ? { origin } : {}) }, 'models');
-    const providers = reply.providers as ProviderModels[] | undefined;
-    return { models: catalogModels(providers), notes: catalogNotes(providers) };
+  async modelCatalog(origin?: string, refresh = false): Promise<ModelCatalog> {
+    const reply = await this.link.request({ type: 'models', ...(origin?.startsWith('wsl:') ? { origin } : {}), ...(refresh ? { refresh: true } : {}) }, 'models');
+    return modelCatalogOf(reply.providers as ProviderModels[] | undefined);
   }
 
   async changes(chatId: string): Promise<Change[]> {

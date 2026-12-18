@@ -15,7 +15,7 @@ import { TRUST_AGENTS_NOTE, TRUST_CHANGED_EVENT, TRUST_OPTIONS, parseTrust, trus
 import { FolderBrowser } from '../screens/ChatTools';
 import {
   STEPS, afterInstallNote, checklistItems, composerAgent, decideGate, detectedSelection, distroOf, firstChatAgent, folderLabel, freshState,
-  listedTerminalAgents, locationLabel, nextStep, noAgentsNudge, NUDGE_EVERY_MS, phoneDone, previousStep, setupSteps, terminalVerdict, verdict, agentKeyOf,
+  listedTerminalAgents, locationLabel, nextStep, noAgentsNudge, phoneDone, previousStep, setupSteps, terminalVerdict, verdict, agentKeyOf,
   type ChecklistItem, type GateMode, type OnboardingState, type PhoneStatus, type ProviderStatus, type StepId, type TerminalAgent, type Verdict,
 } from './setup-flow';
 
@@ -37,8 +37,9 @@ export function focusWhenShown(id: string, tries = 40): void {
 }
 
 /**
- * Loads saved progress once and decides whether setup opens by itself: on a fresh install, or on
- * the agents step when no agent is installed anywhere chats would run (at most once a day).
+ * Loads saved progress once and decides whether setup opens by itself: on a fresh install, while
+ * it was never finished and no agent can start a chat, or on the agents step when no agent can
+ * start a chat anywhere chats would run (at most once a day after setup was finished).
  * Otherwise it never opens by itself; Home's checklist and Settings cover the rest.
  */
 export function useSetup(backend: OnboardingBackend | null) {
@@ -52,24 +53,13 @@ export function useSetup(backend: OnboardingBackend | null) {
     (async () => {
       const loaded = await backend.load();
       if (!live) return;
-      const gate = decideGate({ saved: loaded.state, noyceUsed: loaded.noyceUsed, legacy: loaded.legacy });
+      const gate = decideGate({ saved: loaded.state, noyceUsed: loaded.noyceUsed, legacy: loaded.legacy, usable: loaded.usable });
       setState(loaded.state);
       setMode(gate.mode);
       if (gate.open) { setOpen(true); return; }
-      if (gate.mode === 'unknown') return;
-      const nudgedAt = loaded.state?.nudgedAt ?? null;
-      if (nudgedAt !== null && Date.now() - nudgedAt < NUDGE_EVERY_MS) return;
-      // Check where chats would run: this computer, and every WSL distro that holds a project.
-      const places = await backend.projectPlaces().catch(() => null);
-      if (!live || places === null) return;
-      const distros = places.filter((d): d is string => Boolean(d));
-      const [lists, terminal] = await Promise.all([
-        Promise.all([null, ...distros].map((d) => backend.status(d).catch(() => null))),
-        backend.terminalAgents().catch(() => null),
-      ]);
       const now = Date.now();
-      if (!live || !noAgentsNudge({ lists, terminal, nudgedAt, now })) return;
-      const next: OnboardingState = { ...(loaded.state ?? freshState()), step: 'agents', closed: false, finished: false, nudgedAt: now };
+      if (gate.mode === 'unknown' || !noAgentsNudge({ usable: loaded.usable, nudgedAt: loaded.state?.nudgedAt ?? null, now })) return;
+      const next: OnboardingState = { ...(loaded.state ?? freshState()), step: 'agents', closed: false, nudgedAt: now };
       setState(next);
       backend.save(next).catch(() => undefined);
       setMode((m) => (m === 'new' ? m : 'returning'));
@@ -622,11 +612,12 @@ export function SetupChecklist({ backend, mode, state, chats, onUpdate, onOpen }
       .catch(() => null);
     Promise.all([
       providers,
+      backend.load().then((loaded) => loaded.usable).catch(() => null),
       existing ? Promise.resolve(null) : backend.trustChosen().catch(() => null),
       existing ? Promise.resolve(null) : backend.notifications().catch(() => null),
       existing ? Promise.resolve(null) : backend.phone().catch(() => null),
-    ]).then(([list, trustChosen, notificationsOn, phone]) => {
-      setItems(checklistItems({ mode, state, providers: list, trustChosen, usedAgents, notificationsOn, phone }));
+    ]).then(([list, usable, trustChosen, notificationsOn, phone]) => {
+      setItems(checklistItems({ mode, state, providers: list, trustChosen, usedAgents, notificationsOn, phone, usable }));
     });
   }, [backend, mode, state, chats]);
   useEffect(refresh, [refresh]);

@@ -20,8 +20,20 @@ type State = 'done' | 'todo' | 'waiting' | 'unknown';
 const finished = { version: 1, step: 'phone', selected: ['claude'], picked: true, project: null, skipped: [], finished: true, closed: false, checklistCollapsed: false, dismissed: [], nudgedAt: null };
 const step = (id: string, label: string, state: State, command?: string) => ({ id, label, state, optional: false, trust: 'exact', note: state === 'done' ? 'Checked' : 'Not yet', command });
 
-/** Pins the live checks to known answers; `world` can change between polls. */
-async function pinStatus(page: Page, world: { claudeSignedIn: boolean }) {
+/**
+ * Pins the live checks to known answers; `world` can change between polls. With `pinUsable`, the
+ * desktop's `agent_usable` follows the pinned Claude sign-in too.
+ */
+async function pinStatus(page: Page, world: { claudeSignedIn: boolean; pinUsable?: boolean }) {
+  if (world.pinUsable) {
+    await page.route('**/api/v1/onboarding/state', async (route: Route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      // A reload can cut the request short; the page asks again.
+      const response = await route.fetch().catch(() => null);
+      if (!response) return route.abort().catch(() => undefined);
+      await route.fulfill({ response, json: { ...(await response.json()), agent_usable: world.claudeSignedIn } });
+    });
+  }
   await page.route('**/api/v1/onboarding/status**', async (route: Route) => {
     await route.fulfill({ json: { providers: [
       { provider: 'claude', name: 'Claude Code', ready: false, steps: [step('installed', 'Installed', 'done'), step('signed_in', 'Signed in', world.claudeSignedIn ? 'done' : 'todo', 'claude  (then type /login)'), step('integrated', 'Noyce hook', 'done')] },
@@ -77,7 +89,7 @@ test.describe('a fresh install whose agents already have history', () => {
   });
 
   test('says when an agent cannot be checked, ticks a step once its check passes, and finishes into a real first chat', async ({ page }) => {
-    const world = { claudeSignedIn: false };
+    const world = { claudeSignedIn: false, pinUsable: true };
     await pinStatus(page, world);
     await page.goto(fresh.consoleUrl);
     const dialog = page.getByRole('dialog', { name: 'Set up Noyce' });
@@ -159,7 +171,8 @@ test.describe('an existing user', () => {
   test.afterEach(async () => { await daemon.stop(); });
 
   test('with an agent installed never sees setup by itself', async ({ page }) => {
-    daemon = await startDaemon({ setup: finished });
+    // A terminal agent on PATH is an agent that can start a chat.
+    daemon = await startDaemon({ setup: finished, noAgents: true, standIns: ['aider'] });
     await pinStatus(page, { claudeSignedIn: true });
     await page.goto(daemon.consoleUrl);
     await expectNoSetup(page);
@@ -167,10 +180,18 @@ test.describe('an existing user', () => {
 
   test('with carried-over Gnomcode data and an agent installed never sees setup by itself', async ({ page }) => {
     // Nothing saved for setup: the ~/.gnomcode folder alone marks an existing install.
-    daemon = await startDaemon({ setup: 'fresh', gnomcodeHome: true });
+    daemon = await startDaemon({ setup: 'fresh', gnomcodeHome: true, noAgents: true, standIns: ['aider'] });
     await pinStatus(page, { claudeSignedIn: true });
     await page.goto(daemon.consoleUrl);
     await expectNoSetup(page);
+  });
+
+  test('with carried-over Gnomcode data and no agent that can start a chat sees setup', async ({ page }) => {
+    // Leftover data, or an installed agent that is not signed in, used to keep setup shut (#708).
+    daemon = await startDaemon({ setup: 'fresh', gnomcodeHome: true, noAgents: true, standIns: ['codex'] });
+    await page.goto(daemon.consoleUrl);
+    const dialog = page.getByRole('dialog', { name: 'Set up Noyce' });
+    await expect(dialog.getByRole('heading', { name: 'Which agents do you use?' })).toBeFocused({ timeout: 20000 });
   });
 
   test('with no agent installed gets setup on the agents step, at most once a day', async ({ page }) => {

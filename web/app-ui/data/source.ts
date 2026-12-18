@@ -319,6 +319,11 @@ export interface ProviderModels {
   /** Why the provider lists what it lists (sign-in, install, catalog state), in plain words. */
   message?: string;
   models?: { model: string; display_name: string; reasoning_effort?: ReasoningEffort; aliases?: string[] }[];
+  name?: string;
+  /** Whether the CLI is installed where the chat runs; null or absent when Noyce could not check. */
+  installed?: boolean | null;
+  /** The official install command for that place. */
+  install_command?: string;
 }
 
 export interface Model {
@@ -351,8 +356,33 @@ export function catalogNotes(providers: ProviderModels[] = []): Record<string, s
   return notes;
 }
 
-/** Models plus the reason an agent lists none, for where a chat runs. */
-export type ModelCatalog = { models: Model[]; notes: Record<string, string> };
+/** Whether an agent's CLI is where a chat runs, keyed like `Model.agent`. */
+export type CatalogAgent = { name: string; installed: boolean | null; install: string; message: string };
+
+export function catalogAgents(providers: ProviderModels[] = []): Record<string, CatalogAgent> {
+  const agents: Record<string, CatalogAgent> = {};
+  for (const p of providers) {
+    agents[p.agent === 'claude' ? 'claude-code' : p.agent] = { name: p.name || p.agent, installed: typeof p.installed === 'boolean' ? p.installed : null, install: p.install_command || '', message: p.message || '' };
+  }
+  return agents;
+}
+
+/** The catalog's reply in the console's terms. */
+export function modelCatalogOf(providers: ProviderModels[] = []): ModelCatalog {
+  return { models: catalogModels(providers), notes: catalogNotes(providers), agents: catalogAgents(providers) };
+}
+
+/**
+ * How the agent picker shows an agent: a CLI surely missing where the chat runs is left out, but
+ * an existing chat keeps its own agent, shown disabled with the reason. Unknown is shown.
+ */
+export function pickerRow(installed: boolean | null | undefined, own: boolean, existingChat: boolean): 'show' | 'disabled' | 'hidden' {
+  if (installed !== false) return 'show';
+  return own && existingChat ? 'disabled' : 'hidden';
+}
+
+/** Models plus the reason an agent lists none, and which CLIs are there, for where a chat runs. */
+export type ModelCatalog = { models: Model[]; notes: Record<string, string>; agents?: Record<string, CatalogAgent> };
 
 export interface Change {
   file: string;
@@ -541,7 +571,8 @@ export interface Source {
   /** Models the CLIs report where a chat runs: `wsl:<distro>` for a WSL distro, this computer otherwise. */
   models(origin?: string): Promise<Model[]>;
   /** The same, with each empty provider's explanation. */
-  modelCatalog?(origin?: string): Promise<ModelCatalog>;
+  /** `refresh` checks again for CLIs installed since the last look. */
+  modelCatalog?(origin?: string, refresh?: boolean): Promise<ModelCatalog>;
   changes(chatId: string): Promise<Change[]>;
   proofList?(chatId: string): Promise<ProofListResponse>;
   proofAdd?(chatId: string, input: AddProofInput): Promise<{ item: ProofAttachment; summary: ProofSummary }>;
