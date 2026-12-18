@@ -25,8 +25,7 @@ test('packages, store manifests and installers repeat the description word for w
     'mobile/package.json',
     'crates/cli/Cargo.toml',
     'crates/cli/src/main.rs',
-    'pkg/homebrew/noyce.rb',
-    'pkg/scoop/noyce.json',
+    'scripts/release/package-managers.mjs',
     'pkg/winget/noyce.yaml',
     'pkg/aur/PKGBUILD',
     'apps/desktop/installer/windows/noyce.iss',
@@ -58,7 +57,7 @@ test('no retired product descriptions or names in user-facing files', () => {
 });
 
 test('packages and store manifests declare the Apache-2.0 license', () => {
-  for (const file of ['npm/noyce/package.json', 'apps/desktop/forge.config.cjs', 'pkg/homebrew/noyce.rb', 'pkg/scoop/noyce.json', 'pkg/winget/noyce.yaml', 'pkg/aur/PKGBUILD']) {
+  for (const file of ['npm/noyce/package.json', 'apps/desktop/forge.config.cjs', 'scripts/release/package-managers.mjs', 'pkg/winget/noyce.yaml', 'pkg/aur/PKGBUILD']) {
     assert.match(read(file), /license\W{1,5}Apache-2\.0/i, `${file} does not declare Apache-2.0`);
   }
   const tracked = execFileSync('git', ['ls-files', 'Cargo.toml', 'crates/*/Cargo.toml', 'pkg', 'npm', 'apps/desktop', 'mobile/package.json'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);

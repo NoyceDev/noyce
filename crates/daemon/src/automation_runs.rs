@@ -817,8 +817,12 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                         .and_then(|id| guard.observed_session_spend(id).ok().flatten());
                     save_one(&guard, &run)?;
                 }
-                match crate::deliver_conversation_prompt(db, &run.session_id, &run.request.prompt)
-                    .await
+                match crate::project_trust::unwatched(crate::deliver_conversation_prompt(
+                    db,
+                    &run.session_id,
+                    &run.request.prompt,
+                ))
+                .await
                 {
                     Ok(()) => {
                         run.status = RunStatus::Running;

@@ -2,12 +2,19 @@
 // and that signing out in the console clears the local session even when the server refuses.
 // Usage: node scripts/check-account-ux.mjs <site>
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-const {chromium}=createRequire(new URL('../web/package.json', import.meta.url))('playwright');
+const {chromium}=createRequire(new URL('../web/package.json', import.meta.url))('@playwright/test');
 const site=process.argv[2];
 if (!site) throw Error('Usage: node scripts/check-account-ux.mjs <site>');
 const browser=await chromium.launch(process.env.NOYCE_TEST_BROWSER ? {executablePath:process.env.NOYCE_TEST_BROWSER} : {});
-const TOKEN_KEY='sb-jjnuxngvhuvxkxrfmnqx-auth-token';
+// The account project the site was built with: web/.env.local when it sets one, otherwise the
+// public default in web/lib/supabase.ts.
+const env=await readFile(new URL('../web/.env.local',import.meta.url),'utf8').catch(()=>'');
+const lib=await readFile(new URL('../web/lib/supabase.ts',import.meta.url),'utf8');
+const project=(env.match(/NEXT_PUBLIC_SUPABASE_URL\s*=\s*["']?https:\/\/([^.]+)/)||lib.match(/https:\/\/([a-z0-9]+)\.supabase\.co/))?.[1];
+assert.ok(project,'account project found');
+const TOKEN_KEY=`sb-${project}-auth-token`;
 try {
   const page=await browser.newPage({viewport:{width:390,height:844}});
   await page.goto(`${site}/auth`);

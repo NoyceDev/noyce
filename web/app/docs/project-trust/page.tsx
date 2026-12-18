@@ -12,17 +12,18 @@ export default function Page() {
     <DocPage
       path="/docs/project-trust"
       title={"Project trust: choose when agents ask"}
-      answer={"Each project folder has one trust setting. It decides whether agents ask before they edit files or run commands. There are three levels: Ask, Trust edits and Trust fully. The setting covers the folder, its subfolders and its worktrees."}
+      answer={"Each project folder has one trust setting. It decides whether agents ask before they edit files or run commands. There are four levels: Ask, Trust edits, Trust fully and Skip all permissions. The setting covers the folder, its subfolders and its worktrees."}
     >
       <section>
         <h2>{"What is project trust?"}</h2>
         <p>{"Project trust is one setting for each project folder. It applies to the folder, its subfolders and its worktrees. You no longer choose per feature. Chats (new, resumed, after a model switch or a handoff), scheduled tasks, workers, bot runs, Compare and SSH remote chats all start with the project's trust."}</p>
       </section>
       <section>
-        <h2>{"What are the three levels?"}</h2>
+        <h2>{"What are the four levels?"}</h2>
         <p>{"Ask is the default for new projects. Each agent follows its own permission settings, as it does outside Noyce, and asks when those say so. Most agents ask before edits and commands; recent Claude Code versions may use their own auto mode."}</p>
         <p>{"Trust edits is the recommended level. Agents edit files in the project and its worktrees without asking. They still ask before running commands (Codex is the exception, see the table below)."}</p>
         <p>{"Trust fully lets agents edit files and run commands without asking. Codex and Antigravity keep their sandbox and still ask before a command that needs to leave it. Be careful: commands can affect this computer, not just the project. Worktrees only protect your code from edits."}</p>
+        <p>{"Skip all permissions turns off every permission prompt and sandbox for the repository. Noyce shows a warning first, and you must confirm it before it saves. Claude Code and Antigravity get "}<code>{"--dangerously-skip-permissions"}</code>{", and Codex gets "}<code>{"--dangerously-bypass-approvals-and-sandbox"}</code>{". OpenCode and other CLI agents get nothing. Noyce never uses it on its own. Scheduled tasks, bot runs and chats Noyce starts again by itself (auto-resume, a resume when a limit resets, an automatic switch to another agent, or a scheduled or worker message to a stopped chat) run as at Trust fully in a Skip all project, and what they ask is answered as at Trust fully. Guardrails only warn or stop a chat. A Resume you choose yourself uses Skip all."}</p>
       </section>
       <section>
         <h2>{"What happens the first time?"}</h2>

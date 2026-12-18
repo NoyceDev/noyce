@@ -2,10 +2,17 @@
 // offers sign-in, and signed in with no desktop shared it says how to share one.
 // Usage: node scripts/check-mobile-console.mjs <local-site>
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('playwright');
+const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('@playwright/test');
 const site = process.argv[2];
 if (!site) throw Error('Usage: check-mobile-console.mjs <local-site>');
+// The account project the site was built with: web/.env.local when it sets one, otherwise the
+// public default in web/lib/supabase.ts.
+const env=await readFile(new URL('../web/.env.local',import.meta.url),'utf8').catch(()=>'');
+const lib=await readFile(new URL('../web/lib/supabase.ts',import.meta.url),'utf8');
+const project=(env.match(/NEXT_PUBLIC_SUPABASE_URL\s*=\s*["']?https:\/\/([^.]+)/)||lib.match(/https:\/\/([a-z0-9]+)\.supabase\.co/))?.[1];
+assert.ok(project,'account project found');
 const browser = await chromium.launch({executablePath:process.env.NOYCE_TEST_BROWSER,headless:true});
 const phone = {viewport:{width:390,height:844},isMobile:true,hasTouch:true};
 const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
@@ -22,9 +29,9 @@ try {
   await page.close();
 
   const context=await browser.newContext(phone);
-  await context.addInitScript(()=>{
-    localStorage.setItem('sb-jjnuxngvhuvxkxrfmnqx-auth-token',JSON.stringify({access_token:'test-token',refresh_token:'test-refresh',expires_at:Math.floor(Date.now()/1000)+3600,expires_in:3600,token_type:'bearer',user:{id:'00000000-0000-4000-8000-000000000001',aud:'authenticated',role:'authenticated',email:'test@example.invalid'}}));
-  });
+  await context.addInitScript(project=>{
+    localStorage.setItem(`sb-${project}-auth-token`,JSON.stringify({access_token:'test-token',refresh_token:'test-refresh',expires_at:Math.floor(Date.now()/1000)+3600,expires_in:3600,token_type:'bearer',user:{id:'00000000-0000-4000-8000-000000000001',aud:'authenticated',role:'authenticated',email:'test@example.invalid'}}));
+  },project);
   // Signed in, but the account has no desktop sharing Remote.
   await context.route('https://*.supabase.co/**',route=>{
     const path=new URL(route.request().url()).pathname;

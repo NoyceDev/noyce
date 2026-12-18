@@ -237,6 +237,57 @@ fn launch_level(host: &str, agent: &str, repo: &Path) -> Option<String> {
     level.trusted().then(|| level.as_str().to_owned())
 }
 
+tokio::task_local! {
+    static UNWATCHED: ();
+}
+
+/// Runs `work` as a start nobody asked for just now: auto-resume, resume on reset, a scheduled
+/// or queued message, a worker's or a run's message to a chat. A chat it starts or wakes never
+/// gets Skip all permissions ([`unwatched_env`]).
+pub(crate) async fn unwatched<F: std::future::Future>(work: F) -> F::Output {
+    UNWATCHED.scope((), work).await
+}
+
+/// The trust entry for a host started inside [`unwatched`]: the project's level with Skip all
+/// capped at Trust fully, noted as what the host started with. `None` outside it (and at Ask),
+/// so the launch asks [`launch_level`] and a Resume the person clicks keeps the project's level.
+pub(crate) fn unwatched_env(host: &str, agent: &str, repo: &Path) -> Option<(String, String)> {
+    UNWATCHED.try_with(|()| ()).ok()?;
+    if !has_permission_flags(agent) {
+        return None;
+    }
+    let level = match level_for(repo) {
+        Level::SkipAll => Level::Full,
+        level => level,
+    };
+    if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
+        tracing::debug!(%error, "could not note the trust a host started with");
+    }
+    level.trusted().then(|| {
+        (
+            noyce_pty::PROJECT_TRUST_ENV.to_owned(),
+            level.as_str().to_owned(),
+        )
+    })
+}
+
+/// Whether the running host behind `session_id` (its own id, or the agent's session id) started
+/// below Skip all, as one started inside [`unwatched`] does: what it holds for approval is then
+/// answered as at Trust fully at most.
+pub(crate) fn started_below_skip_all(agent: &str, session_id: &str) -> bool {
+    let prefix = format!("{}:", noyce_core::canonical_agent(agent));
+    let native = if session_id.starts_with(&prefix) {
+        session_id.to_owned()
+    } else {
+        format!("{prefix}{session_id}")
+    };
+    noyce_pty::list_active_sessions()
+        .into_iter()
+        .find(|host| host.session_id == session_id || host.native_id.as_deref() == Some(&native))
+        .and_then(|host| launched_level(&host.session_id))
+        .is_some_and(|level| level != Level::SkipAll)
+}
+
 /// The trust arguments for an agent started some other way (an SSH host's folder label).
 pub(crate) fn args_for(agent: &str, folder: &str) -> Vec<String> {
     let agent = match agent {
@@ -270,7 +321,8 @@ pub(crate) fn leaves_sandbox(agent: &str, tool: &str) -> bool {
 /// Code's commands at `full` (its `full` options already allow `Bash` and `PowerShell`), and
 /// everything at an attended `skip_all`. Codex and Antigravity commands ([`leaves_sandbox`]),
 /// other agents' commands and anything else (web, other tools, asking for more access) still
-/// ask. A run nobody watches (`unattended`) never gets Skip all: it is covered as at `full`.
+/// ask. A run nobody watches, or a chat Noyce started again by itself (`unattended`), never gets
+/// Skip all: it is covered as at `full`.
 pub(crate) fn covers(path: &Path, agent: &str, tool: &str, unattended: bool) -> bool {
     let level = match level_for(path) {
         Level::SkipAll if unattended => Level::Full,
@@ -708,6 +760,93 @@ mod tests {
         }
         assert!(covers(Path::new("/p/skip"), "claude", "WebFetch", false));
         assert!(!covers(Path::new("/p/skip"), "claude", "WebFetch", true));
+        cache().write().unwrap().clear();
+    }
+
+    /// What `noyce_pty` passes the agent: the launch's own trust entry, else [`launch_level`].
+    fn launch_args(host: &str, agent: &str, repo: &str) -> Vec<String> {
+        let level = unwatched_env(host, agent, Path::new(repo))
+            .map(|(_, level)| level)
+            .or_else(|| launch_level(host, agent, Path::new(repo)))
+            .unwrap_or_default();
+        noyce_pty::project_trust_args(agent, &level)
+    }
+
+    #[tokio::test]
+    async fn a_restart_nobody_asked_for_never_gets_skip_all() {
+        let _turn = SHARED.lock().await;
+        *cache().write().unwrap() = vec![
+            entry("/p/skip", Level::SkipAll),
+            entry("/p/edits", Level::Edits),
+        ];
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        for agent in ["claude-code", "codex", "antigravity"] {
+            let host = format!("resume-unwatched-{agent}");
+            let restarted = unwatched(async { launch_args(&host, agent, "/p/skip/src") }).await;
+            assert!(
+                !restarted.iter().any(|arg| arg.contains("dangerously")),
+                "{agent}: {restarted:?}"
+            );
+            assert_eq!(
+                restarted,
+                noyce_pty::project_trust_args(agent, "full"),
+                "{agent}"
+            );
+            // The host says it started below the project's level, so Restart agent is offered.
+            assert_eq!(launched_level(&host), Some(Level::Full), "{agent}");
+            // Lower levels are unchanged, and a Resume the person clicks keeps Skip all.
+            let edits = unwatched(async { launch_args(&host, agent, "/p/edits") }).await;
+            assert_eq!(
+                edits,
+                noyce_pty::project_trust_args(agent, "edits"),
+                "{agent}"
+            );
+            let clicked = launch_args(&host, agent, "/p/skip");
+            assert_eq!(
+                clicked,
+                noyce_pty::project_trust_args(agent, "skip_all"),
+                "{agent}"
+            );
+            let _ = std::fs::remove_file(launch_record(&host));
+        }
+        // What a restarted Claude Code holds (web fetch, say) is not answered as at Skip all.
+        let native = "claude-code:native-unwatched";
+        noyce_pty::save_session_record(&noyce_pty::SessionRecord {
+            session_id: "resume-unwatched".into(),
+            agent: "claude-code".into(),
+            repo_path: "/p/skip".into(),
+            model: None,
+            host_pid: std::process::id(),
+            child_pid: std::process::id(),
+            port: 1,
+            token: "fixture".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            native_id: Some(native.into()),
+            first_input_at: None,
+        })
+        .expect("live host");
+        let _ = std::fs::remove_file(launch_record("resume-unwatched"));
+        assert!(
+            !started_below_skip_all("claude", "native-unwatched"),
+            "no note yet"
+        );
+        unwatched(async { launch_args("resume-unwatched", "claude-code", "/p/skip") }).await;
+        for id in ["native-unwatched", native, "resume-unwatched"] {
+            assert!(started_below_skip_all("claude", id), "{id}");
+        }
+        launch_args("resume-unwatched", "claude-code", "/p/skip");
+        assert!(
+            !started_below_skip_all("claude", native),
+            "a clicked Resume keeps Skip all"
+        );
+        let _ = std::fs::remove_file(launch_record("resume-unwatched"));
+        let _ = std::fs::remove_file(noyce_pty::session_file_path("resume-unwatched"));
+        // Agents without permission flags get nothing either way.
+        assert!(
+            unwatched(async { launch_args("h", "opencode", "/p/skip") })
+                .await
+                .is_empty()
+        );
         cache().write().unwrap().clear();
     }
 

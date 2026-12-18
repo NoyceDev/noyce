@@ -68,7 +68,7 @@ const capabilities: { title: string; body: ReactNode }[] = [
 const privacy: { title: string; body: ReactNode }[] = [
   { title: "Runs on your machine", body: "The app listens on 127.0.0.1 only and checks every request." },
   { title: "No telemetry", body: <>No analytics, no tracking. <code>{CLI} doctor --network</code> lists every address it can contact.</> },
-  { title: "Your permissions", body: <>It passes <code>--dangerously-skip-permissions</code> or <code>--yolo</code> only for a project you set to Skip all permissions, never on its own.</> },
+  { title: "Your permissions", body: <>It passes <code>--dangerously-skip-permissions</code> or <code>--dangerously-bypass-approvals-and-sandbox</code> only for a project you set to Skip all permissions, never on its own.</> },
   { title: "No account to start", body: "Sign in only when you want your phone to reach your desk." },
 ];
 

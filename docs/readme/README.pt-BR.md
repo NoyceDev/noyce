@@ -282,7 +282,7 @@ Execute um prompt em um horário ou quando algo acontece no GitHub, e revise o q
 
 <h3>Bots</h3>
 
-Adicione um bot que recebe pedidos do Slack, do GitHub ou do Linear. As pessoas que você listar rodam na hora; os demais pedidos esperam a sua aprovação.
+Adicione um bot que recebe pedidos do Slack, do Discord, do GitHub ou do Linear. As pessoas que você listar rodam na hora; os demais pedidos esperam a sua aprovação.
 
 <a href="https://noyce.dev/docs">Saiba mais</a>
 
@@ -385,11 +385,26 @@ No primeiro uso, o Noyce verifica cada CLI de agente e mostra o comando que reso
 - **Painel de navegador e Annotate.** No app de desktop, fixe notas em uma página e envie ao agente com uma captura de tela e o código do elemento.
 - **Hosts remotos.** Registre um host sem interface com `noyce host`, ou adicione máquinas SSH em Settings > Machines.
 - **A CLI `noyce`.** Automatize worktrees, sessões, workers, agendamentos e o navegador.
-- **Ferramentas de integração.** Faça login no GitHub, GitLab, Bitbucket, Jira e Linear. Os agentes usam ferramentas tipadas para eles, e cada escrita pede sua confirmação antes, a menos que você permita em Agent tools. No Linear, os agentes podem listar, ler e comentar issues.
+- **Cartões de pergunta e modo plano.** Responda a uma pergunta do Claude Code ou do Codex em um cartão, no desktop ou no celular. Um botão Plan mode aparece para os agentes que têm esse modo.
+- **Todos os comandos de barra.** Digite `/` para listar os comandos do próprio agente. Comandos que precisam da tela do próprio agente abrem no terminal dele, com um botão Open in terminal.
+- **Esforço de raciocínio e compactação.** Escolha o esforço de raciocínio do Claude Code em cada chat e compacte um contexto longo com um botão.
+- **Passagem de chats longos.** Escolha um resumo gratuito do Noyce ou um resumo por IA quando um chat longo passa para outro agente, e edite antes de enviar.
+- **Agentes no painel de navegador.** Os agentes podem clicar, digitar e rolar no painel de navegador do próprio chat enquanto você acompanha, com um botão Stop. Eles podem preencher um campo de senha, mas o Noyce mostra só o tamanho e nunca devolve o valor, e não podem digitar em campos de cartão, banco ou código de uso único.
+- **Running.** Veja as tarefas em segundo plano, os processos e as portas que o agente de cada chat deixou rodando, além dos contêineres Docker e dos pods Kubernetes neste computador e nas suas máquinas SSH. Stop também encerra os terminais em segundo plano que o Codex iniciou.
+- **Ferramentas de integração.** Faça login no GitHub, GitLab, Bitbucket, Jira e Linear. Os agentes usam ferramentas tipadas para eles, e cada escrita pede sua confirmação antes, a menos que você permita em Agent tools. No Linear, os agentes podem listar, ler, criar e comentar issues, e mudar o estado delas.
 - **Agentes organizam painéis.** Os agentes podem ver, abrir, dividir e redimensionar os painéis do espaço de trabalho do próprio chat.
 - **Copiar e colar no terminal.** Ctrl+C copia a seleção e, sem seleção, interrompe; Ctrl+V ou Shift+Insert colam, e o clique direito copia ou cola.
 - **Versões dos modelos Claude.** O menu de modelos mostra os modelos Claude pela versão com que seus chats rodaram, como Opus 5.5.
 - **Petrol & Copper.** Um tema escuro verde quase preto e um tema claro quente com detalhes em cobre. Os selos mostram um ícone, com as palavras em uma dica ao passar o mouse.
+- **Hábitos dos agentes.** Peça a todos os agentes que confiram seus limites antes de um trabalho longo e anexem provas antes de um pull request, em geral ou por projeto.
+- **Limites exatos para cada provedor.** Um botão para cada um, Claude, Codex e Antigravity, em Settings > Agents > Exact limits.
+- **Seletor de shell.** Abra um terminal do espaço de trabalho no PowerShell, no Prompt de Comando, no Git Bash, em uma distro do WSL ou em qualquer shell de `/etc/shells`.
+- **Bot do Discord.** Receba pedidos do Discord com comandos `/noyce` e botões Approve e Deny. Quando dois computadores compartilham o token de um bot, só um responde. Mencionar o cargo do bot também funciona, e as mensagens que ele não respondeu ficam registradas com o motivo.
+- **Padrão para todos os bots.** Defina um agente, um modelo e um esforço de raciocínio para todos os bots deixados em Default.
+- **Logins por ambiente.** Este computador e cada distro do WSL mantêm seu próprio login do Claude e seu próprio token de longa duração. Bots e agendamentos verificam se o agente está logado antes de começar e, se não estiver, dizem como resolver.
+- **Aprovações de ferramentas MCP para o Codex.** Nos chats do Codex em modo protocolo, o pedido do Codex para rodar uma ferramenta MCP aparece como um cartão de aprovação no desktop e no celular.
+- **Chats offline no celular.** O celular guarda uma cópia criptografada dos seus 30 chats mais recentes, que você pode ler com o desktop desligado.
+- **Player de mídia.** Veja o que está tocando e controle pela barra de status.
 
 </details>
 
@@ -425,7 +440,7 @@ As aprovações dependem do que o provedor expõe. Observar um agente não prova
 - **Somente loopback.** Os servidores locais escutam em `127.0.0.1` e exigem um token bearer além de verificar `Host` e `Origin`.
 - **Sem telemetria.** Sem análises e sem envio automático. `noyce doctor --network` lista cada endpoint de saída: a verificação de atualizações, a atualização opcional dos limites do provedor e o relay criptografado opcional.
 - **Histórico com dados ocultados.** Os resumos de atividade têm dados sensíveis ocultados antes de serem salvos. Isso reduz a exposição, mas não garante confidencialidade. Os logs dos próprios agentes são somente leitura.
-- **Não eleva permissões por conta própria.** O Noyce só passa `--dangerously-skip-permissions`, `--yolo` ou opções parecidas para um projeto que você colocar em Skip all permissions, e nunca em retomadas automáticas ou execuções agendadas.
+- **Não eleva permissões por conta própria.** O Noyce só passa `--dangerously-skip-permissions` (Claude Code, Antigravity) ou `--dangerously-bypass-approvals-and-sandbox` (Codex) para um projeto que você colocar em Skip all permissions, e nunca em retomadas automáticas, tarefas agendadas ou execuções de bots.
 - **Rótulos de confiança.** Cada contagem de tokens, custo e limite indica se é exato, estimado ou desconhecido.
 - **Remoto criptografado.** O acesso por celular e navegador passa por um relay criptografado de ponta a ponta. Ele ainda não passou por uma revisão de segurança independente.
 

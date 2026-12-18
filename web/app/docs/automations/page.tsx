@@ -50,7 +50,7 @@ export default function Page() {
           <li>{"Next run: when the task would first run if you saved it now."}</li>
         </ul>
         <h3>{"What it may do without asking"}</h3>
-        <p>{"Nobody is watching a scheduled run, so it follows the project's trust setting, which the form shows: Ask, Trust edits or Trust fully. Change opens the project's trust setting, which applies to every chat and task in that folder. In a project set to Ask the run stops at the first permission question and waits for you, so choose Trust edits for projects with scheduled tasks."}</p>
+        <p>{"Nobody is watching a scheduled run, so it follows the project's trust setting, which the form shows: Ask, Trust edits or Trust fully. A project set to Skip all permissions runs scheduled tasks as at Trust fully. Change opens the project's trust setting, which applies to every chat and task in that folder. In a project set to Ask the run stops at the first permission question and waits for you, so choose Trust edits for projects with scheduled tasks."}</p>
         <ul>
           <li>{"Ask me before each run: off by default. When on, each due run waits in Runs until you select Approve and start."}</li>
         </ul>

@@ -1126,7 +1126,9 @@ async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) 
         // Counted before trying, so a restart that fails also waits out the cooldown.
         note_auto_resume(&log, &conversation, now);
         let _control = crate::CONVERSATION_CONTROL.lock().await;
-        match crate::ensure_conversation_running(db, &conversation).await {
+        match crate::project_trust::unwatched(crate::ensure_conversation_running(db, &conversation))
+            .await
+        {
             Ok(_) => info.resumed = true,
             Err(error) => {
                 info.resume_error = Some(format!(
@@ -1231,7 +1233,12 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
         };
         // A hibernated chat has no terminal to accept the message, so it would wait forever
         // (and Send now had nothing to interrupt). Wake it; delivery follows once it is ready.
-        match crate::hibernation::wake_for_queue_locked(db, &conversation).await {
+        match crate::project_trust::unwatched(crate::hibernation::wake_for_queue_locked(
+            db,
+            &conversation,
+        ))
+        .await
+        {
             Ok(true) => continue,
             Ok(false) => {}
             Err(reason) => {
@@ -1302,8 +1309,13 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
             notice(db, &notice_key, &conversation, SECRET_GONE).await;
             continue;
         };
-        let result =
-            crate::deliver_conversation_prompt_locked(db, &conversation, &text, false).await;
+        let result = crate::project_trust::unwatched(crate::deliver_conversation_prompt_locked(
+            db,
+            &conversation,
+            &text,
+            false,
+        ))
+        .await;
         if matches!(
             result,
             Err(crate::HandoffError::Busy
@@ -1417,7 +1429,11 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
         {
             continue;
         }
-        let result = crate::ensure_conversation_running(db, &entry.session_id).await;
+        let result = crate::project_trust::unwatched(crate::ensure_conversation_running(
+            db,
+            &entry.session_id,
+        ))
+        .await;
         if result.is_ok() {
             let id = entry.session_id.clone();
             let _ = store(db, move |db| {
@@ -1903,14 +1919,14 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
             if early && !early_handoff_still_ready(db, &id, &event).await {
                 continue;
             }
-            let result = async {
+            let result = crate::project_trust::unwatched(async {
                 let prepared =
                     crate::prepare_model_change(db, &id, &choice.model, Some(&choice.agent))
                         .await?;
                 let record = crate::execute_switch(prepared).await?;
                 crate::remote::persist_model_change(db, &id, &record).await?;
                 Ok::<_, crate::HandoffError>(record)
-            }
+            })
             .await;
             notice(db,&format!("route-outcome:{event}"),&id,if result.is_ok(){"Automatic switch accepted by the terminal. Send your next message to continue; the previous task was not replayed."}else{"Automatic switch failed. Check the target agent installation and login on your laptop."}).await;
         } else if !early {

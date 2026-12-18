@@ -452,7 +452,7 @@ struct Context {
     daemon: DaemonEndpoint,
     /// Put in front of the first prompt (see [`crate::agent_tools::first_prompt_note`]).
     tools_note: Option<String>,
-    /// Explicit user-confirmed `SkipAll` (`--yolo`) project trust: never enabled by unattended runs.
+    /// Explicit user-confirmed `SkipAll` project trust: never enabled by unattended runs.
     skip_all_permissions: bool,
     /// The agent's own id of a saved conversation to continue instead of starting a new one.
     resume: Option<String>,
