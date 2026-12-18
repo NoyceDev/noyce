@@ -75,7 +75,8 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     source.command({ type: 'wsl_distros' }, 'wsl_distros')
       .then((r) => { if (live) setDistros(Array.isArray(r.distros) ? r.distros as Distro[] : []); })
       .catch(() => undefined);
-    loadMachines(source).then(({ machines: list }) => { if (live) setMachines(list); }).catch(() => undefined);
+    // Without the machine list no SSH machine can be started, so a failed read counts as none.
+    loadMachines(source).then(({ machines: list }) => { if (live) setMachines(list); }).catch(() => { if (live) setMachines([]); });
     return () => { live = false; };
   }, [source]);
   useEffect(() => { setPlace((p) => settlePlace(p, distros, machines)); }, [distros, machines]);
