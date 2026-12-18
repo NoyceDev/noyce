@@ -419,6 +419,14 @@ type ScanCache = Vec<(
 )>;
 static SCANS: std::sync::Mutex<ScanCache> = std::sync::Mutex::new(Vec::new());
 static SCAN_RUN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// [`cli_scan`]'s own scans of programs the shared scan skips, per distro and program.
+type ProgramScans = Vec<(
+    String,
+    String,
+    std::time::Instant,
+    Option<std::sync::Arc<noyce_core::agent_cli::CliScan>>,
+)>;
+static PROGRAM_SCANS: std::sync::Mutex<ProgramScans> = std::sync::Mutex::new(Vec::new());
 
 /// Where each agent CLI is inside `distro`, the one detection every WSL caller uses (launch,
 /// setup, the picker, model lists, sign-in checks). Cached for a few seconds. A stopped distro
@@ -468,18 +476,38 @@ pub fn find_programs(distro: &str, programs: &[&str]) -> Option<noyce_core::agen
 
 /// The scan that says whether `program` is installed in `distro`: the shared scan
 /// ([`agent_clis`], cached) for the programs it looks for, one uncached scan for that program
-/// otherwise (a terminal agent Noyce has no preset for). It may start a stopped distro, so only
-/// an explicit launch calls it. Blocking.
+/// otherwise (a terminal agent Noyce has no preset for), cached like the shared one so a launch
+/// and its preflight check scan once. It may start a stopped distro, so only an explicit launch
+/// calls it. Blocking.
 #[must_use]
 pub fn cli_scan(
     distro: &str,
     program: &str,
 ) -> Option<std::sync::Arc<noyce_core::agent_cli::CliScan>> {
     if noyce_core::agent_cli::scan_programs().any(|known| known == program) {
-        agent_clis(distro, true)
-    } else {
-        find_programs(distro, &[program]).map(std::sync::Arc::new)
+        return agent_clis(distro, true);
     }
+    let this = |d: &String, p: &String| d.eq_ignore_ascii_case(distro) && p == program;
+    let cached = PROGRAM_SCANS.lock().ok().and_then(|scans| {
+        scans
+            .iter()
+            .find(|(d, p, at, _)| this(d, p) && at.elapsed() < SCAN_TTL)
+            .map(|(.., scan)| scan.clone())
+    });
+    if let Some(hit) = cached {
+        return hit;
+    }
+    let scan = find_programs(distro, &[program]).map(std::sync::Arc::new);
+    if let Ok(mut scans) = PROGRAM_SCANS.lock() {
+        scans.retain(|(d, p, at, _)| !this(d, p) && at.elapsed() < SCAN_TTL);
+        scans.push((
+            distro.to_owned(),
+            program.to_owned(),
+            std::time::Instant::now(),
+            scan.clone(),
+        ));
+    }
+    scan
 }
 
 /// The last scan of `distro`, however old, without scanning: for showing what is known about a
@@ -498,6 +526,9 @@ pub fn last_scan(distro: &str) -> Option<std::sync::Arc<noyce_core::agent_cli::C
 pub fn forget_agent_clis(distro: &str) {
     if let Ok(mut cache) = SCANS.lock() {
         cache.retain(|(name, _, _)| !name.eq_ignore_ascii_case(distro));
+    }
+    if let Ok(mut scans) = PROGRAM_SCANS.lock() {
+        scans.retain(|(name, ..)| !name.eq_ignore_ascii_case(distro));
     }
 }
 
@@ -661,6 +692,28 @@ mod tests {
         assert_eq!(cli_scan(distro, "aider").as_deref(), Some(&shared));
         assert_eq!(cli_scan(distro, "mytool"), None);
         forget_agent_clis(distro);
+    }
+
+    /// A launch's own scan for a program with no preset answers the launch that follows the
+    /// preflight check too, so the login shell runs once, until a Refresh forgets it.
+    #[test]
+    fn a_program_scan_is_reused_until_forgotten() {
+        let distro = "Noyce Seed Two";
+        let found = std::sync::Arc::new(noyce_core::agent_cli::CliScan {
+            found: vec![("mytool".into(), "/opt/mytool".into())],
+            path: None,
+            userns: None,
+        });
+        PROGRAM_SCANS.lock().expect("scans").push((
+            distro.to_owned(),
+            "mytool".to_owned(),
+            std::time::Instant::now(),
+            Some(found.clone()),
+        ));
+        assert_eq!(cli_scan(distro, "mytool"), Some(found));
+        assert_eq!(cli_scan(distro, "other"), None);
+        forget_agent_clis(distro);
+        assert_eq!(cli_scan(distro, "mytool"), None);
     }
 
     /// The scan runs the user's login shell with the shared script and every agent program as
