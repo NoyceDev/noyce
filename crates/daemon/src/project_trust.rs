@@ -584,10 +584,12 @@ pub(crate) fn started_skipping_all(host: &str) -> bool {
 }
 
 /// Whether `host` runs below its project's level, as an agent Noyce started on its own does
-/// (see [`unwatched_env`]).
-pub(crate) fn held_back(host: &noyce_pty::SessionRecord) -> bool {
+/// (see [`unwatched_env`]), and a restart from Project trust would lift it. The agent of a
+/// scheduled task or bot run keeps its run's access instead.
+pub(crate) fn held_back(db: &Database, host: &noyce_pty::SessionRecord) -> bool {
     launched_level(&host.session_id)
         .is_some_and(|started| started < level_for(Path::new(&host.repo_path)))
+        && crate::automation_runs::env_for_host(db, &host.session_id).is_none()
 }
 
 /// Whether the agent's "do you trust this folder" screen may be answered for the person in
@@ -613,7 +615,8 @@ fn failure(message: &str) -> Value {
     json!({"type": "error", "message": message})
 }
 
-/// Running agents in `folder`'s project that started with another level than `level`.
+/// Running agents in `folder`'s project that started with another level than `level`. The
+/// agent of a scheduled task or bot run is left out: it keeps the access its run allows.
 fn needing_restart(db: &Database, folder: &str, level: Level) -> Vec<Value> {
     let entry = [Entry {
         folder: folder.to_owned(),
@@ -623,6 +626,7 @@ fn needing_restart(db: &Database, folder: &str, level: Level) -> Vec<Value> {
         .into_iter()
         .filter(|host| has_permission_flags(&host.agent))
         .filter(|host| find_in(&entry, Path::new(&host.repo_path)).is_some())
+        .filter(|host| crate::automation_runs::env_for_host(db, &host.session_id).is_none())
         .filter_map(|host| {
             let launched = launched_level(&host.session_id)?;
             (level_for(Path::new(&host.repo_path)) != launched).then(|| {
@@ -752,7 +756,8 @@ fn recorded_folder(db: &Database, id: &str) -> Option<String> {
 }
 
 /// Stops a chat's agent and starts it again on the same conversation, so it picks up the
-/// project's current level. Refused while it works or before Noyce knows its conversation.
+/// project's current level. Refused while it works, before Noyce knows its conversation, and for
+/// the agent of a scheduled task or bot run, which keeps the access its run allows.
 async fn restart(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let Some(id) = request
         .get("session_id")
@@ -790,6 +795,11 @@ async fn restart(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
                     )
             })
         });
+        if crate::automation_runs::env_for_host(&guard, &host.session_id).is_some() {
+            return failure(
+                "This agent works for a scheduled task or bot run, which keeps the access the run allows. It is not restarted from Project trust.",
+            );
+        }
         if native.is_none() {
             return failure(
                 "Noyce does not know this chat's conversation yet, so a restart would start it over. Send it a message first, then restart it.",
@@ -1941,7 +1951,7 @@ mod tests {
         };
         noyce_pty::save_session_record(&switched).expect("host");
         // Held back, so a restart after a crash keeps it held back.
-        assert!(held_back(&switched));
+        assert!(held_back(&*db.lock().await, &switched));
         let running = || async {
             remote_command(&db, &json!({"type": "project_trust", "folder": folder})).await
                 ["running"]
@@ -1957,7 +1967,52 @@ mod tests {
             Some("skip_all")
         );
         assert_eq!(running().await, json!([]));
-        assert!(!held_back(&switched));
+        assert!(!held_back(&*db.lock().await, &switched));
+        // A bot run's agent keeps its run's access: not listed, and not restarted from here.
+        let run = crate::automation_runs::enqueue(
+            &*db.lock().await,
+            crate::automation_runs::RunRequest {
+                source: "bot".into(),
+                source_id: "trust-bot".into(),
+                event_key: "trust-bot-1".into(),
+                name: "Fix it".into(),
+                repo: folder.clone(),
+                agent: "claude-code".into(),
+                model: None,
+                profile_id: None,
+                host_id: None,
+                machine_id: None,
+                prompt: "Fix the test".into(),
+                budget_usd: None,
+                continues: None,
+                channel_only: false,
+            },
+            None,
+        )
+        .expect("run");
+        let run_host = noyce_pty::SessionRecord {
+            session_id: run.session_id.clone(),
+            ..switched.clone()
+        };
+        noyce_pty::save_session_record(&run_host).expect("run host");
+        note_unattended(
+            &run.session_id,
+            "claude-code",
+            &[(noyce_pty::UNATTENDED_ENV.to_owned(), "edits".to_owned())],
+        );
+        assert_eq!(running().await, json!([]));
+        assert!(!held_back(&*db.lock().await, &run_host));
+        let refused = remote_command(
+            &db,
+            &json!({"type": "restart_agent", "session_id": run.session_id}),
+        )
+        .await;
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("scheduled task or bot run")),
+            "{refused}"
+        );
         cache().write().unwrap().clear();
     }
 }

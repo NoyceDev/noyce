@@ -1510,7 +1510,10 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
             entry.session_id,
             entry.eligible_after.timestamp()
         );
-        let held_back = result.as_ref().is_ok_and(crate::project_trust::held_back);
+        let held_back = match &result {
+            Ok(record) => crate::project_trust::held_back(&*db.lock().await, record),
+            Err(_) => false,
+        };
         let text = match result {
             Err(_) => {
                 "Quota reset confirmed, but the chat could not be reopened, so nothing was sent. Check the agent login on your laptop, then send a message to continue."
@@ -2057,7 +2060,10 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
                 Ok::<_, crate::HandoffError>(record)
             })
             .await;
-            let held_back = result.as_ref().is_ok_and(crate::project_trust::held_back);
+            let held_back = match &result {
+                Ok(record) => crate::project_trust::held_back(&*db.lock().await, record),
+                Err(_) => false,
+            };
             let text = if result.is_ok() {
                 "Automatic switch accepted by the terminal. Send your next message to continue; the previous task was not replayed."
             } else {
