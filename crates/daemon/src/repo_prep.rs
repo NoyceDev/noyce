@@ -283,9 +283,6 @@ pub(crate) trait PrepHost: Send + Sync {
     fn trust_chosen(&self, path: &Path) -> bool {
         crate::project_trust::chosen(path)
     }
-    /// Notes a folder Noyce just cloned for the person: once they trust the project, its agents
-    /// need not ask to trust the folder. Never called for a folder Noyce found and reused.
-    fn note_clone<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, ()>;
 }
 
 /// Where a preparation keeps things, and who answers for the rest.
@@ -424,12 +421,6 @@ impl PrepHost for LiveHost {
             }
             crate::changes::notify(&["chats", "projects", "activity", "worktrees"], Vec::new());
             Ok(body)
-        })
-    }
-
-    fn note_clone<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            crate::project_trust::note_clone(&*self.db.lock().await, &path.to_string_lossy());
         })
     }
 }
@@ -1374,8 +1365,6 @@ async fn step_clone(prep: &Arc<Prep>, spec: &PrepSpec, ctx: &mut Ctx) -> Result<
             }
         }
         clone_into(prep, spec, ctx, &dest).await?;
-        // Only a folder Noyce cloned now is noted: one it found and reused is the person's.
-        prep.env.host.note_clone(&dest).await;
         let mut detail = format!(
             "Cloned into {}. Edits that were not pushed from another computer are not included.",
             display(&dest)

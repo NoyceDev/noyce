@@ -76,8 +76,6 @@ struct FakeHost {
     gate: tokio::sync::Notify,
     /// The person has not chosen a trust level for any project yet.
     no_trust: AtomicBool,
-    /// Clones noted for project trust.
-    cloned: std::sync::Mutex<Vec<PathBuf>>,
 }
 
 impl PrepHost for FakeHost {
@@ -124,11 +122,6 @@ impl PrepHost for FakeHost {
 
     fn trust_chosen(&self, _path: &Path) -> bool {
         !self.no_trust.load(Ordering::SeqCst)
-    }
-
-    fn note_clone<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, ()> {
-        self.cloned.lock().expect("lock").push(path.to_path_buf());
-        Box::pin(async {})
     }
 }
 
@@ -267,11 +260,6 @@ async fn prepares_clone_fetch_worktree_and_launch_without_leaking_the_token() {
         "worktree has the branch"
     );
     assert_eq!(done.to_json()["session_id"], json!(done.session_id));
-    // The clone the person picked is noted for project trust (its folder question).
-    assert_eq!(
-        *host.cloned.lock().expect("lock"),
-        std::slice::from_ref(&clone)
-    );
 
     // The token went nowhere on disk: not .git/config, not the remote URL, not the records.
     let origin = git(&clone, &["config", "--get", "remote.origin.url"]);
@@ -381,33 +369,6 @@ fn the_helper_hands_the_token_only_to_its_own_host_over_https() {
     }
 }
 
-/// Issue 695: a clone the person made themselves, found where Noyce would clone, is reused but
-/// never noted, so its agents' folder question is never answered for the person.
-#[tokio::test]
-async fn a_folder_already_there_is_reused_but_never_noted_as_noyces_clone() {
-    let fx = Fixture::new();
-    let first = Arc::new(FakeHost::default());
-    let env = env_in(fx.dir.path(), Arc::clone(&first));
-    let done = wait(&env, &start(&env, spec(&fx.url, None)).id).await;
-    assert_eq!(done.phase, Phase::Done, "{:?}", done.error);
-    let path = PathBuf::from(done.clone_path.expect("clone"));
-    // The person's own clone in that place, made without Noyce.
-    std::fs::remove_dir_all(&path).expect("remove");
-    git(
-        path.parent().expect("parent"),
-        &["clone", &fx.url, &path.to_string_lossy()],
-    );
-    let host = Arc::new(FakeHost::default());
-    let env = env_in(fx.dir.path(), Arc::clone(&host));
-    let again = wait(&env, &start(&env, spec(&fx.url, None)).id).await;
-    assert_eq!(again.phase, Phase::Done, "{:?}", again.error);
-    assert_eq!(
-        again.clone_path.as_deref(),
-        Some(path.to_string_lossy().as_ref())
-    );
-    assert!(host.cloned.lock().expect("lock").is_empty());
-}
-
 #[tokio::test]
 async fn reuses_a_matching_clone_and_keeps_dirty_work_and_branches() {
     let fx = Fixture::new();
@@ -447,12 +408,6 @@ async fn reuses_a_matching_clone_and_keeps_dirty_work_and_branches() {
     assert!(clone.join("scratch.txt").is_file());
     assert_eq!(git(&clone, &["rev-parse", "HEAD"]), head_before);
     assert_eq!(git(&clone, &["rev-parse", "mine"]), mine_before);
-    // Issue 695: a folder Noyce found and reused is never noted as its clone (only the first
-    // run, which cloned it, noted it).
-    assert_eq!(
-        *host.cloned.lock().expect("lock"),
-        std::slice::from_ref(&clone)
-    );
     let launched = host.launched.lock().expect("lock").clone();
     assert!(
         Path::new(&launched[1].cwd).join("second.txt").is_file(),
