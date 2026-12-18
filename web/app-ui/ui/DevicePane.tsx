@@ -564,7 +564,8 @@ export function DevicePane({
         </div>
       </div>
 
-      <div className="device-target-bar">
+      {/* The app to bind and launch: the desktop refuses both from Remote, so the field is not offered there. */}
+      {!isRemote && <div className="device-target-bar">
         <Icon name="package" size={13} />
         <input
           type="text"
@@ -585,12 +586,12 @@ export function DevicePane({
             <Icon name="close" size={12} />
           </button>
         )}
-        {targetApp.trim() && deviceId && !isRemote && (
+        {targetApp.trim() && deviceId && (
           <button type="button" className="btn sm outline device-launch" title={`Open ${targetApp.trim()} on the ${kind === 'android' ? 'device' : 'simulator'}`} onClick={() => { void launchApp(); }}>
             Launch app
           </button>
         )}
-      </div>
+      </div>}
 
       {isRemote && (
         <div className="device-remote-note">

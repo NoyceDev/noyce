@@ -38,7 +38,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"From a phone or browser"}</h2>
-        <p>{"Over Remote the Device pane only shows the screen and takes screenshots. Touch, logs, the UI tree, Launch app and setup stay on the computer, and the pane says so."}</p>
+        <p>{"Over Remote the Device pane only shows the screen and takes screenshots. Touch, logs, the UI tree, the app package name or bundle ID, Launch app and setup stay on the computer, and the pane says so."}</p>
       </section>
       <section>
         <h2>{"SSH"}</h2>

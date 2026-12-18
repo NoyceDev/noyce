@@ -16,6 +16,11 @@ interface World {
   installed?: boolean;
   /** Patches each listed chat, e.g. to make it one Noyce cannot continue. */
   chat?: Record<string, unknown> | null;
+  /** Only these catalog agents (`claude`, `codex`, ...) are installed; overrides `installed`. */
+  only?: string[];
+  /** The terminal agents found on this computer, and how long that answer takes in ms. */
+  terminals?: { id: string; name: string; binary: string }[];
+  terminalsDelay?: number;
 }
 
 /** Answers projects, repositories and launches here; the real daemon answers the rest. */
@@ -28,7 +33,7 @@ async function world(page: Page, setup: World = {}) {
   await page.route('**/api/v1/model-catalog**', async (route) => {
     const response = await route.fetch();
     const json = await response.json() as { providers?: Record<string, unknown>[] };
-    for (const p of json.providers ?? []) p.installed = installed;
+    for (const p of json.providers ?? []) p.installed = setup.only ? setup.only.includes(String(p.agent)) : installed;
     return route.fulfill({ response, json });
   });
   if (setup.chat !== undefined) {
@@ -40,9 +45,13 @@ async function world(page: Page, setup: World = {}) {
     });
     if (setup.chat === null) await page.route('**/api/v1/sessions/hosted', (route) => route.fulfill({ json: { sessions: [] } }));
   }
-  await page.route('**/api/v1/command', (route: Route) => {
+  await page.route('**/api/v1/command', async (route: Route) => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
     const type = String(body.type || '');
+    if (type === 'generic_clis' && setup.terminals) {
+      if (setup.terminalsDelay) await new Promise((done) => setTimeout(done, setup.terminalsDelay));
+      return route.fulfill({ json: { type, clis: setup.terminals.map((t) => ({ ...t, installed: true })) } });
+    }
     if (type === 'generic_clis' && !installed) return route.fulfill({ json: { type, clis: [] } });
     if (type === 'project_trust_get' || type === 'project_trust') return route.fulfill({ json: { type: 'project_trust', level: 'ask', projects: [] } });
     if (type === 'repo_sources') return route.fulfill({ json: { type, providers: [{ provider: 'github', name: 'GitHub', via: 'connection' }] } });
@@ -181,12 +190,39 @@ for (const [what, chat] of [
 ] as const) {
   test(`Continue is not shown with ${what}`, async ({ page, openApp }) => {
     await world(page, { chat });
+    const listed = page.waitForResponse(/\/api\/v1\/sessions\?page=1/);
     await openApp('#/');
     await expect(page.locator('.home .composer')).toBeVisible();
-    await page.waitForTimeout(500);
+    // Only once the chat list is in: its chats are in the sidebar, or the empty list has rendered.
+    await listed;
+    if (chat) await expect(page.locator('.chat-row').first()).toBeVisible();
+    else await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     await expect(page.getByRole('button', { name: /^Continue "/ })).toHaveCount(0);
   });
 }
+
+test('Compare with offers only the agents that can start here, terminal agents included', async ({ page, openApp }) => {
+  await world(page, { only: ['claude'], terminals: [{ id: 'opencode', name: 'OpenCode', binary: 'opencode' }] });
+  await openApp('#/');
+  // Codex is not installed: the new chat moves to Claude Code, which is.
+  await expect(page.locator('.home .composer .bar .model-btn').first()).toContainText('Claude Code');
+  await optionsButton(page).click();
+  await page.getByRole('combobox', { name: 'Compare with another agent' }).click();
+  const offered = (await page.getByRole('option').allInnerTexts()).map((t) => t.trim());
+  expect(offered).toEqual(['Off', 'OpenCode']);
+});
+
+test('a terminal agent still being looked for never flashes the setup card', async ({ page, openApp }) => {
+  await page.addInitScript(() => {
+    new MutationObserver(() => { if (document.querySelector('.agent-setup')) (window as unknown as { setupSeen: boolean }).setupSeen = true; })
+      .observe(document, { childList: true, subtree: true });
+  });
+  await world(page, { only: [], terminals: [{ id: 'opencode', name: 'OpenCode', binary: 'opencode' }], terminalsDelay: 2000 });
+  await openApp('#/');
+  await page.waitForResponse((r) => r.url().includes('/api/v1/command') && r.request().postDataJSON()?.type === 'generic_clis', { timeout: 10000 });
+  await expect(page.locator('#composer-input')).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { setupSeen?: boolean }).setupSeen ?? false)).toBe(false);
+});
 
 for (const width of [1440, 390]) {
   test(`with no agent CLI one setup card replaces the controls at ${width} px`, async ({ page, openApp }) => {

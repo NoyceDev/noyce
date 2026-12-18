@@ -590,7 +590,8 @@ test.describe('on Remote', () => {
     await page.goto('http://device-remote.test/?scenario=device');
     const pane = page.getByRole('region', { name: 'Device' });
     await expect(pane.locator('img.device-img')).toBeVisible();
-    await pane.getByRole('textbox', { name: 'App package name' }).fill('dev.example.app');
+    // No app to bind or launch from here, so no field that would do nothing.
+    await expect(pane.getByRole('textbox', { name: 'App package name' })).toHaveCount(0);
     await expect(pane.getByText(/From a phone or browser you can watch this device and take screenshots/)).toBeVisible();
     await expect(pane.getByRole('link', { name: /Learn more/ })).toHaveAttribute('href', 'https://noyce.dev/docs/devices-and-targets');
     expect(await offered(page)).toEqual([]);

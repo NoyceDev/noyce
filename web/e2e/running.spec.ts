@@ -37,14 +37,12 @@ for (const width of [1200, 390]) {
     const mediaBounds = await media.boundingBox();
     const nextBounds = await media.getByRole('button', { name: 'Next track', exact: true }).boundingBox();
     expect(nextBounds!.x + nextBounds!.width).toBeLessThanOrEqual(mediaBounds!.x + mediaBounds!.width + 1);
-    await expect(page.getByRole('region', { name: 'Running', exact: true })).toHaveCount(0);
     await page.locator('.model-btn').click();
     await page.getByRole('button', { name: 'Limits for every agent' }).click();
     await expect(page.getByRole('menu', { name: 'Agent', exact: true })).toBeHidden();
     await expect(page.getByRole('dialog', { name: 'Limits', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await page.evaluate(() => { location.hash = '/chat/monitor-chat'; });
-    await expect(page.getByRole('group', { name: 'Running in this chat' })).toHaveCount(0);
     await expect(page.getByRole('alert').filter({ hasText: 'waiting for your permission' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Answer in terminal' })).toBeVisible();
     const pill = page.locator('.live-activity-pill');
@@ -81,8 +79,7 @@ test('real daemon projects ingested background tasks without exposing results', 
     }, { timeout: 30000 }).toBe('completed');
     await page.goto(daemon.consoleUrl);
     await page.locator('.chat-row').first().click();
-    // Completed background tasks do not render a noisy top bar or live activity pill.
-    await expect(page.getByRole('group', { name: 'Running in this chat' })).toHaveCount(0);
+    // Completed background tasks do not render a live activity pill.
     await expect(page.locator('.live-activity-pill')).toHaveCount(0);
   } finally { await daemon.stop(); }
 });

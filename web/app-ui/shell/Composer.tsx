@@ -3,7 +3,8 @@
 // and behave the same on desktop, web and phone because they go through the Source.
 import { Select, SelectOption } from '../ui/Select';
 import { validateAttachmentFiles } from './sources';
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { onMenuKey } from '../ui/roving';
 import { limitsForOrigin, noLimitsText, originName, originOfDistro } from '../data/limits-origin';
 import { pickerRow, type CatalogAgent, type Model, type ModelCatalog, type Project, type ProviderLimits, type ProviderProfile, type Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
@@ -155,8 +156,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   repo?: string | null;
   /** Opens the repository picker from the folder menu. */
   onRepository?: () => void;
-  /** A new chat's other choices (Compare with, Isolate in worktree), in the Options menu by Send. */
-  options?: ReactNode;
+  /** A new chat's other choices (Compare with, Isolate in worktree), in the Options menu by Send;
+   * given the agents that can start where the chat runs, as the agent menu lists them. */
+  options?: ReactNode | ((startable: { agent: string; name: string }[]) => ReactNode);
   /** What those choices are set to, in words, shown on the Options button; empty when all are off. */
   optionsLabel?: string;
   onPreviewFile?: (file: File) => void;
@@ -268,7 +270,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [catalogAgents, setCatalogAgents] = useState<Record<string, CatalogAgent> | null>(null);
   const [agentsRevision, setAgentsRevision] = useState(0);
   const [modelsError, setModelsError] = useState('');
-  const [genericClis, setGenericClis] = useState<{ id: string; label: string; binary: string; installed: boolean }[]>([]);
+  // null until the daemon answers where the chat runs.
+  const [genericClis, setGenericClis] = useState<{ id: string; label: string; binary: string; installed: boolean }[] | null>(null);
   const [profiles, setProfiles] = useState<ProviderProfile[]>([]);
   const [profileId, setProfileId] = useState<string | undefined>(undefined);
   const [profileLabel, setProfileLabel] = useState('');
@@ -281,6 +284,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // The Options button: it opens the account profile popover too, so focus returns to it.
   const profileTrigger = useRef<HTMLButtonElement>(null);
   const folderTrigger = useRef<HTMLButtonElement>(null);
+  // The button that opened the folder or agent menu, where focus goes back when it closes.
+  const menuOpener = useRef<HTMLElement | null>(null);
   const [effortChoice, setEffortChoice] = useState<{ agent: string; model: string; value: string }>();
   const [effortError, setEffortError] = useState('');
   const [effortSaving, setEffortSaving] = useState(false);
@@ -301,15 +306,26 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // One agent row per provider; extra accounts show only in the limits popover.
   const agentCards = (limits || []).filter((p, i, all) => all.findIndex((q) => q.provider === p.provider) === i);
   // Only agents whose CLI is where the chat runs; an existing chat keeps its own, disabled with the reason.
-  const rowOf = (key: string) => pickerRow(target?.ssh ? target.ssh.agents.includes(key) : catalogAgents?.[key]?.installed, key === agent, Boolean(sessionId));
+  const rowOf = (key: string) => pickerRow(target?.ssh ? target.ssh.agents?.includes(key) : catalogAgents?.[key]?.installed, key === agent, Boolean(sessionId));
   const shownCards = agentCards.filter((card) => rowOf(card.provider) !== 'hidden');
   // Terminal agents installed where the chat runs (this computer or its WSL distro).
-  const terminalRows = target?.ssh ? [] : genericClis;
+  const terminalRows = target?.ssh ? [] : genericClis ?? [];
   // Agent presets from plugins that are on (Settings > Plugins); each starts its approved command.
   const pluginAgents = usePluginContributions(source).agents;
+  // Agents a machine's last Test found that have no limits row of their own.
+  const moreRemote = target?.ssh ? REMOTE_AGENTS.filter((a) => !agentCards.some((c) => c.provider === a.agent) && target.ssh?.agents?.includes(a.agent)) : [];
+  const terminalId = (g: { id: string; binary: string }) => (g.id === 'opencode' ? 'opencode' : `generic-cli:${g.binary}`);
+  // Every agent the menu offers to start here, once each (Compare with lists the same ones).
+  const startable = [
+    ...shownCards.filter((c) => rowOf(c.provider) === 'show').map((c) => ({ agent: c.provider, name: c.name })),
+    ...moreRemote.map((a) => ({ agent: a.agent, name: a.name })),
+    ...(target?.ssh ? [] : pluginAgents.filter((a) => a.installed).map((a) => ({ agent: a.agent, name: a.label }))),
+    ...terminalRows.map((g) => ({ agent: terminalId(g), name: g.label })),
+  ].filter((a, i, all) => all.findIndex((b) => b.agent === a.agent) === i);
+  // Only once what is there is known: the machine list, or this computer's agents and terminal CLIs.
   const noAgentFound = target?.ssh
-    ? target.ssh.agents.length === 0
-    : catalogAgents !== null && !Object.keys(catalogAgents).some((key) => rowOf(key) === 'show') && terminalRows.length === 0 && !pluginAgents.some((a) => a.installed);
+    ? target.ssh.agents?.length === 0
+    : catalogAgents !== null && genericClis !== null && !Object.keys(catalogAgents).some((key) => rowOf(key) === 'show') && terminalRows.length === 0 && !pluginAgents.some((a) => a.installed);
   // A new chat never starts with an agent surely missing where it runs (a remembered pick, say).
   useEffect(() => {
     if (!chips || target?.ssh || !catalogAgents || catalogAgents[agent]?.installed !== false) return;
@@ -334,7 +350,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     || (agent === 'claude-code' && claudeAliasOf(model) ? models.find((m) => m.agent === agent && m.id === claudeAliasOf(model) && !/\d/.test(m.name.replace(/\(1M context\)/i, ''))) : null)
     || null;
   const modelLabel = (m: Model) => (m.agent === 'claude-code' ? claudeAliasLabel(m.id, m.name) : m.name);
-  const agentDisplayName = agentCard?.name || pluginAgents.find((a) => a.agent === agent)?.label || genericClis.find((g) => (g.id === 'opencode' ? 'opencode' : `generic-cli:${g.binary}`) === agent)?.label || 'Choose an agent';
+  const agentDisplayName = agentCard?.name || pluginAgents.find((a) => a.agent === agent)?.label || genericClis?.find((g) => terminalId(g) === agent)?.label || 'Choose an agent';
   const modelDisplayName = (currentModel ? modelLabel(currentModel) : '') || claudeModelName(model) || model || '';
   const connectionRevision = useConnectionRevision(source.connection);
   // A profile added or removed anywhere shows in the picker at once.
@@ -456,18 +472,18 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   useEffect(() => {
     if (!connected) return;
     let active = true;
-    setGenericClis([]);
+    setGenericClis(null);
     source.command({ type: 'generic_clis', ...(runOrigin.startsWith('wsl:') ? { origin: runOrigin } : {}) }, 'generic_clis', 5000)
       .then((reply) => {
         // The daemon answers with `clis` of { id, name, binary, installed } (older builds: `specs` with `label`).
-        const raw = Array.isArray(reply.clis) ? reply.clis : Array.isArray(reply.specs) ? reply.specs : null;
-        if (active && raw) {
+        const raw = Array.isArray(reply.clis) ? reply.clis : Array.isArray(reply.specs) ? reply.specs : [];
+        if (active) {
           setGenericClis((raw as { id: string; name?: string; label?: string; binary: string; installed: boolean }[])
             .filter((s) => s.installed)
             .map((s) => ({ id: s.id, label: s.name || s.label || s.binary, binary: s.binary, installed: s.installed })));
         }
       })
-      .catch(() => undefined);
+      .catch(() => { if (active) setGenericClis([]); });
     return () => { active = false; };
   }, [source, connectionRevision, runOrigin, agentsRevision]);
   useEffect(() => {
@@ -610,7 +626,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       if (e instanceof KeyboardEvent ? e.key === 'Escape' : !box.current?.contains(e.target as Node)) {
         if (menu === 'effort' && e instanceof KeyboardEvent) effortTrigger.current?.focus();
         if ((menu === 'profile' || menu === 'options') && e instanceof KeyboardEvent) profileTrigger.current?.focus();
-        if (menu === 'folder' && e instanceof KeyboardEvent) folderTrigger.current?.focus();
+        if ((menu === 'folder' || menu === 'agent') && e instanceof KeyboardEvent) menuOpener.current?.focus();
         setMenu(null);
 
       }
@@ -786,13 +802,48 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   };
 
   const menuStyle = { left: 0, bottom: 'calc(100% + 8px)' } as const;
+  // Menus open upward from the box: each fits the room above it and scrolls inside (app.css).
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || (menu === null && !slash && !at)) return;
+    // Each menu is pinned by its bottom edge: the room is from there up to 8 px below the window's
+    // top, or below the top of a panel around the box that clips what overflows it.
+    const fit = () => {
+      let top = 0;
+      for (let up = el.parentElement; up; up = up.parentElement) {
+        if (getComputedStyle(up).overflowY !== 'visible') top = Math.max(top, up.getBoundingClientRect().top);
+      }
+      el.querySelectorAll<HTMLElement>('.menu').forEach((m) => m.style.setProperty('--menu-room', `${Math.max(120, Math.floor(m.getBoundingClientRect().bottom - top - 8))}px`));
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    window.addEventListener('scroll', fit, true);
+    return () => { window.removeEventListener('resize', fit); window.removeEventListener('scroll', fit, true); };
+  }, [menu, slash, Boolean(at), text]);
+  // The folder and agent menus take focus on their chosen (or first) item; closing gives it back.
+  const lastMenu = useRef(menu);
+  useLayoutEffect(() => {
+    const was = lastMenu.current;
+    lastMenu.current = menu;
+    const lost = !document.activeElement || document.activeElement === document.body;
+    if ((was === 'folder' || was === 'agent') && menu === null && lost) menuOpener.current?.focus();
+    if (menu !== 'folder' && menu !== 'agent') return;
+    menuOpener.current = menu === 'folder' ? folderTrigger.current : document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const pop = box.current?.querySelector<HTMLElement>('.menu[role="menu"]');
+    (pop?.querySelector<HTMLElement>('[role^="menuitem"][aria-checked="true"]:not([disabled])') ?? pop?.querySelector<HTMLElement>('[role^="menuitem"]:not([disabled])'))?.focus();
+  }, [menu]);
+  // Tab leaves a menu as if from its button, and closes it.
+  const menuKeys = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key === 'Tab') { menuOpener.current?.focus(); setMenu(null); return; }
+    onMenuKey(e);
+  };
   const expanded = !compact || focused || menu !== null || text.trim().length > 0 || files.length > 0 || dictRecording || dictBusy || uploading;
 
   return (
     <div ref={box} style={{ position: 'relative' }}>
       {menu !== null && <div className="menu-backdrop" aria-hidden="true" onPointerDown={() => { setMenu(null); }} />}
       {menu === 'agent' && (
-        <div className="menu agent-menu" role="menu" aria-label="Agent" style={{ ...menuStyle, width: 360 }}>
+        <div className="menu agent-menu" role="menu" aria-label="Agent" style={{ ...menuStyle, width: 360 }} onKeyDown={menuKeys}>
           <div className="label menu-head"><span className="grow">Agent</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); }}><Icon name="close" size={16} /></button></div>
           {switchOff ? <p className="model-list faint" role="note">{switchOff}</p> : <>
           {shownCards.map((card) => {
@@ -843,8 +894,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </>
           )}
           {target?.ssh && (() => {
-            const shown = new Set(agentCards.map((c) => c.provider));
-            const more = REMOTE_AGENTS.filter((a) => !shown.has(a.agent) && target.ssh?.agents.includes(a.agent));
+            const more = moreRemote;
             return more.length > 0 && (
               <>
                 <hr />
@@ -865,7 +915,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               <hr />
               <div className="label">Other agents (run in a terminal)</div>
               {terminalRows.map((g) => {
-                const agentId = g.id === 'opencode' ? 'opencode' : `generic-cli:${g.binary}`;
+                const agentId = terminalId(g);
                 const picked = agent === agentId;
                 return (
                   <button key={g.id} type="button" role="menuitemradio" aria-checked={picked} className="menu-item" data-active={picked}
@@ -916,10 +966,12 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       {menu === 'folder' && (() => {
         const recentProjects = projects.filter((p) => !p.archived).slice(0, 8);
         return (
-          <div className="menu folder-menu-pop" role="menu" aria-label="Folder" style={{ ...menuStyle, width: 320, maxWidth: 'calc(100vw - 32px)' }}>
+          <div className="menu folder-menu-pop" role="menu" aria-label="Folder" style={{ ...menuStyle, width: 320, maxWidth: 'calc(100vw - 32px)' }} onKeyDown={menuKeys}>
             <div className="label menu-head"><span className="grow">Folder</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => setMenu(null)}><Icon name="close" size={16} /></button></div>
             <div role="group" aria-label="Folders">
-              {target?.ssh && <div className="foot">On {target.label} the agent runs in {target.ssh.folder}, the folder saved for that machine. To use another folder, edit the machine in Settings, Machines.</div>}
+              {target?.ssh && <div className="foot">{recentProjects.length > 0
+                ? `Folders on ${target.label} that chats used before. For another folder there, change the machine's folder in Settings, Machines.`
+                : `On ${target.label} the agent runs in ${target.ssh.folder}, the folder saved for that machine. To use another folder, change it in Settings, Machines.`}</div>}
               {!target?.ssh && recentProjects.length === 0 && <div className="foot">No recent project folders.</div>}
               {recentProjects.map((p) => (
                 <button key={p.folder} type="button" role="menuitemradio" aria-checked={!repo && p.folder === project} className="menu-item" data-active={!repo && p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
@@ -927,7 +979,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                 </button>
               ))}
             </div>
-            {onBrowse && <button type="button" role="menuitem" className="menu-item" onClick={() => { setMenu(null); onBrowse(); }}><span className="grow">Browse folders...</span></button>}
+            {onBrowse && <button type="button" role="menuitem" className="menu-item" aria-haspopup="dialog" onClick={() => { setMenu(null); folderTrigger.current?.focus(); onBrowse(); }}><span className="grow">Browse folders...</span></button>}
             {onRepository && <button type="button" role="menuitem" className="menu-item" aria-haspopup="dialog" onClick={() => { setMenu(null); folderTrigger.current?.focus(); onRepository(); }}><Icon name="branch" /><span className="grow">Start from a repository...</span></button>}
             <hr />
             <div className="label">Runs on</div>
@@ -1329,7 +1381,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           </button>}
           {menu === 'options' && chips && <div role="dialog" aria-label="Options" className="menu effort-menu options-pop" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)' }}>
             <div className="label menu-head"><span className="grow">Options</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); profileTrigger.current?.focus(); }}><Icon name="close" size={16} /></button></div>
-            {options}
+            {typeof options === 'function' ? options(startable) : options}
             {accountChoice && <button type="button" className="menu-item" aria-haspopup="dialog" onClick={() => setMenu('profile')}>
               <Icon name="user" size={16} /><span className="grow">Account</span><span className="sub ellipsis">{selectedProfile ? selectedProfile.label : 'Default sign-in'}</span><Icon name="chevronRight" size={14} />
             </button>}

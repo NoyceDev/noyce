@@ -24,19 +24,23 @@ interface World {
   projects: Row[];
   distros?: { name: string; label: string; running?: boolean }[];
   machines?: { id: string; name: string; blocked?: boolean }[];
+  /** How long the machine list takes to answer, in ms. */
+  machinesDelay?: number;
 }
 
 async function world(page: Page, setup: World) {
   const seen = { launches: [] as Record<string, unknown>[], sshLaunches: [] as Record<string, unknown>[], projectReads: 0 };
   await page.route('**/app/app.js', (route) => route.fulfill({ path: APP_JS, contentType: 'text/javascript' }));
+  await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
   await page.route('**/api/v1/projects?**', (route) => {
     seen.projectReads += 1;
     return route.fulfill({ json: setup.projects });
   });
-  await page.route('**/api/v1/command', (route) => {
+  await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON?.() ?? {};
     if (body.type === 'wsl_distros') return route.fulfill({ json: { type: 'wsl_distros', distros: setup.distros ?? [] } });
     if (body.type === 'ssh_targets') {
+      if (setup.machinesDelay) await new Promise((done) => setTimeout(done, setup.machinesDelay));
       const machines = setup.machines ?? [];
       return route.fulfill({ json: {
         type: 'ssh_targets', tunnels: [], sessions: [],
@@ -116,8 +120,11 @@ test('the last chat on an SSH machine starts the new chat on that machine, in it
   await openApp();
   await runsOn(page, 'oracle-vm');
   await expect(folderChip(page)).toContainText('api');
-  // Only that machine's folders, newest first.
+  // Only that machine's folders, newest first, and a note that does not contradict them.
   expect(await folderMenu(page)).toEqual(['api', 'web']);
+  await folderChip(page).click();
+  await expect(page.getByRole('group', { name: 'Folders' })).toContainText('Folders on oracle-vm that chats used before. For another folder there, change the machine\'s folder in Settings, Machines.');
+  await page.keyboard.press('Escape');
   await send(page);
   await expect.poll(() => seen.sshLaunches.length).toBe(1);
   expect(seen.sshLaunches[0]).toMatchObject({ target_id: 'vm1', folder: '/home/ubuntu/api' });
@@ -149,8 +156,18 @@ test('a stopped distro keeps the folder and the distro, and says it starts on se
   expect(seen.launches[0].repo_path).toBe(UBUNTU);
 });
 
-test('a distro that is not registered falls back to This computer with no folder', async ({ page, openApp }) => {
+test('a distro that is not registered falls back to the newest folder on This computer', async ({ page, openApp }) => {
   const seen = await world(page, { projects: [shop(1), site(5)], distros: [] });
+  await openApp();
+  await runsOn(page, 'This computer');
+  await expect(folderChip(page)).toContainText('site');
+  await send(page);
+  await expect.poll(() => seen.launches.length).toBe(1);
+  expect(seen.launches[0].repo_path).toBe(LOCAL);
+});
+
+test('a distro that is not registered, with no folder on This computer, asks for one', async ({ page, openApp }) => {
+  const seen = await world(page, { projects: [shop(1)], distros: [] });
   await openApp();
   await runsOn(page, 'This computer');
   await expect(folderChip(page)).toContainText('Choose a folder');
@@ -159,16 +176,132 @@ test('a distro that is not registered falls back to This computer with no folder
   expect(seen.launches).toEqual([]);
 });
 
-test('a removed or blocked machine falls back to This computer with no folder', async ({ page, openApp }) => {
+test('a removed or blocked machine falls back to the newest folder on This computer', async ({ page, openApp }) => {
   await world(page, { projects: [ssh('gone', 'old-vm', '/home/ubuntu/api', 1), site(5)], machines: [{ id: 't2', name: 'devbox' }] });
   await openApp();
   await runsOn(page, 'This computer');
-  await expect(folderChip(page)).toContainText('Choose a folder');
+  await expect(folderChip(page)).toContainText('site');
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   await world(page, { projects: [ssh('t2', 'devbox', '/home/ubuntu/api', 1), site(5)], machines: [{ id: 't2', name: 'devbox', blocked: true }] });
   await openApp();
   await runsOn(page, 'This computer');
-  await expect(folderChip(page)).toContainText('Choose a folder');
+  await expect(folderChip(page)).toContainText('site');
+});
+
+test('an SSH machine whose list is still loading never shows the setup card', async ({ page, openApp }) => {
+  // Records whether the "Set up an agent" card was ever on screen.
+  await page.addInitScript(() => {
+    new MutationObserver(() => { if (document.querySelector('.agent-setup')) (window as unknown as { setupSeen: boolean }).setupSeen = true; })
+      .observe(document, { childList: true, subtree: true });
+  });
+  await world(page, { projects: [ssh('vm1', 'oracle-vm', '/home/ubuntu/api', 1), site(5)], machines: [{ id: 'vm1', name: 'oracle-vm' }], machinesDelay: 2500 });
+  await openApp();
+  await runsOn(page, 'oracle-vm');
+  await expect(folderChip(page)).toContainText('api');
+  await page.waitForResponse((r) => r.url().includes('/api/v1/command') && r.request().postDataJSON()?.type === 'ssh_targets', { timeout: 10000 });
+  await expect(page.locator('#composer-input')).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { setupSeen?: boolean }).setupSeen ?? false)).toBe(false);
+});
+
+const many = () => [
+  ...Array.from({ length: 8 }, (_, i) => row(`site-${i + 1}`, `${LOCAL}-${i + 1}`, i + 1, { kind: 'local' })),
+];
+const fourMachines = [{ id: 'vm1', name: 'oracle-vm' }, { id: 't2', name: 'devbox' }, { id: 't3', name: 'build-box' }, { id: 't4', name: 'gpu-box', blocked: true }];
+
+for (const [width, height] of [[1280, 720], [1440, 900], [375, 740]] as const) {
+  test(`with 8 folders and 4 machines the folder menu fits the window and scrolls at ${width}x${height}`, async ({ page, openApp }) => {
+    await page.setViewportSize({ width, height });
+    await world(page, { projects: many(), machines: fourMachines, distros: [{ name: 'Ubuntu-22.04', label: 'WSL: Ubuntu-22.04', running: true }] });
+    await openApp();
+    await expect(folderChip(page)).toContainText('site-1');
+    await folderChip(page).click();
+    const menu = page.getByRole('menu', { name: 'Folder' });
+    await expect(menu.getByRole('menuitemradio', { name: 'gpu-box' })).toHaveCount(1);
+    const box = await menu.boundingBox();
+    if (!box) throw new Error('no menu');
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(height);
+    // Every row can be reached: the menu scrolls inside, from its header to the last machine.
+    const radio = (name: string | RegExp) => menu.getByRole('menuitemradio', { name });
+    for (const row of [menu.locator('.menu-head'), radio('site-1'), radio('site-8'), menu.getByRole('menuitem', { name: 'Browse folders...' }),
+      menu.getByRole('menuitem', { name: 'Start from a repository...' }), radio('This computer'), radio(/gpu-box/)]) {
+      await row.scrollIntoViewIfNeeded();
+      const b = await row.boundingBox();
+      if (!b) throw new Error('a row has no box');
+      expect(b.y).toBeGreaterThanOrEqual(0);
+      expect(b.y + b.height).toBeLessThanOrEqual(height);
+      // Not cut off by the page around the box either: the row is what is under its own center.
+      expect(await row.evaluate((el) => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })).toBe(true);
+    }
+  });
+}
+
+test('the folder menu works from the keyboard: arrows move, Escape and Tab give focus back', async ({ page, openApp }) => {
+  await world(page, { projects: [site(1), row('docs', `${LOCAL}-docs`, 2, { kind: 'local' })], machines: [{ id: 'vm1', name: 'oracle-vm' }] });
+  await openApp();
+  await expect(folderChip(page)).toContainText('site');
+  await folderChip(page).focus();
+  await page.keyboard.press('Enter');
+  const menu = page.getByRole('menu', { name: 'Folder' });
+  await expect(menu.getByRole('menuitemradio', { name: 'site' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(menu.getByRole('menuitemradio', { name: 'docs' })).toBeFocused();
+  await expect(menu.getByRole('menuitemradio', { name: 'oracle-vm' })).toBeVisible();
+  await page.keyboard.press('End');
+  await expect(menu.getByRole('menuitemradio', { name: 'oracle-vm' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(folderChip(page)).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(menu.getByRole('menuitemradio', { name: 'site' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator('#composer-input')).toBeFocused();
+  // Choosing with the keyboard closes the menu and keeps focus on the chip.
+  await folderChip(page).focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(menu).toHaveCount(0);
+  await expect(folderChip(page)).toContainText('docs');
+  await expect(folderChip(page)).toBeFocused();
+});
+
+test('Browse folders keeps focus in its dialog and gives it back to the chip', async ({ page, openApp }) => {
+  await world(page, { projects: [site(1)] });
+  await openApp();
+  await expect(folderChip(page)).toContainText('site');
+  await folderChip(page).focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('menuitem', { name: 'Browse folders...' }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
+  await expect(dialog).toBeVisible();
+  const inDialog = () => page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')));
+  await expect.poll(inDialog).toBe(true);
+  for (let i = 0; i < 12; i += 1) {
+    await page.keyboard.press(i % 2 ? 'Shift+Tab' : 'Tab');
+    await page.keyboard.press('Tab');
+    expect(await inDialog()).toBe(true);
+  }
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(folderChip(page)).toBeFocused();
+});
+
+test('the agent menu works from the keyboard and gives focus back', async ({ page, openApp }) => {
+  await world(page, { projects: [site(1)] });
+  await openApp();
+  const button = page.locator('.home .composer .bar .model-btn').first();
+  await expect(button).toBeVisible();
+  await button.focus();
+  await page.keyboard.press('Enter');
+  const menu = page.getByRole('menu', { name: 'Agent' });
+  await expect(menu.locator('[role^="menuitem"][aria-checked="true"]').first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(menu.locator('[role^="menuitem"]:focus')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(button).toBeFocused();
 });
 
 test('switching the target clears a folder that lives elsewhere, and a project-list change never refills it', async ({ page, openApp, daemon }) => {

@@ -1513,3 +1513,45 @@ async fn tracker_writes_never_log_a_token() {
         ],
     );
 }
+
+#[tokio::test]
+async fn a_policy_save_finishes_when_the_window_goes_away_while_it_waits() {
+    use tower::ServiceExt as _;
+    let (db, _host, profile) = setup("gone");
+    db.lock()
+        .await
+        .set_active_profile_id(&profile)
+        .expect("active");
+    let app = crate::api::build_router(AppState {
+        db: Arc::clone(&db),
+        bearer_token: "tools-test-token".to_owned(),
+        orchestrator: None,
+        remote: Arc::new(crate::remote::RemoteManager::new()),
+    });
+    let save = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/v1/command")
+        .header("host", "127.0.0.1")
+        .header("authorization", "Bearer tools-test-token")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({"type": "agent_tool_policy_set", "provider": "gitlab", "policy": "off"})
+                .to_string(),
+        ))
+        .expect("request");
+    // Another write holds the database; the window reloads before the save gets its turn.
+    let busy = db.lock().await;
+    let dropped = tokio::time::timeout(Duration::from_millis(200), app.oneshot(save)).await;
+    assert!(dropped.is_err(), "the request should still be waiting");
+    drop(busy);
+    let saved = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if policies(&*db.lock().await, &profile).get("gitlab") == Some(&Policy::Off) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(saved.is_ok(), "the save was dropped with the request");
+}

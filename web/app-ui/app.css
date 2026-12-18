@@ -2802,7 +2802,13 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 }
 
 /* Browser pane: compact chrome so the page keeps room, and styled tab and toolbar buttons. */
-.menu { max-height: calc(100dvh - 16px); overflow-y: auto; }
+.menu { overflow-y: auto; }
+/* A message box menu opens upward: it stops at the top of the window (--menu-room, set by the
+   Composer) and scrolls inside. On a phone it is a sheet from the bottom instead (72dvh, above). */
+@media (min-width: 761px) {
+  .menu { max-height: min(calc(100dvh - 16px), var(--menu-room, 100dvh)); }
+  .menu.slash-menu { max-height: min(50vh, 400px, var(--menu-room, 100dvh)); }
+}
 @media (min-width: 761px) {
   .browser-pane .browser-toolbar { padding: 4px var(--s2); gap: var(--s1); }
   .browser-tabs .browser-tab-strip { flex: 1 1 0; min-width: 0; }
