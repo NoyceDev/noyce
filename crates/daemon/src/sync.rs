@@ -351,7 +351,8 @@ pub fn spawn_cloud_sync(
                             // Back off so a rejected login or an outage is not retried every 5s.
                             backoff_secs = (backoff_secs * 2).clamp(5, 60);
                             tracing::warn!(
-                                "Device directory unavailable (retry in {backoff_secs}s): {error}"
+                                "Device directory unavailable (retry in {backoff_secs}s): {}",
+                                loggable(&*error)
                             );
                             tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
                         }
@@ -400,7 +401,7 @@ pub fn spawn_cloud_sync(
                     Err(error) => {
                         status.state = "error";
                         status.message = "Cloud publication failed. Check connectivity and reconnect account pairing if needed.";
-                        tracing::warn!("cloud sync failed: {error}");
+                        tracing::warn!("cloud sync failed: {}", loggable(&*error));
                     }
                 }
             }
@@ -424,13 +425,26 @@ pub fn spawn_cloud_sync(
                         next_usage_attempt =
                             tokio::time::Instant::now() + Duration::from_secs(usage_backoff_secs);
                         tracing::warn!(
-                            "usage history sync failed (backing off {usage_backoff_secs}s): {error}"
+                            "usage history sync failed (backing off {usage_backoff_secs}s): {}",
+                            loggable(&*error)
                         );
                     }
                 }
             }
         }
     })
+}
+
+/// An error as written to the log: request addresses are left out, as they carry account and
+/// device IDs.
+fn loggable(error: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+    match error.downcast_ref::<reqwest::Error>() {
+        Some(error) => error.status().map_or_else(
+            || "the request did not complete".to_owned(),
+            |status| format!("the server answered {status}"),
+        ),
+        None => error.to_string(),
+    }
 }
 
 async fn poll_devices(
@@ -1129,6 +1143,24 @@ pub(crate) fn cloud_config() -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn logged_sync_errors_leave_out_account_ids() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .expect("port")
+            .port();
+        let error = reqwest::Client::new()
+            .get(format!(
+                "http://127.0.0.1:{port}/rest?user_id=eq.account-123"
+            ))
+            .send()
+            .await
+            .expect_err("closed port");
+        assert!(error.to_string().contains("account-123"));
+        let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(error);
+        assert_eq!(super::loggable(&*boxed), "the request did not complete");
+    }
+
     use super::*;
     use noyce_core::{AgentId, Project, Session, SessionState, Surface, TrustLevel, UsageRecord};
     use noyce_store::SourceCheckpoint;
