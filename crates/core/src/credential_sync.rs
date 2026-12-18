@@ -1,4 +1,4 @@
-//! Sign-in sync between the user's own Noyce hosts: sealing, pairing codes and the sync decision.
+//! Sign-in sync between the user's own Noyce hosts: sealing, key fingerprints and the sync decision.
 //!
 //! Every host that turns sign-in sync on keeps a static X25519 key. A sign-in is sealed for one
 //! recipient with [`RemoteChannel`] keyed by the sender's and the recipient's static keys, so only
@@ -165,31 +165,23 @@ pub fn open(
         .map_err(|_| CredentialSyncError::Unauthenticated)
 }
 
-/// Six-digit code both hosts show for each other. It matches only when each holds the other's
-/// real key, so comparing it catches a server that swapped keys.
+/// A host's key fingerprint: 20 hex digits (80 bits) over the account, host id and public key.
 ///
-/// # Errors
-/// [`CredentialSyncError::InvalidKey`] for a malformed id or a low-order key.
-pub fn pair_code(
-    user_id: &str,
-    local_private: [u8; 32],
-    local_id: &str,
-    peer_public: [u8; 32],
-    peer_id: &str,
-) -> Result<String, CredentialSyncError> {
-    if !valid_host_id(local_id) || !valid_host_id(peer_id) || local_id == peer_id {
-        return Err(CredentialSyncError::InvalidKey);
-    }
-    let (low, high, role) = if local_id < peer_id {
-        (local_id, peer_id, PeerRole::Desktop)
-    } else {
-        (peer_id, local_id, PeerRole::Phone)
-    };
-    let local = RemoteKeyPair::from_private(local_private);
-    let room = format!("noyce-credential-pair-v1|{user_id}|{low}|{high}");
-    RemoteChannel::new(&local, peer_public, &room, role)
-        .map(|channel| channel.verify_code().to_owned())
-        .map_err(|_| CredentialSyncError::InvalidKey)
+/// Each host shows its own and the one it holds for every other host; the person approves a host
+/// only when the two match. A server that swapped a key would have to find another key with the
+/// same 80 bits, which it cannot (a short code both hosts derive could be forced to match).
+#[must_use]
+pub fn fingerprint(user_id: &str, host_id: &str, public_key: &str) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(format!(
+        "noyce-credential-key-v1|{user_id}|{host_id}|{public_key}"
+    ));
+    let hex = encode_hex(&digest[..10]);
+    hex.as_bytes()
+        .chunks(4)
+        .map(|group| String::from_utf8_lossy(group).into_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The latest published version of one sign-in, as this host sees it.
@@ -197,6 +189,8 @@ pub fn pair_code(
 pub struct Published {
     /// Version on the server.
     pub version: i64,
+    /// This host published it.
+    pub mine: bool,
     /// An envelope for this host from a host it approved is there.
     pub for_me: bool,
     /// An approved host that wants this sign-in has no envelope at this version.
@@ -225,7 +219,8 @@ pub enum Step {
 ///
 /// `local` is the hash of the sign-in on this host, `synced` the `(version, hash)` it last sent or
 /// received. A newer published version wins over a local change (compare-and-swap: the first
-/// renewal to land is the one every host keeps).
+/// renewal to land is the one every host keeps). Only the host that published a version seals it
+/// again for a newly approved host, so two hosts never take turns re-publishing the same sign-in.
 #[must_use]
 pub fn plan(
     local: Option<&str>,
@@ -242,13 +237,21 @@ pub fn plan(
     if published.version > synced.map_or(0, |(version, _)| version) {
         return match (local, synced) {
             (None, Some(_)) => Step::SignedOutHere,
+            // Published here, but the record of it was lost (a crash before saving): publish the
+            // current sign-in again rather than wait for an envelope this host never seals.
+            (Some(_), _) if published.mine => Step::Push {
+                expected: published.version,
+            },
+            (None, None) if published.mine => Step::Idle,
             _ if published.for_me => Step::Pull,
             _ => Step::Wait,
         };
     }
     match (local, synced) {
         (None, Some(_)) => Step::SignedOutHere,
-        (Some(hash), Some((_, last))) if hash != last || published.missing_recipient => {
+        (Some(hash), Some((_, last)))
+            if hash != last || (published.mine && published.missing_recipient) =>
+        {
             Step::Push {
                 expected: published.version,
             }
@@ -335,14 +338,15 @@ mod tests {
     }
 
     #[test]
-    fn both_hosts_show_the_same_pair_code_and_a_swapped_key_changes_it() {
-        let (a, b, attacker) = ([1; 32], [2; 32], [7; 32]);
-        let on_a = pair_code(USER, a, A, key(b), B).expect("a");
-        let on_b = pair_code(USER, b, B, key(a), A).expect("b");
-        assert_eq!(on_a, on_b);
-        assert_eq!(on_a.len(), 6);
-        assert_ne!(pair_code(USER, a, A, key(attacker), B).expect("swap"), on_a);
-        assert!(pair_code(USER, a, A, key(b), A).is_err());
+    fn a_fingerprint_is_80_bits_and_changes_with_the_key_host_or_account() {
+        let b = public_key_hex([2; 32]);
+        let shown = fingerprint(USER, B, &b);
+        assert_eq!(shown.len(), 24);
+        assert_eq!(shown.replace(' ', "").len(), 20);
+        assert_eq!(fingerprint(USER, B, &b), shown);
+        assert_ne!(fingerprint(USER, B, &public_key_hex([7; 32])), shown);
+        assert_ne!(fingerprint(USER, A, &b), shown);
+        assert_ne!(fingerprint("another-account", B, &b), shown);
     }
 
     #[test]
@@ -350,7 +354,16 @@ mod tests {
         let p = |version, for_me, missing_recipient| {
             Some(Published {
                 version,
+                mine: false,
                 for_me,
+                missing_recipient,
+            })
+        };
+        let mine = |version, missing_recipient| {
+            Some(Published {
+                version,
+                mine: true,
+                for_me: false,
                 missing_recipient,
             })
         };
@@ -369,11 +382,27 @@ mod tests {
             plan(Some("h2"), Some((3, "h1")), p(3, true, false)),
             Step::Push { expected: 3 }
         );
-        // A newly approved host has no envelope yet: seal again for it.
+        // A newly approved host has no envelope yet: the host that published it seals again.
         assert_eq!(
-            plan(Some("h1"), Some((3, "h1")), p(3, true, true)),
+            plan(Some("h1"), Some((3, "h1")), mine(3, true)),
             Step::Push { expected: 3 }
         );
+        assert_eq!(
+            plan(Some("h1"), Some((3, "h1")), mine(3, false)),
+            Step::Idle
+        );
+        // A host that received it never re-publishes it for a host it is missing, so two hosts
+        // with different approvals do not take turns publishing.
+        assert_eq!(
+            plan(Some("h1"), Some((3, "h1")), p(3, true, true)),
+            Step::Idle
+        );
+        // Published here but the record was lost: publish again instead of waiting forever.
+        assert_eq!(
+            plan(Some("h1"), Some((2, "h0")), mine(3, false)),
+            Step::Push { expected: 3 }
+        );
+        assert_eq!(plan(None, None, mine(3, false)), Step::Idle);
         // Renewed here and elsewhere: the version that landed first wins.
         assert_eq!(
             plan(Some("h2"), Some((3, "h1")), p(4, true, false)),
