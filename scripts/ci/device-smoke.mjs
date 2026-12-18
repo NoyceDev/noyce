@@ -32,14 +32,21 @@ const home = mkdtempSync(path.join(tmpdir(), 'noyce-device-smoke-'));
 const env = { ...process.env, NOYCE_HOME: home };
 const daemon = spawn(binary, ['daemon', '--port', String(port)], { env, stdio: 'inherit' });
 let mcp;
-const cleanup = () => {
+const exited = (child) =>
+  !child || child.exitCode !== null || child.signalCode !== null
+    ? Promise.resolve()
+    : new Promise((resolve) => child.once('exit', resolve));
+// The daemon works from its data folder (`home`), and Windows cannot remove a folder a process
+// is still in: wait for both to exit before deleting it.
+const cleanup = async () => {
   mcp?.kill();
   daemon.kill();
+  await Promise.all([exited(mcp), exited(daemon)]);
   rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 };
-const fail = (msg) => {
+const fail = async (msg) => {
   console.error(`FAIL: ${msg}`);
-  cleanup();
+  await cleanup();
   process.exit(1);
 };
 
@@ -55,7 +62,7 @@ for (let i = 0; i < 100 && !info; i += 1) {
   }
   if (!info) await sleep(200);
 }
-if (!info) fail('daemon did not publish daemon.json');
+if (!info) await fail('daemon did not publish daemon.json');
 
 const session = 'ci-device';
 const bind = await fetch(`http://127.0.0.1:${info.port}/api/v1/command`, {
@@ -71,7 +78,7 @@ const bind = await fetch(`http://127.0.0.1:${info.port}/api/v1/command`, {
   }),
 });
 const bound = await bind.json();
-if (bound.type !== 'device_binding') fail(`device_bind: ${JSON.stringify(bound)}`);
+if (bound.type !== 'device_binding') await fail(`device_bind: ${JSON.stringify(bound)}`);
 
 mcp = spawn(binary, ['mcp-server'], { env, stdio: ['pipe', 'pipe', 'inherit'] });
 let buffer = '';
@@ -98,25 +105,25 @@ await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clien
 const callRaw = async (action, extra = {}) => {
   const reply = await rpc('tools/call', { name: 'noyce_device', arguments: { session_id: session, action, ...extra } });
   const result = reply.result;
-  if (!result || result.isError) fail(`${action}: ${JSON.stringify(reply)}`);
+  if (!result || result.isError) await fail(`${action}: ${JSON.stringify(reply)}`);
   return result;
 };
 const call = async (action, extra = {}) => (await callRaw(action, extra)).structuredContent;
 
 const status = await call('status');
-if (status.bound !== true) fail(`status not bound: ${JSON.stringify(status)}`);
+if (status.bound !== true) await fail(`status not bound: ${JSON.stringify(status)}`);
 console.log('status ok', JSON.stringify(status.binding));
 
 const shotResult = await callRaw('screenshot');
 const shot = shotResult.structuredContent;
 if (!(shot?.device_content?.image_attached === true || Boolean(shot?.device_content?.png_base64))) {
-  fail(`screenshot missing image_attached metadata: ${JSON.stringify(shot)}`);
+  await fail(`screenshot missing image_attached metadata: ${JSON.stringify(shot)}`);
 }
 const b64 = shotResult.content?.find((c) => c?.type === 'image' && c?.mimeType === 'image/png' && typeof c?.data === 'string')?.data
   || shot?.device_content?.png_base64;
-if (!b64) fail('screenshot returned no image data');
+if (!b64) await fail('screenshot returned no image data');
 const png = Buffer.from(b64, 'base64');
-if (png.subarray(1, 4).toString() !== 'PNG') fail('screenshot is not a PNG');
+if (png.subarray(1, 4).toString() !== 'PNG') await fail('screenshot is not a PNG');
 writeFileSync(path.join(out, `${kind}-screenshot.png`), png);
 console.log(`screenshot ok (${png.length} bytes)`);
 
@@ -126,7 +133,7 @@ if (stateful) {
   if (kind === 'android') {
     await call('wait_idle', { timeout_ms: 10000 });
     const tree = await call('ui_tree');
-    if (!(tree.device_content?.count > 0)) fail('ui_tree empty');
+    if (!(tree.device_content?.count > 0)) await fail('ui_tree empty');
     console.log('ui_tree ok');
     if (apk) {
       await call('install', { apk_path: path.resolve(apk) });
@@ -135,5 +142,5 @@ if (stateful) {
     }
   }
 }
-cleanup();
+await cleanup();
 console.log('device smoke passed');
