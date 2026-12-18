@@ -55,6 +55,8 @@ try {
   const sitemap = await (await page.request.get(base + '/sitemap.xml')).text();
   for (const route of routes) assert.ok(sitemap.includes(`<loc>https://noyce.dev${route === '/' ? '' : route}</loc>`), `sitemap: ${route}`);
   assert.ok(!/\/console<|\/auth<|\/settings</.test(sitemap));
+  // Every address in the sitemap is one of the routes loaded above, so none can point at a missing page.
+  for (const [, path] of sitemap.matchAll(/<loc>https:\/\/noyce\.dev([^<]*)<\/loc>/g)) assert.ok(routes.includes(path || '/'), `sitemap lists an unchecked page: ${path}`);
   const robots = await (await page.request.get(base + '/robots.txt')).text();
   for (const rule of ['Disallow: /api/', 'Disallow: /console', 'User-Agent: GPTBot', 'User-Agent: PerplexityBot', 'User-Agent: ClaudeBot']) assert.ok(robots.toLowerCase().includes(rule.toLowerCase()), rule);
   // Crawlers need the stylesheets and scripts under /_next/ to render a page.
