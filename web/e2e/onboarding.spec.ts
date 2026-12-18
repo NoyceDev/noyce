@@ -2,6 +2,8 @@ import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { type Daemon, startDaemon } from './daemon';
+// Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).
+test.use({ claudeInstalled: true });
 
 // First-run setup against the real daemon. It opens by itself on a fresh install (history in the
 // agents' own logs does not count as using Noyce), and for anyone when no agent is installed at

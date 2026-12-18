@@ -3,6 +3,8 @@ import path from 'node:path';
 import { expect, test } from './fixtures';
 import type { Page } from '@playwright/test';
 import { startDaemon } from './daemon';
+// Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).
+test.use({ claudeInstalled: true });
 
 async function managedTerminalFixture(page: Page) {
   await page.route(/\/api\/v1\/sessions\?/, async (route) => {

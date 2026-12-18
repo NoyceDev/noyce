@@ -1,5 +1,7 @@
 import path from 'node:path';
 import { test, expect } from './fixtures';
+// Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).
+test.use({ claudeInstalled: true });
 
 // Project trust against the real daemon: the project menu reads and saves the level through the
 // command protocol, the chat header shows it, and the first chat in a new folder asks once.

@@ -1,6 +1,8 @@
 import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { test, expect } from './fixtures';
+// Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).
+test.use({ claudeInstalled: true });
 
 // New chat from a hosted repository, with the repository commands answered here and everything
 // else by the real daemon.
