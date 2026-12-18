@@ -3434,14 +3434,24 @@ async fn launch_session_with_resume_and_env(
     );
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000 | 0x0000_0200);
-    let mut child = match cmd.spawn() {
+    let child = match cmd.spawn() {
         Ok(child) => child,
         Err(error) => {
             discard_failed_launch(&sessions, session_id);
             return Err(Error::Io(error));
         }
     };
+    wait_for_host(child, session_id, &sessions).await
+}
 
+/// Waits for the host to write its session record. A host that exits first reports the error it
+/// wrote to `<sessions>/<id>.start.log`; one that does not answer in time is stopped.
+async fn wait_for_host(
+    mut child: std::process::Child,
+    session_id: &str,
+    sessions: &Path,
+) -> Result<SessionRecord, Error> {
+    let startup_log = sessions.join(format!("{session_id}.start.log"));
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -3452,7 +3462,7 @@ async fn launch_session_with_resume_and_env(
         }
         if child.try_wait()?.is_some() {
             let reason = startup_error(&fs::read_to_string(&startup_log).unwrap_or_default());
-            discard_failed_launch(&sessions, session_id);
+            discard_failed_launch(sessions, session_id);
             return Err(Error::Process(reason.unwrap_or_else(|| {
                 "The agent's session host stopped while starting.".to_owned()
             })));
@@ -3461,7 +3471,7 @@ async fn launch_session_with_resume_and_env(
 
     let _ = child.kill();
     let _ = child.wait();
-    discard_failed_launch(&sessions, session_id);
+    discard_failed_launch(sessions, session_id);
     Err(Error::Process(
         "Session host failed to start within timeout".to_owned(),
     ))
@@ -6824,6 +6834,62 @@ fn generic_clis_with(installed: impl Fn(&str) -> bool) -> Vec<GenericCliSpec> {
             resume: false,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    /// A session host that exits while starting reports the error it printed at once, not after
+    /// the 10 second deadline, and leaves nothing behind. The stand-in host writes what the real
+    /// one prints when it cannot start the agent.
+    #[tokio::test]
+    async fn a_host_that_exits_early_reports_its_own_error() {
+        let sessions = tempfile::tempdir().expect("sessions");
+        let id = "startup-test-early-exit";
+        let file = |ext: &str| sessions.path().join(format!("{id}.{ext}"));
+        fs::write(file("trust"), "workspace-write").expect("trust");
+        fs::write(file("pty.log"), "").expect("pty log");
+        let line = "Error: Session host failed: process error: codex could not be started: No such file or directory";
+        #[cfg(unix)]
+        let mut host = {
+            let mut host = std::process::Command::new("sh");
+            host.args([
+                "-c",
+                &format!("echo starting >&2; echo '{line}' >&2; exit 1"),
+            ]);
+            host
+        };
+        #[cfg(windows)]
+        let mut host = {
+            let mut host = std::process::Command::new("cmd");
+            host.args([
+                "/C",
+                &format!("echo starting 1>&2 & echo {line} 1>&2 & exit /b 1"),
+            ]);
+            host
+        };
+        let child = host
+            .stdin(std::process::Stdio::null())
+            .stderr(fs::File::create(file("start.log")).expect("log"))
+            .spawn()
+            .expect("host");
+        let started = Instant::now();
+        let result = wait_for_host(child, id, sessions.path()).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(&result, Err(Error::Process(message))
+                if message == "codex could not be started: No such file or directory"),
+            "{result:?}"
+        );
+        for ext in ["start.log", "trust", "pty.log"] {
+            assert!(!file(ext).exists(), "{ext} left behind");
+        }
+    }
 }
 
 #[cfg(test)]
