@@ -230,7 +230,8 @@ export function pollForRun(find, what, attempts = 30, wait = sleep) {
 
 /**
  * Starts `workflow` on `ref`, checks the new run builds `commit`, and returns its id and URL. If `ref` moved,
- * cancels the new run and the `cancelOnMove` runs, and throws an error with `moved` set.
+ * cancels the new run and the `cancelOnMove` runs, and throws an error with `moved` set. If the new run could not be
+ * read, throws an error with its id as `runId`.
  */
 export function startRun(workflow, ref, commit, fields = [], cancelOnMove = []) {
   const before = dispatchedRuns(workflow, ref);
@@ -240,7 +241,8 @@ export function startRun(workflow, ref, commit, fields = [], cancelOnMove = []) 
     // gh 2.87+ prints the new run's URL; GitHub can still answer without it, so fall back to the run list.
     run = id ? JSON.parse(gh(['run', 'view', id, '--json', 'databaseId,headSha,url'])) : pollForRun(() => newRun(before, dispatchedRuns(workflow, ref)), `${workflow} on ${ref}`);
   } catch (error) {
-    if (id) throw new Error(`Started ${workflow} run ${id} on ${ref}, but could not read it (${error.message.trim()}). Check it with: gh run view ${id}`, { cause: error });
+    // runId: the run started, so prepare cancels it or names it among the runs to cancel.
+    if (id) throw Object.assign(new Error(`Started ${workflow} run ${id} on ${ref}, but could not read it (${error.message.trim()}). Check it with: gh run view ${id}`, { cause: error }), { runId: id });
     throw new Error(`Started ${workflow} on ${ref}, but no run appeared within a minute. Find it with: gh run list --workflow ${workflow} --branch ${ref} --event workflow_dispatch`, { cause: error });
   }
   try {
@@ -336,4 +338,16 @@ export function waitForRun(runId, timeoutMs = 3 * 60 * 60 * 1000) {
     if (conclusion && conclusion !== 'success') throw new RunFailedError(runId, `Run ${runId} ended as ${conclusion}.`);
     throw error;
   }
+}
+
+/**
+ * The signal that stopped the gh or git behind `error` (or the error it wraps), if one did. On Windows Ctrl-C sends no
+ * signal: gh, a Go program, exits with STATUS_CONTROL_C_EXIT, read here as SIGINT.
+ */
+export function stopSignal(error) {
+  for (const stopped of [error, error?.cause]) {
+    if (stopped?.signal) return stopped.signal;
+    if (stopped?.status >>> 0 === 0xC000013A) return 'SIGINT';
+  }
+  return undefined;
 }

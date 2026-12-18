@@ -24,7 +24,7 @@ import { cpSync, readFileSync, rmSync } from 'node:fs';
 import { constants } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunsBuilt, prepareFailureHint, RUN_WORKFLOWS, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRuns, npmState, releaseState } from './release-runs.mjs';
+import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunsBuilt, prepareFailureHint, RUN_WORKFLOWS, staleTagMessage, startRun, stopSignal, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRuns, npmState, releaseState } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const downloads = path.join(root, 'web/public/downloads');
@@ -43,7 +43,7 @@ function staleTagError(version, tagCommit, commit) {
 const flags = Object.keys(RUN_WORKFLOWS);
 const runs = Object.fromEntries(flags.filter(argValue).map((flag) => [flag, argValue(flag)]));
 const reuse = Object.keys(runs).length > 0;
-// Set once a run is known to build this commit, so the hint below never names a run that does not.
+// Set once prepare started a run for this release or found the given runs build this commit, so the hint below never names another run.
 let started = false;
 // Set once every run passed: from then on they are not running, so reusing them cannot help by itself.
 let passed = false;
@@ -110,7 +110,12 @@ try {
       git(['push', 'origin', `+${commit}:refs/heads/${branch}`]);
       for (const flag of flags) {
         // A run started for this release is cancelled with the new one if the branch moves.
-        const run = startRun(RUN_WORKFLOWS[flag], branch, commit, flag === '--ci-run' ? ['package=true'] : [], Object.values(runs));
+        let run;
+        try { run = startRun(RUN_WORKFLOWS[flag], branch, commit, flag === '--ci-run' ? ['package=true'] : [], Object.values(runs)); } catch (error) {
+          // A run that started but could not be read (a network error, Ctrl-C) is cancelled or named like the others.
+          if (error.runId) [runs[flag], started] = [error.runId, true];
+          throw error;
+        }
         runs[flag] = run.id;
         started = true;
         log(`started ${RUN_WORKFLOWS[flag]} run ${run.id}: ${run.url}`);
@@ -145,9 +150,9 @@ try {
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Preparing the Windows release failed.');
-  // A gh or git that Ctrl-C stopped (startRun wraps the error of the gh it ran): prepare stops here, before the signal
-  // handler would run, so cancel the runs here, and offer to reuse them only if they were not cancelled.
-  const stopped = error?.signal ?? error?.cause?.signal;
+  // A gh or git that Ctrl-C stopped: prepare stops here, before the signal handler would run, so cancel the runs here,
+  // and offer to reuse them only if they were not cancelled.
+  const stopped = stopSignal(error);
   if (!(stopped && cancelStarted())) for (const line of prepareFailureHint(error, { runs, started, passed })) console.error(line);
   process.exitCode = stopped ? 128 + constants.signals[stopped] : 1;
 } finally {

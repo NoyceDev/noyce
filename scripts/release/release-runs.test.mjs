@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, assertRunsBuilt, RUN_WORKFLOWS, cmdArgs, parseRunAttempt, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, tempDir, uncommittedChanges, updatePublicKey, waitForReleaseRuns, waitForRun, releaseState } from './release-runs.mjs';
+import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, assertRunsBuilt, RUN_WORKFLOWS, cmdArgs, parseRunAttempt, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, stopSignal, tagCommitFromLsRemote, tempDir, uncommittedChanges, updatePublicKey, waitForReleaseRuns, waitForRun, releaseState } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 // GitHub names a job of a called workflow "<calling job> / <job>".
@@ -503,8 +503,9 @@ test('parseRunAttempt takes the <id>@<attempt> prepare prints and nothing else',
 
 // Stand-in git and gh for prepare: main moved past the release commit; runs 11, 33 and 22 are as `runs[id]` or `run` gives
 // (passed by default), and gh refuses to cancel a completed one; the download fails. `remoteBranch` is false when origin has
-// no release branch to delete; a gh call matching the shell pattern `slow` hangs, as gh does on a slow network.
-function prepareStandIn(dir, { run = { status: 'completed', conclusion: 'success' }, runs = {}, remoteBranch = true, slow } = {}) {
+// no release branch to delete; a gh call matching the shell pattern `slow` hangs, as gh does on a slow network, and one
+// matching `fail` fails, as gh does when the network drops.
+function prepareStandIn(dir, { run = { status: 'completed', conclusion: 'success' }, runs = {}, remoteBranch = true, slow, fail } = {}) {
   const commit = 'a'.repeat(40);
   const names = { 11: 'Release build', 33: 'CI', 22: 'Npm additional release targets' };
   const jobs = { 11: ['native archive (x86_64-unknown-linux-gnu)', 'desktop package (windows-latest / x64)'], 33: packaged.map(({ name }) => name), 22: ['npm binary (win32-arm64)'] };
@@ -523,6 +524,7 @@ esac
   writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
 echo "gh $*" >> "${dir}/calls"
 ${slow ? `case "$*" in ${slow}) sleep 30 ;; esac` : ''}
+${fail ? `case "$*" in ${fail}) echo 'connection reset' >&2; exit 1 ;; esac` : ''}
 case "$1 $2" in
   "release view") echo 'release not found' >&2; exit 1 ;;
   "run list") echo '[]' ;;
@@ -581,21 +583,32 @@ test('prepare reusing runs deletes a release branch an earlier prepare left, and
   }
 });
 
+// Runs prepare and, once its output matches `when`, sends SIGINT: to prepare alone, as `kill -INT` does, or with `group` to
+// prepare and the gh it is waiting on, as Ctrl-C in a terminal does (gh dies first, so prepare sees a failed gh, not the
+// signal). A prepare that ignores the signal would wait for 2 hours, so it is killed after 15 seconds.
+async function interrupt(args, env, when, { group = false } = {}) {
+  const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: group });
+  const kill = (signal) => (group ? process.kill(-child.pid, signal) : child.kill(signal));
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (data) => {
+    if (!when.test(stdout) && when.test(stdout += data)) setTimeout(() => kill('SIGINT'), 300);
+  });
+  child.stderr.on('data', (data) => { stderr += data; });
+  const timer = setTimeout(() => kill('SIGKILL'), 15_000);
+  const [code] = await once(child, 'close');
+  clearTimeout(timer);
+  if (group) try { kill('SIGKILL'); } catch { /* the group is gone */ }
+  return { code, stderr };
+}
+
 test('prepare stopped by a signal cancels the runs it started and deletes the release branch', { skip: process.platform === 'win32' }, async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
   try {
     const { args, env, calls } = prepareStandIn(dir, { run: { status: 'in_progress', conclusion: '' } });
-    const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    child.stdout.on('data', (data) => {
-      // Sent once, while prepare waits for the runs, between two polls.
-      if (!/waiting for all three/.test(stdout) && /waiting for all three/.test(stdout += data)) setTimeout(() => child.kill('SIGINT'), 200);
-    });
-    // A prepare that ignores the signal would wait for 2 hours.
-    const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
-    const [code] = await once(child, 'close');
-    clearTimeout(timer);
-    assert.equal(code, 130);
+    // Sent while prepare waits for the runs, between two polls.
+    const { code, stderr } = await interrupt(args, env, /waiting for all three/);
+    assert.equal(code, 130, stderr);
     for (const id of ['11', '33', '22']) assert.ok(calls().includes(`gh run cancel ${id}\n`), calls());
     assert.ok(calls().endsWith(`git push origin :refs/heads/${releaseBranch()}\n`), calls());
   } finally {
@@ -603,27 +616,11 @@ test('prepare stopped by a signal cancels the runs it started and deletes the re
   }
 });
 
-// Ctrl-C in a terminal signals prepare and the gh it is waiting on: gh dies first, so prepare sees a failed gh, not the signal.
-async function interruptGroup(args, env, when) {
-  const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-  let stdout = '';
-  let stderr = '';
-  child.stdout.on('data', (data) => {
-    if (!when.test(stdout) && when.test(stdout += data)) setTimeout(() => process.kill(-child.pid, 'SIGINT'), 300);
-  });
-  child.stderr.on('data', (data) => { stderr += data; });
-  const timer = setTimeout(() => process.kill(-child.pid, 'SIGKILL'), 15_000);
-  const [code] = await once(child, 'close');
-  clearTimeout(timer);
-  try { process.kill(-child.pid, 'SIGKILL'); } catch { /* the group is gone */ }
-  return { code, stderr };
-}
-
 test('prepare stopped by Ctrl-C while gh polls the runs cancels them and deletes the release branch', { skip: process.platform === 'win32' }, async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
   try {
     const { args, env, calls } = prepareStandIn(dir, { run: { status: 'in_progress', conclusion: '' }, slow: '"run view 11 --json status"*' });
-    const { code, stderr } = await interruptGroup(args, env, /waiting for all three/);
+    const { code, stderr } = await interrupt(args, env, /waiting for all three/, { group: true });
     assert.equal(code, 130, stderr);
     for (const id of ['11', '33', '22']) assert.ok(calls().includes(`gh run cancel ${id}\n`), calls());
     assert.doesNotMatch(stderr, /reuse them/);
@@ -633,18 +630,41 @@ test('prepare stopped by Ctrl-C while gh polls the runs cancels them and deletes
   }
 });
 
-test('prepare stopped by Ctrl-C while starting the runs cancels the one already started', { skip: process.platform === 'win32' }, async () => {
+test('prepare stopped by Ctrl-C while starting the runs cancels the ones already started, the one it was reading too', { skip: process.platform === 'win32' }, async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
   try {
     const { args, env, calls } = prepareStandIn(dir, { run: { status: 'in_progress', conclusion: '' }, slow: '"run view 33 --json databaseId"*' });
-    const { code, stderr } = await interruptGroup(args, env, /started release-build\.yml run 11/);
+    const { code, stderr } = await interrupt(args, env, /started release-build\.yml run 11/, { group: true });
     assert.equal(code, 130, stderr);
-    assert.ok(calls().includes('gh run cancel 11\n'), calls());
-    assert.doesNotMatch(calls(), /gh run cancel (33|22)/);
+    for (const id of ['11', '33']) assert.ok(calls().includes(`gh run cancel ${id}\n`), calls());
+    assert.doesNotMatch(calls(), /gh run cancel 22/);
     assert.ok(calls().endsWith(`git push origin :refs/heads/${releaseBranch()}\n`), calls());
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('prepare that could not read a run it started names that run among the ones to cancel', { skip: process.platform === 'win32' }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
+  try {
+    const { args, env } = prepareStandIn(dir, { run: { status: 'in_progress', conclusion: '' }, fail: '"run view 33 --json databaseId"*' });
+    const { status, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8', env });
+    assert.equal(status, 1, stderr);
+    assert.match(stderr, /Not every run started\. Cancel release-build\.yml run 11, ci\.yml run 33 with: gh run cancel 11 && gh run cancel 33, then run prepare again\./);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('stopSignal reads the signal that stopped gh, also from a wrapped error and from the exit status Ctrl-C gives on Windows', () => {
+  const ctrlC = { status: 0xC000013A, signal: null };
+  assert.equal(stopSignal({ signal: 'SIGTERM' }), 'SIGTERM');
+  assert.equal(stopSignal({ cause: { signal: 'SIGINT' } }), 'SIGINT');
+  assert.equal(stopSignal(ctrlC), 'SIGINT');
+  assert.equal(stopSignal({ cause: ctrlC }), 'SIGINT');
+  // As a signed 32-bit exit code.
+  assert.equal(stopSignal({ status: 0xC000013A | 0 }), 'SIGINT');
+  for (const error of [{ status: 1, signal: null }, new Error('x'), undefined]) assert.equal(stopSignal(error), undefined);
 });
 
 test('prepare stopped after a run passed says so instead of asking to cancel it', { skip: process.platform === 'win32' }, async () => {
@@ -652,16 +672,7 @@ test('prepare stopped after a run passed says so instead of asking to cancel it'
   try {
     const pending = { status: 'in_progress', conclusion: '' };
     const { args, env, calls } = prepareStandIn(dir, { runs: { 33: pending, 22: pending } });
-    const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (data) => {
-      if (!/waiting for all three/.test(stdout) && /waiting for all three/.test(stdout += data)) setTimeout(() => child.kill('SIGINT'), 200);
-    });
-    child.stderr.on('data', (data) => { stderr += data; });
-    const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
-    const [code] = await once(child, 'close');
-    clearTimeout(timer);
+    const { code, stderr } = await interrupt(args, env, /waiting for all three/);
     assert.equal(code, 130, stderr);
     for (const id of ['11', '33', '22']) assert.ok(calls().includes(`gh run cancel ${id}\n`), calls());
     assert.match(stderr, /Run 11 had already finished\./);
