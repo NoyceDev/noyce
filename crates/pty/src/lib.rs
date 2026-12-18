@@ -1759,6 +1759,9 @@ pub async fn run_pty_host_with_env(
         exit_code: Some(exit_code),
         native_id: resume_id.map(|id| compose_native_id(agent, id)),
         turn: None,
+        screen_agent: custom
+            .as_ref()
+            .and_then(|launch| launch.screen_agent.clone()),
     })
     .await
 }
@@ -1783,6 +1786,8 @@ pub(crate) struct HostParts<'a> {
     pub(crate) native_id: Option<String>,
     /// Live turn state and cancellation, for a protocol-mode host.
     pub(crate) turn: Option<TurnControl>,
+    /// See [`GenericLaunch::screen_agent`].
+    pub(crate) screen_agent: Option<String>,
 }
 
 /// Binds the authenticated loopback listener, records the session and serves until the child exits.
@@ -1803,6 +1808,7 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         protocol,
         native_id,
         turn,
+        screen_agent,
     } = parts;
     // Bind loopback HTTP/WebSocket listener
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1827,7 +1833,8 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
     let last_ctrl_c = Arc::new(Mutex::new(None));
     let final_screen = Arc::clone(&scrollback);
     let state = Arc::new(HostState {
-        agent: agent.to_owned(),
+        // Screen rules follow the agent the terminal shows, not the program that shows it.
+        agent: screen_agent.unwrap_or_else(|| agent.to_owned()),
         token,
         session_id: session_id.to_owned(),
         child_pid,
@@ -3230,6 +3237,11 @@ pub struct GenericLaunch {
     /// How the program takes MCP servers, so Noyce's tools can be attached.
     #[serde(default)]
     pub mcp: agent_tools::GenericMcp,
+    /// The agent whose screen this program shows (an agent started over `ssh -t` on another
+    /// machine), so the host reads its questions, readiness and working state as it does for
+    /// that agent on this computer. `None` for any other program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_agent: Option<String>,
 }
 
 const GENERIC_LAUNCH_ENV: &str = "NOYCE_INTERNAL_GENERIC_LAUNCH";

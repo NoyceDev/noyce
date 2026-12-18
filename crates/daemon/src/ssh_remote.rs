@@ -232,7 +232,7 @@ async fn machine_terminal(target: &SshTarget, close: bool) -> Value {
             &[&target.cwd, &machine_terminal_tmux(&id)],
         );
         let workspace = workspace_label(target, &target.cwd);
-        if let Err(message) = start_client(&id, target, &workspace, remote).await {
+        if let Err(message) = start_client(&id, target, &workspace, remote, None).await {
             return json!({"type": "error", "message": message});
         }
     }
@@ -576,6 +576,25 @@ impl TargetCheck {
             .find(|a| a.id == executable)
             .map(|a| a.path.as_str())
     }
+
+    fn signed_in(&self, executable: &str) -> Option<&str> {
+        self.agents
+            .iter()
+            .find(|a| a.id == executable)
+            .and_then(|a| a.signed_in.as_deref())
+    }
+}
+
+/// Permission words for an agent started in `workspace` on a host: the project's trust for a
+/// chat, and for an unattended run what the same trust gives a run on this computer, which is
+/// never Skip all permissions.
+fn trust_words(agent: &str, workspace: &str, unattended: bool) -> Vec<String> {
+    if !unattended {
+        return crate::project_trust::args_for(agent, workspace);
+    }
+    crate::project_trust::unattended_access(Path::new(workspace))
+        .map(|access| noyce_pty::unattended_args(agent, access))
+        .unwrap_or_default()
 }
 
 /// Parses `check_script` output. `None` when the marker is missing (the script did not run).
@@ -1622,6 +1641,12 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         .get("worktree")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    // A scheduled task's run: nobody watches it, so it needs a signed-in agent and never gets
+    // more than the project's trust allows a run on this computer.
+    let unattended = request
+        .get("unattended")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let model = request
         .get("model")
         .and_then(Value::as_str)
@@ -1671,6 +1696,16 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     let Some(agent_path) = check.agent_path(agent.cli).map(str::to_owned) else {
         return refuse("agent_missing", install_hint(agent.cli, &host));
     };
+    if unattended && check.signed_in(agent.cli) == Some("no") {
+        return refuse(
+            "signed_out",
+            format!(
+                "{} is not signed in on {host}. Run `{}` there, then press Test in Settings, Machines.",
+                agent.name,
+                agent_setup(agent.cli).sign_in
+            ),
+        );
+    }
     if persistent && check.tmux.is_none() {
         return refuse("tmux_missing", tmux_missing(&host));
     }
@@ -1710,7 +1745,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     let worktree = worktree.map(|(tree, _)| tree);
     let tmux = persistent.then(|| tmux_name(&id));
     // The project's trust (Project trust) goes first, before the first message.
-    let mut words = crate::project_trust::args_for(agent.id, &workspace_label(&target, &folder));
+    let mut words = trust_words(agent.id, &workspace_label(&target, &folder), unattended);
     words.extend(web_words(db, agent).await);
     if let Some(effort) = effort {
         match agent.id {
@@ -1726,7 +1761,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         &[&run_in, tmux.as_deref().unwrap_or(""), &line],
     );
     let workspace = workspace_label(&target, &run_in);
-    let record = match start_client(&id, &target, &workspace, remote).await {
+    let record = match start_client(&id, &target, &workspace, remote, Some(agent.id)).await {
         Ok(record) => record,
         Err(message) => {
             if let Some(tree) = &worktree {
@@ -1809,12 +1844,14 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     })
 }
 
-/// Starts the local terminal host whose program is `ssh -t <target> <remote>`.
+/// Starts the local terminal host whose program is `ssh -t <target> <remote>`. `agent` is the
+/// agent whose screen it shows, if any, so its start-up questions are read as on this computer.
 pub(crate) async fn start_client(
     id: &str,
     target: &SshTarget,
     workspace: &str,
     remote: String,
+    agent: Option<&str>,
 ) -> Result<noyce_pty::SessionRecord, String> {
     let program = ssh_program().ok_or_else(|| SSH_MISSING.to_owned())?;
     let launch = noyce_pty::GenericLaunch {
@@ -1825,6 +1862,7 @@ pub(crate) async fn start_client(
         cwd: local_cwd(),
         env: Vec::new(),
         mcp: noyce_pty::agent_tools::GenericMcp::Unknown,
+        screen_agent: agent.map(str::to_owned),
     };
     noyce_pty::launch_generic_session(id, Path::new(workspace), &launch)
         .await
@@ -2154,7 +2192,14 @@ async fn attach(
     name: &str,
 ) -> Result<(), String> {
     let workspace = workspace_label(target, &session.folder);
-    let record = start_client(id, target, &workspace, remote_sh(ATTACH_SCRIPT, &[name])).await?;
+    let record = start_client(
+        id,
+        target,
+        &workspace,
+        remote_sh(ATTACH_SCRIPT, &[name]),
+        Some(&session.agent),
+    )
+    .await?;
     let started_at = chrono::DateTime::parse_from_rfc3339(&session.started_at)
         .map_or_else(|_| chrono::Utc::now(), |time| time.to_utc());
     {
@@ -2253,7 +2298,7 @@ async fn resume(db: &Db, id: &str) -> Value {
         &[&session.folder, tmux.as_deref().unwrap_or(""), &line],
     );
     let workspace = workspace_label(&target, &session.folder);
-    let record = match start_client(id, &target, &workspace, remote).await {
+    let record = match start_client(id, &target, &workspace, remote, Some(agent.id)).await {
         Ok(record) => record,
         Err(message) => return refuse("launch_failed", message),
     };
@@ -2303,14 +2348,16 @@ pub(crate) fn typed_message(text: &str, bracketed: bool) -> String {
 }
 
 /// Types the first message into an agent that does not take it as an argument, once the
-/// agent has drawn its screen and its output has been quiet for a moment.
+/// agent has drawn its screen and its output has been quiet for a moment. While the agent shows
+/// a question first (folder trust, sign-in), its host refuses the message and it waits for the
+/// person to answer, up to ten minutes.
 pub(crate) async fn type_first_message(id: String, text: String) {
     const QUIET: Duration = Duration::from_millis(1500);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     let mut cursor: Option<u64> = None;
     let mut bracketed = false;
     let mut changed = tokio::time::Instant::now();
-    let record = loop {
+    loop {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let Ok(record) = noyce_pty::load_session_record(&id) else {
             return;
@@ -2338,25 +2385,38 @@ pub(crate) async fn type_first_message(id: String, text: String) {
             }
         }
         let now = tokio::time::Instant::now();
-        if cursor.unwrap_or(0) > 0 && now.duration_since(changed) >= QUIET {
-            break record;
-        }
         if now >= deadline {
-            tracing::warn!(%id, "remote agent never went quiet; first message not typed");
+            tracing::warn!(%id, "remote agent never took its first message");
             return;
         }
-    };
-    let message = typed_message(&text, bracketed);
-    for chunk in message.as_bytes().chunks(1024) {
-        if noyce_pty::send_input(&record, chunk).await.is_err() {
-            return;
+        if cursor.unwrap_or(0) == 0 || now.duration_since(changed) < QUIET {
+            continue;
         }
+        let message = typed_message(&text, bracketed);
+        let mut chunks = message.as_bytes().chunks(1024);
+        match chunks
+            .next()
+            .map(|first| noyce_pty::send_input(&record, first))
+        {
+            Some(sent) => match sent.await {
+                Ok(()) => {}
+                Err(noyce_pty::Error::NotReady) => continue,
+                Err(_) => return,
+            },
+            None => return,
+        }
+        for chunk in chunks {
+            if noyce_pty::send_input(&record, chunk).await.is_err() {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = noyce_pty::send_input(&record, b"\r").await;
+        return;
     }
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let _ = noyce_pty::send_input(&record, b"\r").await;
 }
 
-pub(crate) async fn end(db: &Db, id: &str) -> Value {
+pub(crate) async fn end(db: &AsyncMutex<Database>, id: &str) -> Value {
     let Some((session, target)) = find_session(db, id).await else {
         return not_remote();
     };
@@ -2391,7 +2451,7 @@ async fn stop_client(id: &str) {
     }
 }
 
-async fn mark_ended(db: &Db, id: &str, session: &RemoteSession, note: &str) {
+async fn mark_ended(db: &AsyncMutex<Database>, id: &str, session: &RemoteSession, note: &str) {
     update_session(db, id, |s| {
         s.state = "ended".into();
         s.note = Some(note.to_owned());

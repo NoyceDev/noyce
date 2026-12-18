@@ -3001,6 +3001,41 @@ test('scheduled tasks: create, turn off, edit and delete against the real daemon
   await expect(page.locator('.auto-item').filter({ hasText: 'Nightly check' })).toHaveCount(0);
 });
 
+test('a scheduled task can run on an SSH machine, chosen with the same Runs on picker as Tasks', async ({ page, openApp }) => {
+  const created: Array<Record<string, unknown>> = [];
+  const jobs: Array<Record<string, unknown>> = [];
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'ssh_targets') return route.fulfill({ json: {
+      type: 'ssh_targets', tunnels: [], sessions: [],
+      targets: [{ id: 'vm1', name: 'My VM', host: 'vm.example', user: 'ubuntu', cwd: '~' }],
+      checks: { vm1: { reachable: true, checked_at: new Date().toISOString(), agents: [{ id: 'codex', path: '/usr/bin/codex' }], git: true, folder: '/home/ubuntu/app', folder_exists: true, git_repo: true, tmux: '/usr/bin/tmux' } },
+    } });
+    if (body.type === 'automation_jobs_list') return route.fulfill({ json: { type: 'automation_jobs_list', jobs } });
+    if (body.type === 'automation_job_create') {
+      created.push(body);
+      const job = { ...body, id: 'job-vm', paused: false, cancelled: false, trigger_kind: 'interval', interval_minutes: 1440, next_run_at: new Date(Date.now() + 3_600_000).toISOString() };
+      jobs.push(job);
+      return route.fulfill({ json: { type: 'automation_job_created', job, jobs } });
+    }
+    return route.continue();
+  });
+  await openApp('#/automations');
+  await page.getByRole('button', { name: 'New scheduled task' }).click();
+  await page.getByLabel('Task name').fill('Nightly check');
+  await page.getByRole('combobox', { name: 'Runs on' }).click();
+  await page.getByRole('option', { name: 'My VM' }).click();
+  // The machine's folder replaces the local one, and only its agents are offered.
+  await expect(page.getByLabel('Project folder')).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: 'Agent' })).toContainText('Codex');
+  await expect(page.getByText('Starts in /home/ubuntu/app on My VM')).toBeVisible();
+  await page.getByLabel('What should the agent do?').fill('Check CI status');
+  await page.getByRole('button', { name: 'Save task' }).click();
+  await expect.poll(() => created.length).toBe(1);
+  expect(created[0]).toMatchObject({ machine_id: 'vm1', repo: '/home/ubuntu/app', agent: 'codex' });
+  await expect(page.locator('.auto-item').filter({ hasText: 'Nightly check' })).toContainText('/home/ubuntu/app on My VM');
+});
+
 // The Bots tab is covered in bots.spec.ts.
 
 test('dictation stays hidden while the daemon has no local speech engine', async ({ page, openApp }) => {

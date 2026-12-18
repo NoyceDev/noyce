@@ -1318,6 +1318,7 @@ pub(crate) fn stage_worker_with(
                 .host_id
                 .clone()
                 .or_else(|| Some(crate::bot_lease::host_id(&noyce_platform::noyce_home()))),
+            machine_id: None,
             prompt,
             budget_usd: Some(config.budget_usd),
             continues: task.continues.clone(),

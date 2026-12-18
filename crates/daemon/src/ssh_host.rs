@@ -726,7 +726,10 @@ pub(crate) async fn type_task(db: &Db, session_id: &str, text: &str) -> Option<R
 }
 
 /// Ends a remote chat's agent and its tmux session; `None` for a chat on this computer.
-pub(crate) async fn end_remote(db: &Db, session_id: &str) -> Option<Result<(), String>> {
+pub(crate) async fn end_remote(
+    db: &AsyncMutex<Database>,
+    session_id: &str,
+) -> Option<Result<(), String>> {
     find_session(db, session_id).await?;
     let reply = crate::ssh_remote::end(db, session_id).await;
     Some(if reply["type"] == "error" {
@@ -1248,7 +1251,7 @@ pub(crate) async fn terminal_command(db: &Db, session_id: &str, request: &Value)
                 &[&session.folder, &terminal_tmux(&next)],
             );
             let workspace = crate::ssh_remote::workspace_label(&target, &session.folder);
-            match crate::ssh_remote::start_client(&next, &target, &workspace, remote).await {
+            match crate::ssh_remote::start_client(&next, &target, &workspace, remote, None).await {
                 Ok(record) => {
                     json!({"type": "workspace_terminal", "session_id": session_id, "terminal_id": record.session_id, "remote": true})
                 }

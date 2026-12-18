@@ -7,7 +7,8 @@ import { Select, SelectOption } from '../ui/Select';
 import { SkRows } from '../ui/Skeleton';
 import { onRovingKey } from '../ui/roving';
 import { explainServiceError } from '../ui/service-error';
-import { loadMachines, type Machine } from '../data/machines';
+import type { Machine } from '../data/machines';
+import { RunsOnSelect, useSshMachines } from '../ui/RunsOn';
 import { isRemoteProject } from '../data/new-chat-place';
 import { branchNameForIssue, initialPromptForIssue, jiraLink, jiraStatusTone, jiraUpdated, searchJiraIssues, type JiraIssue } from '../ui/jira';
 
@@ -104,13 +105,8 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
   const [selected, setSelected] = useState<Item | null>(null);
   const [agent, setAgent] = useState(AGENTS[0][0]);
   // Where the chat runs: '' is this computer (or WSL, by the project folder), else an SSH machine.
-  const [machines, setMachines] = useState<Machine[]>([]);
+  const machines = useSshMachines(source);
   const [runOn, setRunOn] = useState('');
-  useEffect(() => {
-    let live = true;
-    loadMachines(source).then(({ machines: all }) => { if (live) setMachines(all.filter((m) => m.kind === 'ssh')); }).catch(() => {});
-    return () => { live = false; };
-  }, [source]);
   const machine = machines.find((m) => m.id === runOn) ?? null;
   const agentChoices = machine ? AGENTS.filter(([id]) => machine.agents.includes(id)) : AGENTS;
   useEffect(() => {
@@ -367,12 +363,7 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
                 <div className="tasks-actions">
                   <p className="ov-subhead">Start a chat for it</p>
                   <div className="tasks-pickers">
-                    {machines.length > 0 && (
-                      <Select aria-label="Runs on" value={runOn} onValueChange={setRunOn}>
-                        <SelectOption value="">This computer</SelectOption>
-                        {machines.map((m) => <SelectOption key={m.id} value={m.id} disabled={Boolean(m.blocked)}>{m.name}</SelectOption>)}
-                      </Select>
-                    )}
+                    {machines.length > 0 && <RunsOnSelect machines={machines} value={runOn} onChange={setRunOn} />}
                     {provider !== 'github' && !machine && (
                       <Select aria-label="Project folder" value={folder} disabled={live.length === 0} onValueChange={setFolder}>
                         {live.length === 0 ? <SelectOption value="">No projects yet</SelectOption> : live.map((p) => <SelectOption key={p.id} value={p.folder}>{p.name}</SelectOption>)}
