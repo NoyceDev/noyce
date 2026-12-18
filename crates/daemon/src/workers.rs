@@ -565,7 +565,11 @@ impl Host for LiveHost {
             }
             let mut last = String::new();
             for _ in 0..90 {
-                match crate::deliver_conversation_prompt(&self.db, session_id, text).await {
+                match crate::project_trust::unwatched(crate::deliver_conversation_prompt(
+                    &self.db, session_id, text,
+                ))
+                .await
+                {
                     Ok(()) => return Ok(()),
                     Err(error @ (crate::HandoffError::NotReady | crate::HandoffError::Busy)) => {
                         last = error.to_string();
@@ -1440,7 +1444,13 @@ impl Supervisor {
                 .is_some()
         };
         if has_live_host {
-            match crate::deliver_conversation_prompt(&self.db, &worker.lead_id, &ping_text).await {
+            match crate::project_trust::unwatched(crate::deliver_conversation_prompt(
+                &self.db,
+                &worker.lead_id,
+                &ping_text,
+            ))
+            .await
+            {
                 Ok(()) => return,
                 Err(crate::HandoffError::Busy | crate::HandoffError::NotReady) => {}
                 Err(error) => {

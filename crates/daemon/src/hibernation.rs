@@ -449,6 +449,11 @@ async fn wake_launch(
     } else if let Some(mode) = saved.agent_mode.as_deref() {
         env_overrides.push((noyce_pty::RESUME_MODE_ENV.to_owned(), mode.to_owned()));
     }
+    env_overrides.extend(crate::project_trust::unwatched_env(
+        id,
+        &saved.agent,
+        std::path::Path::new(&saved.repo_path),
+    ));
     Ok((effort, env_overrides))
 }
 
