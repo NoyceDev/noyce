@@ -18,7 +18,10 @@ type View = {
   fingerprint?: string | null;
   agents: Agent[];
   hosts: Host[];
-  machines: { target_id: string; note?: string | null }[];
+  /** SSH machines turned on, and ones turned off because their address changed (`on` false). */
+  machines: { target_id: string; on?: boolean; note?: string | null }[];
+  /** WSL distros on this computer that hold a project or an agent, and the ones turned on. */
+  distros?: { name: string; on: boolean; note?: string | null }[];
   account_note?: string | null;
 };
 
@@ -59,13 +62,14 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
   const names = (ids: string[]) => view.agents.filter((a) => ids.includes(a.id)).map((a) => a.name).join(', ') || 'nothing yet';
   const chosen = view.agents.filter((a) => a.on).map((a) => a.id);
   const machine = (id: string) => view.machines.find((m) => m.target_id === id);
+  const distros = view.distros ?? [];
   const locked = busy || view.read_only;
   return (
     <>
       <Group title={title}>
         <Row
           title="Keep agent sign-ins the same on my machines"
-          desc={<>Copies the sign-ins you pick to the machines you approve, so each agent stays signed in everywhere and a renewed sign-in reaches the others. Between computers and VMs that run Noyce, they travel through your account end-to-end encrypted: the account stores only ciphertext it cannot open. SSH machines get them from this computer over SSH. Turning this on is your request for Noyce to write those agents&apos; sign-in files here and on the machines you turn on; the first file it replaces is kept beside it as <code>.noyce-backup</code>. If a provider allows one active copy of a sign-in, using it on two machines at once can sign one of them out.</>}
+          desc={<>Copies the sign-ins you pick to the machines you approve, so each agent stays signed in everywhere and a renewed sign-in reaches the others. Between computers and VMs that run Noyce, they travel through your account end-to-end encrypted: the account stores only ciphertext it cannot open. SSH machines and WSL distros get them from this computer. Turning this on is your request for Noyce to write those agents&apos; sign-in files here and on the machines you turn on; the first file it replaces is kept beside it as <code>.noyce-backup</code>. If a provider allows one active copy of a sign-in, using it on two machines at once can sign one of them out.</>}
         >
           <Switch label="Keep agent sign-ins the same on my machines" disabled={locked} on={view.enabled} onChange={(on) => void send({ action: 'set', enabled: on })} />
         </Row>
@@ -98,7 +102,16 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
         <Group title="SSH machines">
           {targets.map((t) => (
             <Row key={t.id} title={machineName(t)} desc={machine(t.id)?.note || 'Gets the sign-ins from this computer over SSH, and sends back the ones its agents renew.'}>
-              <Switch label={`Sync sign-ins to ${machineName(t)}`} disabled={locked} on={Boolean(machine(t.id))} onChange={(on) => void send({ action: 'machine', target_id: t.id, on })} />
+              <Switch label={`Sync sign-ins to ${machineName(t)}`} disabled={locked} on={machine(t.id)?.on !== false && Boolean(machine(t.id))} onChange={(on) => void send({ action: 'machine', target_id: t.id, on })} />
+            </Row>
+          ))}
+        </Group>
+      )}
+      {view.enabled && distros.length > 0 && (
+        <Group title="WSL distros">
+          {distros.map((d) => (
+            <Row key={d.name} title={d.name} desc={d.note || 'Gets the sign-ins from this computer through WSL, and sends back the ones its agents renew. Synced only while the distro runs.'}>
+              <Switch label={`Sync sign-ins to ${d.name}`} disabled={locked} on={d.on} onChange={(on) => void send({ action: 'distro', distro: d.name, on })} />
             </Row>
           ))}
         </Group>

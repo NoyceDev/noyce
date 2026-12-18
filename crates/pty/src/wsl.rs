@@ -11,7 +11,10 @@ pub fn target(repo: &Path) -> Option<(String, String)> {
     noyce_core::wsl::unc_to_linux(&repo.to_string_lossy())
 }
 
-fn valid_distro(distro: &str) -> bool {
+/// Whether `distro` is safe to pass to `wsl.exe -d`: letters, digits, `-`, `_` and `.`, not
+/// starting with `-`.
+#[must_use]
+pub fn valid_distro(distro: &str) -> bool {
     !distro.is_empty()
         && !distro.starts_with('-')
         && distro

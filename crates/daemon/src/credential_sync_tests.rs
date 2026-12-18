@@ -422,6 +422,127 @@ impl Machine for FakeMachine {
     }
 }
 
+/// One round with SSH machine `id`, as `once` runs it.
+async fn ssh_round(host: &mut Host, id: &str, machine: &impl Machine) -> String {
+    let written = host.state.ssh.entry(id.into()).or_default();
+    machine_round(&host.state.items, written, &host.files, machine).await
+}
+
+fn target(id: &str, host: &str, user: Option<&str>, port: Option<u16>) -> SshTarget {
+    SshTarget {
+        id: id.into(),
+        host: host.into(),
+        user: user.map(Into::into),
+        port,
+        cwd: "~".into(),
+        name: None,
+    }
+}
+
+/// An SSH target edited to point at another host, user or port is another machine, holding
+/// another sign-in: sync with it stops, so its sign-in never replaces this computer's and this
+/// computer's never goes to it, until the person turns it on again here.
+#[tokio::test]
+async fn a_repointed_ssh_machine_is_turned_off_until_turned_on_again_here() {
+    let mut a = Host::new(A);
+    a.sign_in("codex", SECRET);
+    let vm = target("t1", "vm.example", Some("dev"), None);
+    a.state.ssh.entry("t1".into()).or_default();
+    a.state.ssh_to.insert("t1".into(), destination(&vm));
+    let old = FakeMachine::default();
+    ssh_round(&mut a, "t1", &old).await;
+    check_machines(&mut a.state, std::slice::from_ref(&vm));
+    assert!(a.state.ssh.contains_key("t1"), "same address: still on");
+    for moved in [
+        target("t1", "other.example", Some("dev"), None),
+        target("t1", "vm.example", Some("root"), None),
+        target("t1", "vm.example", Some("dev"), Some(2222)),
+    ] {
+        let mut state = a.state.clone();
+        check_machines(&mut state, std::slice::from_ref(&moved));
+        assert!(!state.ssh.contains_key("t1"), "{moved:?}");
+        assert!(!state.ssh_to.contains_key("t1"));
+        assert!(state.repointed.contains("t1"));
+        let view = view(&state, &a.files, false);
+        assert_eq!(view["machines"][0]["on"], false);
+        assert_eq!(view["machines"][0]["note"], REPOINTED);
+    }
+    // Turned on before the address was kept: treated as moved, never trusted blindly.
+    let mut legacy = a.state.clone();
+    legacy.ssh_to.clear();
+    check_machines(&mut legacy, std::slice::from_ref(&vm));
+    assert!(legacy.repointed.contains("t1"));
+    // A removed target leaves nothing behind.
+    let mut removed = legacy.clone();
+    check_machines(&mut removed, &[]);
+    assert!(removed.repointed.is_empty() && removed.ssh.is_empty() && removed.ssh_to.is_empty());
+}
+
+/// A WSL distro syncs through the same scripts as an SSH machine, run by `wsl.exe -d <distro>
+/// --exec sh -lc`. Here the command after `--exec` runs in a local `sh` with a temporary home
+/// standing in for the distro's.
+#[cfg(unix)]
+#[tokio::test]
+async fn wsl_distros_sync_through_the_same_scripts_inside_the_distro() {
+    let a = Host::new(A);
+    a.sign_in("codex", SECRET);
+    let distro_home = tempfile::tempdir().expect("distro home");
+    let auth = distro_home.path().join(".codex").join("auth.json");
+    std::fs::create_dir_all(auth.parent().expect("dir")).expect("dir");
+    std::fs::write(&auth, b"{\"old\":1}").expect("old");
+    let home = distro_home.path().to_owned();
+    let wsl = Wsl {
+        distro: "Ubuntu-24.04".into(),
+        command: Box::new(move |args: &[String]| {
+            assert_eq!(args[..5], ["-d", "Ubuntu-24.04", "--exec", "sh", "-lc"]);
+            let mut command = std::process::Command::new(&args[3]);
+            command
+                .args(&args[4..])
+                .env("HOME", &home)
+                .env_remove("CODEX_HOME")
+                .env_remove("CLAUDE_CONFIG_DIR")
+                .env_remove("XDG_DATA_HOME");
+            command
+        }),
+    };
+    let mut written = BTreeMap::new();
+    let note = machine_round(&a.state.items, &mut written, &a.files, &wsl).await;
+    assert_eq!(note, "In step.");
+    assert_eq!(std::fs::read(&auth).expect("auth"), SECRET.as_bytes());
+    let mut backup = auth.clone().into_os_string();
+    backup.push(BACKUP_SUFFIX);
+    assert_eq!(std::fs::read(backup).expect("backup"), b"{\"old\":1}");
+    // Renewed by the agent in the distro: it comes back here.
+    std::fs::write(&auth, RENEWED).expect("renew");
+    machine_round(&a.state.items, &mut written, &a.files, &wsl).await;
+    assert_eq!(a.sign_in_text("codex").as_deref(), Some(RENEWED));
+    // An unsafe distro name is never passed to wsl.exe.
+    assert_eq!(wsl_args("-x", "true", &[]), None);
+    assert_eq!(wsl_args("", "true", &[]), None);
+    assert!(
+        wsl_exe(&[])
+            .get_envs()
+            .any(|(k, v)| k == "WSLENV" && v.is_none())
+    );
+}
+
+#[test]
+fn wsl_distros_with_a_project_or_an_agent_are_offered() {
+    let running = vec![
+        "Ubuntu".to_owned(),
+        "Debian".to_owned(),
+        "Alpine".to_owned(),
+    ];
+    let projects = vec![
+        r"\\wsl.localhost\ubuntu\home\a\app".to_owned(),
+        r"C:\work\site".to_owned(),
+    ];
+    assert_eq!(
+        offered_distros(running, &projects, |d| d == "Alpine"),
+        ["Ubuntu", "Alpine"]
+    );
+}
+
 #[tokio::test]
 async fn ssh_machines_get_this_computers_sign_in_and_send_back_their_renewals() {
     let mut a = Host::new(A);
@@ -432,25 +553,22 @@ async fn ssh_machines_get_this_computers_sign_in_and_send_back_their_renewals() 
         .unwrap()
         .insert("codex".into(), b"{\"old\":1}".to_vec());
     a.sign_in("codex", SECRET);
-    assert_eq!(
-        machine_round(&mut a.state, &a.files, "vm", &machine).await,
-        "In step."
-    );
+    assert_eq!(ssh_round(&mut a, "vm", &machine).await, "In step.");
     assert_eq!(machine.files.lock().unwrap()["codex"], SECRET.as_bytes());
     assert_eq!(machine.backups.lock().unwrap()["codex"], b"{\"old\":1}");
     // In step: nothing is written again.
-    machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    ssh_round(&mut a, "vm", &machine).await;
     // The agent on the machine renewed: this computer takes it (and sends it to its hosts).
     machine
         .files
         .lock()
         .unwrap()
         .insert("codex".into(), RENEWED.as_bytes().to_vec());
-    machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    ssh_round(&mut a, "vm", &machine).await;
     assert_eq!(a.sign_in_text("codex").as_deref(), Some(RENEWED));
     // Renewed here: written there.
     a.sign_in("codex", SECRET);
-    machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    ssh_round(&mut a, "vm", &machine).await;
     assert_eq!(machine.files.lock().unwrap()["codex"], SECRET.as_bytes());
     // A half-written file there is left for the agent to finish, not overwritten.
     machine
@@ -458,7 +576,7 @@ async fn ssh_machines_get_this_computers_sign_in_and_send_back_their_renewals() 
         .lock()
         .unwrap()
         .insert("codex".into(), b"{\"tok".to_vec());
-    let note = machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    let note = ssh_round(&mut a, "vm", &machine).await;
     assert!(note.contains("not complete"), "{note}");
     assert_eq!(machine.files.lock().unwrap()["codex"], b"{\"tok");
 }
@@ -474,10 +592,10 @@ async fn ssh_sync_never_signs_either_side_back_in_and_stops_at_an_offline_machin
     .expect("items");
     let machine = FakeMachine::default();
     a.sign_in("codex", SECRET);
-    machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    ssh_round(&mut a, "vm", &machine).await;
     // Signed out there: left signed out.
     machine.files.lock().unwrap().remove("codex");
-    let note = machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    let note = ssh_round(&mut a, "vm", &machine).await;
     assert!(note.contains("signed out there"), "{note}");
     assert!(!machine.files.lock().unwrap().contains_key("codex"));
     // Signed out here while the machine renews: neither side changes.
@@ -492,7 +610,7 @@ async fn ssh_sync_never_signs_either_side_back_in_and_stops_at_an_offline_machin
         .expect("vm")
         .insert("codex".into(), digest(SECRET.as_bytes()));
     std::fs::remove_file(a.path("codex")).expect("sign out here");
-    let note = machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    let note = ssh_round(&mut a, "vm", &machine).await;
     assert!(note.contains("signed out on this computer"), "{note}");
     assert_eq!(a.sign_in_text("codex"), None);
     // Offline: one attempt, then the rest of its round is skipped.
@@ -502,7 +620,7 @@ async fn ssh_sync_never_signs_either_side_back_in_and_stops_at_an_offline_machin
     };
     a.sign_in("codex", SECRET);
     a.sign_in("opencode", SECRET);
-    machine_round(&mut a.state, &a.files, "down", &offline).await;
+    ssh_round(&mut a, "down", &offline).await;
     assert_eq!(offline.reads.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
@@ -728,7 +846,7 @@ async fn no_sign_in_reaches_the_log_on_success_or_failure() {
         "{\"tokens\":{\"refresh_token\":\"rt-do-not-leak-3\"",
     );
     b.round(&cloud).await.expect("b");
-    machine_round(&mut a.state, &a.files, "vm", &FakeMachine::default()).await;
+    ssh_round(&mut a, "vm", &FakeMachine::default()).await;
     let text = log.lock().expect("log").clone();
     assert!(text.contains("capture works"));
     assert!(!text.contains("rt-do-not-leak"), "{text}");

@@ -46,6 +46,12 @@ pub(crate) struct State {
     synced: BTreeMap<String, (i64, String)>,
     /// SSH machine id -> item -> sha256 of the sign-in last written there.
     ssh: BTreeMap<String, BTreeMap<String, String>>,
+    /// SSH machine id -> its address when it was turned on ([`destination`]).
+    ssh_to: BTreeMap<String, String>,
+    /// SSH machines turned off because their address changed after they were turned on.
+    repointed: BTreeSet<String>,
+    /// WSL distro -> item -> sha256 of the sign-in last written there.
+    wsl: BTreeMap<String, BTreeMap<String, String>>,
     /// This host's key is listed in the account.
     published: bool,
 }
@@ -61,6 +67,9 @@ impl std::fmt::Debug for State {
             .field("peers", &self.peers)
             .field("synced", &self.synced)
             .field("ssh", &self.ssh)
+            .field("ssh_to", &self.ssh_to)
+            .field("repointed", &self.repointed)
+            .field("wsl", &self.wsl)
             .field("published", &self.published)
             .finish_non_exhaustive()
     }
@@ -122,6 +131,9 @@ const CODEX_KEYRING: &str = "Not available here: Codex is set to keep its sign-i
 /// An SSH machine where the agent keeps its sign-in somewhere Noyce does not read (script exit 4).
 const NOT_A_FILE_THERE: &str =
     "not available there: that machine keeps this sign-in in its system keychain.";
+const REPOINTED: &str = "Its address changed after you turned it on, so Noyce stopped syncing sign-ins with it. Turn it on again on this computer to sync with the machine it points to now.";
+const DISTRO_STOPPED: &str =
+    "Not running. Noyce syncs it while it runs and never starts it for this.";
 
 impl Files {
     fn current() -> Self {
@@ -245,6 +257,10 @@ struct Status {
     hosts: Vec<HostRow>,
     items: BTreeMap<String, String>,
     machines: BTreeMap<String, String>,
+    /// Running WSL distros that hold a project or have an agent CLI.
+    distros: Vec<String>,
+    /// WSL distro -> note.
+    distro_notes: BTreeMap<String, String>,
 }
 
 static STATUS: StdMutex<Option<Status>> = StdMutex::new(None);
@@ -312,6 +328,9 @@ fn adopt_owner(state: &mut State, owner: &str) {
             enabled: state.enabled,
             items: std::mem::take(&mut state.items),
             ssh: std::mem::take(&mut state.ssh),
+            ssh_to: std::mem::take(&mut state.ssh_to),
+            repointed: std::mem::take(&mut state.repointed),
+            wsl: std::mem::take(&mut state.wsl),
             ..State::default()
         };
     }
@@ -555,18 +574,18 @@ pub(crate) trait Machine {
     async fn write(&self, item: &str, bytes: &[u8]) -> Result<(), MachineError>;
 }
 
-/// Keeps one SSH machine in step with this computer. A sign-in that machine renewed after Noyce
-/// wrote it comes back here (and from here to the other hosts); otherwise this computer's wins.
-/// Signed out on either side after a sync: neither is signed back in.
+/// Keeps one SSH machine or WSL distro in step with this computer. `written`: item -> hash of
+/// the sign-in Noyce last wrote or took there. A sign-in that machine renewed after Noyce wrote it
+/// comes back here (and from here to the other hosts); otherwise this computer's wins. Signed out
+/// on either side after a sync: neither is signed back in.
 pub(crate) async fn machine_round<M: Machine>(
-    state: &mut State,
+    items: &BTreeSet<String>,
+    written: &mut BTreeMap<String, String>,
     files: &Files,
-    target_id: &str,
     machine: &M,
 ) -> String {
-    let items: Vec<String> = state.items.iter().cloned().collect();
     let mut notes = Vec::new();
-    for item in items {
+    for item in items.iter().cloned() {
         let name = label(&item);
         let local = match files.read(&item) {
             Ok(local) => local,
@@ -592,19 +611,19 @@ pub(crate) async fn machine_round<M: Machine>(
             ));
             continue;
         }
-        let written = state.ssh.get(target_id).and_then(|m| m.get(&item)).cloned();
+        let last = written.get(&item).cloned();
         let local_hash = local.as_deref().map(digest);
         let remote_hash = remote.as_deref().map(digest);
         let mut wrote = None;
-        match (&local, &remote, &written) {
+        match (&local, &remote, &last) {
             (_, None, Some(_)) => notes.push(format!(
                 "{name}: signed out there, so Noyce leaves it signed out. Turn this machine off and on here to sign it in again."
             )),
             (None, Some(_), Some(_)) => notes.push(format!(
                 "{name}: signed out on this computer, so Noyce leaves that machine as it is."
             )),
-            (Some(_), Some(remote), Some(written))
-                if remote_hash.as_ref() != Some(written) && remote_hash != local_hash =>
+            (Some(_), Some(remote), Some(last))
+                if remote_hash.as_ref() != Some(last) && remote_hash != local_hash =>
             {
                 match files.write(&item, remote) {
                     Ok(()) => wrote = remote_hash.clone(),
@@ -625,11 +644,7 @@ pub(crate) async fn machine_round<M: Machine>(
             (None, _, _) => {}
         }
         if let Some(hash) = wrote {
-            state
-                .ssh
-                .entry(target_id.to_owned())
-                .or_default()
-                .insert(item, hash);
+            written.insert(item, hash);
         }
     }
     if notes.is_empty() {
@@ -691,17 +706,35 @@ fn unreachable(error: &crate::ssh_remote::RunError) -> MachineError {
     )
 }
 
+/// The read script's answer: exit 0 the file between the marks, 3 signed out, 4 not a file there.
+fn read_answer(code: i32, stdout: &[u8]) -> Result<Option<Vec<u8>>, MachineError> {
+    let failed = || MachineError::Item("could not read the sign-in there.".to_owned());
+    match code {
+        0 => between_marks(stdout)
+            .map(|bytes| Some(bytes.to_vec()))
+            .ok_or_else(failed),
+        3 => Ok(None),
+        4 => Err(MachineError::Item(NOT_A_FILE_THERE.to_owned())),
+        _ => Err(failed()),
+    }
+}
+
+/// The write script's answer: exit 0 written, 4 not a file there.
+fn write_answer(code: i32) -> Result<(), MachineError> {
+    match code {
+        0 => Ok(()),
+        4 => Err(MachineError::Item(NOT_A_FILE_THERE.to_owned())),
+        _ => Err(MachineError::Item(
+            "could not write the sign-in there.".to_owned(),
+        )),
+    }
+}
+
 impl Machine for Ssh {
     async fn read(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {
-        let failed = || MachineError::Item("could not read the sign-in there.".to_owned());
         match crate::ssh_remote::run_raw(&self.0, &read_script(item), &[], None, SSH_TIMEOUT).await
         {
-            Ok(ran) if ran.code == 0 => between_marks(&ran.stdout)
-                .map(|bytes| Some(bytes.to_vec()))
-                .ok_or_else(failed),
-            Ok(ran) if ran.code == 3 => Ok(None),
-            Ok(ran) if ran.code == 4 => Err(MachineError::Item(NOT_A_FILE_THERE.to_owned())),
-            Ok(_) => Err(failed()),
+            Ok(ran) => read_answer(ran.code, &ran.stdout),
             Err(error) => Err(unreachable(&error)),
         }
     }
@@ -717,14 +750,142 @@ impl Machine for Ssh {
         )
         .await
         {
-            Ok(ran) if ran.code == 0 => Ok(()),
-            Ok(ran) if ran.code == 4 => Err(MachineError::Item(NOT_A_FILE_THERE.to_owned())),
-            Ok(_) => Err(MachineError::Item(
-                "could not write the sign-in there.".to_owned(),
-            )),
+            Ok(ran) => write_answer(ran.code),
             Err(error) => Err(unreachable(&error)),
         }
     }
+}
+
+/// `wsl.exe` arguments that run `script` with `args` in `distro`, in a login `sh` as over SSH.
+/// `None` for an unsafe distro name.
+fn wsl_args(distro: &str, script: &str, args: &[&str]) -> Option<Vec<String>> {
+    if !noyce_pty::wsl::valid_distro(distro) {
+        return None;
+    }
+    let mut all: Vec<String> = ["-d", distro, "--exec", "sh", "-lc", script, "sh"]
+        .map(str::to_owned)
+        .to_vec();
+    all.extend(args.iter().map(|arg| (*arg).to_owned()));
+    Some(all)
+}
+
+/// `wsl.exe` with `args`, no window, and none of this computer's variables passed in (`WSLENV`),
+/// so the distro's own `CODEX_HOME` and the like decide where its sign-ins are.
+fn wsl_exe(args: &[String]) -> std::process::Command {
+    let mut command = std::process::Command::new("wsl.exe");
+    command.args(args).env_remove("WSLENV");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
+
+/// Builds the command for [`wsl_args`]: [`wsl_exe`], or a local `sh` in a test.
+type WslCommand = Box<dyn Fn(&[String]) -> std::process::Command + Send + Sync>;
+
+/// A running WSL distro's copy of each sign-in, read and written by the same scripts as an SSH
+/// machine. The caller checks that it runs: this never starts a stopped distro on its own.
+struct Wsl {
+    distro: String,
+    command: WslCommand,
+}
+
+impl Wsl {
+    fn new(distro: String) -> Self {
+        Self {
+            distro,
+            command: Box::new(wsl_exe),
+        }
+    }
+
+    async fn run(
+        &self,
+        script: &str,
+        args: &[&str],
+        stdin: Option<Vec<u8>>,
+    ) -> Result<(i32, Vec<u8>), MachineError> {
+        let gone = || MachineError::Unreachable(format!("WSL did not run {}.", self.distro));
+        let args = wsl_args(&self.distro, script, args).ok_or_else(gone)?;
+        let command = tokio::process::Command::from((self.command)(&args));
+        let work =
+            crate::ssh_remote::run_piped(command, stdin, MAX_PLAINTEXT + 64 * 1024, 64 * 1024);
+        match tokio::time::timeout(SSH_TIMEOUT, work).await {
+            Ok(Ok(output)) => Ok((output.status.code().ok_or_else(gone)?, output.stdout)),
+            _ => Err(gone()),
+        }
+    }
+}
+
+impl Machine for Wsl {
+    async fn read(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {
+        let (code, stdout) = self.run(&read_script(item), &[], None).await?;
+        read_answer(code, &stdout)
+    }
+
+    async fn write(&self, item: &str, bytes: &[u8]) -> Result<(), MachineError> {
+        let size = bytes.len().to_string();
+        let (code, _) = self
+            .run(&write_script(item), &[&size], Some(bytes.to_vec()))
+            .await?;
+        write_answer(code)
+    }
+}
+
+/// An SSH machine's address: what sign-in sync was turned on for.
+fn destination(target: &SshTarget) -> String {
+    format!(
+        "{}@{}:{}",
+        target.user.as_deref().unwrap_or_default(),
+        target.host,
+        target.port.map(|port| port.to_string()).unwrap_or_default()
+    )
+}
+
+/// Drops removed SSH machines, and turns off each one whose address changed after it was turned
+/// on (an edited target can point at another machine, which holds another sign-in): its sign-in
+/// is never taken here, and this computer's never goes to a machine the person did not pick.
+fn check_machines(state: &mut State, targets: &[SshTarget]) {
+    let saved = |id: &String| targets.iter().any(|t| &t.id == id);
+    state.ssh.retain(|id, _| saved(id));
+    state.ssh_to.retain(|id, _| saved(id));
+    state.repointed.retain(saved);
+    for target in targets {
+        if state.ssh.contains_key(&target.id)
+            && state.ssh_to.get(&target.id) != Some(&destination(target))
+        {
+            state.ssh.remove(&target.id);
+            state.ssh_to.remove(&target.id);
+            state.repointed.insert(target.id.clone());
+        }
+    }
+}
+
+/// `running` distros that hold one of `projects` or where `has_cli` finds an agent CLI.
+fn offered_distros(
+    running: Vec<String>,
+    projects: &[String],
+    has_cli: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    running
+        .into_iter()
+        .filter(|distro| {
+            projects.iter().any(|folder| {
+                noyce_core::wsl::distro_of(folder).is_some_and(|d| d.eq_ignore_ascii_case(distro))
+            }) || has_cli(distro)
+        })
+        .collect()
+}
+
+/// `(running distros, the ones sign-in sync offers)`. Blocking: runs `reg.exe` and `wsl.exe`
+/// scans, so it stays off the async workers. Never starts a stopped distro.
+fn scan_distros(projects: &[String]) -> (Vec<String>, Vec<String>) {
+    let running = noyce_platform::wsl::running_distros();
+    let offered = offered_distros(running.clone(), projects, |distro| {
+        noyce_platform::wsl::agent_clis(distro, false).is_some_and(|scan| !scan.found.is_empty())
+    });
+    (running, offered)
 }
 
 /// The account's PostgREST tables, with the signed-in user's token (RLS scopes every row).
@@ -951,19 +1112,38 @@ async fn once(
         ),
     };
     let mut machines = BTreeMap::new();
+    let mut distros = Vec::new();
+    let mut distro_notes = BTreeMap::new();
     if state.enabled {
-        let targets = crate::ssh::load_targets(&*db.lock().await);
-        state
-            .ssh
-            .retain(|id, _| targets.iter().any(|t| &t.id == id));
+        let (targets, projects) = {
+            let db = db.lock().await;
+            (
+                crate::ssh::load_targets(&db),
+                db.known_workspace_folders().unwrap_or_default(),
+            )
+        };
+        check_machines(&mut state, &targets);
         let chosen: Vec<SshTarget> = targets
             .into_iter()
             .filter(|t| state.ssh.contains_key(&t.id))
             .collect();
         for target in chosen {
             let id = target.id.clone();
-            let note = machine_round(&mut state, &files, &id, &Ssh(target)).await;
+            let written = state.ssh.entry(id.clone()).or_default();
+            let note = machine_round(&state.items, written, &files, &Ssh(target)).await;
             machines.insert(id, note);
+        }
+        let (running, offered) = tokio::task::spawn_blocking(move || scan_distros(&projects))
+            .await
+            .unwrap_or_default();
+        distros = offered;
+        for (distro, written) in &mut state.wsl {
+            let note = if running.iter().any(|r| r.eq_ignore_ascii_case(distro)) {
+                machine_round(&state.items, written, &files, &Wsl::new(distro.clone())).await
+            } else {
+                DISTRO_STOPPED.to_owned()
+            };
+            distro_notes.insert(distro.clone(), note);
         }
     }
     {
@@ -979,6 +1159,8 @@ async fn once(
     set_status(|s| {
         s.account = account.map(str::to_owned);
         s.machines = machines;
+        s.distros = distros;
+        s.distro_notes = distro_notes;
     });
 }
 
@@ -1007,8 +1189,8 @@ fn approve(
 }
 
 /// `{type:"credential_sync"}`: the view; with `action` `set` (`enabled`, `items`), `approve`
-/// (`host_id`, `fingerprint`) or `forget` (`host_id`), or `machine` (`target_id`, `on`), changes
-/// it first. `read_only`: asked from a phone or browser, which may only look (see `remote_scope`).
+/// (`host_id`, `fingerprint`) or `forget` (`host_id`), `machine` (`target_id`, `on`) or `distro`
+/// (`distro`, `on`), changes it first. `read_only`: asked from a phone or browser, which may only look (see `remote_scope`).
 pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value, read_only: bool) -> Value {
     let error = |message: &str| json!({"type": "error", "message": message});
     let owner = session_owner().unwrap_or_default();
@@ -1018,6 +1200,8 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value, read_onl
     let mut state = load(&path);
     adopt_owner(&mut state, &owner);
     let before = load(&path);
+    let targets = crate::ssh::load_targets(&*db.lock().await);
+    check_machines(&mut state, &targets);
     let host = request["host_id"].as_str().unwrap_or_default();
     let result = match request["action"].as_str() {
         None => Ok(()),
@@ -1038,17 +1222,32 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value, read_onl
         }
         Some("machine") => {
             let id = request["target_id"].as_str().unwrap_or_default();
-            if !crate::ssh::load_targets(&*db.lock().await)
-                .iter()
-                .any(|t| t.id == id)
-            {
-                Err("That SSH machine is not saved.".to_owned())
-            } else if request["on"].as_bool() == Some(true) {
-                state.ssh.entry(id.to_owned()).or_default();
+            match targets.iter().find(|t| t.id == id) {
+                None => Err("That SSH machine is not saved.".to_owned()),
+                Some(target) => {
+                    // On: for the address it has now, so a later change turns it off again.
+                    state.repointed.remove(id);
+                    if request["on"].as_bool() == Some(true) {
+                        state.ssh.entry(id.to_owned()).or_default();
+                        state.ssh_to.insert(id.to_owned(), destination(target));
+                    } else {
+                        state.ssh.remove(id);
+                        state.ssh_to.remove(id);
+                    }
+                    Ok(())
+                }
+            }
+        }
+        Some("distro") => {
+            let distro = request["distro"].as_str().unwrap_or_default();
+            if request["on"].as_bool() != Some(true) {
+                state.wsl.remove(distro);
+                Ok(())
+            } else if status().distros.iter().any(|d| d == distro) {
+                state.wsl.entry(distro.to_owned()).or_default();
                 Ok(())
             } else {
-                state.ssh.remove(id);
-                Ok(())
+                Err("That WSL distro is not running, or holds no project and no agent.".to_owned())
             }
         }
         Some(_) => Err("Unknown sign-in sync action.".to_owned()),
@@ -1105,7 +1304,24 @@ fn view(state: &State, files: &Files, read_only: bool) -> Value {
     let machines: Vec<Value> = state
         .ssh
         .keys()
-        .map(|id| json!({"target_id": id, "note": status.machines.get(id)}))
+        .map(|id| json!({"target_id": id, "on": true, "note": status.machines.get(id)}))
+        .chain(
+            state
+                .repointed
+                .iter()
+                .map(|id| json!({"target_id": id, "on": false, "note": REPOINTED})),
+        )
+        .collect();
+    let names: BTreeSet<&String> = status.distros.iter().chain(state.wsl.keys()).collect();
+    let distros: Vec<Value> = names
+        .into_iter()
+        .map(|name| {
+            json!({
+                "name": name,
+                "on": state.wsl.contains_key(name),
+                "note": status.distro_notes.get(name),
+            })
+        })
         .collect();
     json!({
         "type": "credential_sync",
@@ -1117,6 +1333,7 @@ fn view(state: &State, files: &Files, read_only: bool) -> Value {
         "agents": agents,
         "hosts": hosts,
         "machines": machines,
+        "distros": distros,
         "account_note": status.account,
     })
 }
