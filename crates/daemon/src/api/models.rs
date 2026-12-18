@@ -103,6 +103,12 @@ fn agent_enabled_in_profile(profile: Option<&noyce_core::profiles::Profile>, age
         .is_none_or(|canon| profile.agent_config(canon).enabled)
 }
 
+/// The install command for an agent on this computer, from the shared table.
+fn install_here(provider: &str) -> Option<&'static str> {
+    noyce_core::agent_cli::find(provider)
+        .map(|cli| cli.install_command(noyce_platform::executables::current_os()))
+}
+
 pub(super) async fn installed_agents_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -120,7 +126,7 @@ pub(super) async fn installed_agents_handler(
             "name": "Claude Code",
             "installed": noyce_platform::executables::executable_available("claude"),
             "enabled": agent_enabled_in_profile(profile.as_ref(), "claude"),
-            "install_command": "npm install -g @anthropic-ai/claude-code",
+            "install_command": install_here("claude"),
             "login_command": "claude auth login"
         }),
         json!({
@@ -128,7 +134,7 @@ pub(super) async fn installed_agents_handler(
             "name": "OpenAI Codex",
             "installed": noyce_platform::executables::executable_available("codex"),
             "enabled": agent_enabled_in_profile(profile.as_ref(), "codex"),
-            "install_command": "npm install -g @openai/codex",
+            "install_command": install_here("codex"),
             "login_command": "codex login"
         }),
         json!({
@@ -136,8 +142,16 @@ pub(super) async fn installed_agents_handler(
             "name": "Google Antigravity",
             "installed": noyce_platform::executables::executable_available("antigravity"),
             "enabled": agent_enabled_in_profile(profile.as_ref(), "antigravity"),
-            "install_command": "Install Antigravity from antigravity.google",
+            "install_command": install_here("antigravity"),
             "login_command": "agy"
+        }),
+        json!({
+            "id": "opencode",
+            "name": "OpenCode",
+            "installed": noyce_platform::executables::executable_available("opencode"),
+            "enabled": agent_enabled_in_profile(profile.as_ref(), "opencode"),
+            "install_command": install_here("opencode"),
+            "login_command": "opencode auth login"
         }),
         json!({
             "id": "terminal",

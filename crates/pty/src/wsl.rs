@@ -204,16 +204,19 @@ pub fn probe_found(stdout: &str) -> bool {
         .is_some_and(|p| p.starts_with('/') && !p.starts_with("/mnt/"))
 }
 
-/// Plain install hint for an agent missing from a distro.
+/// Plain install hint for an agent missing from a distro, with the install command from the
+/// shared table (`noyce_core::agent_cli`).
 #[must_use]
 pub fn install_hint(executable: &str, distro: &str) -> String {
-    let how = match executable {
-        "claude" => "curl -fsSL https://claude.ai/install.sh | bash",
-        "codex" => "npm install -g @openai/codex",
-        "agy" => "install the Antigravity CLI for Linux",
-        _ => "install it",
-    };
-    format!("{executable} is not installed in {distro}. In a {distro} terminal run: {how}")
+    match noyce_core::agent_cli::find(executable) {
+        Some(cli) => cli.missing_message(
+            &format!("in {distro}. Run the install in a {distro} terminal"),
+            noyce_core::agent_cli::TargetOs::Linux,
+        ),
+        None => format!(
+            "{executable} is not installed in {distro}. Install it in a {distro} terminal, then try again."
+        ),
+    }
 }
 
 /// Status line shown while an explicit launch boots a stopped distro.

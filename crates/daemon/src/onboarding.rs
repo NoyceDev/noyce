@@ -117,16 +117,14 @@ fn name(provider: &str) -> &'static str {
     }
 }
 
-/// Official install command for `provider` on `os` (a distro always uses Linux).
+/// Official install command for `provider` on `os` (a distro always uses Linux), from the one
+/// table every surface reads (`noyce_core::agent_cli`).
 #[must_use]
 pub fn install_command(provider: &str, os: &str) -> String {
-    match (provider, os) {
-        ("claude", "windows") => "irm https://claude.ai/install.ps1 | iex".into(),
-        ("claude", _) => "curl -fsSL https://claude.ai/install.sh | bash".into(),
-        ("codex", _) => "npm install -g @openai/codex".into(),
-        ("opencode", _) => "npm install -g opencode-ai".into(),
-        _ => "Download Antigravity from https://antigravity.google/download".into(),
-    }
+    noyce_core::agent_cli::find(provider)
+        .unwrap_or(&noyce_core::agent_cli::AGENT_CLIS[2])
+        .install_command(noyce_core::agent_cli::TargetOs::parse(os))
+        .to_owned()
 }
 
 fn login_command(provider: &str) -> &'static str {

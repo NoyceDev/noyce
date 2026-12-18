@@ -136,11 +136,11 @@ export function demoBackend(source?: Source, options: { wsl?: boolean } = {}): O
             step('signed_in', 'Signed in', 'todo', 'No sign-in recorded', 'codex login'),
           ] },
           { provider: 'antigravity', name: 'Antigravity', distro: where, ready: false, steps: [
-            step('installed', 'Installed', 'todo', `Not installed in WSL: ${where}`, 'Download Antigravity from https://antigravity.google/download'),
+            step('installed', 'Installed', 'todo', `Not installed in WSL: ${where}`, 'curl -fsSL https://antigravity.google/cli/install.sh | bash'),
             step('signed_in', 'Signed in', 'todo', 'Antigravity has not run here yet', 'agy  (then finish sign-in in the browser)'),
           ] },
           { provider: 'opencode', name: 'OpenCode', distro: where, ready: false, steps: [
-            step('installed', 'Installed', 'todo', `Not installed in WSL: ${where}`, 'npm install -g opencode-ai'),
+            step('installed', 'Installed', 'todo', `Not installed in WSL: ${where}`, 'curl -fsSL https://opencode.ai/install | bash'),
             step('signed_in', 'Signed in', 'unknown', 'Noyce cannot check OpenCode sign-in. If OpenCode asks you to connect a provider, run this command.', 'opencode auth login'),
           ] },
         ];
@@ -156,7 +156,7 @@ export function demoBackend(source?: Source, options: { wsl?: boolean } = {}): O
           step('signed_in', 'Signed in', 'todo', 'No sign-in recorded', 'codex login'),
         ] },
         { provider: 'antigravity', name: 'Antigravity', ready: false, steps: [
-          step('installed', 'Installed', 'todo', 'Not found on PATH', 'Download Antigravity from https://antigravity.google/download'),
+          step('installed', 'Installed', 'todo', 'Not found on PATH', 'curl -fsSL https://antigravity.google/cli/install.sh | bash'),
           step('signed_in', 'Signed in', 'todo', 'Antigravity has not run here yet', 'agy  (then finish sign-in in the browser)'),
         ] },
         { provider: 'opencode', name: 'OpenCode', ready: false, version: '0.15.2', steps: [

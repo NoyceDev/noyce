@@ -467,25 +467,32 @@ pub(crate) struct AgentSetup {
     pub status: Option<&'static str>,
 }
 
+/// The shared (`noyce_core::agent_cli`) install command on a Linux or macOS machine.
+fn unix_install(cli: &str) -> &'static str {
+    noyce_core::agent_cli::find(cli).map_or("", |agent| {
+        agent.install_command(noyce_core::agent_cli::TargetOs::Linux)
+    })
+}
+
 pub(crate) fn agent_setup(cli: &str) -> AgentSetup {
     match cli {
         "claude" => AgentSetup {
-            install: "curl -fsSL https://claude.ai/install.sh | bash",
+            install: unix_install("claude"),
             sign_in: "claude auth login",
             status: Some("claude auth status"),
         },
         "codex" => AgentSetup {
-            install: "npm install -g @openai/codex",
+            install: unix_install("codex"),
             sign_in: "codex login --device-auth",
             status: Some("codex login status"),
         },
         "agy" => AgentSetup {
-            install: "Install the Antigravity CLI for Linux from https://antigravity.google/download",
+            install: unix_install("agy"),
             sign_in: "agy login --no-browser",
             status: Some("agy login --status"),
         },
         "opencode" => AgentSetup {
-            install: "curl -fsSL https://opencode.ai/install | bash",
+            install: unix_install("opencode"),
             sign_in: "opencode auth login",
             status: None,
         },
@@ -723,17 +730,13 @@ pub(crate) fn workspace_label(target: &SshTarget, folder: &str) -> String {
 }
 
 fn install_hint(executable: &str, host: &str) -> String {
-    let how = match executable {
-        "claude" => "with `curl -fsSL https://claude.ai/install.sh | bash`",
-        "codex" => "with `npm install -g @openai/codex`",
-        "opencode" => "with `curl -fsSL https://opencode.ai/install | bash`",
-        "aider" => "with `python -m pip install aider-install && aider-install`",
-        "gemini" => "with `npm install -g @google/gemini-cli`",
-        "agy" => "with the Antigravity CLI for Linux",
-        _ => "by following its install guide",
+    let how = if AGENTS.iter().any(|agent| agent.cli == executable) {
+        format!("with `{}`", agent_setup(executable).install)
+    } else {
+        "by following its install guide".to_owned()
     };
     format!(
-        "{executable} was not found on {host}. Noyce looks on the PATH of a login shell there. Install it on {host} {how} (or add its folder to PATH in ~/.profile), then press Test in Devices and start the chat again."
+        "{executable} was not found on {host}. Noyce looks on the PATH of a login shell there and in the folders installers use (~/.local/bin, the default nvm Node folder and others). Install it on {host} {how}, then press Test in Devices and start the chat again."
     )
 }
 
