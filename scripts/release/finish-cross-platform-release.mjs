@@ -38,8 +38,8 @@
 //
 // Usage: node scripts/release/finish-cross-platform-release.mjs --package-run <id> --npm-run <id> [--android-apk <file>] [--no-publish] [--dry-run]
 //
-// Re-running after a failure: the temporary folders have fixed names per version, cleared when a run
-// starts and removed when it ends (Ctrl-C skips that, so a killed run's folders last until the next
+// Re-running after a failure: the temporary folders have fixed names per version, cleared when the step
+// that uses them starts and removed when it ends (Ctrl-C skips that, so a killed run's folders last until the next
 // run). A run stopped during step 5 leaves a checksums branch the next run leaves for main by itself.
 // Steps 1-4 start again from scratch. Step 5 is skipped
 // once its files are on main, pushes onto an open checksums PR for this version rather than opening
@@ -280,9 +280,6 @@ if (!dryRun && run('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim().startsWi
 if (uncommittedChanges(root)) {
   throw new Error('Working tree has uncommitted tracked changes. Commit or stash before running this.');
 }
-// Step 4 builds the site, after the tag; a missing or old install would stop the release there.
-const install = staleWebInstall(path.join(root, 'web'));
-if (install) throw new Error(`${install}. Run: cd web && npm ci`);
 if (run('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim() !== 'main') {
   throw new Error('Must run from main (the version bump must already be merged).');
 }
@@ -295,6 +292,10 @@ if (run('git', ['rev-parse', 'HEAD']).trim() !== run('git', ['rev-parse', 'origi
   run('git', ['merge', '--ff-only', 'origin/main']);
   log('setup', 'fast-forwarded main to origin/main');
 }
+// Step 4 builds the site, after the tag; a missing or old install would stop the release there.
+// Checked after the fast-forward, so it reads the lockfile the site is built from.
+const install = staleWebInstall(path.join(root, 'web'));
+if (install) throw new Error(`${install}. Run: cd web && npm ci`);
 run('git', ['fetch', '--tags', 'origin']);
 let tagExists = true;
 try { run('git', ['rev-parse', `v${version}`]); } catch { tagExists = false; }
@@ -463,7 +464,8 @@ try {
     const pattern = `chore/v${version}-checksums-*`;
     for (const branch of run('git', ['branch', '--list', '--format=%(refname:short)', pattern]).split('\n').filter(Boolean)) run('git', ['branch', '-D', branch]);
     for (const line of run('git', ['ls-remote', '--heads', 'origin', `refs/heads/${pattern}`]).split('\n').filter(Boolean)) {
-      run('git', ['push', 'origin', '--delete', line.split('\t')[1].replace('refs/heads/', '')]);
+      // GitHub deletes a merged PR's branch itself, so it can be gone by now.
+      try { run('git', ['push', 'origin', '--delete', line.split('\t')[1].replace('refs/heads/', '')]); } catch {}
     }
   };
   if (!run('git', ['status', '--porcelain', '--', ...recorded]).trim()) {
