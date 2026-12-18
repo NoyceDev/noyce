@@ -8,6 +8,7 @@ import { SkRows } from '../ui/Skeleton';
 import { onRovingKey } from '../ui/roving';
 import { explainServiceError } from '../ui/service-error';
 import { loadMachines, type Machine } from '../data/machines';
+import { isRemoteProject } from '../data/new-chat-place';
 import { branchNameForIssue, buildJiraSearchParams, initialPromptForIssue, jiraStatusTone, jiraUpdated, type JiraIssue, type JiraSessionLink } from '../ui/jira';
 
 /**
@@ -87,7 +88,8 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
     const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(PROVIDER_KEY) : null;
     return saved === 'linear' || saved === 'jira' || saved === 'github' ? saved : 'github';
   });
-  const live = projects.filter((p) => !p.archived && p.folder);
+  // Folders on this computer and in WSL; a task on an SSH machine starts in that machine's folder.
+  const live = projects.filter((p) => !p.archived && p.folder && !isRemoteProject(p));
   const [folder, setFolder] = useState(() => live[0]?.folder || '');
   const [mine, setMine] = useState(true);
   const [stateFilter, setStateFilter] = useState<StateFilter>('open');

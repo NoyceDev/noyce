@@ -7,6 +7,7 @@ import { Select, SelectOption } from '../../ui/Select';
 import { LoadingState, SkRows } from '../../ui/Skeleton';
 import { Switch } from '../Settings';
 import { openProjectTrust } from '../../ui/ProjectTrust';
+import { isRemoteProject } from '../../data/new-chat-place';
 import {
   AGENT_NAMES, type AgentId, type FieldErrors, type FormState, type Job, type Run, TIMEOUTS, type Trust, type When,
   defaultForm, describeSchedule, formFromJob, formatWhen, isPullRequestWhen, lastRunByTask,
@@ -58,7 +59,8 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
     source.desktop?.get<{ github?: { gh_signed_in?: boolean; token_saved?: boolean } }>('bots/setup')
       .then((setup) => setGithubReady(Boolean(setup.github?.gh_signed_in || setup.github?.token_saved)))
       .catch(() => setGithubReady(false));
-    source.projects().then((items) => setFolders(items.filter((p) => !p.archived).map((p) => p.folder))).catch(() => setFolders([]));
+    // Scheduled tasks run on this computer: folders on SSH machines are not offered.
+    source.projects().then((items) => setFolders(items.filter((p) => !p.archived && !isRemoteProject(p)).map((p) => p.folder))).catch(() => setFolders([]));
     source.models().then(setModels).catch(() => setModels([]));
   }, [source]);
 

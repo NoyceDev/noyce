@@ -2,6 +2,7 @@
 // check; the demo answers with fixed sample results and says so, because it checks nothing.
 import type { Source } from './source';
 import { LEGACY_KEYS, parseState, projectPlaces, type OnboardingState, type PhoneStatus, type ProviderStatus, type TerminalAgent } from '../ui/setup-flow';
+import { isRemoteProject } from './new-chat-place';
 
 export interface OnboardingBackend {
   /** True for the website demo: results are samples and nothing is checked or changed. */
@@ -59,7 +60,7 @@ export function desktopBackend(source: Source): OnboardingBackend | null {
     },
     async projectPlaces() {
       const projects = await source.projects();
-      return projectPlaces(projects.filter((p) => !p.archived).map((p) => p.folder));
+      return projectPlaces(projects.filter((p) => !p.archived && !isRemoteProject(p)).map((p) => p.folder));
     },
     onProjectsMayChange(fn) {
       // A fresh install reads the agents' history (WSL included) after it starts; new history

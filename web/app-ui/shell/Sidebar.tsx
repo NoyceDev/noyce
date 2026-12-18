@@ -16,6 +16,7 @@ import { usePref } from '../ui/prefs';
 import { badgeLabel, badgeTitle, type ConflictEntry } from '../ui/conflicts';
 import { chatMachine, chatMachineLine, isRemoteChat } from '../data/machines';
 import { useMachines } from '../data/use-machines';
+import { trustFolder } from '../data/new-chat-place';
 
 const PER_PROJECT = 5;
 const PROJECT_PAGE = 12;
@@ -81,7 +82,8 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
     }, 250);
     return () => { live = false; window.clearTimeout(timer); };
   }, [query, searchContent]);
-  const byName = useMemo(() => new Map(projects.map((p) => [p.name, p])), [projects]);
+  // The newest project wins a shared name (the list is newest first).
+  const byName = useMemo(() => new Map([...projects].reverse().map((p) => [p.name, p])), [projects]);
   // Chats on an SSH machine name it under their title; the list is read only when there are some.
   const anyRemote = useMemo(() => (chats || []).some((c) => isRemoteChat(c)), [chats]);
   const { inventory: machines } = useMachines(source, { enabled: anyRemote, pollMs: anyRemote ? 15000 : undefined });
@@ -174,7 +176,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
                 )}
                 {menuFor === g.project && byName.get(g.project) && (
                   <div className="menu folder-menu" role="menu" style={{ right: 4, top: 34, minWidth: 220 }}>
-                    <button type="button" role="menuitem" className="menu-item" onClick={() => { const p = byName.get(g.project)!; setMenuFor(null); openProjectTrust(p.folder, p.name); }}>
+                    <button type="button" role="menuitem" className="menu-item" onClick={() => { const p = byName.get(g.project)!; setMenuFor(null); openProjectTrust(trustFolder(p), p.name); }}>
                       <Icon name="shield" size={15} /><span className="grow">Project trust...</span>
                     </button>
                     <button type="button" role="menuitem" className="menu-item" onClick={() => { const p = byName.get(g.project)!; setMenuFor(null); onArchive(p, !p.archived); }}>
