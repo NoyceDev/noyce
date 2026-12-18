@@ -282,20 +282,24 @@ pub(crate) fn unattended_access(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// Launch environment for `host`, an agent Noyce starts on its own in `path` (auto-resume, an
+/// Launch environment for `host`, `agent` started by Noyce on its own in `path` (auto-resume, an
 /// automatic switch): the project's own level, except that Skip all permissions starts at what an
-/// unattended run gets (invariant 7). That host is noted as started at Trust fully, so Project
-/// trust offers the person a restart at the project's level.
-pub(crate) fn unattended_launch_env(host: &str, path: &Path) -> Vec<(String, String)> {
-    match (level_for(path), unattended_access(path)) {
-        (Level::SkipAll, Some(access)) => {
-            if let Err(error) = std::fs::write(launch_record(host), Level::Full.as_str()) {
-                tracing::debug!(%error, "could not note the trust a host started with");
-            }
-            vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())]
-        }
-        _ => Vec::new(),
+/// unattended run gets, and Antigravity, whose only way to run commands unasked is its skip flag,
+/// at accepting edits (invariant 7). The host's level is noted, so Project trust offers the person
+/// a restart at the project's level.
+pub(crate) fn unattended_launch_env(host: &str, agent: &str, path: &Path) -> Vec<(String, String)> {
+    if level_for(path) != Level::SkipAll {
+        return Vec::new();
     }
+    let (level, access) = if matches!(agent, "agy" | "antigravity") {
+        (Level::Edits, "edits")
+    } else {
+        (Level::Full, "commands")
+    };
+    if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
+        tracing::debug!(%error, "could not note the trust a host started with");
+    }
+    vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())]
 }
 
 /// Whether `host` was started at Skip all permissions.
@@ -307,7 +311,10 @@ pub(crate) fn started_skipping_all(host: &str) -> bool {
 /// its own does (see [`unattended_launch_env`]).
 pub(crate) fn held_back(host: &noyce_pty::SessionRecord) -> bool {
     level_for(Path::new(&host.repo_path)) == Level::SkipAll
-        && launched_level(&host.session_id) == Some(Level::Full)
+        && matches!(
+            launched_level(&host.session_id),
+            Some(Level::Full | Level::Edits)
+        )
 }
 
 /// Whether the agent's "do you trust this folder" screen may be answered for the person.
@@ -675,7 +682,7 @@ mod tests {
         // Below Skip all, an agent Noyce starts on its own keeps the project's own level.
         for folder in ["/p/ask", "/p/edits", "/p/full"] {
             assert!(
-                unattended_launch_env("never-noted", path(folder)).is_empty(),
+                unattended_launch_env("never-noted", "claude-code", path(folder)).is_empty(),
                 "{folder}"
             );
         }
@@ -779,13 +786,27 @@ mod tests {
         let unattended = [(noyce_pty::UNATTENDED_ENV.to_owned(), "commands".to_owned())];
         // Auto-resume and an automatic switch start at the unattended level, never with a skip
         // or bypass flag.
-        assert_eq!(unattended_launch_env("resumed", dir.path()), unattended);
+        assert_eq!(
+            unattended_launch_env("resumed", "codex", dir.path()),
+            unattended
+        );
         assert_eq!(switch(true).launch_env("switched"), unattended);
-        for agent in ["claude", "codex"] {
-            let args = noyce_pty::unattended_args(agent, "commands");
+        // Antigravity can run commands unasked only with its skip flag, so it accepts edits.
+        assert_eq!(
+            unattended_launch_env("to-agy", "antigravity", dir.path()),
+            [(noyce_pty::UNATTENDED_ENV.to_owned(), "edits".to_owned())]
+        );
+        assert_eq!(launched_level("to-agy"), Some(Level::Edits));
+        for (agent, access) in [
+            ("claude", "commands"),
+            ("codex", "commands"),
+            ("antigravity", "edits"),
+        ] {
+            let args = noyce_pty::unattended_args(agent, access);
             assert!(!args.is_empty());
             assert!(
-                args.iter().all(|arg| !arg.contains("dangerously")),
+                args.iter()
+                    .all(|arg| !arg.contains("dangerously") && arg != "--yolo"),
                 "{args:?}"
             );
         }

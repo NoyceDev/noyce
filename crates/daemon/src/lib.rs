@@ -584,6 +584,7 @@ impl PreparedSwitch {
         if self.unattended {
             env.extend(project_trust::unattended_launch_env(
                 host,
+                self.agent,
                 Path::new(&self.repo),
             ));
         }
@@ -785,6 +786,7 @@ pub(crate) async fn prepare_model_change_with(
         }
         prepared.after_turn = true;
     }
+    prepared.unattended = unattended;
     // The agent being replaced was not planning: the resumed one must not reopen in plan mode.
     if prepared.resume_native.is_some() && was_planning == Some(false) {
         prepared
@@ -959,6 +961,7 @@ pub(crate) async fn ensure_conversation_running_with(
     if auto_resume {
         env_overrides.extend(project_trust::unattended_launch_env(
             &host,
+            &agent,
             Path::new(&repo),
         ));
     }
@@ -2346,6 +2349,21 @@ mod tests {
             .expect("non-Git workspace handoff");
         assert_eq!(prepared.agent, "codex");
         assert_eq!(prepared.model, "gpt-5.6-luna");
+        assert!(!prepared.unattended, "a switch the person starts");
+        // Noyce switching on its own marks the switch, so its new agent never gets Skip all.
+        let db = tokio::sync::Mutex::new(db);
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let automatic = runtime
+            .block_on(super::prepare_model_change_with(
+                &db,
+                "codex:test",
+                "@default",
+                Some("claude-code"),
+                true,
+            ))
+            .expect("automatic switch");
+        assert_eq!(automatic.agent, "claude-code");
+        assert!(automatic.unattended);
     }
 
     #[test]

@@ -31,7 +31,7 @@ export default function Page() {
       <section>
         <h2>{"How do I change it?"}</h2>
         <p>{"In the sidebar, open the project's More menu and choose Project trust. The shield in the chat header (for example Trusted: edits) opens the same setting. From your phone or the web, an approved device can view and change it too."}</p>
-        <p>{"A change applies to new launches. Agents that are already running keep their mode until they restart. Noyce lists them and offers Restart agent where it can. In a project set to Skip all permissions, an agent Noyce starts on its own (auto-resume, or an automatic switch at a limit) starts at Trust fully, without the skip flag, and is listed here too; Restart agent starts it again with Skip all permissions."}</p>
+        <p>{"A change applies to new launches. Agents that are already running keep their mode until they restart. Noyce lists them and offers Restart agent where it can. In a project set to Skip all permissions, an agent Noyce starts on its own (auto-resume, or an automatic switch at a limit) starts without the skip flag (at Trust fully, or accepting edits for Antigravity) and is listed here too; Restart agent starts it again with Skip all permissions."}</p>
       </section>
       <section>
         <h2>{"What about the start-up trust screen?"}</h2>

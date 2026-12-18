@@ -1487,7 +1487,7 @@ fn with_held_back(text: &str, held_back: bool) -> String {
 }
 
 /// Said when Noyce started an agent on its own in a Skip all permissions project.
-const HELD_BACK: &str = "Noyce started it at Trust fully, not Skip all permissions, because nobody was watching. Restart it from Project trust to use Skip all permissions.";
+const HELD_BACK: &str = "Noyce started it without Skip all permissions, because nobody was watching. Restart it from Project trust to use Skip all permissions.";
 
 /// The one message auto-resume sends after a reset.
 const CONTINUE_AFTER_RESET: &str =
@@ -2995,7 +2995,7 @@ mod tests {
         .await;
         assert_eq!(trust["level"], "skip_all", "{trust}");
         assert_eq!(
-            crate::project_trust::unattended_launch_env("probe-host", repo.path()),
+            crate::project_trust::unattended_launch_env("probe-host", "codex", repo.path()),
             [(noyce_pty::UNATTENDED_ENV.to_owned(), "commands".to_owned())]
         );
         set_state(SessionState::Error).await;
