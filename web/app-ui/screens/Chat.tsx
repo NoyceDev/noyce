@@ -2458,7 +2458,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       {!noFolder && <WorkersRow source={source} chat={chat} onOpen={onOpenWorkers} />}
       <AgentGraphRow onOpen={onOpenGraph} />
       <BrowserRow chatId={chat.id} previewUrl={previewUrl && !remote ? previewUrl : null} hidden={browserHidden} onBrowser={onBrowser} />
-      <DeviceSection source={source} onOpenDevice={onOpenDevice} deviceOpen={deviceOpen} />
+      <DeviceSection onOpenDevice={onOpenDevice} deviceOpen={deviceOpen} />
 
       <div className="ov-sep" />
       <QueueSection source={source} chat={chat} />

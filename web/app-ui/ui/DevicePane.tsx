@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, ty
 import type { Chat, Source } from '../data/source';
 import { Icon } from './Icon';
 import { Select, SelectOption } from './Select';
+import { SectionHelp } from './SectionHelp';
 import { mapSurfacePointer, selectStreamMode, summarizeReadiness } from './device-pane.mjs';
 
 interface AndroidDevice {
@@ -92,7 +93,9 @@ export function DevicePane({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
 
-  const isRemote = typeof window !== 'undefined' && window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost';
+  // A phone or browser over Remote may only watch the screen and take screenshots; the desktop
+  // refuses every other device command from it (remote_device_refusal in the daemon).
+  const isRemote = source.kind === 'account' || (typeof window !== 'undefined' && window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost');
   const hasWebCodecs = typeof window !== 'undefined' && 'VideoDecoder' in window;
   const mode = selectStreamMode({ kind, isRemote, hasWebCodecs, streamFailed });
 
@@ -101,13 +104,16 @@ export function DevicePane({
     setError('');
     try {
       const [andRes, iosRes] = await Promise.all([
-        source.command({ type: 'android_devices' }, 'android_devices', 10000).catch((e: unknown): Record<string, unknown> => ({ unavailable: String(e), devices: [] })),
-        source.command({ type: 'ios_simulators' }, 'ios_simulators', 10000).catch((): Record<string, unknown> => ({ supported: false, simulators: [] })),
+        source.command({ type: 'android_devices' }, 'android_devices', 10000).catch((e: unknown): Record<string, unknown> => ({ unavailable: `Could not list Android devices: ${e instanceof Error ? e.message : String(e)}`, devices: [] })),
+        // A failed request says nothing about the platform: only the daemon's own answer marks iOS unsupported.
+        source.command({ type: 'ios_simulators' }, 'ios_simulators', 10000).catch((e: unknown): Record<string, unknown> => ({ failed: `Could not list iOS Simulators: ${e instanceof Error ? e.message : String(e)}`, simulators: [] })),
       ]);
       const devs = Array.isArray(andRes.devices) ? (andRes.devices as AndroidDevice[]) : [];
       setAndroidDevices(devs);
       if (typeof andRes.unavailable === 'string' && andRes.unavailable) {
         setError(andRes.unavailable);
+      } else if (typeof iosRes.failed === 'string') {
+        setError(iosRes.failed);
       }
       const sims = Array.isArray(iosRes.simulators) ? (iosRes.simulators as IosSimulator[]) : [];
       setIosSims(sims);
@@ -169,14 +175,14 @@ export function DevicePane({
   }, [refreshDevices]);
 
   const prevTargetKeyRef = useRef<string>('');
+  // Readiness is read with no device too: it is what says how to connect one.
   useEffect(() => {
-    if (!deviceId) return;
     const devKey = `${kind}:${deviceId}`;
     const deviceChanged = prevTargetKeyRef.current !== devKey;
     prevTargetKeyRef.current = devKey;
     const delay = deviceChanged ? 0 : 250;
     const timer = window.setTimeout(() => {
-      void bindToChat(kind, deviceId, targetApp);
+      if (deviceId) void bindToChat(kind, deviceId, targetApp);
       void refreshReadiness(targetApp);
     }, delay);
     return () => window.clearTimeout(timer);
@@ -327,8 +333,8 @@ export function DevicePane({
     };
   }, [live, deviceId, mode, kind]);
 
-  const sendAction = async (payload: Record<string, unknown>) => {
-    if (!deviceId) return;
+  const sendAction = async (payload: Record<string, unknown>): Promise<boolean> => {
+    if (!deviceId) return false;
     setError('');
     try {
       if (kind === 'android') {
@@ -336,9 +342,16 @@ export function DevicePane({
       } else {
         await source.command({ type: 'ios_action', udid: deviceId, bundle_id: targetApp.trim() || undefined, ...payload }, 'ios_action_ack', 12000);
       }
+      return true;
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Device action failed');
+      return false;
     }
+  };
+
+  const launchApp = async () => {
+    const app = targetApp.trim();
+    if (app && await sendAction({ action: 'launch' })) onToast?.(`Launched ${app}.`);
   };
 
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
@@ -450,6 +463,15 @@ export function DevicePane({
     }
   };
 
+  const selectedSim = kind === 'ios' ? iosSims.find((sim) => sim.udid === deviceId) : undefined;
+  const bootSimulator = async () => {
+    if (!selectedSim) return;
+    if (await sendAction({ action: 'boot' })) {
+      onToast?.(`Booted ${selectedSim.name}.`);
+      await refreshDevices();
+    }
+  };
+
   const selectDevice = useCallback((nextKind: DeviceKind, nextId: string) => {
     setKind(nextKind);
     setDeviceId(nextId);
@@ -468,8 +490,8 @@ export function DevicePane({
   const problems = readiness.filter((item) => item.state === 'missing' || item.state === 'failed');
   const notes = readiness.filter((item) => item.state === 'fallback');
   const passed = readiness.filter((item) => item.state === 'ok');
-  // Once a device is connected and authorized, how to connect one is no longer the question.
-  const connected = Boolean(deviceId) && readiness.some((item) => item.id === 'device_authorized' && item.state === 'ok');
+  // Once a device is connected and authorized (or a simulator booted), how to connect one is no longer the question.
+  const connected = Boolean(deviceId) && readiness.some((item) => (item.id === 'device_authorized' || item.id === 'simulator_booted') && item.state === 'ok');
   const stateWord = (state: ReadinessItem['state']) => ({ ok: 'OK', missing: 'Missing', failed: 'Failed', fallback: 'Fallback' })[state];
   const setupLabel = readinessSummary.pendingCount > 0 ? `Setup (${readinessSummary.pendingCount})` : 'Setup';
   const statusTone = !deviceId ? 'offline' : live ? (blackFrame ? 'warn' : 'live') : 'paused';
@@ -559,7 +581,20 @@ export function DevicePane({
             <Icon name="close" size={12} />
           </button>
         )}
+        {targetApp.trim() && deviceId && !isRemote && (
+          <button type="button" className="btn sm outline device-launch" title={`Open ${targetApp.trim()} on the ${kind === 'android' ? 'device' : 'simulator'}`} onClick={() => { void launchApp(); }}>
+            Launch app
+          </button>
+        )}
       </div>
+
+      {isRemote && (
+        <div className="device-remote-note">
+          <SectionHelp doc="devices-and-targets" topic="the Device pane">
+            From a phone or browser you can watch this device and take screenshots. To control it, read its logs or connect a device, use Noyce on the computer.
+          </SectionHelp>
+        </div>
+      )}
 
       {agentActivity && (
         <div className="device-agent-bar" role="status">
@@ -578,7 +613,7 @@ export function DevicePane({
       {error && (
         <div className="device-banner-error" role="alert">
           <span>{error}</span>
-          <button type="button" className="btn sm outline" onClick={() => { setDrawer('none'); setShowSetup(true); }}>Fix in Setup</button>
+          {!isRemote && <button type="button" className="btn sm outline" onClick={() => { setDrawer('none'); setShowSetup(true); }}>Fix in Setup</button>}
         </div>
       )}
 
@@ -587,8 +622,8 @@ export function DevicePane({
           {!deviceId ? (
             <div className="device-empty">
               <p className="device-empty-title">{kind === 'ios' && !iosSupported ? 'iOS Simulator requires macOS' : 'No device connected'}</p>
-              <p className="device-empty-sub">{kind === 'ios' && !iosSupported ? iosMessage : 'Plug in an Android phone over USB, pair over Wi-Fi, or boot an emulator / simulator.'}</p>
-              <button type="button" className="btn sm outline" onClick={() => { setDrawer('none'); setShowSetup(true); }}>Open setup guide</button>
+              <p className="device-empty-sub">{kind === 'ios' && !iosSupported ? iosMessage : isRemote ? 'Connect a phone, emulator or simulator to the computer running Noyce.' : 'Plug in an Android phone over USB, pair over Wi-Fi, or boot an emulator / simulator.'}</p>
+              {!isRemote && <button type="button" className="btn sm outline" onClick={() => { setDrawer('none'); setShowSetup(true); }}>Open setup guide</button>}
             </div>
           ) : (
             <div className={`device-mockup ${landscape ? 'landscape' : 'portrait'}`} data-platform={kind}>
@@ -688,7 +723,7 @@ export function DevicePane({
           </div>
         </div>
 
-        {(showSetup || !readinessSummary.allReady) && readiness.length > 0 && showSetup && (
+        {showSetup && !isRemote && (
           <aside className="device-drawer" aria-label="Device setup and readiness">
             <div className="device-drawer-head">
               <strong>Device setup</strong>
@@ -696,7 +731,7 @@ export function DevicePane({
                 <Icon name="close" size={14} />
               </button>
             </div>
-            {problems.length === 0 && <p className="device-check-fix">Ready. Nothing needs your attention.</p>}
+            {readiness.length > 0 && problems.length === 0 && <p className="device-check-fix">Ready. Nothing needs your attention.</p>}
             {[...problems, ...notes].length > 0 && (
               <ul className="device-checklist">
                 {[...problems, ...notes].map((item) => (
@@ -705,6 +740,9 @@ export function DevicePane({
                     <div className="device-check-body">
                       <div className="device-check-label">{item.label}</div>
                       {item.fix && <div className="device-check-fix">{item.fix}</div>}
+                      {item.id === 'simulator_booted' && selectedSim && (
+                        <button type="button" className="btn sm outline" onClick={() => { void bootSimulator(); }}>Boot {selectedSim.name}</button>
+                      )}
                       {item.id === 'target_installed' && (
                         <input
                           type="text"
@@ -751,9 +789,9 @@ export function DevicePane({
                 ) : (
                   <div className="device-wifi-form">
                     <p className="device-check-fix">Developer options &gt; Wireless debugging &gt; Pair device with pairing code:</p>
-                    <input type="text" placeholder="IP:pairing-port (e.g. 192.168.1.42:37123)" value={pairHost} onChange={(e) => setPairHost(e.target.value)} />
-                    <input type="text" placeholder="6-digit pairing code" value={pairCode} onChange={(e) => setPairCode(e.target.value)} />
-                    <input type="text" placeholder="Connect IP:port (from Wireless debugging)" value={connectHost} onChange={(e) => setConnectHost(e.target.value)} />
+                    <input type="text" aria-label="Pairing address" placeholder="IP:pairing-port (e.g. 192.168.1.42:37123)" value={pairHost} onChange={(e) => setPairHost(e.target.value)} />
+                    <input type="text" inputMode="numeric" aria-label="Pairing code" placeholder="6-digit pairing code" value={pairCode} onChange={(e) => setPairCode(e.target.value)} />
+                    <input type="text" aria-label="Connect address" placeholder="Connect IP:port (from Wireless debugging)" value={connectHost} onChange={(e) => setConnectHost(e.target.value)} />
                     <button type="button" className="btn sm" disabled={!pairHost.trim() || !pairCode.trim()} onClick={() => { void handlePairWifi(); }}>Pair and connect</button>
                   </div>
                 )}
@@ -762,12 +800,15 @@ export function DevicePane({
               <div className="device-wizard">
                 <ol className="device-steps">
                   <li>Install Xcode and run <code>xcode-select --install</code>.</li>
-                  <li>Boot a simulator (or pick one above and run <code>boot</code>).</li>
+                  <li>Boot a simulator: pick one above and select Boot in the checklist, or open Simulator from Xcode.</li>
                   <li>For touch and UI tree: <code>brew install facebook/fb/idb-companion &amp;&amp; pip install fb-idb</code>.</li>
                 </ol>
               </div>
             )}
             </details>
+            <SectionHelp doc="devices-and-targets" topic="the Device pane">
+              Watch and control an Android phone, emulator or iOS Simulator, and let this chat's agent test on it.
+            </SectionHelp>
           </aside>
         )}
 
