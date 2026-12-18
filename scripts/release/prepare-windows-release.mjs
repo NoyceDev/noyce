@@ -20,7 +20,7 @@ import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunBuilt, RunFailedError, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, npmState, releaseState } from './release-runs.mjs';
+import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunBuilt, prepareFailureHint, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, npmState, releaseState } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const downloads = path.join(root, 'web/public/downloads');
@@ -39,6 +39,8 @@ let packageRun = argValue('--package-run');
 let npmRun = argValue('--npm-run');
 // Set once a run is known to build this commit, so the hint below never names a run that does not.
 let started = false;
+// Set once both runs passed: from then on they are not running, so reusing them cannot help by itself.
+let passed = false;
 try {
   const dryRun = process.argv.includes('--dry-run');
   if (Boolean(packageRun) !== Boolean(npmRun)) throw new Error('Pass both --package-run and --npm-run, or neither.');
@@ -82,6 +84,7 @@ try {
     waitForReleaseRun(packageRun);
     // Its key checks and builds must pass before the tag too: finish runs after the tag is pushed.
     waitForRun(npmRun);
+    passed = true;
 
     // The Windows artifacts land here; a run killed before its finally left it, so clear it now.
     // Cleared only here, so a --dry-run never empties a download another prepare is making.
@@ -106,12 +109,6 @@ try {
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Preparing the Windows release failed.');
-  if (error instanceof RunFailedError) {
-    console.error(`Re-run its failed jobs with: gh run rerun ${error.runId} --failed`);
-    console.error(`Once gh run view ${error.runId} shows it in progress again, reuse both runs with --package-run ${packageRun} --npm-run ${npmRun}.`);
-  } else if (started && !error.moved) {
-    console.error(`ci.yml run ${packageRun}${npmRun ? ` and npm-release-build.yml run ${npmRun}` : ''} may still be running; reuse them with --package-run ${packageRun} --npm-run ${npmRun || '<id>'}.`);
-    if (!npmRun) console.error('If no npm-release-build.yml run started, start it with: gh workflow run npm-release-build.yml --ref main');
-  }
+  for (const line of prepareFailureHint(error, { packageRun, npmRun, started, passed })) console.error(line);
   process.exitCode = 1;
 }

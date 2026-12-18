@@ -139,6 +139,29 @@ export class RunFailedError extends Error {
   }
 }
 
+/**
+ * What prepare prints after `error`, besides its message: `started` once a run is known to build the release
+ * commit, `passed` once both runs passed. Reusing the runs helps only while they may still be running.
+ */
+export function prepareFailureHint(error, { packageRun, npmRun, started, passed }) {
+  if (error instanceof RunFailedError) {
+    return [
+      `Re-run its failed jobs with: gh run rerun ${error.runId} --failed`,
+      `Once gh run view ${error.runId} shows it in progress again, reuse both runs with --package-run ${packageRun} --npm-run ${npmRun}.`,
+    ];
+  }
+  if (!started || error.moved) return [];
+  if (passed) {
+    return [
+      `ci.yml run ${packageRun} and npm-release-build.yml run ${npmRun} passed; fix the problem above. If it was on this machine (a download, a leftover file), run again with --package-run ${packageRun} --npm-run ${npmRun}; if it is in what the runs built, such as a missing update key, fix that and start new runs.`,
+    ];
+  }
+  return [
+    `ci.yml run ${packageRun}${npmRun ? ` and npm-release-build.yml run ${npmRun}` : ''} may still be running; reuse them with --package-run ${packageRun} --npm-run ${npmRun || '<id>'}.`,
+    ...(npmRun ? [] : ['If no npm-release-build.yml run started, start it with: gh workflow run npm-release-build.yml --ref main']),
+  ];
+}
+
 /** The run's gating jobs that finished without passing (a skipped job counts: it did not run). */
 export function failedJobs(jobs) {
   return jobs.filter((job) => !NON_GATING_JOB.test(job.name) && job.status === 'completed' && job.conclusion !== 'success');

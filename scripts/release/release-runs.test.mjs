@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, cmdArgs, assertNotReleased, assertEmbedsKey, newRun, pollForRun, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, releaseState } from './release-runs.mjs';
+import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, cmdArgs, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, releaseState } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 const packaged = [
@@ -282,4 +282,18 @@ test('cmdArgs quotes what cmd would split and refuses what it would expand', () 
   assert.deepEqual(cmdArgs(['deprecate', '@gnomcode/cli-linux-x64', notice, 'C:\\Users\\A B\\x.tgz']), ['deprecate', '@gnomcode/cli-linux-x64', `"${notice}"`, '"C:\\Users\\A B\\x.tgz"']);
   assert.throws(() => cmdArgs(['%PATH%']), /Cannot pass/);
   assert.throws(() => cmdArgs(['say "hi"']), /Cannot pass/);
+});
+
+test('prepareFailureHint offers to reuse the runs only while they may still be running', () => {
+  const runs = { packageRun: '11', npmRun: '22' };
+  assert.deepEqual(prepareFailureHint(new Error('x'), { ...runs, started: false, passed: false }), []);
+  assert.deepEqual(prepareFailureHint(Object.assign(new Error('x'), { moved: true }), { ...runs, started: true, passed: false }), []);
+  assert.match(prepareFailureHint(new RunFailedError('11', 'x'), { ...runs, started: true, passed: false })[0], /gh run rerun 11 --failed/);
+  assert.match(prepareFailureHint(new Error('x'), { ...runs, started: true, passed: false })[0], /may still be running; reuse them with --package-run 11 --npm-run 22/);
+  assert.match(prepareFailureHint(new Error('x'), { packageRun: '11', started: true, passed: false }).join('\n'), /--npm-run <id>[\s\S]*gh workflow run npm-release-build\.yml/);
+  // After both passed: a missing key, a failed download or a leftover file, never "may still be running".
+  const done = prepareFailureHint(new Error('x'), { ...runs, started: true, passed: true }).join('\n');
+  assert.doesNotMatch(done, /still be running/);
+  assert.match(done, /passed/);
+  assert.match(done, /--package-run 11 --npm-run 22/);
 });
