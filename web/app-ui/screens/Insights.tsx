@@ -113,7 +113,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
               {RANGE_TEXT[range]} your agents used <b>{compact(data.tokens)} tokens</b>
               {data.costUsd == null
                 ? <>. Their cost is not known, because none of it has a known price</>
-                : <>, worth about <b>{money(data.costUsd, data.basis)}</b> at API prices{data.basis === 'unknown' && ', not counting usage with no known price'}</>}
+                : <>, worth <b>{money(data.costUsd, data.basis)}</b> at API prices{data.basis === 'unknown' && ', not counting usage with no known price'}</>}
               {data.cacheSavedUsd > 0 && <>. Caching saved another <b>{money(data.cacheSavedUsd, 'estimated')}</b></>}.
             </p>
 
