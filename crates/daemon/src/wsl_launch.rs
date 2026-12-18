@@ -31,26 +31,37 @@ pub(crate) async fn preflight(
     if distro.is_some() && noyce_pty::launch_command(agent, repo, None).is_err() {
         return Err(Refusal::BadFolder);
     }
+    let booting = distro.clone();
+    let running = tokio::task::spawn_blocking(move || {
+        booting.as_ref().is_none_or(|distro| {
+            let up = |list: Vec<String>| list.iter().any(|d| d.eq_ignore_ascii_case(distro));
+            // Read now (and remembered), so an older answer cannot refuse the folder below.
+            let running = up(noyce_platform::wsl::refresh_running_distros());
+            // Explicit launch: a worktree is checked with git inside the distro, so a stopped
+            // one is started first (allowed by ADR 0060).
+            if !running && worktree {
+                noyce_platform::wsl::start_distro(distro);
+            }
+            running
+        })
+    })
+    .await
+    .map_err(|_| Refusal::BadFolder)?;
     if worktree && let Err(error) = crate::worktree_session::repo_top(repo).await {
         return Err(Refusal::Worktree(error.to_string()));
     }
     let (agent, folder) = (agent.to_owned(), repo.to_owned());
-    tokio::task::spawn_blocking(move || {
-        // Explicit launch: checking may start the distro (allowed by ADR 0060).
-        let running = distro.as_ref().is_none_or(|distro| {
-            noyce_platform::wsl::running_distros()
-                .iter()
-                .any(|d| d.eq_ignore_ascii_case(distro))
-        });
-        if let Some(message) = noyce_pty::missing_cli(&agent, &folder) {
-            return Err(Refusal::Missing(message));
-        }
-        Ok(distro
-            .filter(|_| !running)
-            .map(|distro| noyce_pty::wsl::starting_message(&distro)))
-    })
-    .await
-    .map_err(|_| Refusal::BadFolder)?
+    // Explicit launch: checking may start the distro (allowed by ADR 0060).
+    if let Some(message) =
+        tokio::task::spawn_blocking(move || noyce_pty::missing_cli(&agent, &folder))
+            .await
+            .map_err(|_| Refusal::BadFolder)?
+    {
+        return Err(Refusal::Missing(message));
+    }
+    Ok(distro
+        .filter(|_| !running)
+        .map(|distro| noyce_pty::wsl::starting_message(&distro)))
 }
 
 /// Adds `wsl_distro` (and `starting` while a distro boots) to a launch reply.
@@ -87,6 +98,68 @@ mod tests {
         let mut plain = json!({"session_id":"s"});
         annotate(&mut plain, Path::new("relative"), None);
         assert!(plain.get("wsl_distro").is_none());
+    }
+
+    /// Only git's own answer makes a worktree launch "not a git repository": a folder git could
+    /// not even start in says why instead.
+    #[tokio::test]
+    async fn a_folder_git_cannot_run_in_is_not_called_not_a_repository() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("file");
+        std::fs::write(&file, "x").expect("file");
+        let error = crate::worktree_session::repo_top(&file)
+            .await
+            .expect_err("not a folder");
+        assert!(
+            !matches!(error, crate::worktree_session::WorktreeError::NotGit),
+            "{error}"
+        );
+    }
+
+    /// A worktree launch in a distro that cannot run git (stopped, or not there at all) says
+    /// so, instead of calling the folder "not a git repository".
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_distro_that_cannot_run_git_is_not_called_not_a_repository() {
+        let folder = Path::new(r"\\wsl.localhost\NoyceNoSuchDistro\tmp");
+        let Err(Refusal::Worktree(message)) = preflight("terminal", folder, true).await else {
+            panic!("refused as a worktree folder");
+        };
+        assert!(message.contains("NoyceNoSuchDistro"), "{message}");
+        assert!(
+            !message.contains("not inside a git repository"),
+            "{message}"
+        );
+    }
+
+    /// Live: an explicit worktree launch starts a stopped distro before it checks the folder
+    /// with git there. Run by hand on Windows with `NOYCE_LIVE_DISTRO` naming a distro that has
+    /// git: `cargo test -p noyce-daemon live_worktree_launch -- --ignored`.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "starts and stops a real WSL distro"]
+    async fn live_worktree_launch_starts_a_stopped_distro_first() {
+        let distro = std::env::var("NOYCE_LIVE_DISTRO").expect("NOYCE_LIVE_DISTRO");
+        let wsl = |args: &[&str]| {
+            std::process::Command::new("wsl.exe")
+                .args(args)
+                .status()
+                .expect("wsl.exe")
+        };
+        wsl(&[
+            "-d",
+            &distro,
+            "--exec",
+            "sh",
+            "-c",
+            "mkdir -p /tmp/noyce-live-a1 && git -C /tmp/noyce-live-a1 init -q",
+        ]);
+        wsl(&["-t", &distro]);
+        let folder = format!(r"\\wsl.localhost\{distro}\tmp\noyce-live-a1");
+        assert_eq!(
+            preflight("terminal", Path::new(&folder), true).await,
+            Ok(Some(noyce_pty::wsl::starting_message(&distro)))
+        );
     }
 
     #[tokio::test]

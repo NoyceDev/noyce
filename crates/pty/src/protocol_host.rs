@@ -198,7 +198,9 @@ fn wsl_protocol_command(
         env,
     )?;
     let mut command = std::process::Command::new(wrapped.executable);
-    command.args(wrapped.arguments);
+    command
+        .args(wrapped.arguments)
+        .env_remove(crate::wsl::HOST_SCAN_ENV);
     if let Some(list) = crate::wsl::inherited_wslenv() {
         command.env("WSLENV", list);
     }

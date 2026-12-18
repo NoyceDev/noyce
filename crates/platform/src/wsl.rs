@@ -1,6 +1,6 @@
 //! WSL discovery on Windows (ADR 0060). Distros come from the `Lxss` registry key and
-//! only running ones are read; nothing here boots a distro, except [`agent_clis`] when an
-//! explicit launch asks it to. Any failure fails open to "no WSL roots".
+//! only running ones are read; nothing here boots a distro, except [`agent_clis`] and
+//! [`start_distro`] when an explicit launch asks. Any failure fails open to "no WSL roots".
 
 use crate::AgentRoot;
 use noyce_core::AgentId;
@@ -192,27 +192,44 @@ pub fn running_distros() -> Vec<String> {
     Vec::new()
 }
 
+#[cfg(windows)]
+static RUNNING: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+
 /// [`running_distros`] as seen at most 5 seconds ago, for checks made many times a minute: each
 /// fresh answer runs `reg.exe` and `wsl.exe`.
 #[must_use]
 pub fn running_distros_recent() -> Vec<String> {
     #[cfg(windows)]
+    if let Ok(cache) = RUNNING.lock()
+        && let Some((at, running)) = cache.as_ref()
+        && at.elapsed() < Duration::from_secs(5)
     {
-        static CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
-        let Ok(mut cache) = CACHE.lock() else {
-            return running_distros();
-        };
-        if let Some((at, running)) = cache.as_ref()
-            && at.elapsed() < Duration::from_secs(5)
-        {
-            return running.clone();
-        }
-        let running = running_distros();
-        *cache = Some((Instant::now(), running.clone()));
-        running
+        return running.clone();
     }
-    #[cfg(not(windows))]
-    Vec::new()
+    refresh_running_distros()
+}
+
+/// [`running_distros`] read now, and kept as the answer of [`running_distros_recent`], so a
+/// launch that just found or started a distro is not refused by an older answer.
+#[must_use]
+pub fn refresh_running_distros() -> Vec<String> {
+    let running = running_distros();
+    #[cfg(windows)]
+    if let Ok(mut cache) = RUNNING.lock() {
+        *cache = Some((Instant::now(), running.clone()));
+    }
+    running
+}
+
+/// Starts `distro` and waits until it answers (at most the scan timeout), then refreshes the
+/// running list. Only an explicit launch calls it (ADR 0060): a worktree launch checks the
+/// folder with git inside the distro, which a stopped distro would refuse. Blocking. Does
+/// nothing off Windows.
+pub fn start_distro(distro: &str) {
+    if cfg!(windows) && safe_distro(distro) {
+        let _ = run_bounded(&["-d", distro, "--exec", "true"].map(str::to_owned));
+    }
+    let _ = refresh_running_distros();
 }
 
 /// Every registered distro, running or not (registry only, never boots anything).
@@ -355,12 +372,7 @@ pub fn scan_args<'a>(
     distro: &str,
     programs: impl IntoIterator<Item = &'a str>,
 ) -> Option<Vec<String>> {
-    let safe = !distro.is_empty()
-        && !distro.starts_with('-')
-        && distro
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
-    if !safe {
+    if !safe_distro(distro) {
         return None;
     }
     const LOGIN: &str = r#"S=$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7); case "$S" in */bash|*/zsh|*/sh|*/dash|*/ksh|*/mksh|*/ash) ;; *) S=/bin/sh ;; esac; [ -x "$S" ] || S=/bin/sh; exec "$S" -lc "$0" noyce "$@""#;
@@ -370,6 +382,16 @@ pub fn scan_args<'a>(
     args.push(noyce_core::agent_cli::unix_scan_script());
     args.extend(programs.into_iter().map(str::to_owned));
     Some(args)
+}
+
+/// A distro name safe to pass to `wsl.exe -d`: letters, digits, `-`, `_` and `.`, not
+/// starting with `-`.
+fn safe_distro(distro: &str) -> bool {
+    !distro.is_empty()
+        && !distro.starts_with('-')
+        && distro
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 /// How long one scan answers for a distro. Short, so installing an agent shows up quickly.
@@ -431,6 +453,34 @@ pub fn find_programs(distro: &str, programs: &[&str]) -> Option<noyce_core::agen
     run_scan(&scan_args(distro, programs.iter().copied())?)
 }
 
+/// The scan that says whether `program` is installed in `distro`: the shared scan
+/// ([`agent_clis`], cached) for the programs it looks for, one uncached scan for that program
+/// otherwise (a terminal agent Noyce has no preset for). It may start a stopped distro, so only
+/// an explicit launch calls it. Blocking.
+#[must_use]
+pub fn cli_scan(
+    distro: &str,
+    program: &str,
+) -> Option<std::sync::Arc<noyce_core::agent_cli::CliScan>> {
+    if noyce_core::agent_cli::scan_programs().any(|known| known == program) {
+        agent_clis(distro, true)
+    } else {
+        find_programs(distro, &[program]).map(std::sync::Arc::new)
+    }
+}
+
+/// The last scan of `distro`, however old, without scanning: for showing what is known about a
+/// place that may be stopped now.
+#[must_use]
+pub fn last_scan(distro: &str) -> Option<std::sync::Arc<noyce_core::agent_cli::CliScan>> {
+    SCANS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(name, _, _)| name.eq_ignore_ascii_case(distro))
+        .and_then(|(_, _, scan)| scan.clone())
+}
+
 /// Drops the cached scan of `distro`, so the next check looks again (a Refresh button).
 pub fn forget_agent_clis(distro: &str) {
     if let Ok(mut cache) = SCANS.lock() {
@@ -439,6 +489,12 @@ pub fn forget_agent_clis(distro: &str) {
 }
 
 fn run_scan(args: &[String]) -> Option<noyce_core::agent_cli::CliScan> {
+    noyce_core::agent_cli::parse_scan(&run_bounded(args)?)
+}
+
+/// Runs `wsl.exe args` hidden and returns what it printed, or `None` when it could not start or
+/// did not finish within the scan timeout (it is stopped then).
+fn run_bounded(args: &[String]) -> Option<String> {
     use std::io::Read as _;
     let mut command = std::process::Command::new("wsl.exe");
     command
@@ -472,7 +528,7 @@ fn run_scan(args: &[String]) -> Option<noyce_core::agent_cli::CliScan> {
             }
         }
     }
-    noyce_core::agent_cli::parse_scan(&reader.join().ok()?)
+    reader.join().ok()
 }
 
 /// Running distros that have `binary` installed, from the shared scan ([`agent_clis`]). Never
@@ -572,6 +628,27 @@ mod tests {
     use super::*;
 
     const REG: &str = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\r\n    DefaultDistribution    REG_SZ    {8a}\r\n\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{8a}\r\n    State    REG_DWORD    0x1\r\n    DistributionName    REG_SZ    Ubuntu-22.04\r\n    BasePath    REG_SZ    C:\\x\r\n\r\nHKEY_CURRENT_USER\\Lxss\\{9b}\r\n    DistributionName    REG_SZ    Debian\r\n";
+
+    /// A terminal agent Noyce has no preset for is looked for by its own scan: the shared scan
+    /// does not look for it, so its answer ("not found") must not refuse the launch. A name
+    /// `wsl.exe` would refuse keeps this test from starting anything.
+    #[test]
+    fn a_program_the_shared_scan_skips_gets_its_own_scan() {
+        let distro = "Noyce Seed";
+        let shared = noyce_core::agent_cli::CliScan {
+            found: vec![("aider".into(), "/usr/bin/aider".into())],
+            path: None,
+            userns: None,
+        };
+        SCANS.lock().expect("scans").push((
+            distro.to_owned(),
+            std::time::Instant::now(),
+            Some(std::sync::Arc::new(shared.clone())),
+        ));
+        assert_eq!(cli_scan(distro, "aider").as_deref(), Some(&shared));
+        assert_eq!(cli_scan(distro, "mytool"), None);
+        forget_agent_clis(distro);
+    }
 
     /// The scan runs the user's login shell with the shared script and every agent program as
     /// separate arguments (never spliced into the script), and refuses unsafe distro names.

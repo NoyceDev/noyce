@@ -71,7 +71,8 @@ pub(crate) enum WorktreeError {
     Io(String),
     #[error("{0}")]
     LowDiskSpace(String),
-    /// The SSH target of a remote chat could not run the command: why, and the fix.
+    /// The place the repository lives (an SSH target, a WSL distro) could not run the command:
+    /// why, and the fix.
     #[error("{0}")]
     Remote(String),
 }
@@ -281,8 +282,15 @@ pub(crate) async fn run_env(
             stderr: ran.stderr.trim().to_owned(),
         });
     }
-    let native = noyce_platform::executables::workspace_command(program, dir, args)
-        .map_err(|error| WorktreeError::Io(error.to_string()))?;
+    let native =
+        noyce_platform::executables::workspace_command(program, dir, args).map_err(|error| {
+            // A stopped or missing WSL distro: its message already says what to do.
+            if error.kind() == std::io::ErrorKind::NotConnected {
+                WorktreeError::Remote(error.to_string())
+            } else {
+                WorktreeError::Io(error.to_string())
+            }
+        })?;
     let mut command = tokio::process::Command::from(native);
     // Signed in to GitHub in Noyce: `gh` works as that account. A GH_TOKEN the caller or the
     // environment already chose wins.
@@ -358,14 +366,15 @@ async fn git_succeeds(dir: &Path, args: &[&str]) -> Result<bool, WorktreeError> 
     Ok(run("git", dir, args).await?.ok)
 }
 
-/// The top folder of the git repository holding `dir`.
+/// The top folder of the git repository holding `dir`. Only git's own answer means "not a
+/// repository"; a place that could not run git (a stopped distro, an unreachable host) says so.
 pub(crate) async fn repo_top(dir: &Path) -> Result<PathBuf, WorktreeError> {
     git(dir, &["rev-parse", "--show-toplevel"])
         .await
         .map(PathBuf::from)
         .map_err(|error| match error {
-            WorktreeError::GitMissing => error,
-            _ => WorktreeError::NotGit,
+            WorktreeError::Git(_) => WorktreeError::NotGit,
+            other => other,
         })
 }
 
