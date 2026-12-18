@@ -175,6 +175,7 @@ export type RawSession = {
   name?: string | null;
   model?: string | null;
   project_name?: string;
+  project_id?: string;
   home_group?: string | null;
   archived?: boolean;
   hibernated?: boolean;
@@ -254,11 +255,12 @@ export function chatFromRow(raw: RawSession): Chat {
     model: raw.model || undefined,
     // Older desktops send no project name to the phone; the folder's name is the same thing.
     project,
+    ...(raw.project_id && { projectId: raw.project_id }),
     workspace: raw.repo_path || undefined,
     state: state(raw),
     lastAt: raw.last_event_at || '',
     subagents: (raw.subagents || []).map((child) => ({
-      ...chatFromRow({ ...child, parent_session_id: raw.id, agent: child.agent || raw.agent, project_name: project, repo_path: raw.repo_path || child.repo_path }),
+      ...chatFromRow({ ...child, parent_session_id: raw.id, agent: child.agent || raw.agent, project_name: project, project_id: raw.project_id, repo_path: raw.repo_path || child.repo_path }),
       parent: { id: raw.id, title },
     })),
     costUsd: raw.total_cost_usd,

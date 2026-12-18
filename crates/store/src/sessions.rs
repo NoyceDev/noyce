@@ -28,6 +28,9 @@ pub struct SessionListItem {
     pub surface_label: Option<String>,
     /// Project name.
     pub project_name: String,
+    /// The project's id, so a console tells apart projects that share a name.
+    #[serde(default)]
+    pub project_id: String,
     /// Model name.
     pub model: String,
     /// State (tool, thinking, awaiting_approval, idle, ended).
@@ -670,7 +673,8 @@ impl Database {
                 (SELECT kind FROM activity_event ae WHERE ae.session_id = s.id ORDER BY julianday(ae.timestamp) DESC, ae.id DESC LIMIT 1),
                 s.parent_session_id,
                 (SELECT tool_name FROM activity_event ae WHERE ae.session_id = s.id ORDER BY julianday(ae.timestamp) DESC, ae.id DESC LIMIT 1),
-                (SELECT MAX(ce.created_at) FROM chat_event ce WHERE ce.session_id = s.id AND ce.role = 'user')
+                (SELECT MAX(ce.created_at) FROM chat_event ce WHERE ce.session_id = s.id AND ce.role = 'user'),
+                s.project_id
             FROM page s
             LEFT JOIN usage_record u ON s.id = u.session_id
             GROUP BY s.id
@@ -767,6 +771,7 @@ impl Database {
                 agent,
                 surface: surface.clone(),
                 project_name,
+                project_id: row.get(22)?,
                 model,
                 state,
                 state_label: None,

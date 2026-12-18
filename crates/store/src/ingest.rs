@@ -344,6 +344,7 @@ mod tests {
             "/workspace/noyce",
             Some("main"),
         );
+        let p_id = p.id.clone();
         let s = Session {
             id: "claude-code:s1".to_owned(),
             agent: AgentId::ClaudeCode,
@@ -423,6 +424,8 @@ mod tests {
             .list_sessions_paginated(None, None, 0, 10)
             .expect("list all sessions paginated");
         assert_eq!(total_recent, 1);
+        // Each row names its project by id too: two projects may share a name.
+        assert_eq!(all_recent[0].project_id, p_id);
         let (ongoing, ongoing_count) = db
             .list_sessions_paginated(None, Some("ongoing"), 0, 10)
             .expect("ongoing idle session");

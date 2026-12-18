@@ -94,6 +94,8 @@ export interface Chat {
   /** Other ids this chat answers to (hosts, native sessions); a phone holding an older id still finds it. */
   aliasIds?: string[];
   project: string;
+  /** The project's id; older desktops send none. Two projects may share a name. */
+  projectId?: string;
   workspace?: string;
   state: ChatState;
   lastAt: string;
