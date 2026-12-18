@@ -18,6 +18,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/notifications"
+      published="2026-12-05"
       title="Notifications from Noyce on Desktop and Phone"
       answer="Noyce can notify you when an agent needs approval, hits an error, finishes long work or stops, and when a limit runs low, resets or a budget is near. Choose the events in Settings > Notifications; the same choices apply to the desktop and to every phone or browser that has notifications turned on."
     >

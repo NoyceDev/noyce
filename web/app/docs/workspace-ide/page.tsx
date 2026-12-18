@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/workspace-ide"
+      published="2026-12-02"
       title="Workspace IDE, Editor, Worktrees & Diff Review"
       answer="Noyce combines multi-agent chat with a full local workspace: a dockable 9x9 bento grid, Monaco code editor with local diagnostics, Quick Open and command palette, isolated Git worktrees, inline and side-by-side diff review with line comments, a Git pane with a pull request review loop, an embedded browser pane, terminal continuity, generic CLI agents, and per-provider account profiles."
     >

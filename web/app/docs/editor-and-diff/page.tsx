@@ -19,6 +19,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/editor-and-diff"
+      published="2026-12-05"
       title="Edit Files and Review Diffs with Line Comments"
       answer="Noyce opens project files in a code editor pane where you can read, edit and save them, and shows each change an agent made as a diff, inline or side by side. Comment on diff lines and send the comments to the agent as one review message, the way you would review a pull request."
     >

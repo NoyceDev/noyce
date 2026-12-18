@@ -81,6 +81,7 @@ export default function Page() {
     <DocPage
       path={path}
       updated="2026-12-18"
+      published="2026-12-05"
       title={title}
       answer="To connect Bitbucket to Claude Code, Codex or Antigravity, run the agent in Noyce and open Settings, Bitbucket: select Sign in with Bitbucket, or enter your Atlassian account email and a Bitbucket API token. Noyce then opens pull requests from the agent's branch, shows Bitbucket Pipelines results, approvals and comments, and lets you send failed builds and comments back to the agent, approve and merge. It works with Bitbucket Cloud, not Bitbucket Data Center."
     >

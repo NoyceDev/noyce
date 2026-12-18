@@ -19,6 +19,7 @@ export default function Page() {
     <DocPage
       path="/docs/worktrees"
       updated="2026-12-18"
+      published="2026-12-05"
       title="Git Worktrees for Each Agent"
       answer="A worktree is a second checkout of your repository on its own branch. When a chat runs in a worktree, the agent edits that copy and never touches your main checkout until you merge. Tick Isolate in worktree on the new chat screen, then use Overview > Actions to merge, open a pull request or discard the branch."
     >

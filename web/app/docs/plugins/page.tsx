@@ -19,6 +19,7 @@ export default function Page() {
     <DocPage
       path="/docs/plugins"
       updated="2026-12-18"
+      published="2026-12-05"
       title="Plugins: Themes, Prompts, Agents and Panels"
       answer="A Noyce plugin is a folder with a noyce-plugin.json file. It can add colour themes, prompts for the / menu of the message box, terminal agents for the agent picker and panels that open beside a chat. You add plugins in Settings > Plugins on your desktop, and Noyce shows what each one adds and may access before it is turned on."
     >

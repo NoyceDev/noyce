@@ -20,6 +20,7 @@ export default function Page() {
     <DocPage
       path="/docs/automations"
       updated="2026-12-18"
+      published="2026-12-05"
       title="Automations: Scheduled Tasks, Bots and Runs"
       answer="Automations lets agents work without you starting each chat. A scheduled task runs a prompt you wrote on a schedule, on its own, in its own worktree. A bot takes requests from other people on Slack, GitHub or Linear, and you approve each one. Runs shows every result, so you can open the chat and merge or discard the changes."
     >

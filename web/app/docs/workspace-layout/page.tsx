@@ -12,6 +12,7 @@ export default function Page() {
     <DocPage
       path="/docs/workspace-layout"
       updated="2026-12-18"
+      published="2026-12-05"
       title="Arrange the Workspace: Panes, Overview and Activity"
       answer="A chat in Noyce is a workspace: the conversation plus panes for the Overview, files, diffs, terminals, Git and a browser. Panes sit in a grid of up to nine. You can dock, move, group and resize them, save the arrangement as a preset, and open anything with Quick open. On a phone one pane shows at a time."
     >

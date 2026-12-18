@@ -18,6 +18,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/browser-pane"
+      published="2026-12-05"
       title="Browser Pane, Annotate and Preview Ports"
       answer="The Noyce desktop app has a built-in browser pane for previewing your app next to the chat. You and the agent share its tabs: the agent can open pages, read them, take screenshots, and click, type and scroll, always in view and stoppable, but it cannot read your passwords or cookies or type into card or bank fields. Preview ports shows each worktree's dev servers so you can open them in one click."
     >

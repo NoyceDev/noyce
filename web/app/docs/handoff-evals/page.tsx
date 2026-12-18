@@ -12,6 +12,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/handoff-evals"
+      published="2026-12-05"
       title="Handoff Evals: Check How Much Context Survives a Switch"
       answer="When a chat moves to another agent, Noyce hands over a short briefing instead of the whole transcript. Handoff evals score that briefing on sample conversations: did it keep the goals, the files and the unfinished work, stay within its length budget, and leave secrets out? They run on your computer, start no agent and use no quota."
     >

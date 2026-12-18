@@ -18,6 +18,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/tasks"
+      published="2026-12-05"
       title="Start Work from GitHub, Linear and Jira Issues"
       answer="Tasks, in the left pane, lists issues from GitHub, Linear and Jira in one page. Choose a source, keep Assigned to me on to see your own work, and select an issue to read it. Start in worktree opens a new chat on its own branch with the issue as the first message; Send gives it to a chat that is already working."
     >

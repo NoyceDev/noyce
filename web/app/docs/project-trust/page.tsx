@@ -12,6 +12,7 @@ export default function Page() {
     <DocPage
       path="/docs/project-trust"
       updated="2026-12-19"
+      published="2026-12-05"
       title={"Project trust: choose when agents ask"}
       answer={"Each project folder has one trust setting. It decides whether agents ask before they edit files or run commands. There are three levels: Ask, Trust edits and Trust fully. The setting covers the folder, its subfolders and its worktrees."}
     >

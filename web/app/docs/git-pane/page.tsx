@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/git-pane"
+      published="2026-12-05"
       title="Use the Git Pane: Branches, Commits and Stashes"
       answer="The Git pane is a small Git client for the chat's folder. Open it with the branch button in the chat toolbar or Ctrl+Shift+G, then switch or create branches, stage or discard whole files, hunks or single lines, commit or amend, pull, push or force push, finish a merge or rebase that stopped on conflicts, manage stashes, read recent commits and open a pull request. On a phone it opens as a full-screen sheet."
     >

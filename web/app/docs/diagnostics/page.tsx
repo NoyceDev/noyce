@@ -19,6 +19,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/diagnostics"
+      published="2026-12-05"
       title="Diagnose Problems with Doctor and Settings Diagnostics"
       answer="noyce doctor checks everything Noyce depends on: the agent CLIs, the Claude sign-in, where limits come from, the Claude Code hook, the daemon, disk space and keep-awake. Each check prints OK, WARN or FAIL with a fix. Settings > Diagnostics shows the same checks in the app."
     >

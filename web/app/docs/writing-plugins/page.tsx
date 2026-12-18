@@ -50,6 +50,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/writing-plugins"
+      published="2026-12-05"
       title="Writing a Noyce Plugin: Manifest and Panel API"
       answer="A plugin is a folder with noyce-plugin.json at its top. The manifest names the plugin, the Noyce versions it works with and what it contributes: themes, commands (prompts), agents (terminal agent presets), MCP servers to import and panels. Panels are HTML files in the folder that talk to Noyce with postMessage, limited to the permissions the manifest lists."
     >

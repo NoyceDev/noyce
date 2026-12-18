@@ -72,6 +72,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      published="2026-12-05"
       title={title}
       answer="A Noyce bot lets the people you choose ask an agent for work from Slack, GitHub or Linear. Requests from people on the bot's list start right away, unless you turn on Ask me first. The agent works in its own branch of your project, the bot posts the answer back in the same thread with secrets removed, and it can open a draft pull request that you merge yourself."
     >

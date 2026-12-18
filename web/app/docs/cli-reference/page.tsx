@@ -21,6 +21,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/cli-reference"
+      published="2026-12-05"
       title="Noyce CLI Reference"
       answer="The noyce command starts the app and its local daemon, reports usage and limits, sets up integrations, and scripts chats, worktrees and workers. Run noyce --help or noyce COMMAND --help for the same text. With no command, noyce opens the local console on port 41738."
     >

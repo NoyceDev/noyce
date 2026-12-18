@@ -75,6 +75,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      published="2026-12-05"
       title={title}
       answer="Noyce works with GitHub through the GitHub CLI (gh), so there is no token to paste into Noyce. Install gh, run gh auth login once, and Noyce uses that sign-in to open pull requests from agent work, show CI checks and review comments, send failures back to Claude Code, Codex or Antigravity, approve, merge, and list GitHub issues as tasks."
     >

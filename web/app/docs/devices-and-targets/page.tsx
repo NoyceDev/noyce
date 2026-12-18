@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/devices-and-targets"
+      published="2026-12-05"
       title="Test on Devices: Android, iOS and SSH"
       answer="The Devices section in a chat's Overview connects Noyce to an Android phone or emulator and an iOS Simulator. Machines you reach over SSH are in Settings, under Machines."
     >

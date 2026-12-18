@@ -12,6 +12,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/remote-and-extensibility"
+      published="2026-12-02"
       title="Remote Hosts, SSH, MCP, Plugins & Bots"
       answer="Noyce scales beyond one desk without giving up local-first privacy: opt-in push alerts and multi-host mobile companion, headless host enrollment, agents on SSH machines kept running in tmux, loopback SSH port forwarding, stdio MCP server and scoped MCP gateway, plugins, durable scheduled prompts, and bots that take approved requests from Slack, GitHub and Linear with owner-only instructions and redacted memory."
     >
