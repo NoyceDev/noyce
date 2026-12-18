@@ -122,7 +122,9 @@ for (const agent of ['codex', 'claude-code'] as const) {
   });
 }
 
-test('a model picked while the chat is idle shows at once, with no message sent and no reload (#703)', async ({ page, openApp, daemon }) => {
+// The daemon's switch reply and the model its list reports afterwards are stood in for (no agent
+// runs here): this checks the console's side, that the chip follows at once without a send or a reload.
+test('a model picked while the chat is idle shows at once from the stood-in switch, with no message sent and no reload (#703)', async ({ page, openApp, daemon }) => {
   const chat = await seededChat(daemon, /claude/);
   let picked: string | null = null;
   let sent = false;
