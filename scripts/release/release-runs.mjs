@@ -11,8 +11,7 @@ function gh(args) {
   return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
 }
 
-/** Blocks for `ms` milliseconds. */
-export function sleep(ms) {
+function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
@@ -52,19 +51,30 @@ export function newRun(before, after) {
   return after.find((run) => !known.has(run.databaseId));
 }
 
+/** Calls `find` about 30 times, 2 s apart, until it returns a run; throws if none appears. */
+export function pollForRun(find, what, wait = sleep) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const run = find();
+    if (run) return run;
+    wait(2000);
+  }
+  throw new Error(`No run appeared for ${what}.`);
+}
+
 /** Starts `workflow` on `ref`, checks the new run builds `commit`, and returns its id. */
 export function startRun(workflow, ref, commit, fields = []) {
   const before = dispatchedRuns(workflow);
   gh(['workflow', 'run', workflow, '--ref', ref, ...fields.flatMap((field) => ['-f', field])]);
-  for (let attempt = 0; attempt < 30; attempt++) {
-    const run = newRun(before, dispatchedRuns(workflow));
-    if (run) {
-      assertBuiltCommit(run, commit);
-      return String(run.databaseId);
-    }
-    sleep(2000);
-  }
-  throw new Error(`Started ${workflow} on ${ref} but could not find the run.`);
+  const run = pollForRun(() => newRun(before, dispatchedRuns(workflow)), `${workflow} on ${ref}`);
+  assertBuiltCommit(run, commit);
+  return String(run.databaseId);
+}
+
+/** Waits for the ci.yml run of `headSha` on `branch` to appear, then for it to pass. */
+export function waitForBranchCi(branch, headSha) {
+  const run = pollForRun(() => JSON.parse(gh(['run', 'list', '--workflow', 'ci.yml', '--branch', branch, '--limit', '20', '--json', 'databaseId,headSha']))
+    .find((candidate) => candidate.headSha === headSha), `ci.yml on ${branch} at ${headSha}`);
+  waitForRun(run.databaseId);
 }
 
 /** Throws unless the run built `commit`. */

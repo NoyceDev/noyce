@@ -48,7 +48,7 @@ import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, existsSync
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertEmbedsKey, assertRunBuilt, sleep, updatePublicKey, waitForPackaging, waitForRun } from './release-runs.mjs';
+import { assertEmbedsKey, assertRunBuilt, updatePublicKey, waitForBranchCi, waitForPackaging, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dryRun = process.argv.includes('--dry-run');
@@ -112,10 +112,6 @@ function run(command, args, options = {}) {
     throw new Error(`${label} failed (exit ${result.status}):\n${result.stderr || result.stdout}`);
   }
   return result.stdout;
-}
-
-function runJson(command, args) {
-  return JSON.parse(run(command, args));
 }
 
 let version = '';
@@ -365,9 +361,8 @@ if (!dryRun) {
     '--body', 'Record SHA-256 checksums for all release assets.'], { mutates: true }).trim();
   log('release', `checksums PR: ${prUrl}`);
   const prNumber = prUrl.split('/').pop();
-  sleep(10000);
-  const prRun = runJson('gh', ['run', 'list', '--branch', branch, '--limit', '1', '--json', 'databaseId'])[0];
-  if (prRun) execFileSync('gh', ['run', 'watch', String(prRun.databaseId), '--exit-status'], { cwd: root, stdio: 'inherit' });
+  // Never merge without a watched, green CI run of this exact commit.
+  waitForBranchCi(branch, run('git', ['rev-parse', 'HEAD']).trim());
   run('gh', ['pr', 'merge', prNumber, '--squash', '--delete-branch=false'], { mutates: true });
   run('git', ['checkout', 'main']);
   run('git', ['pull', '--ff-only', 'origin', 'main']);

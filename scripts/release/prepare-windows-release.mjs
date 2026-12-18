@@ -46,6 +46,8 @@ try {
   const tagCommit = (remoteTag.find(([, name]) => name.endsWith('^{}')) ?? remoteTag[0])?.[0];
   if (tagCommit && tagCommit !== commit) throw new Error(`Tag v${version} already points at ${tagCommit}, not ${commit}.`);
   if (packageRun) {
+    git(['fetch', 'origin', 'main']);
+    try { git(['merge-base', '--is-ancestor', commit, 'origin/main']); } catch { throw new Error(`HEAD (${commit}) is not on origin/main; only a commit on main can be released.`); }
     assertRunBuilt(packageRun, commit);
     assertRunBuilt(npmRun, commit);
   } else {

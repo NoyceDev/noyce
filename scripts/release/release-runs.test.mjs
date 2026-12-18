@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { assertBuiltCommit, assertEmbedsKey, failedPackagingJobs, newRun, updatePublicKey } from './release-runs.mjs';
+import { assertBuiltCommit, assertEmbedsKey, failedPackagingJobs, newRun, pollForRun, updatePublicKey } from './release-runs.mjs';
 
 test('failedPackagingJobs gates only on packaging jobs', () => {
   const passed = { conclusion: 'success' };
@@ -53,4 +53,14 @@ test('assertEmbedsKey finds the key in a binary in either case', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('pollForRun throws when no run appears, so nothing merges unwatched', () => {
+  let tries = 0;
+  const waits = [];
+  assert.throws(() => pollForRun(() => { tries++; return undefined; }, 'ci.yml on chore/v9.9.9-checksums', (ms) => waits.push(ms)), /No run appeared for ci\.yml on chore\/v9\.9\.9-checksums/);
+  assert.equal(tries, 30);
+  assert.ok(waits.every((ms) => ms === 2000));
+  let calls = 0;
+  assert.deepEqual(pollForRun(() => (++calls === 3 ? { databaseId: 5 } : undefined), 'x', () => {}), { databaseId: 5 });
 });
