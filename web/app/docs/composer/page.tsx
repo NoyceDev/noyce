@@ -19,6 +19,8 @@ export default function Page() {
         <p>{"Select the agent button in the bar. The Agent menu lists Claude Code, Codex and Antigravity with how much of their limit is left, and the models of the selected agent. Installed terminal agents appear under Generic CLIs (raw terminal). Limits for every agent shows every limit window with its reset or run-out time; run-out times are estimates at your current pace."}</p>
         <p>{"Claude models show the version your chats last ran them on, such as Opus 5.5, rather than the bare name the Claude CLI lists."}</p>
         <p>{"If the model list cannot load, Noyce says so and the agent's default model is used."}</p>
+        <p>{"A model you switch to shows on the chat at once, before its next turn. A chat started or continued without a pick shows the model its agent reports, and a model changed later in the agent's own terminal shows once Noyce reads it."}</p>
+        <p>{"Text you have not sent stays in each chat's box on this device, through a reload. Deleting the chat removes it, and signing out of the website or phone app clears all of it."}</p>
       </section>
       <section>
         <h2>{"Thinking effort"}</h2>
@@ -27,7 +29,7 @@ export default function Page() {
       <section>
         <h2>{"On the new chat screen"}</h2>
         <ul>
-          <li>{"The box opens with your last project folder and your last agent already picked, so you can type and send. Continue above it reopens your most recent chat that Noyce can carry on; it is not shown when there is none."}</li>
+          <li>{"The box opens with your last project folder and your last agent already picked, so you can type and send. Continue above it reopens your most recent chat that Noyce can carry on: one Noyce runs, or a terminal chat it can move in with Continue here. It is not shown when there is none."}</li>
           <li>{"The folder chip above the box shows the folder, and where it runs when that is not this computer. Its menu lists recent project folders for that place, Browse folders... to pick another, Start from a repository..., and Runs on: This computer, a WSL distribution, or an SSH machine you added in Settings, Machines. A folder brings its own place, and a place brings its newest folder."}</li>
           <li>{"Start from a repository... opens a picker with your five most recent GitHub, GitLab or Bitbucket repositories once you have signed in to them in Settings; search to find the rest, or choose Clone URL to paste an address. Pick a branch, then Use repository. Noyce clones it, makes the chat's worktree and asks how far to trust the project before the agent starts. On an SSH machine the clone goes to that machine; see Agents on a remote machine over SSH."}</li>
           <li>{"Options, next to Send, holds Compare with, Isolate in worktree and Account. With Compare on, you can also pick the second agent's model, effort and profile there. Account starts the agent with another account profile; a chat keeps that profile, also when it resumes. See account profiles. The button shows what is turned on."}</li>
