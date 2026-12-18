@@ -48,6 +48,8 @@
 // live ones stay up. Step 7 skips the deploy when the
 // site already serves this release's latest.json and SHA256SUMS, and the Scoop, Homebrew and npm
 // steps skip what is already at this version.
+// Re-run with the same flags and APK: once the release is published, a run whose SHA256SUMS would differ
+// from main's stops before step 5.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, createPublicKey, verify } from 'node:crypto';
@@ -292,6 +294,28 @@ export function sha256Lines(dir, skip) {
     .join('\n') + '\n';
 }
 
+/**
+ * Throws when this run's SHA256SUMS lines (`fresh`) differ from the ones main records for `version` and its GitHub
+ * release is published: a re-run would then open a second checksums PR and replace the live SHA256SUMS. Passing
+ * --android-apk on one run and not the other is the usual cause.
+ */
+export function assertPublishedChecksumsKept(version, fresh, cwd = root) {
+  const recorded = spawnSync('git', ['show', `HEAD:web/public/downloads/SHA256SUMS-v${version}.txt`], { cwd, encoding: 'utf8' });
+  if (recorded.status !== 0 || recorded.stdout === fresh) return; // not recorded yet (the first run), or unchanged
+  const view = spawnSync('gh', ['release', 'view', `v${version}`, '--json', 'isDraft'], { cwd, encoding: 'utf8' });
+  if (view.status !== 0 && !/release not found/i.test(view.stderr)) throw new Error(`Could not check whether GitHub release v${version} is published (gh release view), and this run's checksums differ from main's; try again.`);
+  if (view.status !== 0 || JSON.parse(view.stdout).isDraft) return;
+  const sums = (text) => new Map(text.split('\n').filter(Boolean).map((line) => line.split('  ').reverse()));
+  const [was, now] = [sums(recorded.stdout), sums(fresh)];
+  const list = (names, what) => (names.length ? [`${names.join(', ')} ${what}`] : []);
+  const diff = [
+    ...list([...was.keys()].filter((name) => !now.has(name)), 'missing this time'),
+    ...list([...now.keys()].filter((name) => !was.has(name)), 'not in the published set'),
+    ...list([...now.keys()].filter((name) => was.has(name) && was.get(name) !== now.get(name)), 'with another SHA-256'),
+  ];
+  throw new Error(`GitHub release v${version} is published, so its checksums cannot change, but this run's differ from SHA256SUMS-v${version}.txt on main: ${diff.join('; ')}. Run this again with the flags the run that published it used (pass the same APK to --android-apk if it had one).`);
+}
+
 // The signed manifest must name the exact installers and console bundle this release ships.
 export function assertManifestInstallers(manifest, bytesByPlatform) {
   for (const [platform, bytes] of Object.entries(bytesByPlatform)) {
@@ -527,6 +551,7 @@ try {
   }
 
   const checksumLines = sha256Lines(final, ['SHA256SUMS', `SHA256SUMS-v${version}.txt`]);
+  assertPublishedChecksumsKept(version, checksumLines);
   writeFileSync(path.join(downloads, 'SHA256SUMS'), checksumLines);
   writeFileSync(path.join(downloads, `SHA256SUMS-v${version}.txt`), checksumLines);
   writeFileSync(path.join(final, 'SHA256SUMS'), checksumLines);

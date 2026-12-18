@@ -401,3 +401,45 @@ test('a checksums PR whose CI fails is closed, and the checkout goes back to mai
     f.done();
   }
 });
+
+test('assertPublishedChecksumsKept refuses to change the checksums of a published release', { skip: process.platform === 'win32' }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-sums-kept-'));
+  const PATH = process.env.PATH;
+  try {
+    const repo = path.join(dir, 'repo');
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+    mkdirSync(path.join(repo, 'web/public/downloads'), { recursive: true });
+    git('init', '-q');
+    const withoutApk = `${'aa'.repeat(32)}  Noyce-Setup.exe\n`;
+    const withApk = `${withoutApk}${'bb'.repeat(32)}  noyce-android-2.3.3.apk\n`;
+    // Not recorded on main yet: the first run.
+    assert.doesNotThrow(() => assertPublishedChecksumsKept('2.3.3', withApk, repo));
+    writeFileSync(path.join(repo, 'web/public/downloads/SHA256SUMS-v2.3.3.txt'), withApk);
+    git('add', '-A');
+    git('commit', '-q', '-m', 'checksums');
+    // A stand-in gh: RELEASE is published, draft or missing.
+    writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+case "$RELEASE" in
+  missing) echo 'release not found' >&2; exit 1 ;;
+  draft) echo '{"isDraft":true}' ;;
+  *) echo '{"isDraft":false}' ;;
+esac
+`);
+    chmodSync(path.join(dir, 'gh'), 0o755);
+    process.env.PATH = `${dir}${path.delimiter}${PATH}`;
+    process.env.RELEASE = 'published';
+    assert.doesNotThrow(() => assertPublishedChecksumsKept('2.3.3', withApk, repo));
+    assert.throws(() => assertPublishedChecksumsKept('2.3.3', withoutApk, repo), /v2\.3\.3 is published.*noyce-android-2\.3\.3\.apk missing this time.*--android-apk/);
+    assert.throws(() => assertPublishedChecksumsKept('2.3.3', `${withApk}${'cc'.repeat(32)}  extra.zip\n`, repo), /extra\.zip not in the published set/);
+    assert.throws(() => assertPublishedChecksumsKept('2.3.3', withApk.replace('aa'.repeat(32), 'dd'.repeat(32)), repo), /Noyce-Setup\.exe with another SHA-256/);
+    // Not public yet: a re-run may still change them.
+    for (const release of ['draft', 'missing']) {
+      process.env.RELEASE = release;
+      assert.doesNotThrow(() => assertPublishedChecksumsKept('2.3.3', withoutApk, repo));
+    }
+  } finally {
+    process.env.PATH = PATH;
+    delete process.env.RELEASE;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
