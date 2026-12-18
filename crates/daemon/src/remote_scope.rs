@@ -302,11 +302,33 @@ fn folder_fields(kind: &str) -> &'static [&'static str] {
 
 /// Refuses a Remote command that names a folder outside every known project (see [`folder_known`]).
 fn folder_refusal(db: &Database, kind: &str, request: &Value) -> Option<Value> {
-    let named: Vec<&str> = folder_fields(kind)
+    // A scheduled task on an SSH machine names a folder there: it is checked as that machine's
+    // folder, never as one on this computer.
+    let machine = matches!(kind, "automation_job_create" | "automation_job_update")
+        .then(|| request.get("machine_id").and_then(Value::as_str))
+        .flatten()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let target = match machine {
+        Some(id) => match crate::ssh::load_targets(db)
+            .into_iter()
+            .find(|t| t.id == id)
+        {
+            Some(target) => Some(target),
+            // An unknown machine is refused when the task is saved.
+            None => return None,
+        },
+        None => None,
+    };
+    let named: Vec<String> = folder_fields(kind)
         .iter()
         .filter_map(|field| request.get(*field).and_then(Value::as_str))
         .map(str::trim)
         .filter(|path| !path.is_empty())
+        .map(|path| match &target {
+            Some(target) => crate::ssh_remote::workspace_label(target, path),
+            None => path.to_owned(),
+        })
         .collect();
     if named.is_empty() {
         return None;
@@ -359,10 +381,20 @@ pub(crate) fn known_folders(db: &Database) -> Vec<String> {
             add_known(&mut known, bot["repo"].as_str().unwrap_or(""));
         }
     }
-    for job in crate::repo_triggers::load_jobs(db).unwrap_or_default() {
-        add_known(&mut known, &job.repo);
-    }
     let targets = crate::ssh::load_targets(db);
+    for job in crate::repo_triggers::load_jobs(db).unwrap_or_default() {
+        // A scheduled task on an SSH machine knows that machine's folder, not this computer's.
+        match &job.machine_id {
+            None => add_known(&mut known, &job.repo),
+            Some(id) => {
+                if let Some(target) = targets.iter().find(|t| &t.id == id) {
+                    known.push(crate::project_trust::normalize(
+                        &crate::ssh_remote::workspace_label(target, &job.repo),
+                    ));
+                }
+            }
+        }
+    }
     for target in &targets {
         known.push(crate::project_trust::normalize(
             &crate::ssh_remote::workspace_label(target, &target.cwd),
@@ -741,6 +773,45 @@ mod tests {
         .expect("bot");
         assert!(!refused(
             json!({"type": "bot_connector_save", "repo": bot_folder})
+        ));
+    }
+
+    #[test]
+    fn a_scheduled_task_on_an_ssh_machine_names_a_folder_there() {
+        let db = Database::open_in_memory().expect("db");
+        db.conn_execute_pref(
+            "ssh_targets",
+            r#"[{"id":"vm","host":"vm.example","user":"dev","cwd":"/srv/site"}]"#,
+        )
+        .expect("ssh target");
+        let refused = |request: Value| {
+            remote_refusal(&db, &request).is_some_and(|reply| reply["message"] == UNKNOWN_FOLDER)
+        };
+        for kind in ["automation_job_create", "automation_job_update"] {
+            // The machine's project folder, and folders inside it, are known there.
+            assert!(!refused(
+                json!({"type": kind, "machine_id": "vm", "repo": "/srv/site/app"})
+            ));
+            assert!(refused(
+                json!({"type": kind, "machine_id": "vm", "repo": "/etc"})
+            ));
+            // The same path on this computer is not a project.
+            assert!(refused(json!({"type": kind, "repo": "/srv/site"})));
+        }
+        // A saved task on the machine does not make its folder known on this computer.
+        let job = json!([{"id": "auto-1", "name": "Nightly", "repo": "/opt/tools",
+            "trigger_kind": "interval", "interval_minutes": 60, "timezone_offset_minutes": 0,
+            "prompt": "Run the tests.", "paused": false, "cancelled": false,
+            "requires_approval": false, "next_run_at": "2026-12-18T00:00:00Z",
+            "last_run_at": null, "last_run_key": null, "machine_id": "vm"}]);
+        db.conn_execute_pref("automation_jobs", &job.to_string())
+            .expect("job");
+        assert_eq!(crate::repo_triggers::load_jobs(&db).expect("jobs").len(), 1);
+        assert!(refused(
+            json!({"type": "automation_job_create", "repo": "/opt/tools"})
+        ));
+        assert!(!refused(
+            json!({"type": "automation_job_create", "machine_id": "vm", "repo": "/opt/tools"})
         ));
     }
 }
