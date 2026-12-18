@@ -75,6 +75,16 @@ export function noticeBodies(reply: unknown): string[] {
     .slice(0, 5);
 }
 
+/**
+ * Claims the daemon's pending notices. A claim marks them shown, so nothing is claimed where this
+ * system cannot show a notification (the daemon then uses its own helper), and the wait is longer
+ * than a plain request's: a reply that arrives after the wait is lost.
+ */
+export async function claimNotices(baseUrl: string, canShow: boolean, request: typeof daemonRequest = daemonRequest): Promise<string[]> {
+  if (!canShow) return [];
+  return noticeBodies(await request(baseUrl, 'POST', '/api/v1/notifications/claim', 15_000));
+}
+
 /** Authenticated request to the local daemon; resolves parsed JSON, or null on any failure (fail open). */
 export function daemonRequest(baseUrl: string, method: 'GET' | 'POST', route: string, timeout = 3000, body?: unknown): Promise<unknown> {
   return new Promise(resolve => {

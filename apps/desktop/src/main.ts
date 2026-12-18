@@ -12,7 +12,7 @@ import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
 import { activationArguments, workspaceLaunchHash, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayBadgeName, trayTooltip, windowChrome } from './security';
 import { handleLinks } from './links';
-import { childRunning, dataHome, readDaemon, daemonRequest, noticeBodies, startDaemon } from './daemon-client';
+import { childRunning, claimNotices, dataHome, readDaemon, daemonRequest, startDaemon } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
 import { formatTrayMenu, formatTrayTooltip, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
@@ -601,7 +601,7 @@ async function start(): Promise<void> {
       }
       currentDaemonUrl = nextUrl;
       await refreshTray(nextUrl);
-      for (const body of noticeBodies(await daemonRequest(nextUrl, 'POST', '/api/v1/notifications/claim'))) notify(body);
+      for (const body of await claimNotices(nextUrl, Notification.isSupported())) notify(body);
     } catch {
       currentDaemonUrl = '';
       trayLimitsTooltip = null;

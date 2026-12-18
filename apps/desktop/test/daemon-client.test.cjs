@@ -131,6 +131,17 @@ test('only bounded plain-text notice bodies are shown', () => {
   assert.equal(noticeBodies({ messages: Array(9).fill('n') }).length, 5);
 });
 
+test('notices are claimed only where they can be shown, with a longer wait', async () => {
+  const { claimNotices } = require('../dist/daemon-client.js');
+  const calls = [];
+  const request = async (...args) => { calls.push(args); return { messages: ['Turn finished'] }; };
+  assert.deepEqual(await claimNotices('http://127.0.0.1:1/?token=t', false, request), []);
+  assert.equal(calls.length, 0, 'an unsupported system leaves the notices to the daemon');
+  assert.deepEqual(await claimNotices('http://127.0.0.1:1/?token=t', true, request), ['Turn finished']);
+  assert.equal(calls[0][2], '/api/v1/notifications/claim');
+  assert.ok(calls[0][3] > 3000, 'waits longer than a plain request');
+});
+
 test('the daemon is started holding nothing in the data folder', () => {
   const main = require('node:fs').readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');
   const spawnCall = main.slice(main.indexOf("spawn(binary, ['daemon']"), main.indexOf('child.on(\'error\''));
