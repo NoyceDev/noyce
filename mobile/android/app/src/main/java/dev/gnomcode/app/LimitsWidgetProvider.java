@@ -53,7 +53,7 @@ public class LimitsWidgetProvider extends AppWidgetProvider {
                 String reset = runsOut.isEmpty() ? WidgetData.resetLabel(item.optString("resets_at", "")) : "runs out " + runsOut;
                 boolean exact = runsOut.isEmpty() && "exact".equals(item.optString("basis"));
                 v.setProgressBar(row[2], 100, left, false);
-                v.setTextViewText(row[3], String.format(Locale.US, "%d%% left%s%s", left, reset.isEmpty() ? "" : " · " + reset, exact ? "" : " · EST"));
+                v.setTextViewText(row[3], String.format(Locale.US, "%s%d%% left%s", exact ? "" : "about ", left, reset.isEmpty() ? "" : " · " + reset));
             }
         }
         v.setViewVisibility(R.id.empty, count == 0 ? View.VISIBLE : View.GONE);
