@@ -32,7 +32,7 @@ jobs:
             asset: linux-x86_64-musl.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Require release verification key
         shell: bash
         run: '[[ "$NOYCE_UPDATE_PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]'
@@ -40,10 +40,10 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       # Pinned like ci.yml's two cargo-about installs; move all three together.
@@ -89,7 +89,7 @@ jobs:
             echo 'Expected a static musl executable'; exit 1
           fi
           node scripts/smoke/run-packaged-smoke.mjs --binary target/${{ matrix.target }}/release/noyce
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-extra-${{ matrix.platform }}
           # A re-run of this job replaces the copy its failed attempt uploaded.
@@ -111,7 +111,7 @@ jobs:
               *) tar -tzf "$file" > /dev/null ;;
             esac
           done
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-archive-${{ matrix.platform }}
           overwrite: true
