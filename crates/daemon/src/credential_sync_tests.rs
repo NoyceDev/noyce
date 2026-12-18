@@ -383,7 +383,7 @@ fn every_agent_has_a_sign_in_file_or_a_reason_and_a_bad_file_is_never_sent_or_wr
     }
     // Codex in keyring mode keeps no auth.json: nothing to sync.
     let codex = tempfile::tempdir().expect("codex home");
-    assert!(codex_uses_file(codex.path()));
+    assert_eq!(codex_uses_file(codex.path()), Some(true));
     for (config, file) in [
         ("model = \"x\"\n", true),
         ("cli_auth_credentials_store = \"file\"\n", true),
@@ -395,7 +395,7 @@ fn every_agent_has_a_sign_in_file_or_a_reason_and_a_bad_file_is_never_sent_or_wr
         ),
     ] {
         std::fs::write(codex.path().join("config.toml"), config).expect("config");
-        assert_eq!(codex_uses_file(codex.path()), file, "{config}");
+        assert_eq!(codex_uses_file(codex.path()), Some(file), "{config}");
     }
 }
 
@@ -982,6 +982,36 @@ fn claude_codes_account_is_read_where_claude_code_keeps_it() {
     assert_eq!(named(&files), None, "not the home folder's");
     write(work.join(".claude.json"), "acct-work");
     assert_eq!(named(&files), Some("acct-work ".into()));
+}
+
+/// A sign-in or a Codex `config.toml` that could not be read is not a missing one: it is never
+/// taken as signed out, or as Codex keeping its sign-in in a file, here or on another machine.
+#[test]
+fn an_unreadable_sign_in_or_codex_config_is_not_a_missing_one() {
+    let codex = tempfile::tempdir().expect("codex home");
+    std::fs::create_dir(codex.path().join("config.toml")).expect("unreadable");
+    assert_eq!(codex_uses_file(codex.path()), None, "unreadable config");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let host = Host::new(A);
+        host.sign_in("opencode", SECRET);
+        let dir = host.path("opencode").parent().expect("dir").to_owned();
+        let mode = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        mode(0o000);
+        // Root reads it anyway: nothing to check then.
+        let locked = std::fs::read(host.path("opencode")).is_err();
+        let read = host.files.read("opencode");
+        mode(0o755);
+        assert!(!locked || read.is_err(), "unreadable sign-in: {read:?}");
+        let home = tempfile::tempdir().expect("home");
+        std::fs::create_dir_all(home.path().join(".codex").join("config.toml")).expect("dir");
+        for script in [read_script("codex"), write_script("codex")] {
+            assert_eq!(run_script(home.path(), &script, &["2"], b"{}").0, 5);
+        }
+    }
 }
 
 /// The state file of the previous version (machines hold only hashes) loads as it was.

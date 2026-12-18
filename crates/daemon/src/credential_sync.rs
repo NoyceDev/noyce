@@ -133,6 +133,7 @@ pub(crate) struct Files(
 const CLAUDE_KEYCHAIN: &str = "Not available on a Mac: Claude Code keeps its sign-in in the macOS Keychain, which Noyce does not read.";
 const ANTIGRAVITY_KEYRING: &str = "Not available: Antigravity keeps its sign-in in the system keyring, which Noyce does not read. Sign in on each machine with agy login (agy login --no-browser over SSH).";
 const CODEX_KEYRING: &str = "Not available here: Codex is set to keep its sign-in in the system keyring (cli_auth_credentials_store in its config.toml), which Noyce does not read.";
+const CODEX_CONFIG_UNREAD: &str = "Could not read Codex's config.toml, so Noyce cannot tell where Codex keeps its sign-in; trying again next round.";
 /// An SSH machine where the agent keeps its sign-in somewhere Noyce does not read (script exit 4).
 const NOT_A_FILE_THERE: &str =
     "not available there: that machine keeps this sign-in in its system keychain.";
@@ -161,10 +162,10 @@ impl Files {
             Ok(env("CLAUDE_CONFIG_DIR", home.join(".claude")).join(".credentials.json"))
         };
         let codex_home = env("CODEX_HOME", home.join(".codex"));
-        let codex = if codex_uses_file(&codex_home) {
-            Ok(codex_home.join("auth.json"))
-        } else {
-            Err(CODEX_KEYRING)
+        let codex = match codex_uses_file(&codex_home) {
+            Some(true) => Ok(codex_home.join("auth.json")),
+            Some(false) => Err(CODEX_KEYRING),
+            None => Err(CODEX_CONFIG_UNREAD),
         };
         let opencode = env("XDG_DATA_HOME", home.join(".local").join("share"))
             .join("opencode")
@@ -195,7 +196,8 @@ impl Files {
             Ok(chunk) => valid(&chunk.bytes)
                 .then_some(Some(chunk.bytes))
                 .ok_or("The sign-in file is not complete; trying again next round."),
-            Err(_) if !path.exists() => Ok(None),
+            // Not `!exists()`: that is also true when the folder cannot be read.
+            Err(_) if matches!(path.try_exists(), Ok(false)) => Ok(None),
             Err(_) => Err("Could not read the sign-in file."),
         }
     }
@@ -232,12 +234,15 @@ impl Files {
 }
 
 /// Codex keeps `auth.json` unless its config.toml sets `cli_auth_credentials_store` to another
-/// store (`keyring`, `auto`).
-fn codex_uses_file(codex_home: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(codex_home.join("config.toml")) else {
-        return true;
+/// store (`keyring`, `auto`). `None`: config.toml is there but could not be read.
+fn codex_uses_file(codex_home: &Path) -> Option<bool> {
+    let text = match std::fs::read_to_string(codex_home.join("config.toml")) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(true),
+        Err(_) => return None,
     };
-    text.lines()
+    let file = text
+        .lines()
         .map(str::trim)
         .take_while(|line| !line.starts_with('['))
         .filter_map(|line| line.strip_prefix("cli_auth_credentials_store"))
@@ -250,7 +255,8 @@ fn codex_uses_file(codex_home: &Path) -> bool {
                 .trim()
                 .trim_matches(['"', '\''])
         })
-        .all(|value| value == "file")
+        .all(|value| value == "file");
+    Some(file)
 }
 
 /// A sign-in file is a JSON object no larger than the sync limit.
@@ -800,14 +806,15 @@ fn account_of(item: &str, bytes: &[u8], profile: Option<&[u8]>) -> Option<String
     Some(format!("{account} {user}"))
 }
 
-/// The sign-in file of `item` on a POSIX machine, as `$f`. Exit 4: not kept in a file there.
+/// The sign-in file of `item` on a POSIX machine, as `$f`. Exit 4: not kept in a file there; 5:
+/// Codex's config.toml, which says where, could not be read.
 fn remote_file(item: &str) -> &'static str {
     match item {
         "claude-code" => {
             r#"[ "$(uname -s)" = Darwin ] && exit 4; f=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"#
         }
         "codex" => {
-            r#"c=${CODEX_HOME:-$HOME/.codex}; s=$(sed -n '/^[[:space:]]*\[/q;s/^[[:space:]]*cli_auth_credentials_store[[:space:]]*=[^a-z]*\([a-z]*\).*/\1/p' "$c/config.toml" 2>/dev/null); [ -z "$s" ] || [ "$s" = file ] || exit 4; f=$c/auth.json"#
+            r#"c=${CODEX_HOME:-$HOME/.codex}; t=$c/config.toml; if [ -e "$t" ] && ! { [ -f "$t" ] && [ -r "$t" ]; }; then exit 5; fi; s=$(sed -n '/^[[:space:]]*\[/q;s/^[[:space:]]*cli_auth_credentials_store[[:space:]]*=[^a-z]*\([a-z]*\).*/\1/p' "$t" 2>/dev/null); [ -z "$s" ] || [ "$s" = file ] || exit 4; f=$c/auth.json"#
         }
         "antigravity" => "exit 4",
         _ => r#"f=${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json"#,
