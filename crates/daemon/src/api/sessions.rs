@@ -952,6 +952,8 @@ fn hosted_session_rows_readonly(
                 "repo_path": r.repo_path,
                 "model": shown.as_ref().or(r.model.as_ref()),
                 "model_observed": observed.is_some() && shown.as_ref() == observed,
+                // The same rule as the listed rows: OpenCode and terminal agents keep theirs.
+                "can_switch_model": crate::agent_for_model("@default", Some(r.agent.as_str())).is_some(),
                 "started_at": r.started_at,
                 "child_pid": r.child_pid,
                 // The agent's own chat once it exists, so a list shows one row, not two.
@@ -1484,6 +1486,9 @@ fn list_session_rows(
                 row["repo_path"] = serde_json::json!(repo);
             }
             row["managed"] = serde_json::json!(managed);
+            // The same rule as the phone's rows, so Continue offers only chats Noyce can carry on.
+            row["can_continue_here"] =
+                serde_json::json!(!managed && crate::continue_here::possible(db, &s.id));
             // One id for the chat whichever id the row is listed under (its host before the
             // agent writes a transcript, the agent's own after), so a console keys it once.
             row["conversation_id"] =
@@ -2001,6 +2006,126 @@ mod tests {
                 );
             }
             noyce_pty::remove_session_record(&target.session_id);
+        }
+    }
+
+    /// The desktop list and the phone list say alike which chats Continue here can move into
+    /// Noyce: a terminal chat with a folder can, an IDE chat cannot, and a chat Noyce runs is
+    /// `managed` (the console offers those under Continue too).
+    #[tokio::test]
+    async fn every_chat_list_says_which_chats_can_continue_here() {
+        if !crate::isolated_home(
+            "api::sessions::tests::every_chat_list_says_which_chats_can_continue_here",
+        ) {
+            return;
+        }
+        let workspace = tempfile::tempdir().expect("repo");
+        let repo = workspace.path().to_string_lossy().into_owned();
+        let mut db = Database::open_in_memory().expect("db");
+        let now = chrono::Utc::now();
+        let project = noyce_core::Project::from_origin(None, &repo, None);
+        let session = |id: &str, agent, surface| noyce_core::Session {
+            id: id.into(),
+            agent,
+            surface,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: Some(id.into()),
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        use noyce_core::{AgentId, Surface};
+        let sessions = [
+            session("claude-code:term", AgentId::ClaudeCode, Surface::Cli),
+            session("codex:term", AgentId::Codex, Surface::Cli),
+            session("antigravity:ide", AgentId::Antigravity, Surface::Ide),
+            session("codex:mine", AgentId::Codex, Surface::Cli),
+        ];
+        let checkpoint = noyce_store::SourceCheckpoint {
+            file_path: "/fixture/continue.jsonl".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fixture".into(),
+            last_ingested_at: now,
+        };
+        db.commit_batch(
+            std::slice::from_ref(&project),
+            &sessions,
+            &[],
+            &[],
+            &[],
+            &checkpoint,
+        )
+        .expect("seed");
+        for s in &sessions {
+            db.record_session_cwd(&s.id, &repo).expect("cwd");
+        }
+        db.save_conversation_launch("codex:mine", "codex", &repo, None)
+            .expect("managed");
+        let expected = [
+            ("claude-code:term", false, true),
+            ("codex:term", false, true),
+            ("antigravity:ide", false, false),
+            ("codex:mine", true, false),
+        ];
+        let (rows, ..) =
+            super::list_session_rows(&db, &SessionQueryParams::default(), 0, 50).expect("rows");
+        let shared = Arc::new(Mutex::new(db));
+        let phone = crate::remote::dispatch(
+            &shared,
+            serde_json::json!({"type":"sessions","page":1,"limit":50}),
+        )
+        .await;
+        for (list, rows) in [
+            ("desktop", rows),
+            (
+                "phone",
+                phone["sessions"].as_array().cloned().unwrap_or_default(),
+            ),
+        ] {
+            for (id, managed, can) in expected {
+                let row = rows
+                    .iter()
+                    .find(|row| row["id"] == id || row["conversation_id"] == id)
+                    .cloned()
+                    .unwrap_or_default();
+                assert_eq!(row["managed"], managed, "{list}: {id} managed");
+                assert_eq!(row["can_continue_here"], can, "{list}: {id} can continue");
+            }
+        }
+    }
+
+    /// A chat just started, listed from its hosted row before its transcript lands, offers a
+    /// model or agent switch only when its agent has one (not OpenCode or a terminal agent).
+    #[test]
+    fn hosted_rows_say_whether_the_chat_can_switch_model() {
+        let db = Database::open_in_memory().expect("db");
+        let record = |agent: &str| noyce_pty::SessionRecord {
+            session_id: format!("host-{agent}"),
+            agent: agent.into(),
+            repo_path: "/work/app".into(),
+            model: None,
+            host_pid: 1,
+            child_pid: 2,
+            port: 1,
+            token: "fixture".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            native_id: None,
+            first_input_at: None,
+        };
+        for (agent, can) in [
+            ("claude", true),
+            ("codex", true),
+            ("agy", true),
+            ("opencode", false),
+            ("generic-cli:aider", false),
+        ] {
+            let rows =
+                super::hosted_session_rows_readonly(&db, &[], &[record(agent)]).expect("rows");
+            assert_eq!(rows["sessions"][0]["can_switch_model"], can, "{agent}");
         }
     }
 

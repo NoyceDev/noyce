@@ -139,8 +139,9 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   useEffect(() => () => { mounted.current = false; }, []);
   const [preview, setPreview] = useState<Preview | null>(null);
   const waiting = (chats || []).find((c) => c.state === 'waiting');
-  // Continue only offers a chat Noyce can carry on (not one that started in an IDE or the desktop app).
-  const recent = (chats || []).filter((c) => c !== waiting && c.canContinueHere !== false).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
+  // Continue only offers a chat Noyce can carry on: its own, or one Continue here can move in
+  // (not one that started in an IDE or the desktop app).
+  const recent = (chats || []).filter((c) => c !== waiting && (c.managed || c.canContinueHere === true)).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
 
   // Chats already started for the message being sent: when the agent started but the message
   // did not reach it, sending again reuses them instead of starting another agent.

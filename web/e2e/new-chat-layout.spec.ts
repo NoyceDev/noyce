@@ -160,17 +160,25 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
   });
 }
 
-test('Continue shows a chat Noyce can continue, on one line', async ({ page, openApp }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await world(page);
-  await openApp('#/');
-  const resume = page.getByRole('button', { name: /^Continue "/ });
-  await expect(resume).toBeVisible();
-  const line = await resume.evaluate((el) => parseFloat(getComputedStyle(el.querySelector('.t') ?? el).lineHeight) || 20);
-  expect((await box(resume)).height).toBeLessThanOrEqual(Math.max(44, line * 1.5 + 16));
-});
+// A chat Noyce runs (as the phone lists it: managed, and so never a Continue here candidate) and a
+// terminal chat Continue here can move in (as the desktop lists it) are both offered.
+for (const [what, chat] of [['a chat Noyce runs', { managed: true, can_continue_here: false }], ['a terminal chat it can move in', { managed: false, can_continue_here: true }]] as const) {
+  test(`Continue shows ${what}, on one line`, async ({ page, openApp }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await world(page, { chat });
+    await openApp('#/');
+    const resume = page.getByRole('button', { name: /^Continue "/ });
+    await expect(resume).toBeVisible();
+    const line = await resume.evaluate((el) => parseFloat(getComputedStyle(el.querySelector('.t') ?? el).lineHeight) || 20);
+    expect((await box(resume)).height).toBeLessThanOrEqual(Math.max(44, line * 1.5 + 16));
+  });
+}
 
-for (const [what, chat] of [['only chats Noyce cannot continue', { can_continue_here: false }], ['no chats', null]] as const) {
+for (const [what, chat] of [
+  ['only chats Noyce cannot continue', { managed: false, can_continue_here: false }],
+  ['only outside chats it has not checked', { managed: false, can_continue_here: undefined }],
+  ['no chats', null],
+] as const) {
   test(`Continue is not shown with ${what}`, async ({ page, openApp }) => {
     await world(page, { chat });
     await openApp('#/');

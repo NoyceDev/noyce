@@ -77,6 +77,12 @@ pub(crate) struct ResumePlan {
     pub(crate) native_id: String,
 }
 
+/// True when Continue here can move this outside chat into Noyce, now or once its own terminal
+/// lets go of it. The chat lists send it as `can_continue_here`.
+pub(crate) fn possible(db: &Database, id: &str) -> bool {
+    matches!(plan(db, id), Ok(_) | Err(ContinueHereError::StillRunning))
+}
+
 /// Validates an imported session and returns how to resume it. Pure: starts nothing.
 pub(crate) fn plan(db: &Database, id: &str) -> Result<ResumePlan, ContinueHereError> {
     if id.is_empty() || id.len() > 128 {

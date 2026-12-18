@@ -3824,7 +3824,7 @@ fn conversation_sessions_inner(
             });
         }
         let can_continue_here =
-            !managed && observed.is_some_and(|s| crate::continue_here::plan(db, &s.id).is_ok());
+            !managed && observed.is_some_and(|s| crate::continue_here::possible(db, &s.id));
         row["can_prompt"] = json!(can_prompt);
         row["can_resume"] = json!(can_resume);
         row["can_continue_here"] = json!(can_continue_here);
