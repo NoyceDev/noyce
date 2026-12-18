@@ -692,8 +692,17 @@ async fn fetch_claude_detailed(client: &reqwest::Client) -> Result<PollOutcome, 
     let now_ms = chrono::Utc::now().timestamp_millis();
     let mut wsl = Vec::new();
     let mut origin_failures = Vec::new();
-    for (origin, dir) in wsl_claude_dirs() {
-        match fetch_claude_with(client, claude_access_token_in(&dir, now_ms)).await {
+    // reg.exe, wsl.exe and WSL file reads: off the async workers, which answer /health.
+    let dirs = tokio::task::spawn_blocking(move || {
+        wsl_claude_dirs()
+            .into_iter()
+            .map(|(origin, dir)| (origin, claude_access_token_in(&dir, now_ms)))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    for (origin, token) in dirs {
+        match fetch_claude_with(client, token).await {
             Ok(rows) => wsl.extend(rows.into_iter().map(|mut q| {
                 q.origin.clone_from(&origin);
                 q

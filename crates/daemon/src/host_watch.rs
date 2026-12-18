@@ -60,7 +60,9 @@ pub(crate) async fn poll(db: &Arc<Mutex<Database>>) {
         }
         state.last = Some(Instant::now());
     }
-    let hosts = noyce_pty::list_active_sessions();
+    let hosts = tokio::task::spawn_blocking(noyce_pty::list_active_sessions)
+        .await
+        .unwrap_or_default();
     // Asked together, so a slow host never holds up queued delivery in the same tick.
     let answers = futures_util::future::join_all(
         hosts

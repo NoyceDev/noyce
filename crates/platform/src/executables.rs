@@ -84,7 +84,7 @@ pub fn workspace_command(
             let distro = noyce_core::wsl::distro_of(&dir.to_string_lossy())
                 .unwrap_or_default()
                 .to_owned();
-            if !crate::wsl::running_distros()
+            if !crate::wsl::running_distros_recent()
                 .iter()
                 .any(|running| running.eq_ignore_ascii_case(&distro))
             {

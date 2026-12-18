@@ -192,6 +192,29 @@ pub fn running_distros() -> Vec<String> {
     Vec::new()
 }
 
+/// [`running_distros`] as seen at most 5 seconds ago, for checks made many times a minute: each
+/// fresh answer runs `reg.exe` and `wsl.exe`.
+#[must_use]
+pub fn running_distros_recent() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        static CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+        let Ok(mut cache) = CACHE.lock() else {
+            return running_distros();
+        };
+        if let Some((at, running)) = cache.as_ref()
+            && at.elapsed() < Duration::from_secs(5)
+        {
+            return running.clone();
+        }
+        let running = running_distros();
+        *cache = Some((Instant::now(), running.clone()));
+        running
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
 /// Every registered distro, running or not (registry only, never boots anything).
 #[must_use]
 pub fn registered_distros() -> Vec<String> {

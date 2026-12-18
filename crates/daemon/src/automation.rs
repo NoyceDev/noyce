@@ -936,7 +936,10 @@ async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
     }
     // After a reboot every host is lost at once: restart a few per sweep, explain the rest.
     // Plain terminals have no conversation to resume; their exit reason is still recorded.
-    let lost = noyce_pty::take_lost_sessions()
+    // Session records are files and process checks: off the async workers, which answer /health.
+    let lost = tokio::task::spawn_blocking(noyce_pty::take_lost_sessions)
+        .await
+        .unwrap_or_default()
         .into_iter()
         .filter(|lost| lost.agent != "terminal");
     let headless = crate::byovm::is_headless_mode();
@@ -947,7 +950,8 @@ async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
             auto_resume_lost(db, &lost.session_id, index < AUTO_RESUME_PER_SWEEP).await;
         }
     }
-    let Ok(records) = noyce_pty::try_list_active_sessions() else {
+    let Ok(Ok(records)) = tokio::task::spawn_blocking(noyce_pty::try_list_active_sessions).await
+    else {
         return;
     };
     let live = records
@@ -1564,7 +1568,9 @@ async fn early_handoff_still_ready(db: &Arc<Mutex<Database>>, id: &str, event: &
 }
 
 async fn route_limited(db: &Arc<Mutex<Database>>) {
-    let hosted = noyce_pty::list_active_sessions();
+    let hosted = tokio::task::spawn_blocking(noyce_pty::list_active_sessions)
+        .await
+        .unwrap_or_default();
     route_limited_with(db, &hosted).await;
 }
 
