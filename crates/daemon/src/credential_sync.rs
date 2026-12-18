@@ -700,10 +700,7 @@ pub(crate) async fn machine_round<M: Machine>(
                 match machine.write(&item, local).await {
                     Ok(()) => {
                         wrote = local_hash.clone();
-                        match named {
-                            Some(named) => written.insert(record, named),
-                            None => written.remove(&record),
-                        };
+                        keep_record(written, record, named);
                     }
                     Err(MachineError::Item(note)) => notes.push(format!("{name}: {note}")),
                     Err(MachineError::Unreachable(note)) => {
@@ -712,8 +709,18 @@ pub(crate) async fn machine_round<M: Machine>(
                     }
                 }
             }
-            (Some(_), _, _) => wrote = local_hash.clone(),
-            (None, _, _) => {}
+            // Newly in step (a round whose results were dropped, or the same file there already):
+            // recorded as if written now.
+            (Some(local), _, _) if last != local_hash => {
+                let Ok(named) = profile_record(&item, local, files, machine).await else {
+                    notes.push(format!("{name}: {ACCOUNT_UNREAD}"));
+                    continue;
+                };
+                wrote = local_hash.clone();
+                keep_record(written, record, named);
+            }
+            // In step, or signed out here and nothing written there yet.
+            _ => {}
         }
         if let Some(hash) = wrote {
             written.insert(item, hash);
@@ -742,6 +749,13 @@ async fn profile_record<M: Machine>(
     let there = machine.profile(item).await.map_err(drop)?;
     let named = account_of(item, local, there.as_deref());
     Ok((named != account_of(item, local, here.as_deref())).then(|| named.unwrap_or_default()))
+}
+
+fn keep_record(written: &mut BTreeMap<String, String>, record: String, named: Option<String>) {
+    match named {
+        Some(named) => written.insert(record, named),
+        None => written.remove(&record),
+    };
 }
 
 /// The account a sign-in is for, when the agent names it: Codex names the ChatGPT account

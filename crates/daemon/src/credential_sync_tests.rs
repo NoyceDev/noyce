@@ -912,6 +912,46 @@ async fn a_claude_account_that_could_not_be_read_is_never_taken_as_none() {
     assert!(unread.files.lock().unwrap().is_empty(), "not written");
 }
 
+/// A round whose results are dropped (a setting changed meanwhile, or Noyce quit before saving)
+/// loses what it recorded about Claude Code's `.claude.json` there. The next round finds the files
+/// already the same and records it again, so a renewal there of this computer's sign-in still
+/// comes back while that file names the account it named before.
+#[tokio::test]
+async fn a_dropped_round_still_keeps_the_claude_account_noyce_wrote_there() {
+    let mut a = Host::new(A);
+    apply_settings(&mut a.state, None, Some(&[json!("claude-code")])).expect("items");
+    let mine = r#"{"claudeAiOauth":{"refreshToken":"rt-a"}}"#;
+    a.sign_in("claude-code", mine);
+    let dir = a.path("claude-code").parent().expect("dir").to_owned();
+    std::fs::write(dir.join(".claude.json"), claude_profile("acct-a", None)).expect("profile");
+    let machine = FakeMachine::default();
+    machine.files.lock().unwrap().insert(
+        "claude-code".into(),
+        br#"{"claudeAiOauth":{"refreshToken":"rt-b"}}"#.to_vec(),
+    );
+    machine.profiles.lock().unwrap().insert(
+        "claude-code".into(),
+        claude_profile("acct-b", None).into_bytes(),
+    );
+    let before = a.state.clone();
+    ssh_round(&mut a, "vm", &machine).await;
+    assert_eq!(
+        machine.files.lock().unwrap()["claude-code"],
+        mine.as_bytes()
+    );
+    a.state = before;
+    assert_eq!(ssh_round(&mut a, "vm", &machine).await, "In step.");
+    let renewed = r#"{"claudeAiOauth":{"refreshToken":"rt-a2"}}"#;
+    machine
+        .files
+        .lock()
+        .unwrap()
+        .insert("claude-code".into(), renewed.as_bytes().to_vec());
+    let note = ssh_round(&mut a, "vm", &machine).await;
+    assert_eq!(note, "In step.");
+    assert_eq!(a.sign_in_text("claude-code").as_deref(), Some(renewed));
+}
+
 /// The state file of the previous version (machines hold only hashes) loads as it was.
 #[test]
 fn a_state_file_from_the_previous_version_loads_its_machines() {
