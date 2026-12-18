@@ -1186,10 +1186,11 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
         };
         // A hibernated chat has no terminal to accept the message, so it would wait forever
         // (and Send now had nothing to interrupt). Wake it; delivery follows once it is ready.
-        match crate::project_trust::unwatched(crate::hibernation::wake_for_queue_locked(
+        match crate::project_trust::unwatched_chat(
             db,
             &conversation,
-        ))
+            crate::hibernation::wake_for_queue_locked(db, &conversation),
+        )
         .await
         {
             Ok(true) => continue,
@@ -1262,12 +1263,11 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
             notice(db, &notice_key, &conversation, SECRET_GONE).await;
             continue;
         };
-        let result = crate::project_trust::unwatched(crate::deliver_conversation_prompt_locked(
+        let result = crate::project_trust::unwatched_chat(
             db,
             &conversation,
-            &text,
-            false,
-        ))
+            crate::deliver_conversation_prompt_locked(db, &conversation, &text, false),
+        )
         .await;
         if matches!(
             result,
@@ -1456,10 +1456,11 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
         {
             continue;
         }
-        let mut result = crate::project_trust::unwatched(crate::ensure_conversation_running(
+        let mut result = crate::project_trust::unwatched_chat(
             db,
             &entry.session_id,
-        ))
+            crate::ensure_conversation_running(db, &entry.session_id),
+        )
         .await;
         // A chat still open at Skip all permissions restarts below it before Noyce writes to it
         // (invariant 7).
@@ -1468,10 +1469,11 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
         {
             result = match noyce_pty::stop_session(&record.session_id).await {
                 Ok(()) => {
-                    crate::project_trust::unwatched(crate::ensure_conversation_running(
+                    crate::project_trust::unwatched_chat(
                         db,
                         &entry.session_id,
-                    ))
+                        crate::ensure_conversation_running(db, &entry.session_id),
+                    )
                     .await
                 }
                 Err(error) => Err(crate::HandoffError::Launch(error.to_string())),
@@ -1577,7 +1579,7 @@ async fn send_continue(db: &Arc<Mutex<Database>>, id: &str) -> Result<(), crate:
         }
         let _control = crate::CONVERSATION_CONTROL.for_conversation(db, id).await;
         // Nobody is watching: whatever starts the chat here never gets Skip all.
-        sent = crate::project_trust::unwatched(async {
+        sent = crate::project_trust::unwatched_chat(db, id, async {
             crate::ensure_conversation_running(db, id).await?;
             crate::deliver_conversation_prompt_locked(db, id, CONTINUE_AFTER_RESET, false).await
         })
@@ -2046,7 +2048,7 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
             if early && !early_handoff_still_ready(db, &id, &event).await {
                 continue;
             }
-            let result = crate::project_trust::unwatched(async {
+            let result = crate::project_trust::unwatched_chat(db, &id, async {
                 let prepared =
                     crate::prepare_model_change(db, &id, &choice.model, Some(&choice.agent))
                         .await?;

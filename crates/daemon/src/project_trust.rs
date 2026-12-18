@@ -280,6 +280,20 @@ pub(crate) async fn unwatched_run<F: std::future::Future>(
     UNWATCHED.scope(Some(env), work).await
 }
 
+/// [`unwatched`] for work on `chat`: when a scheduled task or bot run works in that chat, what
+/// it starts gets the run's own access ([`unwatched_run`]).
+pub(crate) async fn unwatched_chat<F: std::future::Future>(
+    db: &Arc<Mutex<Database>>,
+    chat: &str,
+    work: F,
+) -> F::Output {
+    let run = crate::automation_runs::env_for_host(&*db.lock().await, chat);
+    match run {
+        Some(env) => unwatched_run(env, work).await,
+        None => unwatched(work).await,
+    }
+}
+
 /// The trust entries for a host started inside [`unwatched`]: the project's level with Skip all
 /// capped at Trust fully, noted as what the host started with, or inside [`unwatched_run`] the
 /// run's own entries. Empty outside both (and at Ask), so the launch asks [`launch_level`] and a

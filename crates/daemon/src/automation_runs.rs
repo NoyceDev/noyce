@@ -270,14 +270,20 @@ fn settle(run: &mut AutomationRun) {
     }
 }
 
-/// The unattended environment of the scheduled task or bot run whose agent ran in `host`, so
-/// a restart of that agent gets the same access and no more.
+/// The unattended environment of the scheduled task or bot run whose chat `host` (a host, or
+/// the chat itself) belongs to, so an agent Noyce starts again there gets the same access and
+/// no more.
 pub(crate) fn env_for_host(db: &Database, host: &str) -> Option<Vec<(String, String)>> {
+    let chat = db.conversation_id(host).ok();
     load(db)
         .ok()?
         .into_iter()
         .rev()
-        .find(|run| matches!(run.request.source.as_str(), "job" | "bot") && run.session_id == host)
+        .find(|run| {
+            matches!(run.request.source.as_str(), "job" | "bot")
+                && (run.session_id == host
+                    || chat.is_some() && db.conversation_id(&run.session_id).ok() == chat)
+        })
         .map(|run| unattended_env(&run))
 }
 
@@ -855,11 +861,10 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                         .and_then(|id| guard.observed_session_spend(id).ok().flatten());
                     save_one(&guard, &run)?;
                 }
-                match crate::project_trust::unwatched(crate::deliver_conversation_prompt(
-                    db,
-                    &run.session_id,
-                    &run.request.prompt,
-                ))
+                match crate::project_trust::unwatched_run(
+                    unattended_env(&run),
+                    crate::deliver_conversation_prompt(db, &run.session_id, &run.request.prompt),
+                )
                 .await
                 {
                     Ok(()) => {
@@ -1515,6 +1520,14 @@ mod tests {
         // A restart of the run's agent after a crash gets the same access.
         assert_eq!(env_for_host(&db, &listed.session_id), Some(env.clone()));
         assert_eq!(env_for_host(&db, "someone-else"), None);
+        // So does an agent Noyce starts again in that chat under another host.
+        db.save_conversation_launch(&listed.session_id, "claude-code", "/fixture", None)
+            .expect("launch");
+        let chat = db.conversation_id(&listed.session_id).expect("chat");
+        db.reattach_conversation(&chat, "resume-run-chat", None)
+            .expect("reattach");
+        assert_eq!(env_for_host(&db, "resume-run-chat"), Some(env.clone()));
+        assert_eq!(env_for_host(&db, &chat), Some(env.clone()));
         assert!(
             !env.iter().any(|(key, _)| key == "NOYCE_WEB_ACCESS"),
             "a listed person's request keeps web access"
