@@ -107,11 +107,14 @@ export function JiraPicker({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A ref, so a new onClose from the parent does not move focus back to the dialog.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     dialog.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { onClose(); return; }
+      if (e.key === 'Escape') { close.current(); return; }
       if (e.key !== 'Tab' || !dialog.current) return;
       const focusable = Array.from(dialog.current.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'));
       if (focusable.length === 0) return;
@@ -126,7 +129,7 @@ export function JiraPicker({
       window.removeEventListener('keydown', onKey);
       before?.focus();
     };
-  }, [onClose]);
+  }, []);
 
   const linkIssue = async (targetSessionId: string, issue: JiraIssue): Promise<JiraSessionLink> => {
     const payload: JiraSessionLink = {

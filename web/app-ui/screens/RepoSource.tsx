@@ -32,17 +32,20 @@ export function RepoPicker({ source, distro, machine = null, initial, onUse, onC
   const [choice, onChoice] = useState<RepoChoice | null>(initial);
   const dialog = useRef<HTMLDivElement>(null);
   useFocusTrap(dialog);
+  // The parent passes a new onClose each render; a ref keeps focus from jumping back on every one.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     dialog.current?.focus();
     // An open list inside (the branch or account menu) takes Escape first and stops it.
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) close.current(); };
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
       if (before && before.isConnected) before.focus({ preventScroll: true });
     };
-  }, [onClose]);
+  }, []);
   const [providers, setProviders] = useState<RepoProvider[] | null>(null);
   const [tab, setTab] = useState('');
   const [query, setQuery] = useState('');

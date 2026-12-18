@@ -57,12 +57,16 @@ export function ProjectTrustDialog({ source, folder, name, mode, initial, chats 
     return () => { live = false; };
   }, [source, folder, initial]);
 
+  // Focus moves to the choice once the trust has loaded, not on every parent render or save.
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
+  const loaded = state != null;
   useEffect(() => {
     group.current?.querySelector<HTMLInputElement>('input:checked')?.focus();
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onCancel(); } };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); cancel.current(); } };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onCancel, state]);
+  }, [loaded]);
 
   const save = async () => {
     setBusy(true);

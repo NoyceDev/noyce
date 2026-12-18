@@ -105,7 +105,12 @@ test('a chat starts from a listed repository and branch, with step progress and 
   await expect(where.getByRole('radio', { name: 'Bitbucket' })).toHaveCount(0);
 
   await expect(page.getByRole('listbox', { name: 'Recent GitHub repositories' }).getByRole('option')).toHaveCount(2);
-  await page.getByRole('searchbox', { name: 'Search GitHub repositories' }).fill('widg');
+  const search = page.getByRole('searchbox', { name: 'Search GitHub repositories' });
+  await search.fill('widg');
+  // The app redraws on window focus and on every chat-list refresh; the typing stays in the search box.
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForTimeout(1500);
+  await expect(search).toBeFocused();
   const list = page.getByRole('listbox', { name: 'GitHub repositories' });
   await expect(list.getByRole('option')).toHaveCount(1);
   await list.getByRole('option', { name: /acme\/widgets/ }).click();
