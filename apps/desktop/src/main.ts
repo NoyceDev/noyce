@@ -10,9 +10,9 @@ import { closeSync, existsSync, readFileSync, mkdirSync, openSync, renameSync, s
 import { spawn, type ChildProcess } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
-import { activationArguments, workspaceLaunchHash, desktopNotification, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayBadgeName, trayTooltip, windowChrome } from './security';
+import { activationArguments, workspaceLaunchHash, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayBadgeName, trayTooltip, windowChrome } from './security';
 import { handleLinks } from './links';
-import { dataHome, readDaemon, daemonRequest } from './daemon-client';
+import { dataHome, readDaemon, daemonRequest, noticeBodies } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
 import { formatTrayMenu, formatTrayTooltip, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
@@ -43,16 +43,11 @@ function stopDaemon(): void {
   }
 }
 
-function notify(args: string[]): boolean {
-  const payload=desktopNotification(args);
-  if(!payload)return false;
-  if(!app.isReady()){void app.whenReady().then(()=>notify(args));return true;}
-  if(Notification.isSupported()){
-    const notification=new Notification(payload);
-    retainNotification(notification,retainedNotifications,showWindow,process.platform);
-    notification.show();
-  }
-  return true;
+function notify(body: string): void {
+  if(!Notification.isSupported())return;
+  const notification=new Notification({title:'Noyce',body});
+  retainNotification(notification,retainedNotifications,showWindow,process.platform);
+  notification.show();
 }
 
 const DAEMON_CONNECT_ATTEMPTS = 160;
@@ -351,9 +346,7 @@ async function start(): Promise<void> {
   current.on('leave-html-full-screen', sendFullScreen);
   current.webContents.on('did-finish-load', sendFullScreen);
   current.once('ready-to-show', () => {
-    if (!notify(process.argv) && !process.argv.includes('--background')) {
-      showWindow();
-    }
+    if (!process.argv.includes('--background')) showWindow();
   });
   // A link clicked in a chat opens in the system browser; the app window itself never leaves the daemon page.
   handleLinks(current.webContents, daemonPort, url => { void shell.openExternal(url).catch(() => {}); });
@@ -603,9 +596,7 @@ async function start(): Promise<void> {
     tray = null;
   }
   await current.loadURL(url);
-  if(!notify(process.argv) && !process.argv.includes('--background')) {
-    showWindow();
-  }
+  if(!process.argv.includes('--background')) showWindow();
   setTimeout(() => { void offerCliOnce(current); }, 4000);
   if (!tray) {
     void dialog.showMessageBox(current, { type: 'info', message: 'System tray unavailable', detail: 'Keep this window open to use Noyce. Closing it quits the desktop shell; the daemon keeps running.' });
@@ -628,6 +619,7 @@ async function start(): Promise<void> {
       }
       currentDaemonUrl = nextUrl;
       await refreshTray(nextUrl);
+      for (const body of noticeBodies(await daemonRequest(nextUrl, 'POST', '/api/v1/notifications/claim'))) notify(body);
     } catch {
       currentDaemonUrl = '';
       trayLimitsTooltip = null;
@@ -673,7 +665,6 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
 } else {
   app.on('second-instance', (_event,commandLine,_cwd,additionalData) => {
     const args=activationArguments(commandLine,additionalData);
-    if(notify(args))return;
     const hash=workspaceLaunchHash(args);
     if(hash && window){const url=new URL(window.webContents.getURL());url.hash=hash;void window.loadURL(url.href);}
     showWindow();

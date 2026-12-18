@@ -74,3 +74,11 @@ test('daemonRequest sends optional JSON POST body cleanly', async () => {
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test('only bounded plain-text notice bodies are shown', () => {
+  const { noticeBodies } = require('../dist/daemon-client.js');
+  assert.deepEqual(noticeBodies(null), []);
+  assert.deepEqual(noticeBodies({ messages: 'x' }), []);
+  assert.deepEqual(noticeBodies({ messages: ['Turn finished', 42, '', 'a\nb\u0007c', 'x'.repeat(600)] }), ['Turn finished', 'a b c', 'x'.repeat(512)]);
+  assert.equal(noticeBodies({ messages: Array(9).fill('n') }).length, 5);
+});

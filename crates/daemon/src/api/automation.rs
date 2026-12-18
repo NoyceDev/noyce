@@ -241,6 +241,12 @@ pub(super) async fn relay_execute_post_handler(
 
     db.update_context_relay_status(&entry.id, "executed")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // Shown like every other notice: by the desktop app, else the system's own helper.
+    let _ = db.automation_notice(
+        &format!("relay:{}", entry.id),
+        &entry.session_id,
+        &crate::pro::relay_notice(&entry),
+    );
 
     Ok(Json(
         json!({ "success": true, "id": entry.id, "status": "executed" }),
@@ -280,6 +286,21 @@ pub(super) async fn automation_handler(
 ) -> Result<Json<Value>, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     Ok(Json(crate::automation::command(&state.db, request).await))
+}
+
+/// Pending desktop notices, handed out once. The desktop app asks for them on its 5-second poll
+/// and shows them itself; while it does, the daemon does not start the system's helper.
+pub(super) async fn notifications_claim_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let messages = crate::automation::claim_desktop_notices(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(
+        json!({ "title": crate::automation::NOTICE_TITLE, "messages": messages }),
+    ))
 }
 
 #[cfg(test)]

@@ -34,6 +34,17 @@ export async function readDaemon(home: string): Promise<string | null> {
   }
 }
 
+/** Notification bodies from the daemon's claim reply: strings only, single-line, at most 512 characters. */
+export function noticeBodies(reply: unknown): string[] {
+  const messages = (reply as { messages?: unknown } | null)?.messages;
+  if (!Array.isArray(messages)) return [];
+  return messages.filter((m): m is string => typeof m === 'string')
+    // eslint-disable-next-line no-control-regex -- notification text is one plain line
+    .map(m => m.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 512))
+    .filter(Boolean)
+    .slice(0, 5);
+}
+
 /** Authenticated request to the local daemon; resolves parsed JSON, or null on any failure (fail open). */
 export function daemonRequest(baseUrl: string, method: 'GET' | 'POST', route: string, timeout = 3000, body?: unknown): Promise<unknown> {
   return new Promise(resolve => {
