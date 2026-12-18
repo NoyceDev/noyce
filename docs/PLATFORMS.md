@@ -40,6 +40,7 @@ Windows (x64 and ARM64) is the only platform whose desktop app installs updates 
 - Distros come from `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss`. Only running distros are read, and discovery never boots one.
 - Agent history under `\\wsl.localhost\<distro>\home\<user>\` (`.claude`, `.codex`, `.gemini/antigravity*`) is ingested, with a slow-poll fallback when the 9P share delivers no events.
 - A workspace under `\\wsl.localhost\<distro>` launches as `wsl.exe -d <distro> --cd <linux path> --exec <agent>`. An explicit launch may start a stopped distro after saying so.
+- A new chat runs where its folder lives. When the most recent project is in a distro, the new chat screen picks that distro under Runs on, and the folder list shows only that distro's folders. A stopped distro stays picked and starts when you send. A distro that is no longer registered falls back to This computer with no folder chosen.
 - Onboarding checks each agent inside the distro and names it, with the command to run there.
 - Known gaps: WSL 1 distros and distros without a `\\wsl.localhost` share are unverified. The Claude hook inside a distro needs `noyce integrate claude` run there; without it, sessions still ingest (fail open).
 
