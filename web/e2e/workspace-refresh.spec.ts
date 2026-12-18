@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { startDaemon } from './daemon';
-import { test, expect } from './fixtures';
+import { test, expect, setTheme } from './fixtures';
 import AxeBuilder from '@axe-core/playwright';
 
 for (const pane of ['spotify', 'pr:123']) {
@@ -805,7 +805,7 @@ test('mobile Insights sticky header matches its containing surface', async ({ pa
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp('#/insights');
   for (const theme of ['light', 'dark']) {
-    await page.evaluate((theme) => { document.documentElement.dataset.theme = theme; }, theme);
+    await setTheme(page, theme);
     const colors = await page.locator('.insights-page .page-head').evaluate((header) => [getComputedStyle(header).backgroundColor, getComputedStyle(header.closest('main')!).backgroundColor]);
     expect(colors[0]).toBe(colors[1]);
   }

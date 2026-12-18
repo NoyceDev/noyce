@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { componentFixture } from './component-fixture';
-import { test, expect } from './fixtures';
+import { test, expect, setTheme } from './fixtures';
 
 const ONE_PIXEL_PNG_B64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -297,7 +297,7 @@ test('Device pane renders genuine Android and iOS mockups, Pause/Resume icon, fl
   // Close Overview using the real toggle so Device gets clean workspace space without overlay.
   await page.getByRole('button', { name: 'Hide overview' }).click();
   const qaDir = process.env.NOYCE_DEVICE_QA_DIR;
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await setTheme(page, 'dark');
   await expect(pane.locator('img.device-img')).toHaveAttribute('src', new RegExp(renderedFrames.androidPortrait.slice(0, 48)));
   const portraitBox = await pane.locator('.device-bezel').boundingBox();
   expect(portraitBox).toBeTruthy();
@@ -343,9 +343,7 @@ test('Device pane renders genuine Android and iOS mockups, Pause/Resume icon, fl
   await expect(pane.locator('img.device-img')).toHaveAttribute('src', new RegExp(renderedFrames.androidPortrait.slice(0, 48)));
   await pane.getByRole('button', { name: 'Logs' }).click();
   await expect(pane.getByRole('complementary', { name: 'Device logs' })).toBeVisible();
-  await page.evaluate(() => {
-    document.documentElement.dataset.theme = 'light';
-  });
+  await setTheme(page, 'light');
   const lightAxe = await new AxeBuilder({ page }).include('.device-pane').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
   expect(lightAxe.violations).toEqual([]);
   if (qaDir) {

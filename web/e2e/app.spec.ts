@@ -61,11 +61,11 @@ test('on a phone, Send later opens as a titled sheet with a close button, like t
   await expect(box).toBeVisible();
   await box.fill('check the build');
   await page.getByRole('button', { name: 'Send later' }).click();
-  const sheet = page.getByRole('form', { name: 'Send later' });
+  const sheet = page.getByRole('dialog', { name: 'Send later' });
   await expect(sheet.getByText('Send later', { exact: true })).toBeVisible();
   const at = await sheet.boundingBox();
   expect(at && at.x >= 0 && at.x + at.width <= 390).toBe(true);
-  await sheet.getByRole('button', { name: 'Close menu' }).click();
+  await sheet.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(sheet).toHaveCount(0);
 });
 
@@ -3327,7 +3327,7 @@ for (const phone of [
     await expect(approvalMenu).toBeVisible();
     await expect(approvalMenu).toContainText('Trust edits');
     expect(inside(await approvalMenu.boundingBox(), phone)).toBe(true);
-    await approvalMenu.getByRole('button', { name: 'Close menu' }).click();
+    await approvalMenu.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(approvalMenu).toBeHidden();
 
     // Blur back to idle, then verify the limit warning appears even when idle if remaining limit is < 30%.
