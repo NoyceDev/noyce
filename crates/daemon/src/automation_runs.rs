@@ -124,17 +124,42 @@ pub(crate) fn save(db: &Database, runs: &[AutomationRun]) -> Result<(), String> 
         .map_err(|e| e.to_string())
 }
 
-/// Whether `session_id` (Noyce's host id or the agent's own, with or without the agent
-/// prefix) belongs to an active scheduled-task or bot run, which nobody watches.
-pub(crate) fn unattended_session(db: &Database, agent: &str, session_id: &str) -> bool {
+/// Whether a request from `session_id` (Noyce's host id or the agent's own, with or without the
+/// agent prefix), working in `workspace` (its real path), belongs to an active scheduled-task or
+/// bot run, which nobody watches. A run counts from launch: until its agent's own session id is
+/// known, a request from the folder the run works in (its own worktree) or a folder inside it
+/// is that run's, so a Skip all project never answers for it. A run in the project folder itself, with no worktree,
+/// makes every request from that folder count as unattended while it runs.
+pub(crate) fn unattended_session(
+    db: &Database,
+    agent: &str,
+    session_id: &str,
+    workspace: Option<&str>,
+) -> bool {
     let prefix = format!("{}:", noyce_core::canonical_agent(agent));
     let id = session_id.strip_prefix(&prefix).unwrap_or(session_id);
-    load(db).is_ok_and(|runs| {
-        runs.iter().any(|run| {
-            run.status.active()
-                && matches!(run.request.source.as_str(), "job" | "bot")
-                && (run.session_id == id || run.native_id.as_deref() == Some(id))
-        })
+    let Ok(runs) = load(db) else {
+        return false;
+    };
+    let mut runs = runs
+        .into_iter()
+        .filter(|run| run.status.active() && matches!(run.request.source.as_str(), "job" | "bot"));
+    let Some(workspace) = workspace else {
+        return runs.any(|run| run.session_id == id || run.native_id.as_deref() == Some(id));
+    };
+    let worktrees = crate::worktree_api::index();
+    runs.any(|run| {
+        let launched = !matches!(run.status, RunStatus::AwaitingApproval | RunStatus::Queued);
+        let folder = worktrees.get(&run.session_id).map_or_else(
+            || std::path::PathBuf::from(&run.request.repo),
+            |tree| std::path::PathBuf::from(&tree.cwd),
+        );
+        run.session_id == id
+            || run.native_id.as_deref() == Some(id)
+            || (launched
+                && folder
+                    .canonicalize()
+                    .is_ok_and(|real| std::path::Path::new(workspace).starts_with(real)))
     })
 }
 
@@ -1497,13 +1522,79 @@ mod tests {
         run.status = RunStatus::Delivering;
         run.native_id = Some("native-1".into());
         save_one(&db, &run).expect("save");
-        assert!(unattended_session(&db, "codex", &run.session_id));
-        assert!(unattended_session(&db, "codex", "codex:native-1"));
-        assert!(unattended_session(&db, "codex", "native-1"));
-        assert!(!unattended_session(&db, "codex", "someone-elses-chat"));
+        assert!(unattended_session(&db, "codex", &run.session_id, None));
+        assert!(unattended_session(&db, "codex", "codex:native-1", None));
+        assert!(unattended_session(&db, "codex", "native-1", None));
+        assert!(!unattended_session(
+            &db,
+            "codex",
+            "someone-elses-chat",
+            None
+        ));
         run.status = RunStatus::Completed;
         save_one(&db, &run).expect("save");
-        assert!(!unattended_session(&db, "codex", "native-1"));
+        assert!(!unattended_session(&db, "codex", "native-1", None));
+    }
+
+    /// The agent asks before its own session id is known to the run: the request comes from the
+    /// run's folder, so it is the run's, and a Skip all project does not answer it.
+    #[test]
+    fn a_run_is_unattended_from_launch_before_its_agent_session_is_known() {
+        let db = Database::open_in_memory().expect("db");
+        let dir = tempfile::tempdir().expect("dir");
+        let (folder, other) = (dir.path().join("task"), dir.path().join("mine"));
+        std::fs::create_dir_all(folder.join("src")).expect("folder");
+        std::fs::create_dir_all(&other).expect("other");
+        let real = |path: &Path| {
+            path.canonicalize()
+                .expect("real")
+                .to_string_lossy()
+                .into_owned()
+        };
+        let mut asked = request();
+        asked.repo = folder.to_string_lossy().into_owned();
+        let mut run = enqueue(&db, asked, None).expect("enqueue");
+        let fresh = "claude-code:9f1c-not-bound-yet";
+        // Waiting for approval or queued: not started, so the folder is still the person's.
+        assert!(!unattended_session(
+            &db,
+            "claude-code",
+            fresh,
+            Some(&real(&folder))
+        ));
+        for status in [
+            RunStatus::Launching,
+            RunStatus::WaitingForAgent,
+            RunStatus::Running,
+        ] {
+            run.status = status;
+            save_one(&db, &run).expect("save");
+            assert!(run.native_id.is_none());
+            assert!(
+                unattended_session(&db, "claude-code", fresh, Some(&real(&folder))),
+                "{status:?}"
+            );
+            assert!(unattended_session(
+                &db,
+                "claude-code",
+                fresh,
+                Some(&real(&folder.join("src")))
+            ));
+            assert!(!unattended_session(
+                &db,
+                "claude-code",
+                fresh,
+                Some(&real(&other))
+            ));
+        }
+        run.status = RunStatus::Completed;
+        save_one(&db, &run).expect("save");
+        assert!(!unattended_session(
+            &db,
+            "claude-code",
+            fresh,
+            Some(&real(&folder))
+        ));
     }
 
     #[test]

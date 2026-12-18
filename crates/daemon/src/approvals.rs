@@ -389,7 +389,8 @@ pub(crate) async fn project_trusted(
         };
         // The project's trust level already answers what it covers (edits, commands). A
         // remembered project never answers a request to leave the agent's own sandbox.
-        let unattended = crate::automation_runs::unattended_session(&guard, &agent, &session_id);
+        let unattended =
+            crate::automation_runs::unattended_session(&guard, &agent, &session_id, Some(&path));
         crate::project_trust::covers(std::path::Path::new(&path), &agent, &tool, unattended)
             || (!crate::project_trust::leaves_sandbox(&agent, &tool)
                 && guard
