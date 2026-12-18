@@ -1,7 +1,7 @@
 // The GitHub Actions runs a release is built from. prepare-windows-release.mjs starts them on the
 // release commit; finish-cross-platform-release.mjs reuses the same runs, so the installers the
 // owner smoke-tested and signed are the ones that ship.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -87,6 +87,15 @@ export function publishedState({ status, stdout, stderr }, notFound) {
   if (status === 0) return stdout?.trim() ? 'yes' : 'no';
   return notFound.test(stderr ?? '') ? 'no' : 'unknown';
 }
+
+const published = (command, args, notFound) => {
+  const shell = process.platform === 'win32' && command === 'npm';
+  return publishedState(spawnSync(command, shell ? cmdArgs(args) : args, { encoding: 'utf8', shell }), notFound);
+};
+/** Whether v`version` has a GitHub release: 'yes', 'no' or 'unknown'. */
+export const releaseState = (version) => published('gh', ['release', 'view', `v${version}`, '--json', 'tagName'], /release not found/i);
+/** Whether `name`@`version` is on npm: 'yes', 'no' or 'unknown'. */
+export const npmState = (name, version) => published('npm', ['view', `${name}@${version}`, 'version'], /E404/);
 
 /** Why prepare stops when the tag names another commit, with the way out only when nothing is published. */
 export function staleTagMessage({ version, tagCommit, commit, name, release, npm }) {

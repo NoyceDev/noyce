@@ -3,7 +3,9 @@
 /**
  * Noyce Version Synchronizer & Release Bumper
  * Usage:
- *   node .agents/skills/cut-release/scripts/bump-version.mjs <version | patch | minor | major>
+ *   node .agents/skills/cut-release/scripts/bump-version.mjs <version | patch | minor | major> [--pre-release]
+ * --pre-release (Windows setup and APK only) leaves install.sh and web/platform-versions.json at the last
+ * stable release, since no macOS, Linux or Windows on ARM command-line packages ship with it.
  * Examples:
  *   node .agents/skills/cut-release/scripts/bump-version.mjs 1.1.2
  *   node .agents/skills/cut-release/scripts/bump-version.mjs patch
@@ -57,9 +59,10 @@ function calculateNextVersion(current, bumpType) {
   return bumpType.replace(/^v/, "").trim();
 }
 
-const inputArg = process.argv[2];
+const preRelease = process.argv.includes("--pre-release");
+const inputArg = process.argv.slice(2).find((arg) => arg !== "--pre-release");
 if (!inputArg) {
-  console.error("Usage: node bump-version.mjs <version | patch | minor | major>");
+  console.error("Usage: node bump-version.mjs <version | patch | minor | major> [--pre-release]");
   process.exit(1);
 }
 
@@ -147,7 +150,7 @@ if (installPs1) {
 }
 
 // Unix installer version and public mirror.
-let unixInstaller = read("scripts/install.sh");
+let unixInstaller = preRelease ? null : read("scripts/install.sh");
 if (unixInstaller) {
   unixInstaller = unixInstaller.replace(/VERSION="[^"]+"/, `VERSION="${newVersion}"`);
   write("scripts/install.sh", unixInstaller);
@@ -155,8 +158,8 @@ if (unixInstaller) {
   results.push({ file: "scripts/install.sh + public mirror", detail: `Verified archive version -> v${newVersion}` });
 }
 
-// Every platform ships in each release, so none keeps serving an older one.
-const platformVersions = read("web/platform-versions.json");
+// Every platform ships in each release, so none keeps serving an older one; a pre-release ships none of them.
+const platformVersions = preRelease ? null : read("web/platform-versions.json");
 if (platformVersions) {
   const versions = JSON.parse(platformVersions);
   for (const key of Object.keys(versions)) if (key !== "_comment") versions[key] = newVersion;

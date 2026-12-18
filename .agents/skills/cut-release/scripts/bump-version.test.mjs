@@ -31,3 +31,21 @@ test('version bump synchronizes desktop lock metadata and workspace lock package
     rmSync(fixture, { recursive: true, force: true });
   }
 });
+
+test('a pre-release bump leaves install.sh and the platform versions at the last stable release', () => {
+  const fixture = mkdtempSync(path.join(tmpdir(), 'noyce-version-test-'));
+  try {
+    for (const rel of ['.agents/skills/cut-release/scripts/bump-version.mjs', 'Cargo.toml', 'apps/desktop/package.json', 'npm/noyce/package.json', 'web/package.json', 'web/platform-versions.json', 'scripts/install.sh', 'web/public/downloads/install.sh']) {
+      mkdirSync(path.dirname(path.join(fixture, rel)), { recursive: true });
+      cpSync(path.join(root, rel), path.join(fixture, rel));
+    }
+    mkdirSync(path.join(fixture, 'npm/platform'), { recursive: true });
+    const before = ['web/platform-versions.json', 'scripts/install.sh', 'web/public/downloads/install.sh'].map((rel) => readFileSync(path.join(fixture, rel), 'utf8'));
+    const result = spawnSync(process.execPath, [path.join(fixture, '.agents/skills/cut-release/scripts/bump-version.mjs'), '9.9.9', '--pre-release'], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(readFileSync(path.join(fixture, 'web/package.json'), 'utf8')).version, '9.9.9');
+    assert.deepEqual(['web/platform-versions.json', 'scripts/install.sh', 'web/public/downloads/install.sh'].map((rel) => readFileSync(path.join(fixture, rel), 'utf8')), before);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});

@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertSignedManifest, publishRelease, releaseNotes, sha256Lines, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
+const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertSignedManifest, closeUnlessMerged, publishRelease, releaseNotes, sha256Lines, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
 const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
 
 test('assertSignedManifest requires this version and at least one platform', () => {
@@ -50,7 +50,10 @@ test('assertNpmUnchanged refuses an npm/ that changed after the tag', () => {
     assert.doesNotThrow(() => assertNpmUnchanged(tag, repo));
     writeFileSync(path.join(repo, 'npm', 'package.json'), '{"version":"1.0.1"}');
     git('commit', '-q', '-am', 'npm');
-    assert.throws(() => assertNpmUnchanged(tag, repo), /npm\/ changed after the tag/);
+    assert.throws(() => assertNpmUnchanged(tag, repo), /npm\/ changed after the tag.*If nothing is published/);
+    // Nothing published: move the tag. Published: the tag stays, so the npm/ change has to wait.
+    assert.throws(() => assertNpmUnchanged(tag, repo, () => 'no'), /Nothing is published yet, so move the tag/);
+    assert.throws(() => assertNpmUnchanged(tag, repo, () => 'yes'), /the tag cannot move: revert the npm\/ change/);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
@@ -190,17 +193,12 @@ exit 0
   }
 });
 
-test('releaseNotes takes the whole version section from the real CHANGELOG, subsections included', () => {
-  const changelog = readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8');
-  const lines = changelog.split('\n');
-  const start = lines.findIndex((line) => line.startsWith('## 2.3.2 '));
-  const end = lines.findIndex((line) => line.startsWith('## 2.3.1 '));
-  const notes = releaseNotes(changelog, '2.3.2');
-  assert.equal(notes, lines.slice(start + 1, end).join('\n').trim());
-  assert.match(notes, /^### New$/m);
-  assert.match(notes, /^### Fixes$/m);
-  assert.doesNotMatch(notes, /^## /m);
+test('releaseNotes takes the whole version section, subsections included', () => {
+  const changelog = ['# Changelog', '', '## 2.3.2 - 2026-12-16', '', 'Intro.', '', '### New', '', '- A', '', '### Fixes', '', '- B', '', '## 2.3.1 - 2026-12-16 (pre-release)', '', '### New', '', '- C', ''].join('\n');
+  const notes = ['Intro.', '', '### New', '', '- A', '', '### Fixes', '', '- B'].join('\n');
+  assert.equal(releaseNotes(changelog, '2.3.2'), notes);
   assert.equal(releaseNotes(changelog.replaceAll('\n', '\r\n'), '2.3.2'), notes);
+  assert.equal(releaseNotes(changelog, '2.3.1'), '### New\n\n- C');
   assert.equal(releaseNotes(changelog, '2.3'), '');
 });
 
@@ -218,5 +216,28 @@ test('staleWebInstall names a missing or old web/node_modules', () => {
     assert.equal(staleWebInstall(web), 'web/node_modules does not match web/package-lock.json (next)');
   } finally {
     rmSync(web, { recursive: true, force: true });
+  }
+});
+
+test('closeUnlessMerged leaves a checksums PR GitHub merged despite an error, and closes an open one', { skip: process.platform === 'win32' }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-gh-'));
+  const PATH = process.env.PATH;
+  try {
+    writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+echo "$*" >> "${dir}/calls"
+[ "$1 $2" = "pr view" ] && echo "{\\"state\\":\\"$PR_STATE\\"}"
+exit 0
+`);
+    chmodSync(path.join(dir, 'gh'), 0o755);
+    process.env.PATH = `${dir}${path.delimiter}${PATH}`;
+    process.env.PR_STATE = 'MERGED';
+    closeUnlessMerged('12');
+    process.env.PR_STATE = 'OPEN';
+    closeUnlessMerged('13');
+    assert.equal(readFileSync(path.join(dir, 'calls'), 'utf8'), 'pr view 12 --json state\npr view 13 --json state\npr close 13 --delete-branch\n');
+  } finally {
+    process.env.PATH = PATH;
+    delete process.env.PR_STATE;
+    rmSync(dir, { recursive: true, force: true });
   }
 });

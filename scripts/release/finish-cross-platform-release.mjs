@@ -54,7 +54,7 @@ import { mkdirSync, cpSync, readFileSync, writeFileSync, existsSync, readdirSync
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { consoleBundleAt } from './android-console-bundle.mjs';
-import { ARTIFACTS, assertEmbedsKey, cmdArgs, downloadArgs, tempDir, assertRunBuilt, uncommittedChanges, updatePublicKey, waitForBranchCi, waitForReleaseRun, waitForRun } from './release-runs.mjs';
+import { ARTIFACTS, assertEmbedsKey, cmdArgs, downloadArgs, npmState, releaseState, tempDir, assertRunBuilt, uncommittedChanges, updatePublicKey, waitForBranchCi, waitForReleaseRun, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dryRun = process.argv.includes('--dry-run');
@@ -149,6 +149,17 @@ export function publishRelease(version, files, notesPath, tagCommit) {
   return exists;
 }
 
+/**
+ * Closes a checksums PR the step gave up on, unless GitHub merged it after all (gh pr merge can fail after
+ * the merge): then the next run finds the checksums on main.
+ */
+export function closeUnlessMerged(prNumber) {
+  let state = '';
+  try { state = JSON.parse(run('gh', ['pr', 'view', prNumber, '--json', 'state'])).state; } catch { /* unknown: try to close it */ }
+  if (state === 'MERGED') { log('release', `checksums PR #${prNumber} was merged; run this again to continue`); return; }
+  try { run('gh', ['pr', 'close', prNumber, '--delete-branch']); } catch { log('release', `could not close checksums PR #${prNumber}; close it by hand`); }
+}
+
 /** The body of CHANGELOG.md's `## <version>` section, its `###` subsections included; '' when there is none. */
 export function releaseNotes(changelog, version) {
   const lines = changelog.split(/\r?\n/);
@@ -191,10 +202,17 @@ export function assertManifestInstallers(manifest, bytesByPlatform) {
 }
 
 // Throws when npm/ in the checkout at `cwd` differs from `tagCommit`. The shim's notices copy is left out:
-// the checksums PR commits it after the tag, and a re-run must still pass.
-export function assertNpmUnchanged(tagCommit, cwd) {
+// the checksums PR commits it after the tag, and a re-run must still pass. `published` ('yes', 'no' or
+// 'unknown', asked only then) says whether the tag can still move.
+export function assertNpmUnchanged(tagCommit, cwd, published = () => 'unknown') {
   const diff = spawnSync('git', ['diff', '--quiet', tagCommit, 'HEAD', '--', 'npm', ':!npm/noyce/THIRD_PARTY_NOTICES.html'], { cwd });
-  if (diff.status === 1) throw new Error('npm/ changed after the tag, so these packages would not match the tagged commit. Move the tag to the new commit and prepare again (cut-release, "Moving the tag").');
+  if (diff.status === 1) {
+    const move = 'move the tag to the new commit and prepare again (cut-release, "Moving the tag")';
+    const revert = 'revert the npm/ change on main through a PR, finish this release, then land the change again for the next version';
+    const state = published();
+    const fix = state === 'no' ? `Nothing is published yet, so ${move}.` : state === 'yes' ? `This version is already published, so the tag cannot move: ${revert}.` : `If nothing is published for this version yet, ${move}; otherwise ${revert}.`;
+    throw new Error(`npm/ changed after the tag, so these packages would not match the tagged commit. ${fix}`);
+  }
   if (diff.status !== 0) throw new Error(`git diff ${tagCommit} HEAD -- npm failed: ${diff.stderr}`);
 }
 
@@ -252,11 +270,10 @@ assertSignedManifest(manifest, version);
 assertManifestSignatures(manifest, key);
 // A run stopped during step 5 can leave the checkout on its checksums branch: go back to main, so this
 // run reaches step 5 again and pushes onto that PR instead of stopping here. Stopped after the merge, the
-// pull brings in the merged checksums, and step 5 finds them on main.
+// fast-forward below brings in the merged checksums, and step 5 finds them on main.
 if (!dryRun && run('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim().startsWith(`chore/v${version}-checksums-`)) {
   run('git', ['checkout', '-f', 'main']);
-  run('git', ['pull', '--ff-only', 'origin', 'main']);
-  log('setup', 'was on a checksums branch from a stopped run; checked out and pulled main');
+  log('setup', 'was on a checksums branch from a stopped run; checked out main');
 }
 // The release files prepare-windows-release.mjs brought down are ignored or skipped by uncommittedChanges; the checksums PR commits them.
 // Step 2 rewrites the npm shim's tracked notices copy, so a re-run after a later gate failed finds it changed.
@@ -271,7 +288,12 @@ if (run('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim() !== 'main') {
 }
 run('git', ['fetch', 'origin', 'main']);
 if (run('git', ['rev-parse', 'HEAD']).trim() !== run('git', ['rev-parse', 'origin/main']).trim()) {
-  throw new Error('Local main is not up to date with origin/main.');
+  // Behind only (a run stopped after its checksums PR merged, or main moved on): catch up.
+  if (dryRun || spawnSync('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/main'], { cwd: root }).status !== 0) {
+    throw new Error('Local main is not up to date with origin/main. Run: git pull --ff-only origin main');
+  }
+  run('git', ['merge', '--ff-only', 'origin/main']);
+  log('setup', 'fast-forwarded main to origin/main');
 }
 run('git', ['fetch', '--tags', 'origin']);
 let tagExists = true;
@@ -281,7 +303,10 @@ const tagCommit = run('git', ['rev-parse', `v${version}^{commit}`]).trim();
 // Only a commit on main ships (main was fetched above).
 try { run('git', ['merge-base', '--is-ancestor', tagCommit, 'origin/main']); } catch { throw new Error(`Tag v${version} (${tagCommit}) is not on origin/main.`); }
 // npm packages are assembled from this checkout, so it must match the tag there.
-assertNpmUnchanged(tagCommit, root);
+assertNpmUnchanged(tagCommit, root, () => {
+  const states = [releaseState(version), npmState(JSON.parse(readFileSync(path.join(root, 'npm/noyce/package.json'), 'utf8')).name, version)];
+  return states.includes('yes') ? 'yes' : states.every((state) => state === 'no') ? 'no' : 'unknown';
+});
 log('setup', 'preconditions OK: signed manifest present, main up to date, tag exists');
 
 // --- Step 1: wait for the two build runs; they must have built the tagged commit ---
@@ -301,7 +326,6 @@ if (!dryRun) {
 // outright (Ctrl-C skips finally) leaves its folders only until the next run reaches this point.
 const stage = tempDir(`noyce-release-v${version}`);
 const managers = tempDir(`noyce-package-managers-v${version}`);
-tempDir(`noyce-npm-repack-v${version}`);
 const artifacts = path.join(stage, 'artifacts');
 const final = path.join(stage, 'final');
 mkdirSync(artifacts, { recursive: true });
@@ -473,9 +497,8 @@ try {
     } catch (error) {
       // Back to main, with the PR closed, so a re-run starts from the same place instead of stopping on this branch.
       run('git', ['checkout', '-f', 'main']);
-      if (prNumber) {
-        try { run('gh', ['pr', 'close', prNumber, '--delete-branch']); } catch { log('release', `could not close checksums PR #${prNumber}; close it by hand`); }
-      }
+      try { run('git', ['pull', '--ff-only', 'origin', 'main']); } catch { /* the next run fast-forwards */ }
+      if (prNumber) closeUnlessMerged(prNumber);
       throw error;
     }
     run('git', ['checkout', 'main']);

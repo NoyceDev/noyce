@@ -16,11 +16,11 @@
 // finish-cross-platform-release.mjs with the two run ids this prints.
 //
 // Usage: node scripts/release/prepare-windows-release.mjs [--package-run <id> --npm-run <id>] [--dry-run]
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertEmbedsKey, cmdArgs, downloadArgs, assertNotReleased, assertRunBuilt, publishedState, RunFailedError, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun } from './release-runs.mjs';
+import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunBuilt, RunFailedError, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, npmState, releaseState } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const downloads = path.join(root, 'web/public/downloads');
@@ -30,14 +30,9 @@ const node = (script) => execFileSync(process.execPath, [path.join(root, 'script
 const log = (message) => console.log(`[prepare-windows] ${message}`);
 
 // A gate after the tag failed and the fix is a new commit: the old tag can move only while nothing for it is published.
-const check = (command, args) => { const shell = process.platform === 'win32' && command === 'npm'; return spawnSync(command, shell ? cmdArgs(args) : args, { encoding: 'utf8', shell }); };
-const releaseState = (version) => publishedState(check('gh', ['release', 'view', `v${version}`, '--json', 'tagName']), /release not found/i);
-
 function staleTagError(version, tagCommit, commit) {
   const { name } = JSON.parse(readFileSync(path.join(root, 'npm/noyce/package.json'), 'utf8'));
-  const release = releaseState(version);
-  const npm = publishedState(check('npm', ['view', `${name}@${version}`, 'version']), /E404/);
-  return new Error(staleTagMessage({ version, tagCommit, commit, name, release, npm }));
+  return new Error(staleTagMessage({ version, tagCommit, commit, name, release: releaseState(version), npm: npmState(name, version) }));
 }
 
 let packageRun = argValue('--package-run');
