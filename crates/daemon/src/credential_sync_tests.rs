@@ -1007,6 +1007,19 @@ fn the_profile_script_names_only_claude_codes_account() {
         Some(format!("{account} "))
     );
     assert_eq!(run(file(json!({"accountUuid": "secret\"x"}))), None);
+    // Braces and escaped quotes inside a string, before the organization, are not the object's end.
+    assert_eq!(
+        run(file(
+            json!({"accountUuid": account, "displayName": "Dev {home} \"}\" \\", "organizationName": "Acme {Labs}", "organizationUuid": org})
+        )),
+        Some(format!("{account} {org}"))
+    );
+    // One it cannot read is not "none" (exit 3), so it is never taken as no account.
+    std::fs::remove_file(home.path().join(".claude.json")).expect("remove");
+    std::fs::create_dir(home.path().join(".claude.json")).expect("unreadable");
+    let (code, _) = run_script(home.path(), &profile_script("claude-code"), &[], b"");
+    assert_eq!(code, 5, "unreadable");
+    assert!(read_answer(code, b"").is_err());
     for item in ["codex", "opencode", "antigravity"] {
         assert_eq!(
             run_script(home.path(), &profile_script(item), &[], b"").0,

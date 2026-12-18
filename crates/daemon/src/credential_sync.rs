@@ -809,15 +809,17 @@ fn remote_file(item: &str) -> &'static str {
 /// Prints, between the read script's marks, only the account and organization ids in the
 /// `oauthAccount` of Claude Code's `.claude.json` (in `CLAUDE_CONFIG_DIR` when set, else the home
 /// folder), as `{"oauthAccount":{"accountUuid":..,"organizationUuid":..}}`, each `null` unless
-/// shaped like an id: the rest of that file stays there. Exit 3: no such file; 4: `item` names
-/// its account in its sign-in file, or names none.
+/// shaped like an id: the rest of that file stays there. Braces inside strings (escapes dropped
+/// first) are taken out, so a name like `Acme {Labs}` does not end the object. Exit 3: no such
+/// file; 4: `item` names its account in its sign-in file, or names none; 5: not readable.
 fn profile_script(item: &str) -> String {
     if item != "claude-code" {
         return "exit 4".to_owned();
     }
     r#"f=${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json
-[ -f "$f" ] || exit 3
-o=$(tr -d '\n' < "$f" | grep -o '"oauthAccount"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n 1)
+[ -e "$f" ] || exit 3
+[ -f "$f" ] && [ -r "$f" ] || exit 5
+o=$(tr -d '\n' < "$f" | sed 's/\\.//g' | awk -F'"' -v OFS='"' '{for(i=2;i<=NF;i+=2)gsub(/[{}]/,"",$i)}1' | grep -o '"oauthAccount"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n 1)
 v() { printf '%s' "$o" | grep -o "\"$1\"[[:space:]]*:[[:space:]]*\"[0-9A-Fa-f-]*\"" | head -n 1 | sed 's/.*:[[:space:]]*//'; }
 a=$(v accountUuid); g=$(v organizationUuid)
 printf '\036NOYCE-SIGN-IN\036{"oauthAccount":{"accountUuid":%s,"organizationUuid":%s}}\036NOYCE-END\036' "${a:-null}" "${g:-null}""#
