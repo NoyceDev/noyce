@@ -12,7 +12,7 @@ export const metadata = pageMetadata(
 const faq = [
   {
     question: "When does the Codex limit reset?",
-    answer: "Codex has more than one limit window, such as a 5-hour window and a weekly one, and each resets on its own schedule. Noyce reads the windows Codex records on your machine and shows the share used and the reset time for each, in the status bar and in Insights. A reading can be out of date, and Noyce says so when it is. Codex itself is the authority on your plan.",
+    answer: "It depends on your plan. OpenAI's help centre lists a 5-hour and a weekly limit on some plans and a weekly limit only on others, and each window resets on its own schedule. Noyce reads the windows Codex records on your machine and shows the share used and the reset time for each, in the status bar and in Insights. A reading can be out of date, and Noyce says so when it is. Codex itself is the authority on your plan.",
   },
   {
     question: "How do I move the task to another agent?",
@@ -28,7 +28,7 @@ const faq = [
   },
   {
     question: "Can Noyce switch for me?",
-    answer: "Yes, if you choose that. In Settings, General, under When a limit runs out, pick Ask me, Automatically or Never, and set the order of agents and the model for each. Automatic switching only picks an agent that is signed in and has headroom Noyce could read in the last few minutes, and it never turns on a more permissive mode of the new agent. If no agent qualifies, Noyce says so and does nothing.",
+    answer: "Yes, if you choose that. In Settings, General, under When a limit runs out, pick Ask me, Automatically or Never, and set the order of agents and the model for each. Automatic switching only picks an agent that is signed in and has headroom Noyce could read in the last few minutes, and it starts the new agent with the Project trust setting that project already has, never a higher one. If no agent qualifies, Noyce says so and does nothing.",
   },
   {
     question: "Can I go back to Codex after the reset?",
@@ -54,7 +54,7 @@ export default function Page() {
 
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/switch-when-limit-reached">When a limit runs out</a> · <a href="/docs/model-switching">Switch Claude Code to Codex mid-task</a> · <a href="/docs/auto-resume-after-limit-reset">Resume after the limit resets</a> · <a href="/docs/quota-limits-explained">Quota limits explained</a> · <a href="https://chatgpt.com/codex/pricing/">Codex pricing and usage</a></p>
+        <p><a href="/docs/switch-when-limit-reached">When a limit runs out</a> · <a href="/docs/model-switching">Switch Claude Code to Codex mid-task</a> · <a href="/docs/auto-resume-after-limit-reset">Resume after the limit resets</a> · <a href="/docs/quota-limits-explained">Quota limits explained</a> · <a href="https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits">OpenAI on ChatGPT and Codex usage limits</a> · <a href="https://chatgpt.com/codex/pricing/">Codex pricing and usage</a></p>
       </section>
     </DocPage>
   );
