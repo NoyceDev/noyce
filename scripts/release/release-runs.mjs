@@ -234,6 +234,11 @@ export function waitForReleaseRun(runId, attempts = 240, wait = sleep, view = ()
     if (state === 'done') return;
     const failed = failedJobs(run.jobs).map((job) => `${job.name} (${job.conclusion})`).join(', ');
     if (state === 'failed' && run.status === 'completed') {
+      // The package jobs run only with package=true (they need no other job), and GitHub lists a skipped
+      // matrix job under its raw name. Re-running such a run never builds them.
+      if (run.jobs.some((job) => /^(native archive|desktop package)\b/.test(job.name) && job.conclusion === 'skipped')) {
+        throw new Error(`Run ${runId} is not a package=true run, so it built no packages. Start ci.yml with package=true.`);
+      }
       if (!failed) throw new Error(`Run ${runId} ended as ${run.conclusion || run.status} without the package jobs; start it with package=true.`);
       throw new RunFailedError(runId, `Run ${runId} did not pass: ${failed}`);
     }

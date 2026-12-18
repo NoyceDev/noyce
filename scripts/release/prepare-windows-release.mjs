@@ -45,8 +45,6 @@ try {
   const key = updatePublicKey();
   const { version } = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8'));
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
-  // The Windows artifacts land here; a run killed before its finally left it, so clear it now.
-  const work = tempDir(`noyce-windows-release-v${version}`);
   // latest.json and the Android console bundle are made from this checkout, so it must be the commit CI builds.
   const commit = git(['rev-parse', 'HEAD']);
   // finish rewrites the npm shim's tracked notices copy; a finish that stopped early leaves it changed.
@@ -85,6 +83,9 @@ try {
     // Its key checks and builds must pass before the tag too: finish runs after the tag is pushed.
     waitForRun(npmRun);
 
+    // The Windows artifacts land here; a run killed before its finally left it, so clear it now.
+    // Cleared only here, so a --dry-run never empties a download another prepare is making.
+    const work = tempDir(`noyce-windows-release-v${version}`);
     mkdirSync(work, { recursive: true });
     try {
       execFileSync('gh', downloadArgs(packageRun, ARTIFACTS.windows, work), { stdio: 'inherit' });

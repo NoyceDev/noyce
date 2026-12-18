@@ -38,6 +38,12 @@ test('releaseRunState fails on any failed gating job or a run without the packag
   assert.equal(releaseRunState({ status: 'completed', jobs: [job('rustfmt')] }), 'failed');
 });
 
+test('waitForReleaseRun says a package=false run built no packages instead of suggesting a rerun', () => {
+  // The skipped package jobs keep their raw matrix name, as GitHub lists them.
+  const run = { status: 'completed', conclusion: 'success', jobs: [job('rustfmt'), job('native archive (${{ matrix.target }})', 'completed', 'skipped'), job('desktop package (${{ matrix.os }} / ${{ matrix.arch }})', 'completed', 'skipped')] };
+  assert.throws(() => waitForReleaseRun(7, 1, () => {}, () => run), (error) => !(error instanceof RunFailedError) && /not a package=true run/.test(error.message));
+});
+
 test('waitForReleaseRun polls until done and names the failed job', () => {
   const views = [{ status: 'in_progress', jobs: packaged.slice(0, 4) }, { status: 'completed', jobs: packaged }];
   let waits = 0;
