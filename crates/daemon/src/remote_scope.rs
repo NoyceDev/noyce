@@ -222,7 +222,56 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
     if named.iter().any(|id| !chat_visible_to_remote(db, id)) {
         return Some(refusal(kind, NOT_SHARED));
     }
-    folder_refusal(db, kind, request)
+    folder_refusal(db, kind, request).or_else(|| config_folder_refusal(db, kind, request))
+}
+
+/// Said to a phone that points an agent at a config folder no profile uses yet.
+pub(crate) const NEW_CONFIG_FOLDER: &str = "A custom config folder for an agent can only be chosen in Noyce on your computer. Keep the folder this profile already uses, or change it there.";
+
+/// Refuses a Remote profile save that points an agent at a config folder (where it reads its
+/// settings and keeps its sign-in) that no saved profile uses. Saving a profile with the folders
+/// it already has is fine.
+fn config_folder_refusal(db: &Database, kind: &str, request: &Value) -> Option<Value> {
+    let asked: Vec<&str> = match kind {
+        "save_profile" => request
+            .get("config_root")
+            .and_then(Value::as_str)
+            .into_iter()
+            .collect(),
+        "unified_profile_save" => request
+            .get("agents")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|agents| agents.values())
+            .filter(|agent| agent.pointer("/account_mode/mode") == Some(&json!("custom_path")))
+            .filter_map(|agent| agent.pointer("/account_mode/path").and_then(Value::as_str))
+            .collect(),
+        _ => return None,
+    };
+    if asked.is_empty() {
+        return None;
+    }
+    let mut saved: Vec<String> = db
+        .list_provider_profiles()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|profile| profile.config_root)
+        .collect();
+    for profile in db.list_profiles().unwrap_or_default() {
+        for agent in profile.agents.into_values() {
+            if let noyce_core::profiles::AccountMode::CustomPath { path } = agent.account_mode {
+                saved.push(path);
+            }
+        }
+    }
+    let saved: Vec<String> = saved
+        .iter()
+        .map(|path| crate::project_trust::normalize(path))
+        .collect();
+    asked
+        .iter()
+        .any(|path| !saved.contains(&crate::project_trust::normalize(path)))
+        .then(|| refusal(kind, NEW_CONFIG_FOLDER))
 }
 
 /// Said to a phone that names a folder Noyce does not know as a project.
@@ -455,6 +504,39 @@ mod tests {
             &json!({"type": "error", "terminal_id": "workspace-terminal-unit-2"}),
         );
         assert!(terminal_owner("workspace-terminal-unit-2").is_none());
+    }
+
+    #[test]
+    fn a_phone_keeps_but_never_chooses_an_agent_config_folder() {
+        let db = Database::open_in_memory().expect("db");
+        let custom = |path: &str| {
+            json!({"type": "unified_profile_save", "name": "Work", "agents": {
+                "claude-code": {"account_mode": {"mode": "custom_path", "path": path}},
+                "codex": {"account_mode": {"mode": "isolated"}},
+            }})
+        };
+        let refused = |request: &Value| {
+            remote_refusal(&db, request).is_some_and(|reply| reply["message"] == NEW_CONFIG_FOLDER)
+        };
+        assert!(refused(&custom("/tmp/elsewhere")));
+        assert!(refused(
+            &json!({"type": "save_profile", "label": "Work", "agent": "codex", "config_root": "/tmp/elsewhere"})
+        ));
+        assert!(!refused(
+            &json!({"type": "unified_profile_save", "name": "Work", "agents": {"codex": {"account_mode": {"mode": "shared"}}}})
+        ));
+        db.save_provider_profile(noyce_core::ProviderProfile {
+            id: "work".into(),
+            label: "Work".into(),
+            agent: "claude-code".into(),
+            config_root: "/home/ada/.claude-work".into(),
+        })
+        .expect("saved on the computer");
+        assert!(!refused(&custom("/home/ada/.claude-work")));
+        assert!(!refused(
+            &json!({"type": "save_profile", "label": "Work", "agent": "claude-code", "config_root": "/home/ada/.claude-work"})
+        ));
+        assert!(refused(&custom("/home/ada/.claude-other")));
     }
 
     #[test]
