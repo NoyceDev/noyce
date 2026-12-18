@@ -385,12 +385,26 @@ En el primer uso, Noyce comprueba cada CLI de agente y muestra el comando que ar
 - **Panel de navegador y Annotate.** En la app de escritorio, fija notas en una página y envíalas al agente con una captura y el código del elemento.
 - **Hosts remotos.** Registra un host sin interfaz con `noyce host`, o añade máquinas SSH en Settings > Machines.
 - **La CLI `noyce`.** Automatiza worktrees, sesiones, workers, programaciones y el navegador.
+- **Tarjetas de preguntas y modo plan.** Responde una pregunta de Claude Code o Codex en una tarjeta, en el escritorio o en tu teléfono. Aparece un interruptor Plan mode en los agentes que lo tienen.
+- **Todos los comandos de barra.** Escribe `/` para ver los comandos propios del agente. Los que necesitan la pantalla del propio agente se abren en su terminal, con un botón Open in terminal.
+- **Esfuerzo de razonamiento y compactar.** Elige el esfuerzo de razonamiento de Claude Code en cada chat y compacta un contexto largo con un botón.
+- **Traspaso de chats largos.** Elige un resumen gratuito de Noyce o un resumen con IA cuando un chat largo pasa a otro agente, y edítalo antes de enviarlo.
+- **Agentes en el panel de navegador.** Los agentes pueden hacer clic, escribir y desplazarse en el panel de navegador de su propio chat mientras miras, con un botón Stop. Pueden rellenar un campo de contraseña, pero Noyce solo muestra su longitud y nunca devuelve el valor, y no pueden escribir en campos de tarjeta, banco o códigos de un solo uso.
 - **Running.** Mira las tareas en segundo plano, los procesos y los puertos que el agente de cada chat dejó en marcha, además de los contenedores de Docker y los pods de Kubernetes en este equipo y en tus máquinas SSH. Stop también cierra las terminales en segundo plano que inició Codex.
 - **Herramientas de integración.** Inicia sesión en GitHub, GitLab, Bitbucket, Jira y Linear. Los agentes usan herramientas tipadas para ellos, y cada escritura te pide permiso antes, salvo que la permitas en Agent tools. En Linear, los agentes pueden listar, leer, crear y comentar issues, y cambiar su estado.
 - **Los agentes ordenan paneles.** Los agentes pueden ver, abrir, dividir y cambiar de tamaño los paneles del espacio de trabajo de su propio chat.
 - **Copiar y pegar en la terminal.** Ctrl+C copia la selección y, si no hay, interrumpe; Ctrl+V o Shift+Insert pegan, y el clic derecho copia o pega.
 - **Versiones de los modelos de Claude.** El menú de modelos nombra los modelos de Claude por la versión con la que se ejecutaron tus chats, como Opus 5.5.
 - **Petrol & Copper.** Un tema oscuro verde casi negro y un tema claro cálido con acentos cobre. Las insignias muestran un icono, con las palabras en un tooltip.
+- **Hábitos de los agentes.** Pide a todos los agentes que revisen sus límites antes de un trabajo largo y que adjunten pruebas antes de una pull request, en general o por proyecto.
+- **Límites exactos para cada proveedor.** Un interruptor para cada uno, Claude, Codex y Antigravity, en Settings > Agents > Exact limits.
+- **Selector de shell.** Abre una terminal del espacio de trabajo en PowerShell, Símbolo del sistema, Git Bash, una distro de WSL o cualquier shell de `/etc/shells`.
+- **Bot de Discord.** Recibe peticiones de Discord con comandos `/noyce` y botones Approve y Deny. Cuando dos equipos comparten el token de un bot, solo uno responde. Mencionar el rol del bot también funciona, y los mensajes que no respondió se registran con el motivo.
+- **Valor predeterminado para todos los bots.** Fija un agente, un modelo y un esfuerzo de razonamiento para todos los bots que siguen en Default.
+- **Inicios de sesión por entorno.** Este equipo y cada distro de WSL guardan su propio inicio de sesión de Claude y su propio token de larga duración. Los bots y las programaciones comprueban que el agente haya iniciado sesión antes de empezar y, si no, dicen cómo arreglarlo.
+- **Aprobaciones de herramientas MCP para Codex.** En los chats de Codex en modo protocolo, la petición de Codex de ejecutar una herramienta MCP aparece como una tarjeta de aprobación en el escritorio y en el teléfono.
+- **Chats sin conexión en el teléfono.** El teléfono guarda una copia cifrada de tus 30 chats más recientes, que puedes leer con el escritorio apagado.
+- **Reproductor multimedia.** Mira lo que se está reproduciendo y contrólalo desde la barra de estado.
 
 </details>
 
