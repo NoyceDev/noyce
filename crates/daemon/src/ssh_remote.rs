@@ -576,6 +576,25 @@ impl TargetCheck {
             .find(|a| a.id == executable)
             .map(|a| a.path.as_str())
     }
+
+    fn signed_in(&self, executable: &str) -> Option<&str> {
+        self.agents
+            .iter()
+            .find(|a| a.id == executable)
+            .and_then(|a| a.signed_in.as_deref())
+    }
+}
+
+/// Permission words for an agent started in `workspace` on a host: the project's trust for a
+/// chat, and for an unattended run what the same trust gives a run on this computer, which is
+/// never Skip all permissions.
+fn trust_words(agent: &str, workspace: &str, unattended: bool) -> Vec<String> {
+    if !unattended {
+        return crate::project_trust::args_for(agent, workspace);
+    }
+    crate::project_trust::unattended_access(Path::new(workspace))
+        .map(|access| noyce_pty::unattended_args(agent, access))
+        .unwrap_or_default()
 }
 
 /// Parses `check_script` output. `None` when the marker is missing (the script did not run).
@@ -1605,6 +1624,12 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         .get("worktree")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    // A scheduled task's run: nobody watches it, so it needs a signed-in agent and never gets
+    // more than the project's trust allows a run on this computer.
+    let unattended = request
+        .get("unattended")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let model = request
         .get("model")
         .and_then(Value::as_str)
@@ -1654,6 +1679,16 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     let Some(agent_path) = check.agent_path(agent.cli).map(str::to_owned) else {
         return refuse("agent_missing", install_hint(agent.cli, &host));
     };
+    if unattended && check.signed_in(agent.cli) == Some("no") {
+        return refuse(
+            "signed_out",
+            format!(
+                "{} is not signed in on {host}. Run `{}` there, then press Test in Settings, Machines.",
+                agent.name,
+                agent_setup(agent.cli).sign_in
+            ),
+        );
+    }
     if persistent && check.tmux.is_none() {
         return refuse("tmux_missing", tmux_missing(&host));
     }
@@ -1693,7 +1728,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     let worktree = worktree.map(|(tree, _)| tree);
     let tmux = persistent.then(|| tmux_name(&id));
     // The project's trust (Project trust) goes first, before the first message.
-    let mut words = crate::project_trust::args_for(agent.id, &workspace_label(&target, &folder));
+    let mut words = trust_words(agent.id, &workspace_label(&target, &folder), unattended);
     words.extend(web_words(db, agent).await);
     if let Some(effort) = effort {
         match agent.id {

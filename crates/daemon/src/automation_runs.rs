@@ -23,6 +23,9 @@ pub(crate) struct RunRequest {
     pub profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
+    /// The SSH machine a scheduled task's run starts on; `None` is this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
     pub prompt: String,
     pub budget_usd: Option<f64>,
     /// A bot follow-up: the earlier run whose chat and worktree this run continues.
@@ -299,7 +302,7 @@ pub(crate) async fn command(db: &Mutex<Database>, request: &Value) -> Value {
                 save(&guard, &runs)?;
                 crate::bots::sync_run(&guard, &stopped)?;
                 drop(guard);
-                stop_owned(&mut stopped).await;
+                stop_owned(db, &mut stopped).await;
                 settle(&mut stopped);
                 save_one(&*db.lock().await, &stopped)?;
                 return Ok(json!({"type":"automation_run_updated", "run":stopped}));
@@ -315,7 +318,10 @@ pub(crate) async fn command(db: &Mutex<Database>, request: &Value) -> Value {
     result.unwrap_or_else(|message: String| json!({"type":"error", "message":message}))
 }
 
-async fn launch(db: &Arc<Mutex<Database>>, run: &AutomationRun) -> Result<(), String> {
+async fn launch(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Result<(), String> {
+    if let Some(machine) = run.request.machine_id.clone() {
+        return launch_on_machine(db, run, &machine).await;
+    }
     let repo = Path::new(&run.request.repo);
     if !repo.is_dir() {
         return Err(format!(
@@ -364,6 +370,55 @@ async fn launch(db: &Arc<Mutex<Database>>, run: &AutomationRun) -> Result<(), St
         return Err(error);
     }
     Ok(())
+}
+
+/// Where an agent on an SSH machine writes what it did; its run is finished once it has.
+pub(crate) const MACHINE_REPORT: &str = ".noyce/automation/REPORT.md";
+
+/// Starts a run on its SSH machine with the checks a chat started there gets (machine
+/// reachable, folder there, agent installed) plus a signed-in agent, in its own worktree inside
+/// tmux. The prompt then goes in as on this computer, once the agent is ready.
+async fn launch_on_machine(
+    db: &Arc<Mutex<Database>>,
+    run: &mut AutomationRun,
+    machine: &str,
+) -> Result<(), String> {
+    let reply = crate::ssh_remote::launch(
+        db,
+        &json!({
+            "type": "ssh_launch",
+            "target_id": machine,
+            "folder": run.request.repo,
+            "agent": run.request.agent,
+            "model": run.request.model,
+            "worktree": true,
+            "persistent": true,
+            "unattended": true,
+        }),
+    )
+    .await;
+    let (Some(id), Some(cwd)) = (reply["session_id"].as_str(), reply["folder"].as_str()) else {
+        return Err(reply["message"]
+            .as_str()
+            .unwrap_or("The agent did not start on that machine.")
+            .to_owned());
+    };
+    run.session_id = id.to_owned();
+    // An empty report file keeps `.noyce/` out of the run's changes.
+    let made = crate::ssh_host::scoped_session(
+        db,
+        id,
+        crate::ssh_host::scoped_write_task(cwd, MACHINE_REPORT, String::new()),
+    )
+    .await;
+    let renamed = db.lock().await.rename_chat(id, &run.request.name);
+    if let Some(Err(error)) = made {
+        let _ = crate::ssh_host::end_remote(db, id).await;
+        return Err(format!(
+            "The agent started, but Noyce could not prepare its worktree there: {error}"
+        ));
+    }
+    renamed.map_err(|error| error.to_string())
 }
 
 /// Starts the run's agent in `cwd` and records the chat.
@@ -720,7 +775,7 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
             RunStatus::Queued => {
                 run.status = RunStatus::Launching;
                 save_one(&*db.lock().await, &run)?;
-                match launch(db, &run).await {
+                match launch(db, &mut run).await {
                     Ok(()) => {
                         run.status = RunStatus::WaitingForAgent;
                         run.launched = true;
@@ -772,8 +827,10 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                 run.status = RunStatus::Failed;
                 run.error = Some("Execution was interrupted. Inspect the linked terminal before retrying; the task was not replayed.".into());
             }
-            RunStatus::Stopping => stop_owned(&mut run).await,
+            RunStatus::Stopping => stop_owned(db, &mut run).await,
             RunStatus::Running if over_time_limit(db, &mut run).await => {}
+            RunStatus::Running
+                if run.request.machine_id.is_some() && on_machine(db, &mut run).await => {}
             RunStatus::Running => match noyce_pty::load_session_record(&run.session_id) {
                 Ok(record) if noyce_pty::host_is_running(&run.session_id).unwrap_or(false) => {
                     let busy = noyce_pty::turn_busy(&record).await;
@@ -812,7 +869,7 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                         run.status = RunStatus::Stopping;
                         run.error = Some(budget_message(run.request.budget_usd));
                         save_one(&*db.lock().await, &run)?;
-                        stop_owned(&mut run).await;
+                        stop_owned(db, &mut run).await;
                         settle(&mut run);
                         save_one(&*db.lock().await, &run)?;
                         continue;
@@ -912,7 +969,7 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                             // A bot's agent stays open for follow-ups in the same thread until
                             // its worktree is merged or discarded.
                             if run.request.source == "job"
-                                && let Err(error) = noyce_pty::stop_session(&run.session_id).await
+                                && let Err(error) = end_agent(db, &run).await
                             {
                                 tracing::warn!(%error, run = %run.id, "could not end a finished run's agent");
                             }
@@ -980,6 +1037,77 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A run on an SSH machine is finished once its agent wrote its report there, and over when its
+/// agent there ended. While the connection is down the agent keeps working in tmux and Noyce
+/// reconnects, so the run waits (its time limit still applies). `false` when the agent's screen
+/// is to be read as for a run on this computer.
+async fn on_machine(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> bool {
+    let Some((session, _)) = crate::ssh_remote::find_session(db, &run.session_id).await else {
+        run.status = RunStatus::Failed;
+        run.error = Some("Noyce lost the record of this run's agent on its machine.".into());
+        return true;
+    };
+    // An agent that ended may have written its report just before, so that one is always read.
+    if (report_due(&run.id) || session.state == "ended")
+        && let Some(report) = machine_report(db, &run.session_id, &session.folder).await
+    {
+        run.status = RunStatus::Completed;
+        run.output = Some(report);
+        if let Err(error) = end_agent(db, run).await {
+            tracing::warn!(%error, run = %run.id, "could not end a finished run's agent");
+        }
+        return true;
+    }
+    match session.state.as_str() {
+        "ended" => {
+            run.status = RunStatus::Failed;
+            run.error = Some(
+                format!(
+                    "The agent ended before it wrote its report. {}",
+                    session.note.unwrap_or_default()
+                )
+                .trim_end()
+                .to_owned(),
+            );
+            true
+        }
+        "connected" => !noyce_pty::host_is_running(&run.session_id).unwrap_or(false),
+        _ => true,
+    }
+}
+
+/// Each report read is an ssh command, so a run's is read at most every 15 seconds.
+fn report_due(id: &str) -> bool {
+    static LAST: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let now = std::time::Instant::now();
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    last.retain(|_, at| now.duration_since(*at) < std::time::Duration::from_secs(60));
+    if last.contains_key(id) && now.duration_since(last[id]) < std::time::Duration::from_secs(15) {
+        return false;
+    }
+    last.insert(id.to_owned(), now);
+    true
+}
+
+/// What the agent of a machine run wrote in its report, redacted; `None` until it has written
+/// a few words (the file starts empty).
+async fn machine_report(
+    db: &Arc<Mutex<Database>>,
+    session_id: &str,
+    folder: &str,
+) -> Option<String> {
+    let path = Path::new(folder).join(MACHINE_REPORT);
+    let bytes = crate::ssh_host::scoped_session(db, session_id, crate::ssh_host::read_file(&path))
+        .await
+        .ok()?;
+    let text = noyce_core::redact::redact_chat_content(String::from_utf8_lossy(&bytes).trim());
+    (text.chars().filter(|c| c.is_alphabetic()).count() >= 3).then_some(text)
 }
 
 /// What the run tick learns about the agent's own session.
@@ -1148,7 +1276,7 @@ async fn over_time_limit(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> 
     run.error = Some(format!(
         "Stopped after {limit} minutes, the time limit for this task. Open the chat to see how far it got, or give it more time in the task\u{2019}s settings."
     ));
-    stop_owned(run).await;
+    stop_owned(db, run).await;
     true
 }
 
@@ -1200,20 +1328,28 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     }
 }
 
-async fn stop_owned(run: &mut AutomationRun) {
+async fn stop_owned(db: &Mutex<Database>, run: &mut AutomationRun) {
     crate::bot_inbound::cancel_command(&run.id);
-    let result = match noyce_pty::host_is_running(&run.session_id) {
-        Ok(false) => Ok(()),
-        Ok(true) => noyce_pty::stop_session(&run.session_id).await,
-        Err(error) => Err(error),
-    };
-    match result {
+    match end_agent(db, run).await {
         Ok(()) => run.status = RunStatus::Stopped,
         Err(error) => {
             run.status = RunStatus::Stopping;
             run.error = Some(format!("Stop has not been acknowledged: {error}"));
         }
     }
+}
+
+/// Ends a run's agent: on its SSH machine, the agent and its tmux session there too.
+async fn end_agent(db: &Mutex<Database>, run: &AutomationRun) -> Result<(), String> {
+    if let Some(ended) = crate::ssh_host::end_remote(db, &run.session_id).await {
+        return ended;
+    }
+    match noyce_pty::host_is_running(&run.session_id) {
+        Ok(false) => Ok(()),
+        Ok(true) => noyce_pty::stop_session(&run.session_id).await,
+        Err(error) => Err(error),
+    }
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -1231,6 +1367,7 @@ mod tests {
             model: None,
             profile_id: None,
             host_id: None,
+            machine_id: None,
             prompt: "Run project checks".into(),
             budget_usd: None,
             continues: None,
@@ -1685,6 +1822,105 @@ mod tests {
         assert!(
             err.to_lowercase().contains("signed out") && err.contains("codex login"),
             "expected signed-out recovery error, got: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_run_on_a_machine_that_cannot_take_it_fails_and_says_why() {
+        const CHILD: &str = "NOYCE_AUTOMATION_MACHINE_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().expect("home");
+            let result = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "automation_runs::tests::a_run_on_a_machine_that_cannot_take_it_fails_and_says_why", "--nocapture"])
+                .env(CHILD, "1").env("NOYCE_HOME", home.path()).status().expect("isolated process");
+            assert!(result.success());
+            return;
+        }
+        // Nothing listens on port 1, so the machine is unreachable (or ssh itself is missing).
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let machine =
+            r#"[{"id":"vm","host":"127.0.0.1","port":1,"cwd":"/srv/app","name":"Lab VM"}]"#;
+        db.lock()
+            .await
+            .conn_execute_pref("ssh_targets", machine)
+            .expect("machine");
+        let start = |db: Arc<Mutex<Database>>, agent: &'static str| async move {
+            let created = crate::repo_triggers::remote_command(&db, &json!({"type":"automation_job_create",
+                "name": format!("Nightly {agent}"), "prompt":"Run checks", "agent": agent, "machine_id": "vm"})).await;
+            let id = created["job"]["id"].as_str().expect("job").to_owned();
+            crate::repo_triggers::remote_command(
+                &db,
+                &json!({"type":"automation_job_run", "id": id}),
+            )
+            .await;
+        };
+        let last = |db: Arc<Mutex<Database>>| async move {
+            load(&*db.lock().await).expect("runs").pop().expect("run")
+        };
+        for agent in ["claude-code", "codex", "antigravity"] {
+            start(db.clone(), agent).await;
+            tick(&db).await.expect("tick");
+            let run = last(db.clone()).await;
+            assert_eq!(run.status, RunStatus::Failed, "{agent}");
+            let error = run.error.unwrap_or_default();
+            assert!(
+                !error.is_empty() && !error.contains("supported agent"),
+                "{agent}: {error}"
+            );
+            // The owner hears it the way any failed automation is reported.
+            let notices = db.lock().await.claim_automation_notices().expect("notices");
+            assert!(
+                notices.iter().any(|n| n.contains("did not finish")),
+                "{notices:?}"
+            );
+        }
+
+        // A machine removed after the task was saved: the run fails and says so.
+        start(db.clone(), "codex").await;
+        db.lock()
+            .await
+            .conn_execute_pref("ssh_targets", "[]")
+            .expect("removed");
+        tick(&db).await.expect("tick");
+        let run = last(db.clone()).await;
+        assert_eq!(run.status, RunStatus::Failed);
+        assert!(run.error.is_some_and(|e| e.contains("not found")));
+
+        // A started run waits while the connection is down, and fails when its agent there ended
+        // without writing its report.
+        db.lock()
+            .await
+            .conn_execute_pref("ssh_targets", machine)
+            .expect("machine back");
+        start(db.clone(), "claude-code").await;
+        let mut run = last(db.clone()).await;
+        run.status = RunStatus::Running;
+        run.launched = true;
+        run.session_id = "ssh-1".into();
+        run.started_at = Some(chrono::Utc::now().to_rfc3339());
+        save_one(&*db.lock().await, &run).expect("running");
+        let session = |state: &str| {
+            json!([{"session_id":"ssh-1","target_id":"vm","agent":"claude-code",
+            "folder":"/srv/app","tmux":"noyce-ssh-1","title":"t","started_at":"2026-12-18T00:00:00Z",
+            "attached_at":"2026-12-18T00:00:00Z","state":state,"note":"The connection dropped."}]).to_string()
+        };
+        db.lock()
+            .await
+            .conn_execute_pref("ssh_sessions", &session("reconnecting"))
+            .expect("session");
+        tick(&db).await.expect("tick");
+        assert_eq!(last(db.clone()).await.status, RunStatus::Running);
+        db.lock()
+            .await
+            .conn_execute_pref("ssh_sessions", &session("ended"))
+            .expect("session");
+        tick(&db).await.expect("tick");
+        let ended = last(db.clone()).await;
+        assert_eq!(ended.status, RunStatus::Failed);
+        assert!(
+            ended
+                .error
+                .is_some_and(|e| e.contains("ended before it wrote its report"))
         );
     }
 }
