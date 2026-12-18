@@ -47,6 +47,13 @@ Windows (x64 and ARM64) is the only platform whose desktop app installs updates 
 - Onboarding, the model list and New chat check each agent inside the distro and name it, with the command to run there. The same scan looks for the terminal agents (OpenCode, Aider, Goose, Cline, Gemini CLI); one installed in the distro is offered for its folders and starts there the same way. A saved CLI profile in a WSL folder runs inside the distro too: its program, by name or Linux path, is found there the same way and starts with the profile's arguments and environment in its folder as a Linux path. A profile that points at a Windows program (`C:\...` or `/mnt/<letter>/...`) is refused for a WSL folder, because that program cannot run inside the distro.
 - Known gaps: WSL 1 distros and distros without a `\\wsl.localhost` share are unverified. The Claude hook inside a distro needs `noyce integrate claude` run there; without it, sessions still ingest (fail open).
 
+## SSH machines
+
+- Only POSIX login shells are supported (sh, bash, zsh, dash, ksh). Noyce runs every command on the machine as `sh -lc` through the account's login shell, so the machine needs a POSIX `sh`; without it, Test says so. Sign-in sync to a machine has the same limit.
+- A chat runs inside tmux when the machine has it, so the agent keeps running when the connection drops. Without tmux, Noyce asks before it starts the chat, and the agent stops when the connection closes.
+- Scheduled tasks need tmux on the machine. Nobody watches a scheduled run, so without tmux the run is refused and shows Failed with the reason.
+- A new chat runs where its folder lives. When the most recent project is on a machine, the new chat screen picks that machine and folder under Runs on, and the folder list shows the folders on that machine where you already had a chat. A machine that was removed, or whose last Test did not pass or found no agent, falls back to This computer with no folder chosen.
+
 ## Finding agent CLIs
 
 One table in `crates/core/src/agent_cli.rs` names each agent's program, its install folders on each OS and its official install command for each target; every check and message reads it.
