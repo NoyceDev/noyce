@@ -393,25 +393,33 @@ fn parse_docker_entry(entry: &Value) -> Option<DockerContainer> {
     })
 }
 
-/// One comparable spelling of a folder: a WSL share as its Linux path, and a Windows drive as
-/// lowercase `/mnt/<drive>/...` (the same folder seen from WSL), so labels written on either
-/// side of WSL match a project stored on the other.
-fn folder_key(path: &str) -> String {
+/// One comparable spelling of a folder, with the WSL distro it is in when that matters: a WSL
+/// share is its distro and Linux path, and a Windows drive is lowercase `/mnt/<drive>/...` in no
+/// distro (every distro, and Docker Desktop, sees it the same), so labels written on either side
+/// of WSL match a project stored on the other, but a folder in one distro never matches the
+/// same path in another.
+fn folder_key(path: &str) -> (Option<String>, String) {
     let path = path.trim();
-    let key = if let Some((_, linux)) = crate::wsl::unc_to_linux(path) {
-        linux
-    } else if let Some(mnt) = crate::wsl::drive_to_mnt(path) {
-        mnt.to_ascii_lowercase()
-    } else if path.len() > 6
-        && path.starts_with("/mnt/")
-        && path.as_bytes()[5].is_ascii_alphabetic()
-        && path.as_bytes()[6] == b'/'
-    {
-        path.to_ascii_lowercase()
-    } else {
-        path.to_owned()
+    let mnt = |path: &str| {
+        path.len() > 6
+            && path.starts_with("/mnt/")
+            && path.as_bytes()[5].is_ascii_alphabetic()
+            && path.as_bytes()[6] == b'/'
     };
-    key.trim_end_matches('/').to_owned()
+    let (distro, key) = if let Some((distro, linux)) = crate::wsl::unc_to_linux(path) {
+        if mnt(&linux) {
+            (None, linux.to_ascii_lowercase())
+        } else {
+            (Some(distro.to_ascii_lowercase()), linux)
+        }
+    } else if let Some(drive) = crate::wsl::drive_to_mnt(path) {
+        (None, drive.to_ascii_lowercase())
+    } else if mnt(path) {
+        (None, path.to_ascii_lowercase())
+    } else {
+        (None, path.to_owned())
+    };
+    (distro, key.trim_end_matches('/').to_owned())
 }
 
 /// Why Noyce will not stop this container, or `None` when it may.
@@ -441,10 +449,23 @@ pub fn stop_refusal(
             "Noyce stops only containers started from one of your projects, and this one does not say where it was started.",
         );
     };
-    let child = folder_key(workdir);
+    let (mut place, child) = folder_key(workdir);
+    // A distro's own engine ran it in that distro. This computer's engine (Docker Desktop on
+    // Windows) does not say which distro a Linux folder is in, so any distro may match.
+    if place.is_none() && !child.starts_with("/mnt/") {
+        place = container
+            .engine
+            .strip_prefix("wsl:")
+            .map(str::to_ascii_lowercase);
+    }
     let inside = project_folders.iter().any(|root| {
-        let root = folder_key(root);
+        let (root_place, root) = folder_key(root);
+        let same_place = match (&place, &root_place) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
         !root.is_empty()
+            && same_place
             && (child == root
                 || child
                     .strip_prefix(&root)
@@ -1024,6 +1045,27 @@ mod tests {
         assert!(refusal(4).unwrap().contains("Kubernetes"));
         assert!(refusal(5).unwrap().contains("Kubernetes"));
         assert!(refusal(6).unwrap().contains("does not say"));
+        // A distro's own engine names its distro: the same path in another distro is not the
+        // project. This computer's engine (Docker Desktop) does not, so any distro matches.
+        let in_distro = |engine: &str| {
+            let mut container = parsed[0].clone();
+            container.engine = engine.into();
+            stop_refusal(&container, &projects[..1])
+        };
+        assert_eq!(in_distro("wsl:Ubuntu"), None);
+        assert_eq!(in_distro("wsl:ubuntu"), None);
+        assert!(
+            in_distro("wsl:Debian")
+                .unwrap()
+                .contains("not one of your projects")
+        );
+        let mut on_drive = parsed[3].clone();
+        on_drive.engine = "wsl:Debian".into();
+        assert_eq!(
+            stop_refusal(&on_drive, &projects),
+            None,
+            "a Windows drive is the same folder in every distro"
+        );
         // A sibling folder that shares a prefix is not inside the project.
         assert!(stop_refusal(&parsed[0], &["/home/dev/code/sho".to_owned()]).is_some());
         assert!(
