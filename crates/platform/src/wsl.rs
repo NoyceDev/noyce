@@ -406,7 +406,7 @@ pub fn agent_clis(
         return hit;
     }
     if !boot
-        && !running_distros()
+        && !running_distros_recent()
             .iter()
             .any(|running| running.eq_ignore_ascii_case(distro))
     {
@@ -482,7 +482,7 @@ fn run_scan(args: &[String]) -> Option<noyce_core::agent_cli::CliScan> {
 /// install and each distro's install are offered as the separate things they are.
 #[must_use]
 pub fn distros_with_cli(binary: &str) -> Vec<String> {
-    running_distros()
+    running_distros_recent()
         .into_iter()
         .filter(|distro| agent_clis(distro, false).is_some_and(|scan| scan.get(binary).is_some()))
         .collect()
