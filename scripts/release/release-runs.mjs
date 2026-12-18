@@ -296,11 +296,12 @@ export function waitForReleaseRun(runId, attempts = 240, wait = sleep, view = ()
   throw new Error(`Run ${runId} had not finished after 2 hours; check it with: gh run view ${runId}`);
 }
 
-/** Waits for a run and throws unless it succeeded. */
-export function waitForRun(runId) {
+/** Waits up to `timeoutMs` (3 hours) for a run and throws unless it succeeded. */
+export function waitForRun(runId, timeoutMs = 3 * 60 * 60 * 1000) {
   try {
-    execFileSync('gh', ['run', 'watch', String(runId), '--exit-status'], { cwd: root, stdio: 'inherit' });
+    execFileSync('gh', ['run', 'watch', String(runId), '--exit-status'], { cwd: root, stdio: 'inherit', timeout: timeoutMs });
   } catch (error) {
+    if (error.code === 'ETIMEDOUT') throw new Error(`Run ${runId} had not finished after ${Math.round(timeoutMs / 60_000)} minutes; check it with: gh run view ${runId}`, { cause: error });
     const { conclusion } = JSON.parse(gh(['run', 'view', String(runId), '--json', 'conclusion']));
     if (conclusion && conclusion !== 'success') throw new RunFailedError(runId, `Run ${runId} ended as ${conclusion}.`);
     throw error;

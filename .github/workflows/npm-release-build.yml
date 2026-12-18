@@ -31,6 +31,8 @@ jobs:
             archive: linux-x86-64-musl
             asset: linux-x86_64-musl.tar.gz
     runs-on: ${{ matrix.os }}
+    # About 15 minutes without a cache; a hung step must not hold a runner for GitHub's 6 hours.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Require release verification key

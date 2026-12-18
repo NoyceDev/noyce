@@ -39,6 +39,8 @@ jobs:
             target: aarch64-apple-darwin
             argument: darwin-aarch64
     runs-on: ${{ matrix.os }}
+    # About 25 minutes at most without a cache; a hung step must not hold a runner for GitHub's 6 hours.
+    timeout-minutes: 90
     env:
       NOYCE_UPDATE_PUBLIC_KEY: ${{ vars.GNOMCODE_UPDATE_PUBLIC_KEY }}
     steps:
@@ -116,6 +118,8 @@ jobs:
             arch: arm64
             targets: "inno,@electron-forge/maker-zip"
     runs-on: ${{ matrix.os }}
+    # About 25 minutes at most without a cache; a hung step must not hold a runner for GitHub's 6 hours.
+    timeout-minutes: 90
     env:
       NOYCE_UPDATE_PUBLIC_KEY: ${{ vars.GNOMCODE_UPDATE_PUBLIC_KEY }}
     steps:

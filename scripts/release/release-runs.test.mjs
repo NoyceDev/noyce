@@ -227,6 +227,28 @@ esac
   }
 });
 
+test('waitForRun gives up on a run that never finishes', { skip: process.platform === 'win32' }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-gh-'));
+  const PATH = process.env.PATH;
+  try {
+    // gh run watch on a run that hangs; gh run view says it is still running.
+    writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+case "$1 $2" in
+  "run watch") exec sleep 5 ;;
+  "run view") echo '{"conclusion":""}' ;;
+esac
+`);
+    chmodSync(path.join(dir, 'gh'), 0o755);
+    process.env.PATH = `${dir}${path.delimiter}${PATH}`;
+    const started = Date.now();
+    assert.throws(() => waitForRun('9', 300), /Run 9 had not finished after 0 minutes; check it with: gh run view 9/);
+    assert.ok(Date.now() - started < 4000);
+  } finally {
+    process.env.PATH = PATH;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('uncommittedChanges skips only the files the release writes, so an edited install.sh stops it', () => {
   const repo = mkdtempSync(path.join(tmpdir(), 'noyce-clean-'));
   try {
@@ -421,4 +443,14 @@ test('tempDir clears a stopped run\'s folder and creates its own, refusing one a
     rmSync(base, { recursive: true, force: true });
   }
   assert.equal(existsSync(base), false);
+});
+
+test('every release job has a time limit', () => {
+  // GitHub's default is 6 hours, longer than prepare waits.
+  for (const [file, names] of [['release-build.yml', ['package', 'package-desktop']], ['npm-release-build.yml', ['build']], ['ci.yml', ['desktop-mac-smoke', 'release-e2e']]]) {
+    for (const name of names) {
+      const job = jobsOf(readWorkflow(file)).find((text) => text.startsWith(`${name}:`)) ?? '';
+      assert.match(job, /\n {4}timeout-minutes: \d+\n/, `${file}: ${name}`);
+    }
+  }
 });

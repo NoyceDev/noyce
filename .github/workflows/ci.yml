@@ -384,6 +384,7 @@ jobs:
     # web's npm dependencies must never share a run with the files a release ships.
     name: console e2e (Windows release binary)
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
