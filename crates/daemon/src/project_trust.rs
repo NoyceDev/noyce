@@ -373,6 +373,12 @@ pub(crate) fn stays_inside(project: &Path, tool: &str, files: &[String]) -> bool
     let distro = root
         .strip_prefix("wsl://")
         .map(|rest| rest.split('/').next().unwrap_or_default());
+    // The project as written and by its real path, as the files are compared by theirs.
+    let roots: Vec<String> = std::iter::once(root.clone())
+        .chain(crate::remote_scope::real_spelling(
+            &project.to_string_lossy(),
+        ))
+        .collect();
     !files.is_empty()
         && files.iter().all(|file| {
             let spelled = normalize(file);
@@ -387,12 +393,14 @@ pub(crate) fn stays_inside(project: &Path, tool: &str, files: &[String]) -> bool
                     .or_else(|| crate::remote_scope::real_spelling(&spelled)),
             };
             real.is_some_and(|real| {
-                within(&real, &root)
-                    && !real[root.len()..]
-                        .trim_start_matches('/')
-                        .split('/')
-                        .next()
-                        .is_some_and(|first| RUNS_CODE.contains(&first))
+                roots.iter().any(|root| {
+                    within(&real, root)
+                        && !real[root.len()..]
+                            .trim_start_matches('/')
+                            .split('/')
+                            .next()
+                            .is_some_and(|first| RUNS_CODE.contains(&first))
+                })
             })
         })
 }
@@ -1102,10 +1110,18 @@ mod tests {
     #[test]
     fn approvals_and_the_folder_screen_follow_the_level() {
         let _turn = SHARED.blocking_lock();
+        // A rooted path on Windows has a drive; one without names no real file there.
+        let p = |s: &str| {
+            if cfg!(windows) {
+                format!("C:{s}")
+            } else {
+                s.to_owned()
+            }
+        };
         let entries = [
-            entry("/p/ask", Level::Ask),
-            entry("/p/edits", Level::Edits),
-            entry("/p/full", Level::Full),
+            entry(&p("/p/ask"), Level::Ask),
+            entry(&p("/p/edits"), Level::Edits),
+            entry(&p("/p/full"), Level::Full),
         ];
         *cache().write().unwrap() = entries.to_vec();
         let path = Path::new;
@@ -1118,50 +1134,66 @@ mod tests {
                 false,
             )
         };
-        assert!(!covers("/p/ask", "claude", "Edit"));
+        assert!(!covers(&p("/p/ask"), "claude", "Edit"));
         // The folder-trust screen: answered at every trusted level, never at Ask.
-        for folder in ["/p/ask", "/elsewhere"] {
+        for folder in [&p("/p/ask"), "/elsewhere"] {
             assert!(!answers_in(folder), "{folder}");
             assert!(!covers(folder, "codex", "TrustFolder"), "{folder}");
         }
-        for folder in ["/p/edits/src", "/p/full"] {
+        for folder in [&p("/p/edits/src"), &p("/p/full")] {
             assert!(answers_in(folder), "{folder}");
             assert!(covers(folder, "codex", "TrustFolder"), "{folder}");
         }
-        assert!(covers("/p/edits", "codex", "Write"));
-        assert!(covers("/p/edits", "antigravity", "edit"));
-        assert!(!covers("/p/edits", "claude-code", "Bash"));
-        assert!(!covers("/p/edits", "agy", "execute"));
+        assert!(covers(&p("/p/edits"), "codex", "Write"));
+        assert!(covers(&p("/p/edits"), "antigravity", "edit"));
+        assert!(!covers(&p("/p/edits"), "claude-code", "Bash"));
+        assert!(!covers(&p("/p/edits"), "agy", "execute"));
         // Trust fully allows Claude Code's commands, as its `--allowedTools Bash PowerShell`.
-        assert!(covers("/p/full", "claude-code", "Bash"));
-        assert!(covers("/p/full", "claude", "PowerShell"));
+        assert!(covers(&p("/p/full"), "claude-code", "Bash"));
+        assert!(covers(&p("/p/full"), "claude", "PowerShell"));
         // Codex and Antigravity ask only to leave their sandbox: the person decides.
         for agent in ["codex", "agy", "antigravity"] {
             for tool in ["Bash", "execute", "shell", "PowerShell"] {
-                assert!(!covers("/p/full", agent, tool), "{agent} {tool}");
+                assert!(!covers(&p("/p/full"), agent, tool), "{agent} {tool}");
                 assert!(leaves_sandbox(agent, tool), "{agent} {tool}");
             }
-            assert!(covers("/p/full", agent, "Edit"), "{agent}");
+            assert!(covers(&p("/p/full"), agent, "Edit"), "{agent}");
         }
         assert!(!leaves_sandbox("claude-code", "Bash"));
         // Not widened for agents Noyce sets no permissions for.
         for agent in ["opencode", "generic-cli:aider", "terminal"] {
-            assert!(!covers("/p/full", agent, "Bash"), "{agent}");
+            assert!(!covers(&p("/p/full"), agent, "Bash"), "{agent}");
         }
         for agent in ["claude-code", "codex", "antigravity"] {
-            assert!(!covers("/p/full", agent, "WebFetch"));
-            assert!(!covers("/p/full", agent, "Permissions"));
+            assert!(!covers(&p("/p/full"), agent, "WebFetch"));
+            assert!(!covers(&p("/p/full"), agent, "Permissions"));
         }
         assert_eq!(
-            args_for("claude-code", "/p/full"),
+            args_for("claude-code", &p("/p/full")),
             noyce_pty::project_trust_args("claude", "full")
         );
-        assert!(args_for("opencode", "/p/full").is_empty());
-        assert_eq!(unattended_access(path("/p/full/x")), Some("commands"));
-        assert_eq!(unattended_access(path("/p/edits")), Some("edits"));
-        assert_eq!(unattended_access(path("/p/ask")), None);
-        assert!(args_for("codex", "/p/ask").is_empty());
+        assert!(args_for("opencode", &p("/p/full")).is_empty());
+        assert_eq!(unattended_access(path(&p("/p/full/x"))), Some("commands"));
+        assert_eq!(unattended_access(path(&p("/p/edits"))), Some("edits"));
+        assert_eq!(unattended_access(path(&p("/p/ask"))), None);
+        assert!(args_for("codex", &p("/p/ask")).is_empty());
         cache().write().unwrap().clear();
+    }
+
+    /// A project opened through a link is compared by its real path too, as the files are: an
+    /// edit inside it is answered, one outside it still goes to the person.
+    #[cfg(unix)]
+    #[test]
+    fn a_project_reached_through_a_link_answers_edits_inside_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let real = dir.path().canonicalize().expect("real").join("real");
+        std::fs::create_dir_all(real.join("src")).expect("src");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("link");
+        let inside = real.join("src").join("a.rs").to_string_lossy().into_owned();
+        let outside = dir.path().join("b.rs").to_string_lossy().into_owned();
+        assert!(stays_inside(&link, "Edit", &[inside]));
+        assert!(!stays_inside(&link, "Edit", &[outside]));
     }
 
     /// Below an attended Skip all, an edit is answered only when every file it names is inside
