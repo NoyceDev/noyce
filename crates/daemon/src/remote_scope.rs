@@ -317,14 +317,12 @@ fn folder_refusal(db: &Database, kind: &str, request: &Value) -> Option<Value> {
         .map(str::trim)
         .filter(|id| !id.is_empty());
     let target = match machine {
-        Some(id) => match crate::ssh::load_targets(db)
-            .into_iter()
-            .find(|t| t.id == id)
-        {
-            Some(target) => Some(target),
-            // An unknown machine is refused when the task is saved.
-            None => return None,
-        },
+        // An unknown machine is refused when the task is saved.
+        Some(id) => Some(
+            crate::ssh::load_targets(db)
+                .into_iter()
+                .find(|t| t.id == id)?,
+        ),
         None => None,
     };
     let named: Vec<String> = folder_fields(kind)
