@@ -237,6 +237,10 @@ for (const width of [1200, 390]) {
     await expect(chats.getByText('Upgrade the build')).toBeVisible();
     await expect(chats.getByText('Codex', { exact: true })).toHaveCount(3);
     await expect(chats.getByText('codex', { exact: true })).toHaveCount(0);
+    // Each Open chat button names its chat, and a title cut short shows in full on hover.
+    expect(await chats.getByRole('button', { name: /^Open chat/ }).evaluateAll((all) => all.map((b) => b.getAttribute('aria-label'))))
+      .toEqual(['Open chat: Fix the login page', 'Open chat: Upgrade the build', 'Open chat: Codex']);
+    await expect(chats.getByText('Fix the login page')).toHaveAttribute('title', 'Fix the login page');
     // An estimate leads with "about".
     await expect(chats.getByText('running, about 3m').first()).toBeVisible();
     // A read from yesterday carries its date, so it never passes for today's.
