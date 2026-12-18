@@ -62,21 +62,31 @@ export function initialPromptForIssue(
   return desc ? `${head}\n\n${desc}` : head;
 }
 
-export function buildJiraSearchParams(opts: {
+/** The command that searches Jira: custom JQL alone, or Assigned to me and a key or summary search. */
+export function jiraSearchRequest(opts: {
   jql?: string;
   q?: string;
   mine?: boolean;
-}): string {
-  const params = new URLSearchParams();
+}): Record<string, unknown> {
   const customJql = opts.jql?.trim();
-  if (customJql) {
-    params.set('jql', customJql);
-    return params.toString();
-  }
-  params.set('mine', String(opts.mine ?? true));
+  if (customJql) return { type: 'jira_issues', jql: customJql };
   const query = opts.q?.trim();
-  if (query) params.set('q', query);
-  return params.toString();
+  return { type: 'jira_issues', mine: opts.mine ?? true, ...(query ? { q: query } : {}) };
+}
+
+/** Jira goes through the console's command channel, so a paired phone reaches it over Remote as the computer does. */
+type Commands = { command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Record<string, unknown>> };
+
+export async function searchJiraIssues(source: Commands, opts: Parameters<typeof jiraSearchRequest>[0]): Promise<JiraIssue[]> {
+  const reply = await source.command(jiraSearchRequest(opts), 'jira_issues', 20000);
+  return Array.isArray(reply.issues) ? (reply.issues as JiraIssue[]) : [];
+}
+
+/** A chat's linked issue: reads it, links `issue`, or unlinks it when `issue` is null. */
+export async function jiraLink(source: Commands, sessionId: string, issue?: JiraSessionLink | null): Promise<JiraSessionLink | null> {
+  const change = issue === null ? { clear: true } : issue ? { issue } : {};
+  const reply = await source.command({ type: 'jira_link', session_id: sessionId, ...change }, 'jira_link', 20000);
+  return (reply.issue as JiraSessionLink | null | undefined) ?? null;
 }
 
 export function isValidJiraSiteUrl(raw: string): boolean {
@@ -104,7 +114,8 @@ export function formatJiraError(err: unknown, fallback: string): string {
 
 /** The daemon's machine-readable code (for example jira_not_configured), when it sent one. */
 export function jiraErrorCode(err: unknown): string {
-  const code = (err as { code?: unknown } | null)?.code;
+  const e = err as { code?: unknown; reply?: { code?: unknown } } | null;
+  const code = e?.code ?? e?.reply?.code;
   return typeof code === 'string' ? code : '';
 }
 

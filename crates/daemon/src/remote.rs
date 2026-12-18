@@ -1695,14 +1695,59 @@ async fn dispatch_request(
             {
                 return json!({"type":"error","message":"Invalid workspace path"});
             }
+            // A phone browses only inside known projects (the path was checked before this):
+            // its starting list is the projects themselves, and it is never offered a way up
+            // or a drive outside them.
+            let known = if origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode() {
+                let Some(known) = crate::reads::read(db, |guard| {
+                    let projects = guard.list_projects().unwrap_or_default();
+                    (crate::remote_scope::known_folders(guard), projects)
+                })
+                .await
+                else {
+                    return json!({"type":"error","message":"Could not read your projects. Try again."});
+                };
+                Some(known)
+            } else {
+                None
+            };
+            if path.is_none()
+                && let Some((_, projects)) = &known
+            {
+                let mut folders: Vec<Value> = projects
+                    .iter()
+                    .filter(|p| !p.repo_root.trim().is_empty())
+                    .map(|p| json!({"path": p.repo_root, "name": p.name}))
+                    .collect();
+                folders.sort_by_key(|f| f["name"].as_str().unwrap_or("").to_lowercase());
+                folders.dedup_by(|a, b| a["path"] == b["path"]);
+                return json!({"type":"workspaces","path":"","parent":null,"roots":[],"folders":folders,"truncated":false});
+            }
+            let known = known.map(|(known, _)| known);
             match tokio::task::spawn_blocking(move || {
-                noyce_platform::workspaces::browse(path.as_deref())
+                noyce_platform::workspaces::browse(path.as_deref()).map(|listing| {
+                    let display = noyce_platform::workspaces::display_path;
+                    let (parent, roots) =
+                        match &known {
+                            Some(known) => (
+                                listing.parent.as_deref().map(display).filter(|parent| {
+                                    crate::remote_scope::folder_known(known, parent)
+                                }),
+                                Vec::new(),
+                            ),
+                            None => (
+                                listing.parent.as_deref().map(display),
+                                listing.roots.iter().map(|path| display(path)).collect(),
+                            ),
+                        };
+                    (listing, parent, roots)
+                })
             })
             .await
             {
-                Ok(Ok(listing)) => {
+                Ok(Ok((listing, parent, roots))) => {
                     let display = noyce_platform::workspaces::display_path;
-                    json!({"type":"workspaces","path":display(&listing.path),"parent":listing.parent.as_deref().map(display),"roots":listing.roots.iter().map(|path| display(path)).collect::<Vec<_>>(),"folders":listing.folders.iter().map(|path| json!({"path":display(path),"name":path.file_name().unwrap_or_default().to_string_lossy()})).collect::<Vec<_>>(),"truncated":listing.truncated})
+                    json!({"type":"workspaces","path":display(&listing.path),"parent":parent,"roots":roots,"folders":listing.folders.iter().map(|path| json!({"path":display(path),"name":path.file_name().unwrap_or_default().to_string_lossy()})).collect::<Vec<_>>(),"truncated":listing.truncated})
                 }
                 _ => {
                     json!({"type":"error","message":"Cannot open that desktop folder. Choose another folder or enter its path."})
@@ -2160,7 +2205,10 @@ async fn dispatch_request(
         Some(
             "repo_files" | "repo_file" | "save_repo_file" | "open_in_editor" | "open_file"
             | "reveal_file" | "lsp_diagnostics" | "lsp_cancel",
-        ) => crate::workspace_files::remote_command(db, &request).await,
+        ) => {
+            crate::workspace_files::remote_command(db, &request, origin == CommandOrigin::Remote)
+                .await
+        }
         Some("changes") => crate::session_changes::remote_command(db, &request).await,
         Some("artifacts") => crate::session_artifacts::remote_command(db, &request).await,
         Some("upload_attachment") => {
@@ -2359,6 +2407,7 @@ async fn dispatch_request(
         Some("tasks" | "task_preview" | "task_start_worktree") => {
             crate::tasks::remote_command(db, &request).await
         }
+        Some("jira_issues" | "jira_link") => crate::jira::command(db, &request).await,
         Some(
             "orchestration_list"
             | "orchestration_create"
@@ -5154,6 +5203,16 @@ mod tests {
         let folder = tempfile::tempdir().expect("workspace browser root");
         std::fs::create_dir(folder.path().join("sample-workspace")).expect("workspace");
         std::fs::write(folder.path().join("private.txt"), "must not be returned").expect("file");
+        // A phone browses only inside a project Noyce knows.
+        db.lock()
+            .await
+            .save_conversation_launch(
+                "browse-chat",
+                "codex",
+                &folder.path().to_string_lossy(),
+                None,
+            )
+            .expect("project");
         let request = phone_channel
             .seal(
                 &serde_json::to_vec(&json!({"type":"workspaces","path":folder.path()}))
@@ -7128,6 +7187,85 @@ mod remote_sharing_tests {
         )
         .await;
         assert!(refused(&unshare, NOT_SHARED), "{unshare}");
+    }
+
+    #[tokio::test]
+    async fn jira_reaches_a_phone_for_shared_chats_only() {
+        let db = fixture();
+        let private = remote(
+            &db,
+            json!({"type":"jira_link","session_id":"codex:private"}),
+        )
+        .await;
+        assert!(refused(&private, NOT_SHARED), "{private}");
+        let read = remote(&db, json!({"type":"jira_link","session_id":"codex:shared"})).await;
+        assert_eq!(read, json!({"type":"jira_link","issue":null}));
+        // Not signed in to Jira here: the phone hears Jira's own answer, not a refusal.
+        let issue = json!({"key":"ENG-1","summary":"Fix","status":"To Do","url":"https://acme.atlassian.net/browse/ENG-1","project_key":"ENG"});
+        let link = remote(
+            &db,
+            json!({"type":"jira_link","session_id":"codex:shared","issue":issue}),
+        )
+        .await;
+        assert_eq!(link["code"], "jira_not_configured", "{link}");
+        let search = remote(&db, json!({"type":"jira_issues","q":"login","mine":true})).await;
+        assert_eq!(search["code"], "jira_not_configured", "{search}");
+        assert_eq!(search["request_type"], "jira_issues");
+    }
+
+    #[tokio::test]
+    async fn a_phone_browses_only_inside_known_projects() {
+        let db = fixture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join("src")).expect("project");
+        let project_text = project.to_string_lossy().into_owned();
+        db.lock()
+            .await
+            .save_conversation_launch("codex:shared", "codex", &project_text, None)
+            .expect("launch");
+        // The starting list is the projects themselves, with no drives or way up.
+        let start = remote(&db, json!({"type":"workspaces"})).await;
+        assert_eq!(start["roots"], json!([]), "{start}");
+        assert_eq!(start["parent"], Value::Null);
+        assert_eq!(
+            start["folders"],
+            json!([{"path":"/repo/share","name":"share"}])
+        );
+        // Inside a project: its folders, and no way up out of it.
+        let inside = remote(&db, json!({"type":"workspaces","path":project_text})).await;
+        assert_eq!(inside["type"], "workspaces", "{inside}");
+        assert_eq!(inside["parent"], Value::Null);
+        assert_eq!(inside["folders"][0]["name"], "src");
+        let sub = remote(
+            &db,
+            json!({"type":"workspaces","path":project.join("src").to_string_lossy()}),
+        )
+        .await;
+        assert_eq!(sub["parent"], json!(project_text));
+        for outside in [dir.path().to_string_lossy().into_owned(), "/".to_owned()] {
+            let reply = remote(&db, json!({"type":"workspaces","path":outside})).await;
+            assert!(
+                refused(&reply, crate::remote_scope::UNKNOWN_FOLDER),
+                "{reply}"
+            );
+            let started = remote(
+                &db,
+                json!({"type":"launch","agent":"codex","repo_path":outside}),
+            )
+            .await;
+            assert!(
+                refused(&started, crate::remote_scope::UNKNOWN_FOLDER),
+                "{started}"
+            );
+        }
+        // The computer itself still browses anywhere.
+        let local = dispatch(
+            &db,
+            json!({"type":"workspaces","path":dir.path().to_string_lossy()}),
+        )
+        .await;
+        assert_eq!(local["folders"][0]["name"], "project", "{local}");
     }
 
     #[tokio::test]

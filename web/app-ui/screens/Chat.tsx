@@ -2070,7 +2070,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
             <button type="button" className="btn" onClick={() => openBrowser()}>Browser</button>
             <button type="button" className="btn" onClick={openDevicePane}>Device</button>
             {spotifyConnected && <button type="button" className="btn" onClick={openSpotifyPane}>Spotify</button>}
-            {source.desktop && <button type="button" className="btn" onClick={openJiraPicker}>Link Jira issue</button>}
+            <button type="button" className="btn" onClick={openJiraPicker}>Link Jira issue</button>
             {browserViews.some((view) => !view.hidden) && <button type="button" className="btn" onClick={() => openBrowser(undefined, true)}>New browser pane</button>}
             {pluginPanels.length > 0 && <div className="add-pane-section" role="group" aria-labelledby={`add-pane-plugins-${chat.id}`}>
               <span className="add-pane-heading" id={`add-pane-plugins-${chat.id}`}>Plugin panels</span>

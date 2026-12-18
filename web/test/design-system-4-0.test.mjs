@@ -7,7 +7,7 @@ const readUi = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'u
 test('PR 4.0 SessionToolbar removes idle Jira button, hides 0/0 sync counts, and exposes renderTrailing', () => {
   const toolbar = readUi('app-ui/shell/SessionToolbar.tsx');
   assert.doesNotMatch(toolbar, /className="btn sm st-jira"/, 'idle Jira button removed from toolbar');
-  assert.match(toolbar, /source\.desktop && jiraLink &&/, 'Jira badge renders only when linked');
+  assert.match(toolbar, /\{jiraLinked && \(/, 'Jira badge renders only when linked');
   assert.match(toolbar, /const hasSyncDelta = Boolean\(gitBranch && \(gitBranch\.behind > 0 \|\| gitBranch\.ahead > 0\)\)/, 'sync delta guard present');
   assert.match(toolbar, /\{hasSyncDelta && \(/, 'sync count label rendered only when ahead or behind is non-zero');
   assert.match(toolbar, /renderTrailing\?:\s*\(helpers:\s*\{\s*openJiraPicker:\s*\(\)\s*=>\s*void\s*\}\)\s*=>\s*ReactNode/, 'renderTrailing helper exposed');
