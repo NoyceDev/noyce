@@ -9,9 +9,10 @@
 //! starts the agent with its own flags for it (`noyce_pty::project_trust_args`). A host keeps the
 //! mode it started with, so the setting reports which running agents need a restart.
 //! At any trusted level (above Ask), the agent's "do you trust this folder" screen is answered
-//! for you, on this computer, in WSL, on an SSH machine and on a VM. At Ask it never is: that
-//! screen guards against code a repository runs by itself (Claude Code hooks and project MCP
-//! servers, a Codex project config), so the person answers it.
+//! for you, on this computer, in WSL, on an SSH machine and on a VM, and so it is in a project
+//! the person remembered with "Trust this project" (`session_setup::answers_trust`). Otherwise
+//! it never is: that screen guards against code a repository runs by itself (Claude Code hooks
+//! and project MCP servers, a Codex project config), so the person answers it.
 
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
@@ -301,7 +302,7 @@ pub(crate) fn unattended_access(path: &Path) -> Option<&'static str> {
 }
 
 /// Whether the agent's "do you trust this folder" screen may be answered for the person in
-/// `folder`: its project is trusted above Ask. Never at Ask, cloned by Noyce or not.
+/// `folder` by its level: its project is trusted above Ask, cloned by Noyce or not.
 fn answers_in(folder: &str) -> bool {
     level_for(Path::new(folder)).trusted()
 }
@@ -847,6 +848,65 @@ mod tests {
             native_id: None,
             first_input_at: None,
         }
+    }
+
+    /// The folder question is answered only on the person's say-so: a level above Ask, or the
+    /// project remembered with "Trust this project" on an approval (which keeps the level at Ask).
+    /// Neither one: the agent asks.
+    #[tokio::test]
+    async fn a_project_remembered_from_an_approval_also_answers_the_folder_question() {
+        let _turn = SHARED.lock().await;
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let dir = tempfile::tempdir().expect("dir");
+        let folder = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(&path).expect("folder");
+            path.canonicalize()
+                .expect("real")
+                .to_string_lossy()
+                .into_owned()
+        };
+        let (remembered, plain, trusted) =
+            (folder("remembered"), folder("plain"), folder("trusted"));
+        {
+            let guard = db.lock().await;
+            for (chat, path) in [("a", &remembered), ("b", &plain), ("c", &trusted)] {
+                guard
+                    .save_conversation_launch(&format!("codex:{chat}"), "codex", path, None)
+                    .expect("launch");
+            }
+            guard
+                .set_project_trusted(&remembered, true)
+                .expect("remember");
+        }
+        for folder in [&remembered, &plain] {
+            remote_command(
+                &db,
+                &json!({"type": "set_project_trust", "folder": folder, "level": "ask"}),
+            )
+            .await;
+        }
+        remote_command(
+            &db,
+            &json!({"type": "set_project_trust", "folder": trusted, "level": "edits"}),
+        )
+        .await;
+        let answers = |chat: &str, path: &str| {
+            let db = Arc::clone(&db);
+            let mut record = host(chat, path);
+            record.agent = "codex".into();
+            let id = format!("codex:{chat}");
+            async move { crate::session_setup::answers_trust(&db, &id, &record).await }
+        };
+        assert_eq!(level_for(Path::new(&remembered)), Level::Ask);
+        assert!(answers("a", &remembered).await, "remembered at Ask");
+        assert!(!answers("b", &plain).await, "neither level nor remembered");
+        assert!(answers("c", &trusted).await, "level above Ask");
+        assert!(
+            !answers("missing", &dir.path().join("elsewhere").to_string_lossy()).await,
+            "an unknown chat"
+        );
+        cache().write().unwrap().clear();
     }
 
     /// Issue 695: the agent's folder question is answered at every trusted level and never at

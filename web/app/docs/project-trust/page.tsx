@@ -35,7 +35,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"What about the start-up trust screen?"}</h2>
-        <p>{"Some agents ask \"Do you trust this folder?\" when they start. That screen guards against code a repository runs on its own, such as Claude Code hooks or a Codex project config, so answering it lets that code run. Noyce answers it for you once you trust the project at Trust edits or above, on this computer, in WSL, on an SSH machine or on a VM, including repositories Noyce cloned for you. At Ask it never does, even in a repository Noyce cloned: you answer it in the chat, and the agent remembers your answer for that folder. A scheduled task answers it in the folder you chose for the task."}</p>
+        <p>{"Some agents ask \"Do you trust this folder?\" when they start. That screen guards against code a repository runs on its own, such as Claude Code hooks or a Codex project config, so answering it lets that code run. Noyce answers it for you only on your say-so: once you trust the project at Trust edits or above, or after you choose Trust this project on an approval there. That holds on this computer, in WSL, on an SSH machine or on a VM, including repositories Noyce cloned for you. Otherwise it never does, even in a repository Noyce cloned: you answer it in the chat, and the agent remembers your answer for that folder. A scheduled task answers it in the folder you chose for the task."}</p>
       </section>
       <section>
         <h2>{"Do bot runs follow trust?"}</h2>
