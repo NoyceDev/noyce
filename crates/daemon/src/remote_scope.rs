@@ -598,7 +598,7 @@ pub(crate) async fn machine_link_refusal(kind: &str, folders: Vec<MachineFolder>
 /// share or an SSH label, which are matched by their spelling: resolving them could wake a
 /// stopped distribution, wait on the network, or read this computer for another machine's path.
 /// Blocking: call it off the async workers.
-fn real_spelling(folder: &str) -> Option<String> {
+pub(crate) fn real_spelling(folder: &str) -> Option<String> {
     let spelled = crate::project_trust::normalize(folder);
     if spelled.starts_with("//") || spelled.contains("://") {
         return None;

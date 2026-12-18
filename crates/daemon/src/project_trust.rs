@@ -316,19 +316,67 @@ pub(crate) fn leaves_sandbox(agent: &str, tool: &str) -> bool {
         && COMMAND_TOOLS.contains(&tool.to_ascii_lowercase().as_str())
 }
 
+/// Files in a project that make an agent or git run code there (hooks, project MCP servers,
+/// agent settings): an edit to one is the person's to allow, as the folder-trust screen is.
+const RUNS_CODE: [&str; 5] = [".git", ".claude", ".codex", ".gemini", ".mcp.json"];
+
+/// Whether a held request stays in the project folder `project`: anything but an edit, or an
+/// edit whose every file (`files`, as the agent names them, never none) is inside it by its
+/// real path and is not one of [`RUNS_CODE`]. A WSL agent's files are read in its distro's
+/// spelling; an SSH machine's cannot be checked here, so they are not inside.
+pub(crate) fn stays_inside(project: &Path, tool: &str, files: &[String]) -> bool {
+    if !EDIT_TOOLS.contains(&tool.to_ascii_lowercase().as_str()) {
+        return true;
+    }
+    let root = normalize(&project.to_string_lossy());
+    let distro = root
+        .strip_prefix("wsl://")
+        .map(|rest| rest.split('/').next().unwrap_or_default());
+    !files.is_empty()
+        && files.iter().all(|file| {
+            let spelled = normalize(file);
+            let real = match distro {
+                // shortcut: a link inside the distro is not followed here; the Claude Code hook
+                // sends its files' real paths, read where it runs.
+                Some(distro) if spelled.starts_with('/') => {
+                    (!spelled.split('/').any(|part| part == ".."))
+                        .then(|| format!("wsl://{distro}{spelled}"))
+                }
+                _ => crate::remote_scope::real_spelling(file)
+                    .or_else(|| crate::remote_scope::real_spelling(&spelled)),
+            };
+            real.is_some_and(|real| {
+                within(&real, &root)
+                    && !real[root.len()..]
+                        .trim_start_matches('/')
+                        .split('/')
+                        .next()
+                        .is_some_and(|first| RUNS_CODE.contains(&first))
+            })
+        })
+}
+
 /// Whether a request `agent` holds for approval in `path` is already covered by the project's
-/// level: the folder-trust screen at any trusted level, edits at `edits`, edits and Claude
-/// Code's commands at `full` (its `full` options already allow `Bash` and `PowerShell`), and
-/// everything at an attended `skip_all`. Codex and Antigravity commands ([`leaves_sandbox`]),
-/// other agents' commands and anything else (web, other tools, asking for more access) still
-/// ask. A run nobody watches, or a chat Noyce started again by itself (`unattended`), never gets
-/// Skip all: it is covered as at `full`.
-pub(crate) fn covers(path: &Path, agent: &str, tool: &str, unattended: bool) -> bool {
+/// level: the folder-trust screen at any trusted level, edits inside the project
+/// ([`stays_inside`]) at `edits`, those and Claude Code's commands at `full` (its `full`
+/// options already allow `Bash` and `PowerShell`), and everything at an attended `skip_all`.
+/// Codex and Antigravity commands ([`leaves_sandbox`]), other agents' commands, edits outside
+/// the project and anything else (web, other tools, asking for more access) still ask. A run
+/// nobody watches, or a chat Noyce started again by itself (`unattended`), never gets Skip
+/// all: it is covered as at `full`.
+pub(crate) fn covers(
+    path: &Path,
+    agent: &str,
+    tool: &str,
+    files: &[String],
+    unattended: bool,
+) -> bool {
     let level = match level_for(path) {
         Level::SkipAll if unattended => Level::Full,
         level => level,
     };
-    let edit = EDIT_TOOLS.contains(&tool.to_ascii_lowercase().as_str());
+    let edit =
+        EDIT_TOOLS.contains(&tool.to_ascii_lowercase().as_str()) && stays_inside(path, tool, files);
     match level {
         Level::Ask => false,
         _ if tool.eq_ignore_ascii_case("trustfolder") => true,
@@ -823,13 +871,25 @@ mod tests {
         for agent in ["codex", "agy", "antigravity"] {
             for unattended in [false, true] {
                 for folder in ["/p/ask", "/p/edits", "/p/full", "/p/skip"] {
-                    let held = !covers(Path::new(folder), agent, "execute", unattended);
+                    let held = !covers(Path::new(folder), agent, "execute", &[], unattended);
                     assert_eq!(held, unattended || folder != "/p/skip", "{agent} {folder}");
                 }
             }
         }
-        assert!(covers(Path::new("/p/skip"), "claude", "WebFetch", false));
-        assert!(!covers(Path::new("/p/skip"), "claude", "WebFetch", true));
+        assert!(covers(
+            Path::new("/p/skip"),
+            "claude",
+            "WebFetch",
+            &[],
+            false
+        ));
+        assert!(!covers(
+            Path::new("/p/skip"),
+            "claude",
+            "WebFetch",
+            &[],
+            true
+        ));
         cache().write().unwrap().clear();
     }
 
@@ -930,7 +990,15 @@ mod tests {
         ];
         *cache().write().unwrap() = entries.to_vec();
         let path = Path::new;
-        let covers = |folder, agent, tool| covers(path(folder), agent, tool, false);
+        let covers = |folder: &str, agent, tool| {
+            covers(
+                path(folder),
+                agent,
+                tool,
+                &[format!("{folder}/src/a.rs")],
+                false,
+            )
+        };
         assert!(!covers("/p/ask", "claude", "Edit"));
         // The folder-trust screen: answered at every trusted level, never at Ask.
         for folder in ["/p/ask", "/elsewhere"] {
@@ -974,6 +1042,95 @@ mod tests {
         assert_eq!(unattended_access(path("/p/edits")), Some("edits"));
         assert_eq!(unattended_access(path("/p/ask")), None);
         assert!(args_for("codex", "/p/ask").is_empty());
+        cache().write().unwrap().clear();
+    }
+
+    /// Below an attended Skip all, an edit is answered only when every file it names is inside
+    /// the project folder by its real path; an agent at its trust flags asks only about edits
+    /// that leave its scope, so the rest goes to the person.
+    #[test]
+    fn an_edit_is_answered_only_inside_the_project_folder() {
+        let _turn = SHARED.blocking_lock();
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().canonicalize().expect("real");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).expect("outside");
+        let wsl = r"\\wsl.localhost\Ubuntu\home\me\proj";
+        let ssh = "ssh://dev@vm.example/srv/app";
+        let mut entries = vec![entry(wsl, Level::Full), entry(ssh, Level::Full)];
+        let mut projects = Vec::new();
+        for level in [Level::Edits, Level::Full, Level::SkipAll] {
+            let project = root.join(level.as_str());
+            std::fs::create_dir_all(project.join("src")).expect("project");
+            entries.push(entry(&project.to_string_lossy(), level));
+            projects.push((level, project));
+        }
+        *cache().write().unwrap() = entries;
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        for (level, project) in &projects {
+            let edit = |files: &[String], unattended| {
+                ["codex", "claude-code", "antigravity"]
+                    .iter()
+                    .all(|agent| covers(project, agent, "Edit", files, unattended))
+            };
+            let inside = text(&project.join("src").join("new.rs"));
+            assert!(edit(std::slice::from_ref(&inside), false), "{level:?}");
+            assert!(edit(std::slice::from_ref(&inside), true), "{level:?}");
+            let attended_skip_all = *level == Level::SkipAll;
+            for files in [
+                Vec::new(),
+                vec![text(&outside.join(".bashrc"))],
+                vec![inside.clone(), text(&outside.join("x"))],
+                vec![format!("{}/src/../../outside/x", text(project))],
+                vec!["src/new.rs".to_owned()],
+                // Files that make an agent or git run code are the person's to allow.
+                vec![text(&project.join(".claude").join("settings.json"))],
+                vec![text(&project.join(".git").join("hooks").join("pre-commit"))],
+                vec![text(&project.join(".mcp.json"))],
+            ] {
+                assert_eq!(
+                    edit(&files, false),
+                    attended_skip_all,
+                    "{level:?} {files:?}"
+                );
+                assert!(!edit(&files, true), "unattended {level:?} {files:?}");
+            }
+            #[cfg(unix)]
+            {
+                let link = project.join("link");
+                let _ = std::os::unix::fs::symlink(&outside, &link);
+                assert_eq!(
+                    edit(&[text(&link.join("x"))], false),
+                    attended_skip_all,
+                    "a link out of the project"
+                );
+            }
+        }
+        // A WSL agent names its files as the distro spells them.
+        let wsl_edit = |file: &str| {
+            covers(
+                Path::new(wsl),
+                "claude-code",
+                "Write",
+                &[file.to_owned()],
+                false,
+            )
+        };
+        assert!(wsl_edit("/home/me/proj/src/a.rs"));
+        assert!(!wsl_edit("/home/me/.bashrc"));
+        assert!(!wsl_edit("/home/me/proj/../.bashrc"));
+        assert!(!wsl_edit("/mnt/c/Users/me/proj/a.rs"));
+        // An SSH machine's files cannot be checked here: they go to the person.
+        assert!(!covers(
+            Path::new(ssh),
+            "claude-code",
+            "Write",
+            &["/srv/app/a.rs".to_owned()],
+            false
+        ));
+        // Commands and the folder screen name no file and are unchanged.
+        assert!(covers(&projects[1].1, "claude-code", "Bash", &[], false));
+        assert!(covers(&projects[0].1, "codex", "TrustFolder", &[], false));
         cache().write().unwrap().clear();
     }
 
