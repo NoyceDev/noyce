@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { CopyCommand } from "../components/CopyCommand";
 import packageInfo from "../../package.json";
 import platformVersions from "../../platform-versions.json";
+import platformFacts from "../../platforms.json";
 const { version } = packageInfo;
+const { facts } = platformFacts;
 // macOS and Linux packages can trail a release by a few days; they keep serving their last version.
 const unix = platformVersions.unix || version;
 const armCli = platformVersions.windowsArm64Cli || version;
@@ -17,13 +19,13 @@ const platforms = [
     id: "windows", name: "Windows", detail: "Windows · x64 & ARM64",
     body: "Launch Claude Code, Codex and Antigravity, continue conversations, review diffs and pull requests, and keep a separate workspace terminal close at hand.",
     actions: [
-      {label: "Download Windows installer", href: "/downloads/Noyce-Setup.exe", detail: "Windows x64 setup wizard, no administrator needed"},
-      {label: "Download for Windows on ARM", href: "/downloads/Noyce-Setup-arm64.exe", detail: "ARM64 setup wizard for Snapdragon and other ARM PCs"},
+      {label: "Download Windows installer", href: "/downloads/Noyce-Setup.exe", detail: "x64 setup wizard, no administrator needed"},
+      {label: "Download for Windows on ARM", href: "/downloads/Noyce-Setup-arm64.exe", detail: "ARM64 setup wizard, built natively for Snapdragon and other ARM PCs"},
       {label: "Download Windows on ARM ZIP", href: `/downloads/Noyce-win32-arm64-${version}.zip`, detail: "Portable ARM64 desktop app"},
-      {label: "Download ZIP", href: `/downloads/Noyce-v${version}-windows-x64.zip`, detail: "CLI and installer archive"},
-      {label: "Download Windows ARM64 CLI", href: `/downloads/Noyce-v${armCli}-windows-arm64-cli.zip`, detail: "CLI only; no desktop installer"},
+      {label: "Download ZIP", href: `/downloads/Noyce-v${version}-windows-x64.zip`, detail: "x64 CLI and setup archive"},
+      {label: "Download Windows ARM64 CLI", href: `/downloads/Noyce-v${armCli}-windows-arm64-cli.zip`, detail: "The noyce command line alone, without the desktop app"},
     ] as DownloadAction[], command: null,
-    note: "With Scoop: scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce, then scoop install noyce. Unsigned Windows installer: if SmartScreen says \"Windows protected your PC\", click More info, then Run anyway. Review the release notes and SHA-256 checksums before installing.",
+    note: `${facts.arm64} ${facts.updates} ${facts.signing} If SmartScreen says "Windows protected your PC", click More info, then Run anyway. With Scoop: scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce, then scoop install noyce. Review the release notes and SHA-256 checksums before installing.`,
     help: true,
   },
   {

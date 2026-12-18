@@ -1,0 +1,16 @@
+{
+  "_comment": "Download and platform facts in one place. The downloads page and the docs site read this file; web/test/platform-facts.test.mjs checks docs/PLATFORMS.md, the READMEs and the site against it. {version} is the release version.",
+  "desktop": [
+    { "platform": "Windows x64", "installer": "Noyce-Setup.exe" },
+    { "platform": "Windows ARM64", "installer": "Noyce-Setup-arm64.exe" },
+    { "platform": "macOS Apple silicon", "installer": "Noyce-{version}-arm64.dmg" },
+    { "platform": "macOS Intel", "installer": "Noyce-{version}-x64.dmg" },
+    { "platform": "Linux x64", "installer": "noyce-desktop_{version}_amd64.deb" }
+  ],
+  "cliOnly": ["Linux arm64", "Linux x64 musl"],
+  "facts": {
+    "arm64": "The Windows on ARM desktop app (Noyce-Setup-arm64.exe) is built natively for ARM64, so it runs without x64 emulation.",
+    "updates": "Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself.",
+    "signing": "Windows installers are not Authenticode-signed yet, so SmartScreen may warn; SignPath signing is rolling out for upcoming releases."
+  }
+}

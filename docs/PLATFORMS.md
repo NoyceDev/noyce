@@ -1,6 +1,8 @@
 # Platform support
 
-What Noyce 2.0 verifies per operating system and architecture. Marketing pages, download links and release notes may only claim capabilities marked **Verified** here. "Verified" means a CI job in `.github/workflows` or a documented release check covers it.
+Last verified: 2026-12-18 (v2.3.2)
+
+What Noyce 2.x verifies per operating system and architecture. Marketing pages, download links and release notes may only claim capabilities marked **Verified** here. "Verified" means a CI job in `.github/workflows` or a documented release check covers it.
 
 ## Summary
 
@@ -10,19 +12,20 @@ Agent habits use the shared Noyce MCP server on all three operating systems. Cla
 
 | Platform | CLI and daemon | Desktop package | Signing |
 | :--- | :--- | :--- | :--- |
-| Windows x64 | Verified (clippy, tests, console e2e) | Verified: Inno Setup wizard `Noyce-Setup.exe` plus zip; CI installs, reinstalls and uninstalls it | Not Authenticode-signed |
-| Windows arm64 | Verified: release build, PE machine type and import checks | Verified: Inno Setup wizard `Noyce-Setup-arm64.exe` plus zip, built natively on `windows-11-arm`; CI checks every binary is ARM64 and installs, reinstalls and uninstalls it | Not Authenticode-signed |
-| macOS arm64 | Verified: CI archive and packaged smoke | Verified: `.dmg` and `.zip` built in CI | Not signed or notarized |
-| macOS x64 | Verified: CI archive and packaged smoke | Verified: `.dmg` and `.zip` built in CI | Not signed or notarized |
-| Linux x64 (`ubuntu-22.04`) | Verified: CI archive and packaged smoke | Verified: `.deb` and `.zip` built in CI; the Forge config also defines an `.rpm` | None |
+| Windows x64 | Verified (clippy, tests, console e2e) | Verified: Inno Setup wizard `Noyce-Setup.exe` plus zip; CI installs, reinstalls and uninstalls it | Not Authenticode-signed yet (SignPath signing is rolling out) |
+| Windows arm64 | Verified: release build, PE machine type and import checks | Verified: Inno Setup wizard `Noyce-Setup-arm64.exe` plus zip, built natively on `windows-11-arm`; CI checks every binary is ARM64 and installs, reinstalls and uninstalls it | Not Authenticode-signed yet (SignPath signing is rolling out) |
+| macOS arm64 | Verified: CI archive and packaged smoke | Verified: `Noyce-<version>-arm64.dmg` and `.zip` built in CI | Not signed or notarized |
+| macOS x64 | Verified: CI archive and packaged smoke | Verified: `Noyce-<version>-x64.dmg` and `.zip` built in CI | Not signed or notarized |
+| Linux x64 (`ubuntu-22.04`) | Verified: CI archive and packaged smoke | Verified: `noyce-desktop_<version>_amd64.deb` and `.zip` built in CI; the Forge config also defines an `.rpm` | None |
 | Linux arm64 | Verified: native archive on an arm64 runner | None | None |
 | Linux x64 musl | Verified: static binary, packaged smoke | None | None |
 
 Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. The update manifest carries the two Windows installers only; macOS, Linux, npm and Homebrew installs are told a new version exists and how to get it (the downloads page, `npm install -g @noycedev/cli@latest` or `brew upgrade noyce`). Scoop and winget run the Windows setup, so those copies update in the app. A standalone CLI (release archive or `noyce.exe`) is pointed at the downloads page.
 
-## Windows (x64)
+## Windows (x64 and ARM64)
 
 ### Verified
+- The Windows on ARM desktop app (Noyce-Setup-arm64.exe) is built natively for ARM64, so it runs without x64 emulation. CI builds it on `windows-11-arm`, checks that every executable in the app is ARM64, and installs, reinstalls and uninstalls it. Its portable zip is `Noyce-win32-arm64-<version>.zip`; `Noyce-v<version>-windows-arm64-cli.zip` holds the command line only.
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on `windows-latest`.
 - Console e2e against a real daemon binary (`console e2e (windows-latest)`).
 - Desktop packaging with Inno Setup 6 (`apps/desktop/installer/windows/noyce.iss`): a per-user install in `%LOCALAPPDATA%\Programs\Noyce` with no administrator prompt, optional desktop shortcut, start at sign-in and `noyce` on PATH, and an uninstaller in Settings > Apps. CI runs the legacy-install migration test and an install, reinstall and uninstall test on a clean runner.
@@ -31,8 +34,7 @@ Windows (x64 and ARM64) is the only platform whose desktop app installs updates 
 - Process termination through `taskkill /F /T`.
 
 ### Known gaps
-- No Authenticode signature, so SmartScreen may warn.
-- Windows ARM64 is CLI only; the desktop installer targets x64.
+- Windows installers are not Authenticode-signed yet, so SmartScreen may warn; SignPath signing is rolling out for upcoming releases.
 - Media controls in the status bar use the system media sessions through one PowerShell helper that stays open while the player is shown. System media sessions do not offer volume, so OS fallback has no volume slider; connecting Spotify in Settings > Integrations > Spotify enables Spotify Connect playback, volume, devices, queue, and library browsing. With nothing playing, Play starts the Spotify app on this computer and plays there; its window comes to the front.
 
 ## WSL on Windows

@@ -34,13 +34,15 @@ Noyce, the open-source Agentic Development Environment, is a desktop app that ru
 
 ## Download
 
+Last verified: 2026-12-18 (v2.3.2)
+
 | Platform | Get Noyce |
 | :--- | :--- |
 | **macOS, Linux** (no prompts) | `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, then `noyce console` opens Noyce in your browser |
 | **Any platform** (no prompts) | `npm install -g @noycedev/cli`, then `noyce console` |
 | **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`, then `noyce console` |
 | **Scoop** (Windows desktop app) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`, then `scoop install noyce` |
-| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM); per-user install, no administrator prompt |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM, built natively for ARM64); per-user install, no administrator prompt, updates itself |
 | **macOS desktop app** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), from the [downloads page](https://noyce.dev/downloads) |
 | **Linux desktop app** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, from the [downloads page](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 or later, allow installs from your browser when asked) |
@@ -59,11 +61,11 @@ The desktop installers are not yet signed with Apple or Microsoft certificates. 
 # Windows (PowerShell)
 irm https://noyce.dev/downloads/install.ps1 | iex
 
-# Silent install
+# Silent install (Noyce-Setup-arm64.exe on Windows on ARM takes the same switches)
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows installers are not Authenticode-signed, so SmartScreen may warn (More info, then Run anyway). macOS apps are not notarized, so macOS may say Noyce is damaged or cannot be verified: allow it in System Settings > Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/Noyce.app`. [Open Noyce the first time](https://noyce.dev/docs/install-unsigned) has every step. Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. On Windows, Noyce reads running WSL distros and launches agents inside them. Your data stays in `~/.noyce` when you update or reinstall.
+Windows installers are not Authenticode-signed yet, so SmartScreen may warn; SignPath signing is rolling out for upcoming releases. If it warns, choose More info, then Run anyway. macOS apps are not notarized, so macOS may say Noyce is damaged or cannot be verified: allow it in System Settings > Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/Noyce.app`. [Open Noyce the first time](https://noyce.dev/docs/install-unsigned) has every step. Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. The Windows on ARM desktop app (Noyce-Setup-arm64.exe) is built natively for ARM64, so it runs without x64 emulation. On Windows, Noyce reads running WSL distros and launches agents inside them. Your data stays in `~/.noyce` when you update or reinstall.
 
 </details>
 
@@ -428,10 +430,10 @@ Approvals depend on what the provider exposes. Observing an agent does not prove
 
 | Platform | Distribution | Verified in |
 | :--- | :--- | :--- |
-| **Windows x64** | Installer, zip, npm | CI, including install, reinstall and uninstall |
-| **Windows ARM64** | Installer, zip, CLI zip, npm, Scoop | CI on a Windows on ARM runner, including install, reinstall and uninstall |
-| **macOS** (Apple silicon, Intel) | dmg, zip, CLI, npm | CI build and packaged smoke test |
-| **Linux x64** | deb, zip, CLI, npm | CI build and packaged smoke test |
+| **Windows x64** | `Noyce-Setup.exe`, zip, npm, Scoop | CI, including install, reinstall and uninstall |
+| **Windows ARM64** | `Noyce-Setup-arm64.exe`, portable zip, CLI zip, npm, Scoop | CI on a Windows on ARM runner, including install, reinstall and uninstall |
+| **macOS** (Apple silicon, Intel) | `Noyce-<version>-arm64.dmg`, `Noyce-<version>-x64.dmg`, zip, CLI, npm | CI build and packaged smoke test |
+| **Linux x64** | `noyce-desktop_<version>_amd64.deb`, zip, CLI, npm | CI build and packaged smoke test |
 | **Linux arm64** | CLI, npm | CI native build |
 | **Android 8+** | APK | Pairs with the desktop app |
 
@@ -492,7 +494,7 @@ Each agent gets its own worktree, branch and terminal, and you get diff review, 
 <details>
 <summary><b>Windows or macOS warns me when I install it.</b></summary>
 
-The Windows installer is not Authenticode-signed and the macOS app is not notarized. Each release publishes SHA-256 checksums so you can verify the files.
+The Windows installers are not Authenticode-signed yet (SignPath signing is rolling out for upcoming releases) and the macOS app is not notarized. Each release publishes SHA-256 checksums so you can verify the files.
 
 </details>
 

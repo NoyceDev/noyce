@@ -17,7 +17,7 @@ const docsJsonLd = {
     name: "noyce",
     url: branding.baseUrl,
   },
-  dependencies: "Windows x64, macOS (arm64 & x86_64), and Linux (x86_64 & arm64)",
+  dependencies: "Windows (x64 & ARM64), macOS (arm64 & x86_64), and Linux (x86_64 & arm64)",
   articleSection: "Developer Tools",
 };
 
