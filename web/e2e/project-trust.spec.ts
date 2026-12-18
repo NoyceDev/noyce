@@ -114,3 +114,28 @@ test('same-named projects stay apart, and each menu acts on its own project', as
   await page.getByRole('menuitem', { name: 'Archive project' }).click();
   await expect.poll(() => archived).toEqual(['/api/v1/projects/p-vm/archive']);
 });
+
+// Two projects with one name in the same place: where each lives says nothing, so the sidebar
+// names the folder each sits in instead, on screen and in its buttons (#719).
+test('same-named projects in one place are told apart by their parent folder', async ({ page, openApp }) => {
+  const home = process.platform === 'win32' ? 'C:\\Users\\dev' : '/home/dev';
+  const sep = process.platform === 'win32' ? '\\' : '/';
+  await page.route('**/api/v1/projects?**', (route) => route.fulfill({ json: [
+    { id: 'p-oss', name: 'api', repo_root: `${home}${sep}oss${sep}api`, last_active: '2026-12-18T10:00:00Z', archived: false, place: { kind: 'local' } },
+    { id: 'p-work', name: 'api', repo_root: `${home}${sep}work${sep}api`, last_active: '2026-12-18T09:00:00Z', archived: false, place: { kind: 'local' } },
+  ] }));
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json() as { sessions?: Record<string, unknown>[] };
+    (body.sessions ?? []).filter((row) => !row.parent_session_id).forEach((row, i) => Object.assign(row, { project_name: 'api', project_id: i === 0 ? 'p-oss' : 'p-work' }));
+    await route.fulfill({ response, json: body });
+  });
+  await openApp('#/');
+  const sidebar = page.getByRole('navigation', { name: 'Projects and chats' });
+  const folders = sidebar.locator('.folder').filter({ hasText: 'api' });
+  await expect(folders).toHaveCount(2);
+  await expect(folders.first()).toHaveText(`api · ~${sep}oss`);
+  await expect(folders.last()).toHaveText(`api · ~${sep}work`);
+  await expect(sidebar.getByRole('button', { name: `New chat in api in ~${sep}oss` })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: `More for api in ~${sep}work` })).toBeVisible();
+});
