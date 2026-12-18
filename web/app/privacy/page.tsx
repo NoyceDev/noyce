@@ -156,6 +156,8 @@ export default function Page() {
         <ul>
           <li><strong>Update check, on by default:</strong> at start-up and every six hours the desktop reads the update manifest from noyce.dev. Updates download from noyce.dev or GitHub. Turn it off in Settings or set <code>NOYCE_AUTO_UPDATE=0</code>.</li>
           <li><strong>Exact Claude limits, off by default:</strong> after <code>noyce limits enable claude</code>, Noyce sends your Claude Code sign-in token to Anthropic every five minutes to read your usage limits. Nothing goes anywhere else.</li>
+          <li><strong>Exact Codex limits, off by default:</strong> after <code>noyce limits enable codex</code>, Noyce sends your Codex sign-in token to OpenAI (chatgpt.com) every five minutes to read your usage limits. Nothing goes anywhere else.</li>
+          <li>With either one on, Noyce, not the agent&apos;s own app, uses your sign-in. The provider may not allow that, and it could affect your account. Without it, Noyce estimates your limits.</li>
           <li><strong>Price list, when you ask:</strong> refreshing model prices downloads a public price file from GitHub.</li>
           <li><strong>Problem reports, when you send one:</strong> see <a href="#reports">Reports you send</a>.</li>
         </ul>

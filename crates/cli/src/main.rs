@@ -140,7 +140,7 @@ enum Commands {
     Limits {
         /// `enable`, `disable`, `status` or `check` (fetch once and print).
         action: String,
-        /// Provider (`claude` or `antigravity`).
+        /// Provider (`claude`, `codex` or `antigravity`).
         provider: String,
         /// With `enable claude`: do not run the official `claude` CLI to refresh an expiring sign-in.
         #[arg(long)]
@@ -701,6 +701,13 @@ fn cmd_protocol_approvals(action: &str, agent: &str) -> Result<()> {
     Ok(())
 }
 
+/// What turning on exact limits can risk, as the Exact limits setting says it.
+fn limits_risk(name: &str) -> String {
+    format!(
+        "Noyce, not {name}'s own app, uses your {name} sign-in for this. The provider may not allow that, and it could affect your account. Without it, Noyce estimates your limits."
+    )
+}
+
 async fn cmd_limits(
     action: &str,
     provider: &str,
@@ -722,6 +729,11 @@ async fn cmd_limits(
             println!(
                 "{provider} API limits {action}d. When enabled, Noyce reads {provider}'s local sign-in only to request your limits from the provider every 5 minutes; the token is never stored or logged."
             );
+            if action == "enable"
+                && let Some(source) = vendor_limits::source(provider)
+            {
+                println!("{}", limits_risk(source.name));
+            }
             if provider == "claude" && action == "enable" {
                 println!(
                     "{}",
@@ -2362,6 +2374,18 @@ fn cmd_profile(db_path: &std::path::Path, action: ProfileAction) -> Result<()> {
 #[cfg(test)]
 mod host_cli_tests {
     use super::*;
+
+    #[test]
+    fn enabling_exact_limits_says_what_it_can_risk() {
+        assert_eq!(
+            limits_risk(
+                noyce_daemon::vendor_limits::source("codex")
+                    .expect("codex")
+                    .name
+            ),
+            "Noyce, not Codex's own app, uses your Codex sign-in for this. The provider may not allow that, and it could affect your account. Without it, Noyce estimates your limits."
+        );
+    }
 
     #[test]
     fn report_never_shows_unpriced_usage_as_zero() {
