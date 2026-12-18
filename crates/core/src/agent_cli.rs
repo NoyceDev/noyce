@@ -127,10 +127,21 @@ pub fn find(id: &str) -> Option<&'static AgentCli> {
         .find(|cli| cli.provider == id || cli.agent == id || cli.binary == id)
 }
 
-/// Program names of every agent CLI.
-#[must_use]
-pub fn binaries() -> [&'static str; 4] {
-    AGENT_CLIS.map(|cli| cli.binary)
+/// Terminal agents Noyce offers as presets when installed, `(program, name)`: no structured
+/// chat, run in a terminal. OpenCode is also one, listed in [`AGENT_CLIS`].
+pub const TERMINAL_AGENTS: [(&str, &str); 4] = [
+    ("aider", "Aider"),
+    ("goose", "Goose"),
+    ("cline", "Cline"),
+    ("gemini", "Gemini CLI"),
+];
+
+/// Every program a scan looks for: the agent CLIs, then the terminal agents.
+pub fn scan_programs() -> impl Iterator<Item = &'static str> {
+    AGENT_CLIS
+        .iter()
+        .map(|cli| cli.binary)
+        .chain(TERMINAL_AGENTS.iter().map(|(program, _)| *program))
 }
 
 /// What an install folder is relative to.

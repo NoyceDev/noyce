@@ -9,8 +9,8 @@ export interface OnboardingBackend {
   readonly demo: boolean;
   /** Live per-agent checks (`GET onboarding/status`), on this computer or inside a WSL distro. */
   status(distro?: string | null): Promise<ProviderStatus[]>;
-  /** Terminal agents Noyce knows how to find on this computer's PATH. */
-  terminalAgents(): Promise<TerminalAgent[]>;
+  /** Terminal agents Noyce knows how to find, on this computer or inside a running WSL distro. */
+  terminalAgents(distro?: string | null): Promise<TerminalAgent[]>;
   /** Where this desktop's projects live, most recent first: a WSL distro, or null for this computer. */
   projectPlaces(): Promise<(string | null)[]>;
   /** Calls `fn` when chats, projects or their messages change (history read late, say). */
@@ -72,8 +72,8 @@ export function desktopBackend(source: Source): OnboardingBackend | null {
         if (change.topics.some((t) => t === '*' || t === 'messages' || t === 'projects' || t === 'chats')) fn();
       }) ?? (() => undefined);
     },
-    async terminalAgents() {
-      const reply = await source.command({ type: 'generic_clis' }, 'generic_clis', 8000);
+    async terminalAgents(distro) {
+      const reply = await source.command({ type: 'generic_clis', ...(distro ? { origin: `wsl:${distro}` } : {}) }, 'generic_clis', 8000);
       const raw = Array.isArray(reply.clis) ? reply.clis : Array.isArray(reply.specs) ? reply.specs : [];
       return (raw as { id?: string; name?: string; label?: string; binary?: string; installed?: boolean }[])
         .filter((c) => typeof c.binary === 'string' && c.binary)

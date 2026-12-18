@@ -565,7 +565,7 @@ pub fn carried_over(user_home: &std::path::Path, noyce_home: &std::path::Path) -
 
 /// Whether any agent can start a chat anywhere chats run: this computer, every WSL distro that
 /// holds a project, and every SSH machine as its last Test found it. Terminal agents on this
-/// computer count. `Some(false)` when nothing can (a stopped distro counts as nothing),
+/// computer or in a running distro count. `Some(false)` when nothing can (a stopped distro counts as nothing),
 /// `None` when nothing surely can but an installed agent's sign-in could not be read.
 pub async fn agent_usable(
     db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
@@ -592,6 +592,22 @@ pub async fn agent_usable(
         }
         (distros, crate::ssh_remote::load_checks(&guard))
     };
+    // Terminal agents in a running distro that holds a project count too.
+    let in_distros = distros.clone();
+    let terminal = tokio::task::spawn_blocking(move || {
+        in_distros.iter().any(|distro| {
+            noyce_platform::wsl::agent_clis(distro, false).is_some_and(|scan| {
+                noyce_pty::discover_generic_clis_in(&scan)
+                    .iter()
+                    .any(|cli| cli.installed)
+            })
+        })
+    })
+    .await
+    .unwrap_or(false);
+    if terminal {
+        return Some(true);
+    }
     let mut unknown = false;
     for place in std::iter::once(None).chain(distros.iter().map(|d| Some(d.as_str()))) {
         for provider in PROVIDERS {

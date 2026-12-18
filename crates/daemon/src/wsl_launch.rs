@@ -21,16 +21,8 @@ pub(crate) async fn preflight(agent: &str, repo: &Path) -> Result<Option<String>
     if distro.is_none() && !repo.is_dir() {
         return Err(Refusal::BadFolder);
     }
-    if let Some(distro) = &distro {
-        if noyce_pty::launch_command(agent, repo, None).is_err() {
-            return Err(Refusal::BadFolder);
-        }
-        // Terminal agents are found and run on this computer only.
-        if agent.starts_with("generic-cli") {
-            return Err(Refusal::Missing(format!(
-                "Terminal agents run on this computer only. To work in {distro}, choose Claude Code, Codex, Antigravity or OpenCode."
-            )));
-        }
+    if distro.is_some() && noyce_pty::launch_command(agent, repo, None).is_err() {
+        return Err(Refusal::BadFolder);
     }
     let (agent, folder) = (agent.to_owned(), repo.to_owned());
     tokio::task::spawn_blocking(move || {

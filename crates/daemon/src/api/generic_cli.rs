@@ -13,6 +13,18 @@ fn message(status: StatusCode, text: &str) -> (StatusCode, Json<Value>) {
 }
 
 fn command(program: &str, args: &[String]) -> Result<LaunchCommand, &'static str> {
+    check_command(program, args)?;
+    let path = noyce_platform::executables::resolve_terminal_executable(program)
+        .ok_or("The command could not be found or is not executable. Install the CLI on PATH or enter the full executable path.")?;
+    Ok(LaunchCommand {
+        executable: path.to_string_lossy().into_owned(),
+        arguments: args.to_vec(),
+    })
+}
+
+/// The command and arguments are well formed and ask for no permission bypass. Where the
+/// program is (this computer or a WSL distro) is checked at launch.
+fn check_command(program: &str, args: &[String]) -> Result<(), &'static str> {
     if program.is_empty()
         || program.contains('\0')
         || args.iter().any(|arg| {
@@ -31,12 +43,7 @@ fn command(program: &str, args: &[String]) -> Result<LaunchCommand, &'static str
             "The command or arguments are invalid or bypass permissions. Enter an executable and remove invalid arguments or bypass flags.",
         );
     }
-    let path = noyce_platform::executables::resolve_terminal_executable(program)
-        .ok_or("The command could not be found or is not executable. Install the CLI on PATH or enter the full executable path.")?;
-    Ok(LaunchCommand {
-        executable: path.to_string_lossy().into_owned(),
-        arguments: args.to_vec(),
-    })
+    Ok(())
 }
 
 fn validate(profile: &Profile) -> Result<(), &'static str> {
@@ -75,9 +82,9 @@ fn validate(profile: &Profile) -> Result<(), &'static str> {
             "The MCP config option is invalid. Enter one option such as --mcp-config, or leave it empty.",
         );
     }
-    command(&profile.command, &profile.args)?;
+    check_command(&profile.command, &profile.args)?;
     if let Some((program, args)) = profile.resume.split_first() {
-        command(program, args)?;
+        check_command(program, args)?;
     }
     Ok(())
 }
@@ -108,6 +115,16 @@ pub(super) async fn save_profile(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     validate_auth(&headers, &state.bearer_token).map_err(|s| message(s, "Could not save the profile because the console is unauthorized. Reopen the desktop console."))?;
     validate(&profile).map_err(|error| message(StatusCode::BAD_REQUEST, error))?;
+    // Without WSL the program must be on this computer. With WSL distros it may be installed in
+    // one of them instead; each launch looks for it where its folder is.
+    if noyce_platform::wsl::registered_distros().is_empty() {
+        command(&profile.command, &profile.args)
+            .and_then(|_| match profile.resume.split_first() {
+                Some((program, args)) => command(program, args).map(|_| ()),
+                None => Ok(()),
+            })
+            .map_err(|error| message(StatusCode::BAD_REQUEST, error))?;
+    }
     let db = state.db.lock().await;
     let mut rows = db
         .generic_cli_profiles()
@@ -152,7 +169,23 @@ pub(super) fn prepare(
     profile: Profile,
     workspace: &FsPath,
     resume: bool,
-) -> Result<GenericLaunch, &'static str> {
+) -> Result<GenericLaunch, String> {
+    prepare_with(profile, workspace, resume, |distro, program| {
+        noyce_platform::wsl::find_programs(distro, &[program])
+    })
+}
+
+/// [`prepare`] with the distro lookup given, so a WSL launch can be tested without `wsl.exe`.
+/// In a WSL folder the profile runs inside the distro: its program is found there (by name or
+/// Linux path, in the login shell's PATH and the install folders) and started by absolute path
+/// with its folder first on PATH, in the profile's folder as a Linux path, with its arguments
+/// and environment.
+fn prepare_with(
+    profile: Profile,
+    workspace: &FsPath,
+    resume: bool,
+    find: impl FnOnce(&str, &str) -> Option<noyce_core::agent_cli::CliScan>,
+) -> Result<GenericLaunch, String> {
     validate(&profile)?;
     let (program, args) = if resume {
         let (program, args) = profile.resume.split_first().ok_or(
@@ -162,20 +195,70 @@ pub(super) fn prepare(
     } else {
         (profile.command.as_str(), profile.args.as_slice())
     };
-    let cwd = working_folder(workspace, &profile.directory)
-        .ok_or("The working directory is unavailable or outside the workspace. Check the profile folder and try again.")?;
     let mcp = if profile.mcp_config_flag.is_empty() {
         noyce_pty::agent_tools::GenericMcp::Unsupported
     } else {
-        noyce_pty::agent_tools::GenericMcp::ConfigFlag(profile.mcp_config_flag)
+        noyce_pty::agent_tools::GenericMcp::ConfigFlag(profile.mcp_config_flag.clone())
     };
+    let env: Vec<(String, String)> = profile.env.into_iter().collect();
+    let Some((distro, root)) = noyce_pty::wsl::target(workspace) else {
+        let cwd = working_folder(workspace, &profile.directory)
+            .ok_or("The working directory is unavailable or outside the workspace. Check the profile folder and try again.")?;
+        return Ok(GenericLaunch {
+            command: command(program, args)?,
+            cwd,
+            env,
+            mcp,
+            screen_agent: None,
+        });
+    };
+    if is_windows_program(program) {
+        return Err(format!(
+            "This profile points at a Windows program ({program}), which cannot run inside {distro}. Enter the program's Linux path or its name as installed in {distro}, then try again."
+        ));
+    }
+    let folder: Vec<&str> = profile
+        .directory
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    if folder.contains(&"..") {
+        return Err("The working directory must stay inside the workspace. Enter a relative folder without parent segments.".into());
+    }
+    let linux_cwd = std::iter::once(root.trim_end_matches('/'))
+        .chain(folder.iter().copied())
+        .collect::<Vec<_>>()
+        .join("/");
+    let scan = find(&distro, program).filter(|scan| scan.get(program).is_some()).ok_or_else(|| {
+        format!(
+            "{program} was not found in {distro}. Install it there, or enter its full Linux path in the profile, then try again."
+        )
+    })?;
+    let inner = LaunchCommand {
+        executable: program.to_owned(),
+        arguments: args.to_vec(),
+    };
+    let command = noyce_pty::wsl::wrap_resolved(&distro, &linux_cwd, &inner, &env, Some(&scan))
+        .map_err(|_| "The working directory is outside the workspace. Check the profile folder and try again.".to_owned())?;
     Ok(GenericLaunch {
-        command: command(program, args)?,
-        cwd,
-        env: profile.env.into_iter().collect(),
+        command,
+        // The share path: the launch keeps `wsl.exe --cd` and attaches Noyce's tools the WSL way.
+        cwd: folder
+            .iter()
+            .fold(workspace.to_path_buf(), |path, part| path.join(part)),
+        env: Vec::new(),
         mcp,
         screen_agent: None,
     })
+}
+
+/// A Windows program path (`C:\tool.exe`, `\\server\share\tool`, or `/mnt/c/...` from inside
+/// WSL): it cannot run as the profile's program inside a distro.
+fn is_windows_program(program: &str) -> bool {
+    let bytes = program.as_bytes();
+    (bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        || program.starts_with("\\\\")
+        || noyce_core::agent_cli::windows_drive_mount(program)
 }
 
 fn working_folder(workspace: &FsPath, relative: &str) -> Option<PathBuf> {
@@ -195,9 +278,10 @@ pub(crate) async fn launch_with_db(
     };
     let repo = FsPath::new(&request.repo_path);
     let refuse = |text: &str| message(StatusCode::UNPROCESSABLE_ENTITY, text).into_response();
-    if !repo.is_absolute() || noyce_pty::wsl::target(repo).is_some() || !repo.is_dir() {
+    // A WSL folder is checked by `wsl.exe --cd`; probing the share here could boot the distro.
+    if !repo.is_absolute() || (noyce_pty::wsl::target(repo).is_none() && !repo.is_dir()) {
         return Ok(refuse(
-            "The workspace folder is unavailable to the native CLI. Choose an existing folder on this computer.",
+            "The workspace folder is unavailable to the native CLI. Choose an existing folder.",
         ));
     }
     let profile = match load(&*db.lock().await, request.profile_id.as_deref()) {
@@ -237,7 +321,12 @@ pub(crate) async fn launch_with_db(
     let title = noyce_core::redact::redact_chat_content(
         format!("{} {}", profile.icon, profile.name).trim(),
     );
-    let failure = match prepare(profile, workspace, resume) {
+    // In a WSL folder this scans the distro (`wsl.exe`): off the async workers that answer /health.
+    let folder = workspace.to_path_buf();
+    let launch_ready = tokio::task::spawn_blocking(move || prepare(profile, &folder, resume))
+        .await
+        .unwrap_or_else(|_| Err("Could not prepare the CLI profile. Try again.".to_owned()));
+    let failure = match launch_ready {
         Ok(launch) => match noyce_pty::launch_generic_session(&id, workspace, &launch).await {
             Ok(record) => {
                 let workspace = workspace.to_string_lossy();
@@ -330,8 +419,10 @@ pub(crate) async fn launch_with_db(
                 });
                 return Ok(Json(body).into_response());
             }
+            // A host that could not start the program says why (see `startup_error`).
+            Err(noyce_pty::Error::Process(reason)) => format!("The CLI could not start: {reason}"),
             Err(_) => {
-                "The CLI could not start because its terminal process failed to open. Run the preview in your terminal to check the command and arguments, then retry."
+                "The CLI could not start because its terminal process failed to open. Run the preview in your terminal to check the command and arguments, then retry.".to_owned()
             }
         },
         Err(error) => error,
@@ -339,7 +430,7 @@ pub(crate) async fn launch_with_db(
     if let Some(tree) = &isolated {
         crate::worktree_api::abort_launch(tree).await;
     }
-    Ok(refuse(failure))
+    Ok(refuse(&failure))
 }
 
 #[cfg(test)]
@@ -374,5 +465,100 @@ mod tests {
         assert!(validate(&profile).is_err());
         assert!(command("noyce-missing-cli-fixture", &[]).is_err());
         assert!(command(&profile.command, &["--yolo=true".into()]).is_err());
+    }
+
+    /// A CLI profile in a WSL folder runs inside the distro. The distro scan runs here in a real
+    /// login `sh` with a temporary home; the command `wsl.exe` would run after `--exec` is then run
+    /// here too. A program name and an absolute Linux path both start with the profile's
+    /// arguments and environment; a Windows program is refused with the reason.
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_in_a_wsl_folder_runs_inside_the_distro() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("home");
+        let put = |file: &FsPath| {
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+            std::fs::write(file, "#!/bin/sh\necho \"$PWD|$PROFILE_VAR|$*\"\n").expect("write");
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        };
+        put(&home.path().join(".local/bin/mytool"));
+        let absolute = home.path().join("opt/tools/othertool");
+        put(&absolute);
+        let find = |distro: &str, program: &str| {
+            let args = noyce_platform::wsl::scan_args(distro, [program]).expect("args");
+            let out = std::process::Command::new(&args[3])
+                .args(&args[4..])
+                .env("HOME", home.path())
+                .env_remove("NVM_DIR")
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .expect("sh");
+            noyce_core::agent_cli::parse_scan(&String::from_utf8_lossy(&out.stdout))
+        };
+        let workspace = FsPath::new(r"\\wsl.localhost\Ubuntu\home\a\p");
+        let folder = tempfile::tempdir().expect("folder");
+        let folder = folder.path().canonicalize().expect("real path");
+        for program in ["mytool".to_owned(), absolute.to_string_lossy().into_owned()] {
+            let profile = Profile {
+                name: "Tool".into(),
+                command: program.clone(),
+                args: vec!["two words".into(), "--flag".into()],
+                directory: "sub".into(),
+                env: [("PROFILE_VAR".to_owned(), "set here".to_owned())].into(),
+                ..Profile::default()
+            };
+            let launch = prepare_with(profile, workspace, false, find).expect("launch");
+            assert_eq!(launch.command.executable, "wsl.exe");
+            let args = &launch.command.arguments;
+            assert_eq!(
+                args[..5],
+                ["-d", "Ubuntu", "--cd", "/home/a/p/sub", "--exec"]
+            );
+            assert_eq!(launch.cwd, workspace.join("sub"));
+            let exec = &args[5..];
+            assert!(
+                exec.iter()
+                    .any(|arg| arg.starts_with("PATH=") && arg.contains("/usr/bin")),
+                "{exec:?}"
+            );
+            let ran = std::process::Command::new(&exec[0])
+                .args(&exec[1..])
+                .current_dir(&folder)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .expect("run");
+            assert_eq!(
+                String::from_utf8_lossy(&ran.stdout).trim(),
+                format!("{}|set here|two words --flag", folder.display()),
+                "{program}"
+            );
+        }
+        for windows in [r"C:\Tools\tool.exe", "/mnt/c/Tools/tool.exe"] {
+            let profile = Profile {
+                name: "Tool".into(),
+                command: windows.into(),
+                ..Profile::default()
+            };
+            let refused = prepare_with(profile, workspace, false, find)
+                .err()
+                .expect("refused");
+            assert!(
+                refused.contains("Windows program") && refused.contains("Ubuntu"),
+                "{refused}"
+            );
+        }
+        let profile = Profile {
+            name: "Tool".into(),
+            command: "not-installed-tool".into(),
+            ..Profile::default()
+        };
+        let missing = prepare_with(profile, workspace, false, find)
+            .err()
+            .expect("missing");
+        assert!(
+            missing.contains("not-installed-tool was not found in Ubuntu"),
+            "{missing}"
+        );
     }
 }
