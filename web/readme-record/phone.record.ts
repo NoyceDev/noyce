@@ -8,7 +8,8 @@ test('phone', async ({ page }) => {
   await hold(page, 600);
   mark();
   await hold(page, 1000);
-  await click(page, page.getByRole('button', { name: /Continue "Build the checkout/ }), 1600);
+  await click(page, page.getByRole('button', { name: 'Show sidebar' }), 900);
+  await click(page, page.getByText('Build the checkout flow').first(), 1600);
   await hold(page, 1200);
   await page.mouse.wheel(0, 400);
   await hold(page, 1400);

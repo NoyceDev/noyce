@@ -29,8 +29,8 @@ test('screens', async ({ browser }) => {
     await page.goto(`${BASE}/demo?theme=${shot.theme}`);
     await page.getByText('What are we building today?').waitFor();
     if (shot.view === 'chat') {
-      if (phone) await page.getByRole('button', { name: /Continue "Build the checkout/ }).click();
-      else await page.getByText('Build the checkout flow').first().click();
+      if (phone) await page.getByRole('button', { name: 'Show sidebar' }).click();
+      await page.getByText('Build the checkout flow').first().click();
     } else {
       if (phone) {
         // The phone reaches Insights from its Settings tab.

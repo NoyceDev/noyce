@@ -70,10 +70,12 @@ test('repository', async ({ page, daemon }) => {
   await openDaemon(page, daemon);
   mark();
   await hold(page, 700);
-  await click(page, page.getByRole('radiogroup', { name: 'Start from' }).getByRole('radio', { name: 'Repository' }), 900);
+  await click(page, page.getByRole('button', { name: /^Folder: / }), 600);
+  await click(page, page.getByRole('menuitem', { name: 'Start from a repository...' }), 900);
   await click(page, page.getByRole('searchbox', { name: 'Search GitHub repositories' }), 300);
   await typeSlow(page, 'store', 70);
   await click(page, page.getByRole('listbox', { name: 'GitHub repositories' }).getByRole('option', { name: /acme\/storefront/ }), 700);
+  await click(page, page.getByRole('button', { name: 'Use repository' }), 700);
   await click(page, page.locator('.composer textarea'), 300);
   await typeSlow(page, 'Offer saved addresses at checkout.', 28);
   await page.keyboard.press('Enter');
