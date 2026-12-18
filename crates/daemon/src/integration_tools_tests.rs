@@ -327,7 +327,9 @@ fn linear_fake(w: &Writes, key: &str, body: &Value) -> axum::response::Response 
             state("state-done", "Done")
         ]}}}})
     } else if query.contains("issue(id:") {
-        json!({"issue": null})
+        // `issue` is non-null in Linear's schema: an unknown one is an error, not null.
+        return AxJson(json!({"data": null, "errors": [{"message": "Entity not found: Issue"}]}))
+            .into_response();
     } else {
         w.lock().unwrap().push(format!("UNEXPECTED linear {query}"));
         Value::Null
@@ -1285,7 +1287,7 @@ async fn tracker_writes_explain_what_is_wrong_and_send_nothing() {
         (
             "noyce_linear",
             json!({"action": "set_issue_state", "id": "ENG-404", "state": "Done"}),
-            "Linear could not find ENG-404.",
+            "Linear refused the request: Entity not found: Issue",
         ),
         (
             "noyce_linear",
@@ -1403,7 +1405,9 @@ async fn tracker_writes_never_log_a_token() {
             move || logs.clone()
         })
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    // Process-wide: a thread-local subscriber races other test threads over tracing's
+    // callsite cache and can miss events. No other test in this crate sets one.
+    tracing::subscriber::set_global_default(subscriber).expect("the only global subscriber");
     let (apis, _writes, db, host) = trackers("tw-log", Policy::Ask).await;
     for (tool, args, _) in tracker_writes() {
         let task = tokio::spawn({
