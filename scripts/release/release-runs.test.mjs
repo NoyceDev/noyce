@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { assertBuiltCommit, assertNotReleased, assertEmbedsKey, newRun, pollForRun, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
+import { ARTIFACTS, assertBuiltCommit, assertNotReleased, assertEmbedsKey, newRun, pollForRun, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 const packaged = [
@@ -179,4 +180,44 @@ esac
     process.env.PATH = PATH;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('uncommittedChanges skips only the files the release writes, so an edited install.sh stops it', () => {
+  const repo = mkdtempSync(path.join(tmpdir(), 'noyce-clean-'));
+  try {
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' });
+    const written = ['web/public/downloads/SHA256SUMS', 'web/public/downloads/SHA256SUMS-v1.0.0.txt', 'web/public/downloads/THIRD_PARTY_NOTICES.html', 'web/public/downloads/noyce-android-console-v1.0.0.json', 'npm/noyce/THIRD_PARTY_NOTICES.html'];
+    git('init', '-q');
+    mkdirSync(path.join(repo, 'web/public/downloads'), { recursive: true });
+    mkdirSync(path.join(repo, 'npm/noyce'), { recursive: true });
+    for (const file of [...written, 'web/public/downloads/install.sh']) writeFileSync(path.join(repo, file), 'old');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'release');
+    for (const file of written) writeFileSync(path.join(repo, file), 'new');
+    assert.equal(uncommittedChanges(repo), '');
+    writeFileSync(path.join(repo, 'web/public/downloads/install.sh'), 'new');
+    assert.match(uncommittedChanges(repo), /install\.sh/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('the workflows upload every artifact the release scripts download, and the scripts name no other', () => {
+  const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
+  // Each upload's name as a pattern, and the matrix of the job that uploads it.
+  const uploads = (workflow) => read(`../../.github/workflows/${workflow}`).split(/^ {2}(?=[\w-]+:$)/m).flatMap((job) =>
+    [...job.matchAll(/upload-artifact@[\s\S]*?\n\s+name: (.+)/g)].map(([, name]) => ({ job, name })));
+  const uploaded = (workflow, artifact) => uploads(workflow).some(({ job, name }) => {
+    const keys = [...name.matchAll(/\$\{\{ matrix\.(\w+) \}\}/g)].map(([, key]) => key);
+    const match = new RegExp(`^${name.split(/\$\{\{ matrix\.\w+ \}\}/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('(.+)')}$`).exec(artifact);
+    return match && keys.every((key, i) => new RegExp(`^\\s+-? ?${key}: ${match[i + 1].replace(/\./g, '\\.')}$`, 'm').test(job));
+  });
+  for (const artifact of [...ARTIFACTS.windows, ...ARTIFACTS.ci]) assert.ok(uploaded('ci.yml', artifact), `ci.yml does not upload ${artifact}`);
+  for (const artifact of ARTIFACTS.npm) assert.ok(uploaded('npm-release-build.yml', artifact), `npm-release-build.yml does not upload ${artifact}`);
+  assert.ok(!uploaded('ci.yml', 'native-riscv64-unknown-linux-gnu') && !uploaded('ci.yml', 'desktop-ubuntu-22.04-ia32'));
+  // Every artifact name the scripts use is one they download.
+  const named = (script) => [...read(script).matchAll(/'((?:release-windows|desktop|native|npm-extra|cli-archive)-[\w.-]+)'/g)].map(([, name]) => name);
+  for (const name of named('./prepare-windows-release.mjs')) assert.ok(ARTIFACTS.windows.includes(name), `prepare uses ${name}`);
+  for (const name of named('./finish-cross-platform-release.mjs')) assert.ok([...ARTIFACTS.ci, ...ARTIFACTS.npm].includes(name), `finish uses ${name}`);
+  assert.ok(named('./finish-cross-platform-release.mjs').length >= 13);
 });

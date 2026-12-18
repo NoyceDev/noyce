@@ -20,7 +20,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertEmbedsKey, assertNotReleased, assertRunBuilt, publishedState, RunFailedError, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun, waitForRun } from './release-runs.mjs';
+import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunBuilt, publishedState, RunFailedError, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const downloads = path.join(root, 'web/public/downloads');
@@ -55,7 +55,7 @@ try {
   // latest.json and the Android console bundle are made from this checkout, so it must be the commit CI builds.
   const commit = git(['rev-parse', 'HEAD']);
   // finish rewrites the npm shim's tracked notices copy; a finish that stopped early leaves it changed.
-  if (git(['status', '--porcelain', '--untracked-files=no', '--', '.', ':!web/public/downloads', ':!npm/noyce/THIRD_PARTY_NOTICES.html'])) throw new Error('Working tree has uncommitted tracked changes.');
+  if (uncommittedChanges(root)) throw new Error('Working tree has uncommitted tracked changes.');
   // The tag comes after the smoke test and signing; one that already exists must name this commit.
   const tagCommit = tagCommitFromLsRemote(git(['ls-remote', 'origin', `refs/tags/v${version}`, `refs/tags/v${version}^{}`]));
   if (tagCommit && tagCommit !== commit) throw staleTagError(version, tagCommit, commit);
@@ -92,7 +92,7 @@ try {
 
     mkdirSync(work, { recursive: true });
     try {
-      execFileSync('gh', ['run', 'download', packageRun, '-n', 'release-windows-x64', '-n', 'release-windows-arm64', '-n', 'desktop-windows-11-arm-arm64', '--dir', work], { stdio: 'inherit' });
+      execFileSync('gh', downloadArgs(packageRun, ARTIFACTS.windows, work), { stdio: 'inherit' });
       // Each setup is built in the same job as the noyce.exe beside it, which check-inputs.cjs ties to the staged copy.
       assertEmbedsKey(path.join(work, 'release-windows-x64', 'noyce.exe'), key);
       assertEmbedsKey(path.join(work, 'release-windows-arm64', 'noyce.exe'), key);

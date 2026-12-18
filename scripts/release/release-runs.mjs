@@ -11,6 +11,34 @@ const NON_GATING_JOB = /^handoff evals/;
 // A package=true run has all four; the two smoke jobs are listed only once the jobs they need finish.
 const PACKAGE_JOBS = ['native archive', 'desktop package', 'packaged smoke', 'desktop smoke'];
 
+/**
+ * The artifacts the release downloads: prepare takes `windows` from the ci.yml run; finish takes `ci` from
+ * the ci.yml run and `npm` from the npm-release-build.yml run. release-runs.test.mjs checks the workflows upload them.
+ */
+export const ARTIFACTS = {
+  windows: ['release-windows-x64', 'release-windows-arm64', 'desktop-windows-11-arm-arm64'],
+  ci: [
+    'release-windows-x64', 'desktop-windows-11-arm-arm64', 'desktop-ubuntu-22.04-x64', 'desktop-macos-15-intel-x64', 'desktop-macos-15-arm64',
+    'native-aarch64-apple-darwin', 'native-x86_64-apple-darwin', 'native-aarch64-unknown-linux-gnu', 'native-x86_64-unknown-linux-gnu',
+  ],
+  npm: ['npm-extra-win32-arm64', 'npm-extra-linux-x64-musl', 'cli-archive-win32-arm64', 'cli-archive-linux-x64-musl'],
+};
+
+/** `gh run download` arguments for `names` only. */
+export const downloadArgs = (runId, names, dir) => ['run', 'download', String(runId), ...names.flatMap((name) => ['-n', name]), '--dir', dir];
+
+/**
+ * Uncommitted changes to tracked files, except the ones prepare and finish write themselves. Anything else,
+ * such as an edit to install.sh, would ship with the website deploy.
+ */
+export function uncommittedChanges(cwd) {
+  return execFileSync('git', [
+    'status', '--porcelain', '--untracked-files=no', '--', '.',
+    ':!web/public/downloads/SHA256SUMS*', ':!web/public/downloads/THIRD_PARTY_NOTICES.html',
+    ':!web/public/downloads/noyce-android-console-v*.json', ':!npm/noyce/THIRD_PARTY_NOTICES.html',
+  ], { cwd, encoding: 'utf8' }).trim();
+}
+
 function gh(args) {
   return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
 }

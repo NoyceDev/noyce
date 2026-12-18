@@ -54,7 +54,7 @@ import { mkdirSync, cpSync, readFileSync, writeFileSync, existsSync, readdirSync
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { consoleBundleAt } from './android-console-bundle.mjs';
-import { assertEmbedsKey, tempDir, assertRunBuilt, updatePublicKey, waitForBranchCi, waitForReleaseRun, waitForRun } from './release-runs.mjs';
+import { ARTIFACTS, assertEmbedsKey, downloadArgs, tempDir, assertRunBuilt, uncommittedChanges, updatePublicKey, waitForBranchCi, waitForReleaseRun, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dryRun = process.argv.includes('--dry-run');
@@ -206,9 +206,9 @@ if (!dryRun && run('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim().startsWi
   run('git', ['checkout', '-f', 'main']);
   log('setup', 'was on a checksums branch from a stopped run; checked out main');
 }
-// web/public/downloads holds the release files prepare-windows-release.mjs brought down; the checksums PR commits them.
+// The release files prepare-windows-release.mjs brought down are ignored or skipped by uncommittedChanges; the checksums PR commits them.
 // Step 2 rewrites the npm shim's tracked notices copy, so a re-run after a later gate failed finds it changed.
-if (run('git', ['status', '--porcelain', '--untracked-files=no', '--', '.', ':!web/public/downloads', ':!npm/noyce/THIRD_PARTY_NOTICES.html']).trim()) {
+if (uncommittedChanges(root)) {
   throw new Error('Working tree has uncommitted tracked changes. Commit or stash before running this.');
 }
 if (run('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim() !== 'main') {
@@ -254,8 +254,8 @@ mkdirSync(final, { recursive: true });
 
 // --- Step 2: download and assemble npm platform packages ---
 try {
-  run('gh', ['run', 'download', String(packageRunId), '--dir', artifacts]);
-  run('gh', ['run', 'download', String(npmRunId), '--dir', artifacts]);
+  run('gh', downloadArgs(packageRunId, ARTIFACTS.ci, artifacts));
+  run('gh', downloadArgs(npmRunId, ARTIFACTS.npm, artifacts));
 
   // The Windows x64 files come from this run too (ci.yml lists them), and must be the installers the owner signed.
   const windowsX64 = path.join(artifacts, 'release-windows-x64');
@@ -338,8 +338,8 @@ try {
     cpSync(path.join(artifacts, artifactDir, tarName), path.join(final, tarName));
   }
   // --- Step 3: the command-line archives npm-release-build.yml built ---
-  for (const [platform, fileName] of [['win32-arm64', `Noyce-v${version}-windows-arm64-cli.zip`], ['linux-x64-musl', `noyce-v${version}-linux-x86_64-musl.tar.gz`]]) {
-    cpSync(path.join(artifacts, `cli-archive-${platform}`, fileName), path.join(final, fileName));
+  for (const [artifact, fileName] of [['cli-archive-win32-arm64', `Noyce-v${version}-windows-arm64-cli.zip`], ['cli-archive-linux-x64-musl', `noyce-v${version}-linux-x86_64-musl.tar.gz`]]) {
+    cpSync(path.join(artifacts, artifact, fileName), path.join(final, fileName));
   }
   cpSync(windowsX64, final, { recursive: true }); // its Windows-only SHA256SUMS-vX.Y.Z.txt is rewritten below
   for (const name of ['latest.json', 'LICENSE']) cpSync(path.join(downloads, name), path.join(final, name));
@@ -522,5 +522,5 @@ log('done', `v${version} release finished`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main();
+  main().catch((error) => { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; });
 }
