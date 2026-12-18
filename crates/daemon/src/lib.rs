@@ -844,6 +844,16 @@ pub(crate) async fn ensure_conversation_running(
     db: &Mutex<Database>,
     id: &str,
 ) -> Result<noyce_pty::SessionRecord, HandoffError> {
+    ensure_conversation_running_with(db, id, false).await
+}
+
+/// [`ensure_conversation_running`]; `auto_resume` starts the agent the way auto-resume may
+/// (see [`project_trust::auto_resume_env`]).
+pub(crate) async fn ensure_conversation_running_with(
+    db: &Mutex<Database>,
+    id: &str,
+    auto_resume: bool,
+) -> Result<noyce_pty::SessionRecord, HandoffError> {
     let members = {
         let guard = db.lock().await;
         let sessions = guard.list_active_sessions(usize::MAX)?;
@@ -916,7 +926,10 @@ pub(crate) async fn ensure_conversation_running(
     getrandom::fill(&mut random).map_err(|error| HandoffError::Launch(error.to_string()))?;
     let host = format!("resume-{}", u64::from_be_bytes(random));
     noyce_pty::set_attachment_folder_key(&host, &db.lock().await.conversation_id(id)?);
-    let (bound_profile_id, env_overrides) = bound_profile;
+    let (bound_profile_id, mut env_overrides) = bound_profile;
+    if auto_resume {
+        env_overrides.extend(project_trust::auto_resume_env(Path::new(&repo)));
+    }
     let record = if let Some(native) = native.as_deref() {
         let raw = native
             .strip_prefix(&format!("{agent}:"))

@@ -1373,7 +1373,7 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
         {
             continue;
         }
-        let result = crate::ensure_conversation_running(db, &entry.session_id).await;
+        let result = crate::ensure_conversation_running_with(db, &entry.session_id, true).await;
         if result.is_ok() {
             let id = entry.session_id.clone();
             let _ = store(db, move |db| {

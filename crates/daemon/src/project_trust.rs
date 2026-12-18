@@ -282,6 +282,22 @@ pub(crate) fn unattended_access(path: &Path) -> Option<&'static str> {
     }
 }
 
+/// Launch environment when auto-resume reopens a chat in `path`: the project's own level, except
+/// that Skip all permissions starts at what an unattended run gets (invariant 7).
+pub(crate) fn auto_resume_env(path: &Path) -> Vec<(String, String)> {
+    match (level_for(path), unattended_access(path)) {
+        (Level::SkipAll, Some(access)) => {
+            vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `host` was started at Skip all permissions.
+pub(crate) fn started_skipping_all(host: &str) -> bool {
+    launched_level(host) == Some(Level::SkipAll)
+}
+
 /// Whether the agent's "do you trust this folder" screen may be answered for the person.
 pub(crate) fn answers_folder_question(repo_path: &str) -> bool {
     level_for(Path::new(repo_path)).trusted()
@@ -644,6 +660,10 @@ mod tests {
         assert_eq!(unattended_access(path("/p/full/x")), Some("commands"));
         assert_eq!(unattended_access(path("/p/edits")), Some("edits"));
         assert_eq!(unattended_access(path("/p/ask")), None);
+        // Below Skip all, auto-resume keeps the project's own level.
+        for folder in ["/p/ask", "/p/edits", "/p/full"] {
+            assert!(auto_resume_env(path(folder)).is_empty(), "{folder}");
+        }
         assert!(args_for("codex", "/p/ask").is_empty());
         cache().write().unwrap().clear();
     }
@@ -708,6 +728,20 @@ mod tests {
             ["--dangerously-bypass-approvals-and-sandbox"]
         );
         assert_eq!(args_for("antigravity", &sub.to_string_lossy()), ["--yolo"]);
+        // Auto-resume starts there at the unattended level, with no skip or bypass flag.
+        let env = auto_resume_env(&sub);
+        assert_eq!(
+            env,
+            [(noyce_pty::UNATTENDED_ENV.to_owned(), "commands".to_owned())]
+        );
+        for agent in ["claude", "codex"] {
+            let args = noyce_pty::unattended_args(agent, &env[0].1);
+            assert!(!args.is_empty());
+            assert!(
+                args.iter().all(|arg| !arg.contains("dangerously")),
+                "{args:?}"
+            );
+        }
         cache().write().unwrap().clear();
     }
 }
