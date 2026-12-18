@@ -598,7 +598,7 @@ impl TargetCheck {
 /// Permission words for an agent started in `workspace` on a host: the project's trust for a
 /// chat, and for an unattended run what the same trust gives a run on this computer, which is
 /// never Skip all permissions.
-fn trust_words(agent: &str, workspace: &str, unattended: bool) -> Vec<String> {
+pub(crate) fn trust_words(agent: &str, workspace: &str, unattended: bool) -> Vec<String> {
     if !unattended {
         return crate::project_trust::args_for(agent, workspace);
     }

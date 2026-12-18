@@ -124,6 +124,20 @@ pub(crate) fn save(db: &Database, runs: &[AutomationRun]) -> Result<(), String> 
         .map_err(|e| e.to_string())
 }
 
+/// Whether `session_id` (Noyce's host id or the agent's own, with or without the agent
+/// prefix) belongs to an active scheduled-task or bot run, which nobody watches.
+pub(crate) fn unattended_session(db: &Database, agent: &str, session_id: &str) -> bool {
+    let prefix = format!("{}:", noyce_core::canonical_agent(agent));
+    let id = session_id.strip_prefix(&prefix).unwrap_or(session_id);
+    load(db).is_ok_and(|runs| {
+        runs.iter().any(|run| {
+            run.status.active()
+                && matches!(run.request.source.as_str(), "job" | "bot")
+                && (run.session_id == id || run.native_id.as_deref() == Some(id))
+        })
+    })
+}
+
 /// A run started again without the long-lived Claude token says so in its error if it fails.
 pub(crate) fn with_token_note(mut run: AutomationRun) -> AutomationRun {
     if run.token_fallback
@@ -1406,6 +1420,22 @@ mod tests {
                 .iter()
                 .any(|run| run.id == open.id && run.request.channel_only)
         );
+    }
+
+    #[test]
+    fn held_approvals_from_a_running_task_are_known_as_unattended() {
+        let db = Database::open_in_memory().expect("db");
+        let mut run = enqueue(&db, request(), None).expect("enqueue");
+        run.status = RunStatus::Delivering;
+        run.native_id = Some("native-1".into());
+        save_one(&db, &run).expect("save");
+        assert!(unattended_session(&db, "codex", &run.session_id));
+        assert!(unattended_session(&db, "codex", "codex:native-1"));
+        assert!(unattended_session(&db, "codex", "native-1"));
+        assert!(!unattended_session(&db, "codex", "someone-elses-chat"));
+        run.status = RunStatus::Completed;
+        save_one(&db, &run).expect("save");
+        assert!(!unattended_session(&db, "codex", "native-1"));
     }
 
     #[test]

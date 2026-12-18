@@ -22,7 +22,7 @@ export default function Page() {
         <h2>{"What are the three levels?"}</h2>
         <p>{"Ask is the default for new projects. Each agent follows its own permission settings, as it does outside Noyce, and asks when those say so. Most agents ask before edits and commands; recent Claude Code versions may use their own auto mode."}</p>
         <p>{"Trust edits is the recommended level. Agents edit files in the project and its worktrees without asking. They still ask before running commands (Codex is the exception, see the table below)."}</p>
-        <p>{"Trust fully lets agents edit files and run commands without asking. Be careful: commands can affect this computer, not just the project. Worktrees only protect your code from edits."}</p>
+        <p>{"Trust fully lets agents edit files and run commands without asking. Codex and Antigravity keep their sandbox and still ask before a command that needs to leave it. Be careful: commands can affect this computer, not just the project. Worktrees only protect your code from edits."}</p>
       </section>
       <section>
         <h2>{"What happens the first time?"}</h2>
@@ -50,12 +50,12 @@ export default function Page() {
           <tbody>
             <tr><td>{"Claude Code"}</td><td><code>{"--permission-mode acceptEdits"}</code></td><td>{"The same, plus "}<code>{"--allowedTools Bash"}</code>{". Other tools, such as web fetch, still ask."}</td></tr>
             <tr><td>{"Codex"}</td><td><code>{"--sandbox workspace-write --ask-for-approval on-request"}</code>{". Codex has no edits-only mode, so commands also run inside its sandbox without asking. It asks before anything outside the project."}</td><td>{"The same, plus network access for sandboxed commands ("}<code>{"-c sandbox_workspace_write.network_access=true"}</code>{"). Codex keeps its sandbox at both levels."}</td></tr>
-            <tr><td>{"Antigravity"}</td><td><code>{"--mode accept-edits"}</code></td><td><code>{"--dangerously-skip-permissions"}</code></td></tr>
+            <tr><td>{"Antigravity"}</td><td><code>{"--mode accept-edits"}</code>{". It still asks before running commands."}</td><td>{"The same, plus its terminal sandbox ("}<code>{"--sandbox"}</code>{") with the "}<code>{"proceed-in-sandbox"}</code>{" tool permission for this session only ("}<code>{"--settings"}</code>{"). Commands run inside the sandbox without asking, with no network access, and it asks before any command that needs to leave the sandbox. Where its sandbox cannot run (Windows before 11 24H2, or Linux that blocks unprivileged user namespaces) it asks before every command."}</td></tr>
             <tr><td>{"OpenCode"}</td><td colSpan={2}>{"No flags. Its default already allows edits and commands unless you add ask rules in opencode.jsonc, so the setting has no effect."}</td></tr>
             <tr><td>{"Other CLI agents"}</td><td colSpan={2}>{"They have no permission system Noyce can set, so the setting has no effect."}</td></tr>
           </tbody>
         </table>
-        <p>{"Scheduled tasks that nobody is watching use variants that never stop at a prompt. See the automations guide."}</p>
+        <p>{"Scheduled tasks that nobody is watching use variants that refuse instead of asking where the agent allows it. Antigravity has no such option, so a scheduled Antigravity run can still stop at a command that needs to leave its sandbox. See the automations guide."}</p>
       </section>
       <section>
         <h2>Related reading</h2>

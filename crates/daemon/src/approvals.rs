@@ -387,11 +387,14 @@ pub(crate) async fn project_trusted(
         let Some(path) = approval_project_path(&guard, &agent, &session_id) else {
             return false;
         };
-        // The project's trust level already answers what it covers (edits, commands).
-        crate::project_trust::covers(std::path::Path::new(&path), &tool)
-            || guard
-                .trusted_projects()
-                .is_ok_and(|paths| paths.contains(&path))
+        // The project's trust level already answers what it covers (edits, commands). A
+        // remembered project never answers a request to leave the agent's own sandbox.
+        let unattended = crate::automation_runs::unattended_session(&guard, &agent, &session_id);
+        crate::project_trust::covers(std::path::Path::new(&path), &agent, &tool, unattended)
+            || (!crate::project_trust::leaves_sandbox(&agent, &tool)
+                && guard
+                    .trusted_projects()
+                    .is_ok_and(|paths| paths.contains(&path)))
     })
     .await
     .unwrap_or(false)
@@ -1111,10 +1114,12 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(project_trusted(&state.db, "project-future", "codex", "Bash").await);
-        assert!(!project_trusted(&state.db, "other-project", "codex", "Bash").await);
+        assert!(project_trusted(&state.db, "project-future", "codex", "Edit").await);
+        // A remembered project never lets Codex or Antigravity leave their sandbox.
+        assert!(!project_trusted(&state.db, "project-future", "codex", "Bash").await);
+        assert!(!project_trusted(&state.db, "other-project", "codex", "Edit").await);
         assert!(!project_trusted(&state.db, "project-future", "codex", "Permissions").await);
-        assert!(!project_trusted(&state.db, "missing", "codex", "Bash").await);
+        assert!(!project_trusted(&state.db, "missing", "codex", "Edit").await);
         let response = app.clone().oneshot(request("POST", "/api/v1/approvals", json!({"agent":"codex","session_id":"project-future","tool":"Edit","summary":"test"}))).await.expect("response");
         let bytes = axum::body::to_bytes(response.into_body(), 8192)
             .await
@@ -1138,7 +1143,7 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(!project_trusted(&state.db, "project-future", "codex", "Bash").await);
+        assert!(!project_trusted(&state.db, "project-future", "codex", "Edit").await);
     }
 
     fn state() -> AppState {
