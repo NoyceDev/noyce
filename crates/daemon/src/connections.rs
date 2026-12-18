@@ -627,17 +627,32 @@ async fn broker_post(
     Err(BrokerError::Rejected { code, message })
 }
 
-/// Which providers the sign-in service can sign in to right now.
+/// Which providers the sign-in service can sign in to right now. Every Settings page reads the
+/// connections, so one answer (or failure) serves for a minute and one request is out at a time.
 async fn broker_config(endpoints: &Endpoints) -> Option<BTreeMap<String, bool>> {
-    let reply: Value = http()
-        .get(format!("{}/api/oauth/config", endpoints.broker))
-        .send()
-        .await
-        .ok()?
-        .json()
-        .await
-        .ok()?;
-    serde_json::from_value(reply["providers"].clone()).ok()
+    type Answer = Option<BTreeMap<String, bool>>;
+    static LAST: Mutex<Option<(String, Instant, Answer)>> = Mutex::const_new(None);
+    let mut last = LAST.lock().await;
+    if let Some((broker, at, answer)) = last.as_ref()
+        && *broker == endpoints.broker
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return answer.clone();
+    }
+    let answer: Answer = async {
+        let reply: Value = http()
+            .get(format!("{}/api/oauth/config", endpoints.broker))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        serde_json::from_value(reply["providers"].clone()).ok()
+    }
+    .await;
+    *last = Some((endpoints.broker.clone(), Instant::now(), answer.clone()));
+    answer
 }
 
 // ---------------------------------------------------------------------------------------------
