@@ -564,3 +564,12 @@ test('the release workflows install the pinned toolchain with rustup, and run no
     }
   }
 });
+
+test('a re-run of a dispatched ci.yml run does not need its branch, which prepare deletes', () => {
+  const ci = readWorkflow('ci.yml');
+  // paths-filter fetches the branch by name, so it runs only for the events whose jobs it gates.
+  assert.match(ci, /- uses: dorny\/paths-filter@\S+ # \S+\n(?: {8}#.*\n)* {8}if: github\.event_name != 'workflow_dispatch'\n/);
+  const gated = jobsOf(ci).filter((text) => /\n {4}needs: changes\n/.test(text));
+  assert.ok(gated.length >= 10);
+  for (const job of gated) assert.match(job, /\n {4}if: .*github\.event_name == 'workflow_dispatch'/, job.split('\n')[0]);
+});
