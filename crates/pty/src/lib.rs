@@ -79,6 +79,17 @@ pub enum Error {
 /// or when a distro could not be checked, so the launch itself reports what happened. Blocking.
 #[must_use]
 pub fn missing_cli(agent: &str, repo: &Path) -> Option<String> {
+    // A terminal agent in a WSL folder is looked for in that distro; on this computer its
+    // launch command already checks PATH.
+    if let (Some(program), Some((distro, _))) =
+        (agent.strip_prefix("generic-cli:"), wsl::target(repo))
+    {
+        let scan = noyce_platform::wsl::agent_clis(&distro, true)?;
+        return scan
+            .get(program)
+            .is_none()
+            .then(|| wsl::install_hint(program, &distro));
+    }
     let cli = noyce_core::agent_cli::find(agent)?;
     if let Some((distro, _)) = wsl::target(repo) {
         let scan = noyce_platform::wsl::agent_clis(&distro, true)?;
@@ -137,7 +148,12 @@ pub fn launch_command(
         "opencode" => "opencode".to_owned(),
         other if other.starts_with("generic-cli:") => {
             let bin = other.trim_start_matches("generic-cli:");
-            let argv = validate_generic_argv(bin, &[])?;
+            // In a WSL folder the program runs inside the distro, so it is looked for there.
+            let argv = if wsl::target(repo).is_some() {
+                check_generic_argv(bin, &[])?
+            } else {
+                validate_generic_argv(bin, &[])?
+            };
             return Ok(LaunchCommand {
                 executable: argv.into_iter().next().unwrap_or_else(|| bin.to_owned()),
                 arguments: Vec::new(),
@@ -3446,14 +3462,24 @@ async fn launch_session_with_resume_and_env(
     );
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000 | 0x0000_0200);
-    let mut child = match cmd.spawn() {
+    let child = match cmd.spawn() {
         Ok(child) => child,
         Err(error) => {
             discard_failed_launch(&sessions, session_id);
             return Err(Error::Io(error));
         }
     };
+    wait_for_host(child, session_id, &sessions).await
+}
 
+/// Waits for the host to write its session record. A host that exits first reports the error it
+/// wrote to `<sessions>/<id>.start.log`; one that does not answer in time is stopped.
+async fn wait_for_host(
+    mut child: std::process::Child,
+    session_id: &str,
+    sessions: &Path,
+) -> Result<SessionRecord, Error> {
+    let startup_log = sessions.join(format!("{session_id}.start.log"));
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -3466,7 +3492,7 @@ async fn launch_session_with_resume_and_env(
         }
         if child.try_wait()?.is_some() {
             let reason = startup_error(&fs::read_to_string(&startup_log).unwrap_or_default());
-            discard_failed_launch(&sessions, session_id);
+            discard_failed_launch(sessions, session_id);
             return Err(Error::Process(reason.unwrap_or_else(|| {
                 "The agent's session host stopped while starting.".to_owned()
             })));
@@ -3475,7 +3501,7 @@ async fn launch_session_with_resume_and_env(
 
     let _ = child.kill();
     let _ = child.wait();
-    discard_failed_launch(&sessions, session_id);
+    discard_failed_launch(sessions, session_id);
     Err(Error::Process(
         "Session host failed to start within timeout".to_owned(),
     ))
@@ -6783,6 +6809,18 @@ fn binary_on_path(binary: &str) -> bool {
 /// # Errors
 /// Returns [`Error`] if the binary or arguments are unsafe or the binary is not on `PATH`.
 pub fn validate_generic_argv(program: &str, args: &[&str]) -> Result<Vec<String>, Error> {
+    let validated = check_generic_argv(program, args)?;
+    if !binary_on_path(&validated[0]) {
+        return Err(Error::Process(format!(
+            "CLI binary \"{}\" is not installed or not on PATH.",
+            validated[0]
+        )));
+    }
+    Ok(validated)
+}
+
+/// [`validate_generic_argv`] without looking for the program on this computer.
+fn check_generic_argv(program: &str, args: &[&str]) -> Result<Vec<String>, Error> {
     let bin = program.trim();
     if bin.is_empty()
         || bin.contains(['/', '\\', '|', '&', ';', '$', '`', '>', '<', '\n', '\r'])
@@ -6811,35 +6849,90 @@ pub fn validate_generic_argv(program: &str, args: &[&str]) -> Result<Vec<String>
         }
         validated.push((*arg).to_owned());
     }
-    if !binary_on_path(bin) {
-        return Err(Error::Process(format!(
-            "CLI binary \"{bin}\" is not installed or not on PATH."
-        )));
-    }
     Ok(validated)
 }
 
 /// Discovers installed generic CLI tools and their honest PTY-only capabilities.
 #[must_use]
 pub fn discover_generic_clis() -> Vec<GenericCliSpec> {
-    [
-        ("opencode", "OpenCode", "opencode"),
-        ("aider", "Aider", "aider"),
-        ("goose", "Goose", "goose"),
-        ("cline", "Cline", "cline"),
-        ("gemini", "Gemini CLI", "gemini"),
-    ]
-    .into_iter()
-    .map(|(id, name, binary)| GenericCliSpec {
-        id: id.to_owned(),
-        name: name.to_owned(),
-        binary: binary.to_owned(),
-        installed: binary_on_path(binary),
-        raw_terminal: true,
-        structured_usage: false,
-        resume: false,
-    })
-    .collect()
+    generic_clis_with(binary_on_path)
+}
+
+/// The same presets, installed as a WSL distro's scan found them.
+#[must_use]
+pub fn discover_generic_clis_in(scan: &noyce_core::agent_cli::CliScan) -> Vec<GenericCliSpec> {
+    generic_clis_with(|binary| scan.get(binary).is_some())
+}
+
+fn generic_clis_with(installed: impl Fn(&str) -> bool) -> Vec<GenericCliSpec> {
+    std::iter::once(("opencode", "OpenCode"))
+        .chain(noyce_core::agent_cli::TERMINAL_AGENTS)
+        .map(|(binary, name)| GenericCliSpec {
+            id: binary.to_owned(),
+            name: name.to_owned(),
+            binary: binary.to_owned(),
+            installed: installed(binary),
+            raw_terminal: true,
+            structured_usage: false,
+            resume: false,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    /// A session host that exits while starting reports the error it printed at once, not after
+    /// the 10 second deadline, and leaves nothing behind. The stand-in host writes what the real
+    /// one prints when it cannot start the agent.
+    #[tokio::test]
+    async fn a_host_that_exits_early_reports_its_own_error() {
+        let sessions = tempfile::tempdir().expect("sessions");
+        let id = "startup-test-early-exit";
+        let file = |ext: &str| sessions.path().join(format!("{id}.{ext}"));
+        fs::write(file("trust"), "workspace-write").expect("trust");
+        fs::write(file("pty.log"), "").expect("pty log");
+        let line = "Error: Session host failed: process error: codex could not be started: No such file or directory";
+        #[cfg(unix)]
+        let mut host = {
+            let mut host = std::process::Command::new("sh");
+            host.args([
+                "-c",
+                &format!("echo starting >&2; echo '{line}' >&2; exit 1"),
+            ]);
+            host
+        };
+        #[cfg(windows)]
+        let mut host = {
+            let mut host = std::process::Command::new("cmd");
+            host.args([
+                "/C",
+                &format!("echo starting 1>&2 & echo {line} 1>&2 & exit /b 1"),
+            ]);
+            host
+        };
+        let child = host
+            .stdin(std::process::Stdio::null())
+            .stderr(fs::File::create(file("start.log")).expect("log"))
+            .spawn()
+            .expect("host");
+        let started = Instant::now();
+        let result = wait_for_host(child, id, sessions.path()).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(&result, Err(Error::Process(message))
+                if message == "codex could not be started: No such file or directory"),
+            "{result:?}"
+        );
+        for ext in ["start.log", "trust", "pty.log"] {
+            assert!(!file(ext).exists(), "{ext} left behind");
+        }
+    }
 }
 
 #[cfg(test)]

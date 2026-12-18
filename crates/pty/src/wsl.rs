@@ -28,7 +28,7 @@ pub fn wrap(distro: &str, linux_cwd: &str, inner: &LaunchCommand) -> Result<Laun
 }
 
 /// Wraps an agent command with explicit environment overrides inside `distro` at `linux_cwd`.
-/// An agent CLI starts by the absolute path the shared scan found
+/// An agent CLI or terminal agent starts by the absolute path the shared scan found
 /// (`noyce_platform::wsl::agent_clis`), with its folder first on PATH; when the scan cannot run,
 /// it starts by name as before.
 ///
@@ -40,10 +40,11 @@ pub fn wrap_with_env(
     inner: &LaunchCommand,
     env: &[(String, String)],
 ) -> Result<LaunchCommand, Error> {
-    let scan = (valid_distro(distro) && linux_cwd.starts_with('/'))
-        .then(|| noyce_core::agent_cli::find(&inner.executable))
-        .flatten()
-        .and_then(|_| noyce_platform::wsl::agent_clis(distro, true));
+    let scan = (valid_distro(distro)
+        && linux_cwd.starts_with('/')
+        && noyce_core::agent_cli::scan_programs().any(|program| program == inner.executable))
+    .then(|| noyce_platform::wsl::agent_clis(distro, true))
+    .flatten();
     wrap_resolved(distro, linux_cwd, inner, env, scan.as_deref())
 }
 
@@ -343,6 +344,77 @@ mod tests {
         let cmd =
             wrap_resolved("Ubuntu", "/w", &agent("claude", &[]), &[], Some(&none)).expect("ok");
         assert_eq!(cmd.arguments.last().map(String::as_str), Some("claude"));
+    }
+
+    /// Terminal agents in a WSL folder: the distro scan (run here in a real login `sh` with a
+    /// temporary home) finds them in `~/.local/bin` and the default nvm folder, and the command
+    /// `wsl.exe` would run after `--exec` starts each one in the folder with its Node on PATH.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_agent_in_a_distro_starts_from_its_install_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("home");
+        let put = |rel: &str, body: &str| {
+            let file = home.path().join(rel);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+            std::fs::write(&file, body).expect("write");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        };
+        let report = "#!/bin/sh\necho \"$PWD|$(command -v node)|$*\"\n";
+        put(".local/bin/aider", report);
+        put(".nvm/versions/node/v22.4.1/bin/goose", report);
+        put(".nvm/versions/node/v22.4.1/bin/node", "#!/bin/sh\n");
+        put(".nvm/alias/default", "22");
+        let args = noyce_platform::wsl::agent_scan_args("Ubuntu").expect("args");
+        let out = std::process::Command::new(&args[3])
+            .args(&args[4..])
+            .env("HOME", home.path())
+            .env_remove("NVM_DIR")
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("sh");
+        let scan =
+            noyce_core::agent_cli::parse_scan(&String::from_utf8_lossy(&out.stdout)).expect("scan");
+        let folder = tempfile::tempdir().expect("folder");
+        let folder = folder.path().canonicalize().expect("real path");
+        let nvm = home.path().join(".nvm/versions/node/v22.4.1/bin");
+        // goose sits in the nvm folder, so the Node there comes first.
+        for (program, node) in [
+            ("aider", None),
+            ("goose", Some(format!("{}/node", nvm.display()))),
+        ] {
+            // Not installed on this computer: the program is looked for in the distro.
+            let launch = crate::launch_command(
+                &format!("generic-cli:{program}"),
+                Path::new(r"\\wsl.localhost\Ubuntu\home\a\p"),
+                None,
+            )
+            .expect("launch");
+            assert_eq!(launch.executable, program);
+            let cmd = wrap_resolved(
+                "Ubuntu",
+                &folder.to_string_lossy(),
+                &launch,
+                &[],
+                Some(&scan),
+            )
+            .expect("wrap");
+            let exec = &cmd.arguments[5..];
+            assert!(exec[2].ends_with(&format!("/{program}")), "{exec:?}");
+            let ran = std::process::Command::new(&exec[0])
+                .args(&exec[1..])
+                .current_dir(&folder)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .expect("run");
+            let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+            let parts: Vec<&str> = said.trim().split('|').collect();
+            assert_eq!(parts[0], folder.to_string_lossy(), "{said}");
+            if let Some(node) = &node {
+                assert_eq!(parts[1], node, "{said}");
+            }
+        }
     }
 
     #[test]

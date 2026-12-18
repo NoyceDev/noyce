@@ -1383,10 +1383,23 @@ async fn dispatch_request(
 ) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("terminal_screen" | "terminal_input") => remote_terminal(db, &request).await,
-        Some("generic_clis") => json!({
-            "type": "generic_clis",
-            "clis": noyce_pty::discover_generic_clis(),
-        }),
+        Some("generic_clis") => {
+            // `origin: "wsl:<distro>"` lists the ones installed in that running distro.
+            let distro = request
+                .get("origin")
+                .and_then(Value::as_str)
+                .and_then(|origin| origin.strip_prefix("wsl:"))
+                .map(str::to_owned);
+            let clis = tokio::task::spawn_blocking(move || match distro {
+                Some(distro) => noyce_pty::discover_generic_clis_in(
+                    &noyce_platform::wsl::agent_clis(&distro, false).unwrap_or_default(),
+                ),
+                None => noyce_pty::discover_generic_clis(),
+            })
+            .await
+            .unwrap_or_default();
+            json!({ "type": "generic_clis", "clis": clis })
+        }
         Some("chat_image") => crate::chat_images::remote_command(db, &request).await,
         Some("chat_controls" | "chat_compact") => crate::chat_controls::command(db, &request).await,
         Some("export_chat") => crate::chat_export::remote_command(db, &request).await,

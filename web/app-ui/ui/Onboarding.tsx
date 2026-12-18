@@ -160,7 +160,8 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
   const [projectAt, setProjectAt] = useState<(string | null)[] | null>(null);
   const [results, setResults] = useState<Record<string, Loaded<ProviderStatus[]>>>({});
   const [viewing, setViewing] = useState<string | null | undefined>(undefined);
-  const [terminal, setTerminal] = useState<TerminalAgent[]>([]);
+  // Terminal agents found in each place (`''` for this computer, else the distro).
+  const [terminal, setTerminal] = useState<Record<string, TerminalAgent[]>>({});
   const [checking, setChecking] = useState(false);
   const step = state.step;
   const stateRef = useRef(state);
@@ -195,7 +196,8 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
     if (projectAt === null) return;
     setChecking(true);
     const wanted = placesKey.split('|').map((d) => d || null);
-    const clis = await backend.terminalAgents().catch(() => [] as TerminalAgent[]);
+    const found = await Promise.all(wanted.map((where) => backend.terminalAgents(where).catch(() => [] as TerminalAgent[])));
+    const clis: Record<string, TerminalAgent[]> = Object.fromEntries(wanted.map((where, i) => [where ?? '', found[i]]));
     setTerminal(clis);
     await Promise.all(wanted.map(async (where) => {
       const key = where ?? '';
@@ -206,7 +208,7 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
         // Installed agents start selected, until the person picks for themselves.
         const runKey = (current.project ? distroOf(current.project.folder) : projectAt[0] ?? null) ?? '';
         if (key === runKey && !current.picked) {
-          const detected = detectedSelection(list, listedTerminalAgents(clis));
+          const detected = detectedSelection(list, listedTerminalAgents(clis[key] ?? []));
           if (detected.join() !== current.selected.join()) changeRef.current({ ...current, selected: detected });
         }
       } catch (e) {
@@ -253,8 +255,8 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
 
   const verdicts: Record<string, Verdict> = {};
   for (const p of providers.value || []) verdicts[p.provider] = verdict(p);
-  const listed = listedTerminalAgents(terminal);
-  // Terminal agents are found on this computer's PATH only.
+  // Terminal agents where the shown checks ran: this computer, or that WSL distro.
+  const listed = listedTerminalAgents(terminal[shownAt ?? ''] ?? []);
   for (const t of listed) verdicts[`cli:${t.binary}`] = terminalVerdict(t);
   // The first chat runs where the project is, so readiness comes from that place's checks.
   const runVerdicts: Record<string, Verdict> = {};
@@ -346,7 +348,7 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
                 </ul>
               )}
               <p className="set-desc setup-more">
-                {shownAt !== null ? `Terminal agents are found on this computer only. Noyce cannot check them in WSL: ${shownAt}. ` : listed.length === 0 && providers.value ? 'No other terminal agents were found on this computer. ' : ''}
+                {listed.length === 0 && providers.value ? `No other terminal agents were found ${shownAt !== null ? `in WSL: ${shownAt}` : 'on this computer'}. ` : ''}
                 Use another command-line agent? <button type="button" className="link-btn" onClick={() => onOpenSettings('Agents')}>Add it in Settings, Agents</button>.
               </p>
               <div className="setup-recheck">
