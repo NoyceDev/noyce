@@ -8,6 +8,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod ctl;
+mod daemon_log;
 mod evals;
 mod export;
 mod integrate;
@@ -311,14 +312,19 @@ async fn main() -> Result<()> {
         std::env::args().nth(1).as_deref(),
         Some("hook" | "statusline" | "pty-host" | "mcp-server")
     ) {
-        match noyce_platform::migrate_legacy_home() {
-            Ok(noyce_platform::home_migration::HomeMigration::Deferred { from }) => eprintln!(
+        let note = match noyce_platform::migrate_legacy_home() {
+            Ok(noyce_platform::home_migration::HomeMigration::Deferred { from }) => Some(format!(
                 "Noyce did not move your data from {} yet: an older version is still running from that folder. \
                  Quit it from its tray or menu bar icon, then start Noyce again to finish.",
                 from.display()
-            ),
-            Ok(_) => {}
-            Err(error) => eprintln!("{error}"),
+            )),
+            Ok(_) => None,
+            Err(error) => Some(error.to_string()),
+        };
+        if let Some(note) = note {
+            eprintln!("{note}");
+            // The daemon repeats it in its own log, where the app's users can find it.
+            let _ = MIGRATION_NOTE.set(note);
         }
     }
     let db_path = cli.db.unwrap_or_else(default_db_path);
@@ -428,6 +434,9 @@ async fn main() -> Result<()> {
         }
     }
 }
+
+/// Data-folder migration problem, repeated in the daemon's log.
+static MIGRATION_NOTE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 fn exit_ctl(code: i32) -> Result<()> {
     if code == ctl::EXIT_OK {
@@ -1456,6 +1465,13 @@ async fn cmd_daemon(
         }
         Err(e) => return Err(e.into()),
     };
+    // Opened only once this is the one daemon, and after the data folder moved.
+    if let Err(error) = daemon_log::init(&noyce_home().join("logs")) {
+        eprintln!("Noyce could not open its log file: {error}");
+    }
+    if let Some(note) = MIGRATION_NOTE.get() {
+        tracing::warn!("{note}");
+    }
 
     noyce_daemon::legacy_settings::upgrade_agent_settings();
     let orchestrator =
@@ -1496,6 +1512,13 @@ async fn cmd_daemon(
         .context(format!("failed to bind loopback TCP listener on {addr}"))?;
     // Publish daemon.json only after SQLite initialization and TCP bind succeed so /health is ready immediately.
     lock.publish(&info)?;
+    tracing::info!(
+        port,
+        pid = info.pid,
+        version = env!("CARGO_PKG_VERSION"),
+        headless,
+        "daemon started"
+    );
 
     let local_url = format!("http://127.0.0.1:{port}/?token={}", info.token);
     let console_url = noyce_core::env::var("CONSOLE_URL").unwrap_or_else(|_| local_url.clone());
@@ -1521,8 +1544,12 @@ async fn cmd_daemon(
     noyce_daemon::shutdown_device_streams().await;
     noyce_daemon::shutdown_headless_browser().await;
     if let Some(res) = served {
+        if let Err(error) = &res {
+            tracing::error!(%error, "daemon HTTP server stopped unexpectedly");
+        }
         res.context("daemon HTTP server terminated unexpectedly")?;
     }
+    tracing::info!("daemon stopped");
     drop(lock);
     Ok(())
 }

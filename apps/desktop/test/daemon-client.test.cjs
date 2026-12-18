@@ -82,3 +82,11 @@ test('only bounded plain-text notice bodies are shown', () => {
   assert.deepEqual(noticeBodies({ messages: ['Turn finished', 42, '', 'a\nb\u0007c', 'x'.repeat(600)] }), ['Turn finished', 'a b c', 'x'.repeat(512)]);
   assert.equal(noticeBodies({ messages: Array(9).fill('n') }).length, 5);
 });
+
+test('the daemon is started holding nothing in the data folder', () => {
+  const main = require('node:fs').readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');
+  const spawnCall = main.slice(main.indexOf("spawn(binary, ['daemon']"), main.indexOf('child.on(\'error\''));
+  assert.match(spawnCall, /stdio: 'ignore'/);
+  assert.match(spawnCall, /cwd: app\.getPath\('home'\)/);
+  assert.doesNotMatch(main, /daemon\.log/);
+});

@@ -6,7 +6,7 @@ import { configureBrowserProfile, type BrowserProfile } from './browser-session'
 import { normalizeBrowserProfileId } from './browser-profile';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
-import { closeSync, existsSync, readFileSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
@@ -53,17 +53,6 @@ function notify(body: string): void {
 const DAEMON_CONNECT_ATTEMPTS = 160;
 const DAEMON_CONNECT_INTERVAL_MS = 250;
 
-/** Where the daemon's own output goes, so "Include Noyce logs" in Report a problem has something real to send. */
-function openDaemonLog(): number | null {
-  try {
-    const dir = path.join(dataHome(), 'logs');
-    mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, 'daemon.log');
-    try { if (statSync(file).size > 2 * 1024 * 1024) renameSync(file, path.join(dir, 'daemon.previous.log')); } catch { /* no log yet */ }
-    return openSync(file, 'a');
-  } catch { return null; }
-}
-
 function noyceBinary(): string {
   const extension = process.platform === 'win32' ? '.exe' : '';
   return app.isPackaged
@@ -99,15 +88,16 @@ async function offerCliOnce(parent: BrowserWindow): Promise<void> {
 function spawnDaemonBinary(): { child: ChildProcess; exitedEarly: () => boolean } {
   const binary = noyceBinary();
   let exited = false;
-  const log = openDaemonLog();
   const child = spawn(binary, ['daemon'], {
     // On Windows libuv skips CREATE_NO_WINDOW when detached is true, which causes console flashes.
     detached: process.platform !== 'win32',
-    stdio: log === null ? 'ignore' : ['ignore', log, log],
+    // The daemon writes its own log. Holding no file or folder in the data folder lets it
+    // move .gnomcode to .noyce on Windows, and keeps Chromium output out of its log.
+    stdio: 'ignore',
+    cwd: app.getPath('home'),
     windowsHide: true,
     env: daemonEnvironment(process.env),
   });
-  if (log !== null) closeSync(log);
   child.on('error', () => { exited = true; });
   child.once('exit', () => { exited = true; });
   spawnedDaemon = child;
