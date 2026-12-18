@@ -52,8 +52,6 @@ Noyce, the open-source Agentic Development Environment(오픈 소스 에이전�
 
 모든 파일과 SHA-256 체크섬은 다음 페이지에 나열되어 있습니다: [noyce.dev/downloads](https://noyce.dev/downloads).
 
-Windows 코드 서명은 [SignPath.io](https://signpath.io)가 제공하며, 인증서는 [SignPath Foundation](https://signpath.org)에서 발급합니다(다음 릴리스부터 순차 적용).
-
 <details>
 <summary>자동 설치, 체크섬, WSL</summary>
 
@@ -65,7 +63,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows 설치 프로그램에는 아직 Authenticode 서명이 없어서 SmartScreen이 경고할 수 있습니다. SignPath 서명은 다음 릴리스부터 순차 적용됩니다. macOS 앱은 공증되지 않아 Gatekeeper가 확인을 요청할 수 있습니다. 데스크톱 앱이 스스로 업데이트를 설치하는 플랫폼은 Windows(x64와 ARM64)뿐입니다. Windows on ARM용 데스크톱 앱(Noyce-Setup-arm64.exe)은 ARM64용으로 네이티브 빌드되어 x64 에뮬레이션 없이 실행됩니다. Windows에서는 실행 중인 WSL 배포판을 읽어 그 안에서 에이전트를 실행합니다. 업데이트하거나 다시 설치해도 데이터는 `~/.noyce`에 그대로 남습니다. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Windows 설치 프로그램에는 아직 Authenticode 서명이 없어서 SmartScreen이 경고할 수 있습니다. macOS 앱은 공증되지 않아 Gatekeeper가 확인을 요청할 수 있습니다. 데스크톱 앱이 스스로 업데이트를 설치하는 플랫폼은 Windows(x64와 ARM64)뿐입니다. Windows on ARM용 데스크톱 앱(Noyce-Setup-arm64.exe)은 ARM64용으로 네이티브 빌드되어 x64 에뮬레이션 없이 실행됩니다. Windows에서는 실행 중인 WSL 배포판을 읽어 그 안에서 에이전트를 실행합니다. 업데이트하거나 다시 설치해도 데이터는 `~/.noyce`에 그대로 남습니다. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 
@@ -495,7 +493,7 @@ Noyce 자체에는 텔레메트리가 없고 상태를 `~/.noyce`에 보관합�
 <details>
 <summary><b>설치할 때 Windows나 macOS가 경고를 띄웁니다.</b></summary>
 
-Windows 설치 프로그램에는 아직 Authenticode 서명이 없고(SignPath 서명은 다음 릴리스부터 순차 적용) macOS 앱은 공증되지 않았습니다. 릴리스마다 SHA-256 체크섬을 공개하므로 파일을 직접 검증할 수 있습니다.
+Windows 설치 프로그램에는 아직 Authenticode 서명이 없고 macOS 앱은 공증되지 않았습니다. 릴리스마다 SHA-256 체크섬을 공개하므로 파일을 직접 검증할 수 있습니다.
 
 </details>
 

@@ -12,8 +12,8 @@ Agent habits use the shared Noyce MCP server on all three operating systems. Cla
 
 | Platform | CLI and daemon | Desktop package | Signing |
 | :--- | :--- | :--- | :--- |
-| Windows x64 | Verified (clippy, tests, console e2e) | Verified: Inno Setup wizard `Noyce-Setup.exe` plus zip; CI installs, reinstalls and uninstalls it | Not Authenticode-signed yet (SignPath signing is rolling out) |
-| Windows arm64 | Verified: release build, PE machine type and import checks | Verified: Inno Setup wizard `Noyce-Setup-arm64.exe` plus zip, built natively on `windows-11-arm`; CI checks every binary is ARM64 and installs, reinstalls and uninstalls it | Not Authenticode-signed yet (SignPath signing is rolling out) |
+| Windows x64 | Verified (clippy, tests, console e2e) | Verified: Inno Setup wizard `Noyce-Setup.exe` plus zip; CI installs, reinstalls and uninstalls it | Not Authenticode-signed |
+| Windows arm64 | Verified: release build, PE machine type and import checks | Verified: Inno Setup wizard `Noyce-Setup-arm64.exe` plus zip, built natively on `windows-11-arm`; CI checks every binary is ARM64 and installs, reinstalls and uninstalls it | Not Authenticode-signed |
 | macOS arm64 | Verified: CI archive and packaged smoke | Verified: `Noyce-<version>-arm64.dmg` and `.zip` built in CI | Not signed or notarized |
 | macOS x64 | Verified: CI archive and packaged smoke | Verified: `Noyce-<version>-x64.dmg` and `.zip` built in CI | Not signed or notarized |
 | Linux x64 (`ubuntu-22.04`) | Verified: CI archive and packaged smoke | Verified: `noyce-desktop_<version>_amd64.deb` and `.zip` built in CI; the Forge config also defines an `.rpm` | None |
@@ -34,7 +34,7 @@ Windows (x64 and ARM64) is the only platform whose desktop app installs updates 
 - Process termination through `taskkill /F /T`.
 
 ### Known gaps
-- Windows installers are not Authenticode-signed yet, so SmartScreen may warn; SignPath signing is rolling out for upcoming releases.
+- Windows installers are not Authenticode-signed yet, so SmartScreen may warn.
 - The Rust test suite and console e2e run on Windows x64 only; on ARM64, CI builds and install-tests the desktop app.
 - Media controls in the status bar use the system media sessions through one PowerShell helper that stays open while the player is shown. System media sessions do not offer volume, so OS fallback has no volume slider; connecting Spotify in Settings > Integrations > Spotify enables Spotify Connect playback, volume, devices, queue, and library browsing. With nothing playing, Play starts the Spotify app on this computer and plays there; its window comes to the front.
 

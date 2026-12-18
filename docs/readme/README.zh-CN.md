@@ -52,8 +52,6 @@ Noyce, the open-source Agentic Development Environment(开源的智能体开发�
 
 每个文件及其 SHA-256 校验值都列在 [noyce.dev/downloads](https://noyce.dev/downloads).
 
-Windows 代码签名由 [SignPath.io](https://signpath.io) 提供,证书来自 [SignPath Foundation](https://signpath.org)(将在后续版本中逐步启用)。
-
 <details>
 <summary>静默安装、校验值和 WSL</summary>
 
@@ -65,7 +63,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows 安装程序暂时没有 Authenticode 签名,SmartScreen 可能会提示警告;SignPath 签名将在后续版本中逐步启用。macOS 应用未经过公证,Gatekeeper 可能要求你确认。只有 Windows(x64 和 ARM64)桌面应用会自动安装更新。Windows on ARM 桌面应用(Noyce-Setup-arm64.exe)为 ARM64 原生构建,无需 x64 模拟即可运行。在 Windows 上,Noyce 会读取正在运行的 WSL 发行版,并在其中启动智能体。更新或重新安装时,你的数据仍保留在 `~/.noyce`。 [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Windows 安装程序暂时没有 Authenticode 签名,SmartScreen 可能会提示警告。macOS 应用未经过公证,Gatekeeper 可能要求你确认。只有 Windows(x64 和 ARM64)桌面应用会自动安装更新。Windows on ARM 桌面应用(Noyce-Setup-arm64.exe)为 ARM64 原生构建,无需 x64 模拟即可运行。在 Windows 上,Noyce 会读取正在运行的 WSL 发行版,并在其中启动智能体。更新或重新安装时,你的数据仍保留在 `~/.noyce`。 [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 
@@ -495,7 +493,7 @@ Noyce 本身没有遥测,状态保存在 `~/.noyce`。你的智能体命令行�
 <details>
 <summary><b>安装时 Windows 或 macOS 弹出警告。</b></summary>
 
-Windows 安装程序暂时没有 Authenticode 签名(SignPath 签名将在后续版本中逐步启用),macOS 应用未经过公证。每个版本都会发布 SHA-256 校验值,方便你验证文件。
+Windows 安装程序暂时没有 Authenticode 签名,macOS 应用未经过公证。每个版本都会发布 SHA-256 校验值,方便你验证文件。
 
 </details>
 
