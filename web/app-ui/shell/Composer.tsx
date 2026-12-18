@@ -143,7 +143,7 @@ function slashTag(c: AgentCommand): string {
   return '';
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, folderChip = true }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, folderChip = true, switchOff }: {
   source: Source;
   /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
   onOpenTerminal?: () => void;
@@ -190,6 +190,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   effortChat?: string;
   /** Which chat the unsent text belongs to. */
   draftKey?: string;
+  /** Why this chat cannot change agent or model; the menu says it instead of offering choices. */
+  switchOff?: string;
   /** The open chat, so the "/" menu can list its project's skills and commands. */
   sessionId?: string;
 }) {
@@ -747,6 +749,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       {menu === 'agent' && (
         <div className="menu agent-menu" role="menu" aria-label="Agent" style={{ ...menuStyle, width: 360 }}>
           <div className="label menu-head"><span className="grow">Agent</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); }}><Icon name="close" size={16} /></button></div>
+          {switchOff ? <p className="model-list faint" role="note">{switchOff}</p> : <>
           {agentCards.map((card) => {
             const p = limitsForOrigin(limits, card.provider, runOrigin);
             const missing = Boolean(target?.ssh && !target.ssh.agents.includes(card.provider));
@@ -777,7 +780,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               );
             })}</div>];
           })}
-          {!target?.ssh && pluginAgents.length > 0 && (
+          {chips && !target?.ssh && pluginAgents.length > 0 && (
             <>
               <hr />
               <div className="label">From plugins</div>
@@ -812,7 +815,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               </>
             );
           })()}
-          {!target?.ssh && genericClis.length > 0 && (
+          {chips && !target?.ssh && genericClis.length > 0 && (
             <>
               <hr />
               <div className="label">Other agents (run in a terminal)</div>
@@ -829,6 +832,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               })}
             </>
           )}
+          </>}
           <hr />
           <button type="button" className="menu-item" aria-haspopup="dialog" onClick={() => setMenu('limits')}>
             <span className="grow">Limits for every agent</span>

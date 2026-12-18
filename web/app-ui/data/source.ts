@@ -87,6 +87,8 @@ export interface Chat {
   surface?: string;
   /** The chat's one lasting id, the same whichever id it is listed under (from Rust). */
   conversationId?: string;
+  /** False for chats that cannot change agent or model (OpenCode). */
+  canSwitchModel?: boolean;
   /** The id Noyce gave the chat when it started it, before the agent's own history existed. */
   hostedId?: string;
   /** Other ids this chat answers to (hosts, native sessions); a phone holding an older id still finds it. */

@@ -162,6 +162,7 @@ export type RawSession = {
   can_continue_here?: boolean;
   hosted_id?: string | null;
   conversation_id?: string | null;
+  can_switch_model?: boolean;
   alias_ids?: string[] | null;
   surface_label?: string | null;
   profile_id?: string | null;
@@ -232,6 +233,7 @@ export function chatFromRow(raw: RawSession): Chat {
   return {
     id: raw.id,
     ...(raw.conversation_id && { conversationId: raw.conversation_id }),
+    ...(raw.can_switch_model === false && { canSwitchModel: false }),
     ...(raw.hosted_id && { hostedId: raw.hosted_id }),
     ...(raw.alias_ids?.length && { aliasIds: raw.alias_ids }),
     title,

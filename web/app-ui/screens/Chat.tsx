@@ -1104,6 +1104,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           source={source}
           mention={mention}
           draftKey={chat.hostedId || chat.id}
+          switchOff={chat.canSwitchModel === false ? `${agentName(chat.agent)} chats keep the agent and model they started with. To use another, start a new chat.` : undefined}
           sessionId={chat.id}
           canSchedule
           limits={limits}
