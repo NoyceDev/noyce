@@ -579,3 +579,14 @@ esac
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('finish checks the runs were not re-run again once their files are downloaded', () => {
+  const source = readFileSync(new URL('./finish-cross-platform-release.mjs', import.meta.url), 'utf8');
+  const main = source.slice(source.indexOf('async function main()'));
+  // A re-run started after the first check can replace the files mid-download (its jobs overwrite their artifacts).
+  const downloaded = main.indexOf("run('gh', downloadArgs(npmRunId");
+  const checks = [...main.matchAll(/assertRunsBuilt\(releaseRuns, tagCommit, attempts\)/g)].map((match) => match.index);
+  assert.ok(downloaded > 0 && checks.length === 2);
+  assert.ok(checks[0] < main.indexOf("run('gh', downloadArgs(packageRunId"));
+  assert.ok(checks[1] > downloaded && checks[1] < main.indexOf('cpSync(windowsX64'));
+});

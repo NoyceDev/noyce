@@ -494,7 +494,9 @@ log('setup', 'preconditions OK: signed manifest present, main up to date, tag ex
 // --- Step 1: wait for the two build runs; they must have built the tagged commit ---
 // A ci.yml run passed as --package-run is refused: its artifacts share a run with third-party test code. So is a run
 // re-run after prepare, whose files are not the ones it checked and the owner signed.
-assertRunsBuilt({ '--package-run': packageRunId, '--npm-run': npmRunId }, tagCommit, { '--package-run': packageRun.attempt, '--npm-run': npmRun.attempt });
+const releaseRuns = { '--package-run': packageRunId, '--npm-run': npmRunId };
+const attempts = { '--package-run': packageRun.attempt, '--npm-run': npmRun.attempt };
+assertRunsBuilt(releaseRuns, tagCommit, attempts);
 if (!dryRun) {
   log('build', `waiting on release-build.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
   waitForRun(packageRunId);
@@ -518,6 +520,8 @@ mkdirSync(final);
 try {
   run('gh', downloadArgs(packageRunId, ARTIFACTS.release, artifacts));
   run('gh', downloadArgs(npmRunId, ARTIFACTS.npm, artifacts));
+  // Again: a re-run started since the check above replaces its files as its jobs upload them, mid-download too.
+  assertRunsBuilt(releaseRuns, tagCommit, attempts);
 
   // The Windows x64 files come from this run too (release-build.yml lists them), and must be the installers the owner signed.
   const windowsX64 = path.join(artifacts, 'release-windows-x64');
