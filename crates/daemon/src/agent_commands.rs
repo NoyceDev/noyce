@@ -783,16 +783,17 @@ async fn reported(
 }
 
 async fn spawn(name: &str, args: &[&str], place: &Place) -> Option<tokio::process::Child> {
-    let mut command = if let Some((distro, cwd)) = &place.wsl {
-        let wrapped = noyce_pty::wsl::wrap(
-            distro,
-            cwd,
-            &noyce_pty::LaunchCommand {
-                executable: name.to_owned(),
-                arguments: args.iter().map(|a| (*a).to_owned()).collect(),
-            },
-        )
-        .ok()?;
+    let mut command = if let Some((distro, cwd)) = place.wsl.clone() {
+        let inner = noyce_pty::LaunchCommand {
+            executable: name.to_owned(),
+            arguments: args.iter().map(|a| (*a).to_owned()).collect(),
+        };
+        // It may scan the distro (`wsl.exe`), so off the async workers.
+        let wrapped =
+            tokio::task::spawn_blocking(move || noyce_pty::wsl::wrap(&distro, &cwd, &inner))
+                .await
+                .ok()?
+                .ok()?;
         let mut command = std::process::Command::new(wrapped.executable);
         command.args(wrapped.arguments);
         #[cfg(windows)]

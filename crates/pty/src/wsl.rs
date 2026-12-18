@@ -1,6 +1,6 @@
 //! WSL launch and resume commands (ADR 0060). A workspace spelled
 //! `\\wsl.localhost\<distro>\...` runs as `wsl.exe -d <distro> --cd <linux path> --exec <agent>`.
-//! Everything here is pure; skip-permission flags are never added.
+//! Skip-permission flags are never added.
 
 use crate::{Error, LaunchCommand};
 use std::path::Path;
@@ -30,7 +30,8 @@ pub fn wrap(distro: &str, linux_cwd: &str, inner: &LaunchCommand) -> Result<Laun
 /// Wraps an agent command with explicit environment overrides inside `distro` at `linux_cwd`.
 /// An agent CLI or terminal agent starts by the absolute path the shared scan found
 /// (`noyce_platform::wsl::agent_clis`), with its folder first on PATH; when the scan cannot run,
-/// it starts by name as before.
+/// it starts by name as before. Never starts a stopped distro (an explicit launch has already
+/// scanned it, so the scan is cached), but may scan a running one: call it off the async workers.
 ///
 /// # Errors
 /// Returns [`Error::WorkspaceNotFound`] for an unsafe distro name or folder.
@@ -43,7 +44,7 @@ pub fn wrap_with_env(
     let scan = (valid_distro(distro)
         && linux_cwd.starts_with('/')
         && noyce_core::agent_cli::scan_programs().any(|program| program == inner.executable))
-    .then(|| noyce_platform::wsl::agent_clis(distro, true))
+    .then(|| noyce_platform::wsl::agent_clis(distro, false))
     .flatten();
     wrap_resolved(distro, linux_cwd, inner, env, scan.as_deref())
 }
@@ -227,6 +228,44 @@ pub fn starting_message(distro: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Building a WSL command is a passive step (model lists, sign-in checks, the launch after its
+    /// own check): it never scans a distro that is not running, because the scan through
+    /// `wsl.exe` would start it. A stand-in `wsl.exe` on PATH notes any call.
+    #[cfg(unix)]
+    #[test]
+    fn building_a_wsl_command_never_starts_a_distro() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "NOYCE_WRAP_NO_BOOT_TEST";
+        if let Some(marker) = std::env::var_os(CHILD) {
+            let cmd = wrap_with_env("Ubuntu", "/home/a/p", &agent("claude", &["--x"]), &[])
+                .expect("wrapped");
+            assert_eq!(cmd.executable, "wsl.exe");
+            assert_eq!(cmd.arguments.last().map(String::as_str), Some("--x"));
+            assert!(
+                !Path::new(&marker).exists(),
+                "a passive command build ran wsl.exe"
+            );
+            return;
+        }
+        let bin = tempfile::tempdir().expect("bin");
+        let marker = bin.path().join("ran");
+        let fake = bin.path().join("wsl.exe");
+        std::fs::write(&fake, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).expect("fake");
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let path = format!("{}:/usr/bin:/bin", bin.path().display());
+        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "wsl::tests::building_a_wsl_command_never_starts_a_distro",
+                "--nocapture",
+            ])
+            .env(CHILD, &marker)
+            .env("PATH", path)
+            .status()
+            .expect("child");
+        assert!(status.success());
+    }
 
     #[test]
     fn the_claude_token_is_named_for_wsl_only_when_it_is_set() {

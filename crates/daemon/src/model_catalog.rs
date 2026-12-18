@@ -225,8 +225,8 @@ impl Host {
     }
 
     /// The CLI started with `args`: directly here, or through `wsl.exe` in the distro by the
-    /// path the shared scan found (as a WSL chat launch does).
-    fn command(
+    /// path the shared scan found (as a WSL chat launch does), looked up off the async workers.
+    async fn command(
         &self,
         agent: &str,
         args: &[&str],
@@ -245,7 +245,12 @@ impl Host {
                     executable: agent.to_owned(),
                     arguments: args.iter().map(|a| (*a).to_owned()).collect(),
                 };
-                let wrapped = noyce_pty::wsl::wrap(distro, "/", &inner).ok()?;
+                let distro = distro.clone();
+                let wrapped =
+                    tokio::task::spawn_blocking(move || noyce_pty::wsl::wrap(&distro, "/", &inner))
+                        .await
+                        .ok()?
+                        .ok()?;
                 let mut command = tokio::process::Command::new(wrapped.executable);
                 command.args(wrapped.arguments);
                 #[cfg(windows)]
@@ -298,7 +303,7 @@ async fn command_output(
     args: &[&str],
     cwd: &std::path::Path,
 ) -> Option<(bool, Vec<u8>)> {
-    let mut command = host.command(agent, args, cwd)?;
+    let mut command = host.command(agent, args, cwd).await?;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -346,26 +351,28 @@ fn antigravity_models(bytes: &[u8]) -> Vec<ModelChoice> {
 }
 
 async fn claude_models(host: &Host, cwd: &std::path::Path) -> Option<Vec<ModelChoice>> {
-    let mut command = host.command(
-        "claude",
-        &[
-            "--print",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--no-session-persistence",
-            "--settings",
-            r#"{"disableAllHooks":true}"#,
-            "--strict-mcp-config",
-            "--mcp-config",
-            r#"{"mcpServers":{}}"#,
-            "--tools",
-            "",
-        ],
-        cwd,
-    )?;
+    let mut command = host
+        .command(
+            "claude",
+            &[
+                "--print",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--no-session-persistence",
+                "--settings",
+                r#"{"disableAllHooks":true}"#,
+                "--strict-mcp-config",
+                "--mcp-config",
+                r#"{"mcpServers":{}}"#,
+                "--tools",
+                "",
+            ],
+            cwd,
+        )
+        .await?;
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
