@@ -8,10 +8,11 @@
 //! Every launch Noyce makes looks the level up here (`noyce_pty` calls [`launch_level`]) and
 //! starts the agent with its own flags for it (`noyce_pty::project_trust_args`). A host keeps the
 //! mode it started with, so the setting reports which running agents need a restart.
-//! At any trusted level, the agent's "do you trust this folder" screen is answered for you. It is
-//! also answered, at every level, in a folder Noyce cloned because the person picked that
-//! repository (on this computer, in WSL, on an SSH machine or on a VM); the level still decides
-//! what the agent may do there. Clones are kept in Noyce's settings, never in an agent's config.
+//! At any trusted level (above Ask), the agent's "do you trust this folder" screen is answered
+//! for you, on this computer, in WSL, on an SSH machine and on a VM, and so it is in a project
+//! the person remembered with "Trust this project" (`session_setup::answers_trust`). Otherwise
+//! it never is: that screen guards against code a repository runs by itself (Claude Code hooks
+//! and project MCP servers, a Codex project config), so the person answers it.
 
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
@@ -21,7 +22,6 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::Mutex;
 
 const PREF_KEY: &str = "project_trust";
-const CLONED_KEY: &str = "project_trust_cloned";
 const MAX_FOLDER: usize = 4096;
 
 /// How far a project's agents may go without asking.
@@ -72,68 +72,27 @@ fn cache() -> &'static RwLock<Vec<Entry>> {
     &CACHE
 }
 
-/// Folders Noyce cloned for the person, kept as entries so they match like a saved level does.
-fn cloned_cache() -> &'static RwLock<Vec<Entry>> {
-    static CLONED: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
-    &CLONED
-}
-
-fn get(lock: &RwLock<Vec<Entry>>) -> Vec<Entry> {
-    lock.read()
+fn cached() -> Vec<Entry> {
+    cache()
+        .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
 }
 
-fn put(lock: &RwLock<Vec<Entry>>, entries: Vec<Entry>) {
-    *lock
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = entries;
-}
-
-fn cached() -> Vec<Entry> {
-    get(cache())
-}
-
-fn read_key(db: &Database, key: &str) -> Vec<Entry> {
-    db.conn_query_pref(key)
+fn read(db: &Database) -> Vec<Entry> {
+    db.conn_query_pref(PREF_KEY)
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
 }
 
-fn read(db: &Database) -> Vec<Entry> {
-    read_key(db, PREF_KEY)
-}
-
 /// Loads the saved levels and makes every launch in this process look them up.
 pub(crate) fn init(db: &Database) {
-    put(cache(), read(db));
-    put(cloned_cache(), read_key(db, CLONED_KEY));
+    *cache()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = read(db);
     noyce_pty::set_project_trust_resolver(launch_level);
-}
-
-/// Remembers that Noyce cloned `folder` because the person picked that repository, so the
-/// agent's folder question is answered there. It grants nothing else: the project's level
-/// (Ask until the person chooses) still decides what the agent may do. Fails open.
-pub(crate) fn note_clone(db: &Database, folder: &str) {
-    let mut entries = read_key(db, CLONED_KEY);
-    if entries
-        .iter()
-        .any(|entry| normalize(&entry.folder) == normalize(folder))
-    {
-        return;
-    }
-    entries.push(Entry {
-        folder: folder.to_owned(),
-        level: Level::Ask,
-    });
-    match serde_json::to_string(&entries) {
-        Ok(json) if db.conn_execute_pref(CLONED_KEY, &json).is_ok() => {
-            put(cloned_cache(), entries);
-        }
-        _ => tracing::warn!("could not note a folder Noyce cloned"),
-    }
 }
 
 /// Saves `level` for `folder` (replacing its earlier choice) and returns every saved entry.
@@ -146,7 +105,9 @@ fn save(db: &Database, folder: &str, level: Level) -> Result<Vec<Entry>, noyce_s
         level,
     });
     db.conn_execute_pref(PREF_KEY, &serde_json::to_string(&entries)?)?;
-    put(cache(), entries.clone());
+    *cache()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = entries.clone();
     Ok(entries)
 }
 
@@ -341,10 +302,9 @@ pub(crate) fn unattended_access(path: &Path) -> Option<&'static str> {
 }
 
 /// Whether the agent's "do you trust this folder" screen may be answered for the person in
-/// `folder`: the project has a trusted level, or Noyce cloned it for them.
+/// `folder` by its level: its project is trusted above Ask, cloned by Noyce or not.
 fn answers_in(folder: &str) -> bool {
-    let path = Path::new(folder);
-    level_for(path).trusted() || find_in(&get(cloned_cache()), path).is_some()
+    level_for(Path::new(folder)).trusted()
 }
 
 /// [`answers_in`] for a hosted chat. An SSH chat in a worktree reads its repository's folder.
@@ -763,11 +723,15 @@ mod tests {
         let path = Path::new;
         let covers = |folder, agent, tool| covers(path(folder), agent, tool, false);
         assert!(!covers("/p/ask", "claude", "Edit"));
-        assert!(!covers("/p/ask", "claude", "TrustFolder"));
-        assert!(!answers_in("/p/ask"));
-        assert!(!covers("/elsewhere", "claude", "TrustFolder"));
-        assert!(covers("/p/edits/src", "codex", "TrustFolder"));
-        assert!(answers_in("/p/edits"));
+        // The folder-trust screen: answered at every trusted level, never at Ask.
+        for folder in ["/p/ask", "/elsewhere"] {
+            assert!(!answers_in(folder), "{folder}");
+            assert!(!covers(folder, "codex", "TrustFolder"), "{folder}");
+        }
+        for folder in ["/p/edits/src", "/p/full"] {
+            assert!(answers_in(folder), "{folder}");
+            assert!(covers(folder, "codex", "TrustFolder"), "{folder}");
+        }
         assert!(covers("/p/edits", "codex", "Write"));
         assert!(covers("/p/edits", "antigravity", "edit"));
         assert!(!covers("/p/edits", "claude-code", "Bash"));
@@ -886,51 +850,123 @@ mod tests {
         }
     }
 
-    /// Issue 695: a folder Noyce cloned answers the folder question at every level, on this
-    /// computer and on an SSH machine (worktrees included), and grants nothing else.
+    /// The folder question is answered only on the person's say-so: a level above Ask, or the
+    /// project remembered with "Trust this project" on an approval (which keeps the level at Ask).
+    /// Neither one: the agent asks.
     #[tokio::test]
-    async fn a_folder_noyce_cloned_answers_the_folder_question_and_nothing_more() {
+    async fn a_project_remembered_from_an_approval_also_answers_the_folder_question() {
+        let _turn = SHARED.lock().await;
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let dir = tempfile::tempdir().expect("dir");
+        let folder = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(&path).expect("folder");
+            path.canonicalize()
+                .expect("real")
+                .to_string_lossy()
+                .into_owned()
+        };
+        let (remembered, plain, trusted) =
+            (folder("remembered"), folder("plain"), folder("trusted"));
+        {
+            let guard = db.lock().await;
+            for (chat, path) in [("a", &remembered), ("b", &plain), ("c", &trusted)] {
+                guard
+                    .save_conversation_launch(&format!("codex:{chat}"), "codex", path, None)
+                    .expect("launch");
+            }
+            guard
+                .set_project_trusted(&remembered, true)
+                .expect("remember");
+        }
+        for folder in [&remembered, &plain] {
+            remote_command(
+                &db,
+                &json!({"type": "set_project_trust", "folder": folder, "level": "ask"}),
+            )
+            .await;
+        }
+        remote_command(
+            &db,
+            &json!({"type": "set_project_trust", "folder": trusted, "level": "edits"}),
+        )
+        .await;
+        let answers = |chat: &str, path: &str| {
+            let db = Arc::clone(&db);
+            let mut record = host(chat, path);
+            record.agent = "codex".into();
+            let id = format!("codex:{chat}");
+            async move { crate::session_setup::answers_trust(&db, &id, &record).await }
+        };
+        assert_eq!(level_for(Path::new(&remembered)), Level::Ask);
+        assert!(answers("a", &remembered).await, "remembered at Ask");
+        assert!(!answers("b", &plain).await, "neither level nor remembered");
+        assert!(answers("c", &trusted).await, "level above Ask");
+        assert!(
+            !answers("missing", &dir.path().join("elsewhere").to_string_lossy()).await,
+            "an unknown chat"
+        );
+        cache().write().unwrap().clear();
+    }
+
+    /// Issue 695: the agent's folder question is answered at every trusted level and never at
+    /// Ask, whether or not Noyce cloned the folder: on this computer, in a WSL share, on an SSH
+    /// machine (worktrees included) and on a VM (whose Noyce sees its own local folders).
+    #[tokio::test]
+    async fn the_folder_question_follows_the_level_everywhere() {
         let _turn = SHARED.lock().await;
         let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
         let dir = tempfile::tempdir().expect("dir");
         let clone = dir.path().join("acme").join("widgets");
+        let mine = dir.path().join("mine");
         std::fs::create_dir_all(clone.join("src")).expect("clone");
+        std::fs::create_dir_all(&mine).expect("mine");
         let local = clone.to_string_lossy().into_owned();
+        let mine = mine.to_string_lossy().into_owned();
         let ssh = "ssh://dev@box/home/dev/noyce/repos/github.com/acme/widgets";
+        let wsl = r"\\wsl.localhost\Ubuntu\home\ada\api";
         let answers = |path: &str| {
             let db = Arc::clone(&db);
             let record = host("ssh-1", path);
             async move { answers_folder_question(&db, &record).await }
         };
-        assert!(
-            !answers(&local).await,
-            "a folder Noyce did not clone still asks"
-        );
-        {
-            let guard = db.lock().await;
-            note_clone(&guard, &local);
-            note_clone(&guard, ssh);
-            note_clone(&guard, &local);
-            assert_eq!(read_key(&guard, CLONED_KEY).len(), 2, "noted once");
+        let set = |folder: &str, level: &str| {
+            let db = Arc::clone(&db);
+            let request = json!({"type": "set_project_trust", "folder": folder, "level": level});
+            async move { remote_command(&db, &request).await }
+        };
+        let folders = [local.as_str(), mine.as_str(), ssh, wsl];
+        // Never chosen, and at Ask: the agent asks, and nothing else changes either.
+        for folder in folders {
+            assert!(!answers(folder).await, "{folder}");
         }
-        assert!(answers(&local).await);
-        assert!(answers(&clone.join("src").to_string_lossy()).await);
-        assert!(answers(ssh).await);
-        assert!(!answers("ssh://dev@other/home/dev/noyce/repos/github.com/acme/widgets").await);
-        assert!(
-            !answers(&dir.path().to_string_lossy()).await,
-            "not the parent"
-        );
-        // Nothing else changes: the level is still Ask, so no agent gets permission flags and
-        // the new-project question still shows.
-        assert_eq!(level_for(&clone), Level::Ask);
-        assert!(!chosen(&clone));
+        for folder in folders {
+            assert_eq!(set(folder, "ask").await["level"], "ask", "{folder}");
+            assert!(!answers(folder).await, "at Ask: {folder}");
+        }
         for agent in ["claude-code", "codex", "antigravity", "opencode"] {
             assert!(args_for(agent, &local).is_empty(), "{agent}");
             assert!(args_for(agent, ssh).is_empty(), "{agent}");
         }
+        // Every level above Ask answers it, in each place and in subfolders.
+        for level in ["edits", "full", "skip_all"] {
+            for folder in folders {
+                assert_eq!(set(folder, level).await["level"], level, "{folder}");
+                assert!(answers(folder).await, "{level}: {folder}");
+            }
+            assert!(
+                answers(&clone.join("src").to_string_lossy()).await,
+                "{level}"
+            );
+            assert!(
+                answers(&format!("{wsl}\\src")).await,
+                "{level}: WSL subfolder"
+            );
+        }
+        assert!(!answers("ssh://dev@other/home/dev/noyce/repos/github.com/acme/widgets").await);
         assert!(
-            !covers(&clone, "claude", "Edit", false) && !covers(&clone, "claude", "Bash", false)
+            !answers(&dir.path().to_string_lossy()).await,
+            "not the parent"
         );
         // An SSH chat in a worktree Noyce cut reads the repository it was cut from.
         let tree = "/home/dev/.noyce/worktrees/checkouts/ssh-1/widgets";
@@ -953,9 +989,12 @@ mod tests {
             !answers_folder_question(&db, &other).await,
             "another chat's worktree"
         );
-        // A new start reads the saved list.
+        // A new start reads the saved levels.
         init(&*db.lock().await);
         assert!(answers(ssh).await);
-        put(cloned_cache(), Vec::new());
+        // Back to Ask: asked again.
+        set(ssh, "ask").await;
+        assert!(!answers(ssh).await);
+        cache().write().unwrap().clear();
     }
 }

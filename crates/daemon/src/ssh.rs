@@ -138,6 +138,44 @@ fn valid_user(user: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// The host, user, port and folder an `ssh_target_save` asks for, trimmed (not yet checked).
+fn target_fields(request: &Value) -> (&str, Option<&str>, Option<u16>, &str) {
+    let text = |field| request.get(field).and_then(Value::as_str).map(str::trim);
+    let port = request
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|p| *p >= 1);
+    (
+        text("host").unwrap_or(""),
+        text("user").filter(|u| !u.is_empty()),
+        port,
+        text("cwd").unwrap_or(""),
+    )
+}
+
+/// The saved machine an `ssh_target_save` changes, by id; `None` adds a new one.
+fn saved_id(request: &Value) -> Option<&str> {
+    request
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+}
+
+/// The machine an `ssh_target_save` would save (a new one has an empty id), or `None` when the
+/// request is not valid and the save would refuse it anyway.
+pub(crate) fn requested_target(request: &Value) -> Option<SshTarget> {
+    let (host, user, port, cwd) = target_fields(request);
+    (valid_host(host) && user.is_none_or(valid_user) && valid_cwd(cwd)).then(|| SshTarget {
+        id: saved_id(request).unwrap_or_default().to_owned(),
+        host: host.to_owned(),
+        user: user.map(ToOwned::to_owned),
+        port,
+        cwd: cwd.to_owned(),
+        name: None,
+    })
+}
+
 fn valid_cwd(cwd: &str) -> bool {
     !cwd.is_empty() && cwd.len() <= 512 && !cwd.chars().any(char::is_control)
 }
@@ -359,26 +397,7 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
             json!({"type": "ssh_targets", "targets": targets, "tunnels": tunnels, "checks": checks, "sessions": sessions})
         }
         Some("ssh_target_save") => {
-            let host = request
-                .get("host")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            let user = request
-                .get("user")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|u| !u.is_empty());
-            let port = request
-                .get("port")
-                .and_then(Value::as_u64)
-                .and_then(|p| u16::try_from(p).ok())
-                .filter(|p| *p >= 1);
-            let cwd = request
-                .get("cwd")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
+            let (host, user, port, cwd) = target_fields(request);
             if !valid_host(host) {
                 return json!({"type": "error", "message": "Invalid SSH host name."});
             }
@@ -390,18 +409,14 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
             if !valid_cwd(cwd) {
                 return json!({"type": "error", "message": "Enter a valid remote workspace directory."});
             }
-            let id = request
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty() && s.len() <= 64)
-                .map_or_else(
-                    || {
-                        let mut bytes = [0_u8; 8];
-                        let _ = getrandom::fill(&mut bytes);
-                        format!("ssh-{}", crate::remote_trust::hex(&bytes))
-                    },
-                    ToOwned::to_owned,
-                );
+            let id = saved_id(request).map_or_else(
+                || {
+                    let mut bytes = [0_u8; 8];
+                    let _ = getrandom::fill(&mut bytes);
+                    format!("ssh-{}", crate::remote_trust::hex(&bytes))
+                },
+                ToOwned::to_owned,
+            );
             // `name` absent keeps the saved name; empty clears it.
             let name = request.get("name").map(|v| {
                 v.as_str()

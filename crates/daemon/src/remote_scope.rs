@@ -303,21 +303,34 @@ fn folder_fields(kind: &str) -> &'static [&'static str] {
         "host_repo_map_set" => &["local_path"],
         "resolve_or_clone_repo" => &["workspace_root"],
         "bot_connector_save" | "automation_job_create" | "automation_job_update" => &["repo"],
+        "ssh_launch" => &["folder"],
         _ => &[],
+    }
+}
+
+/// The SSH machine whose folders a command names: a scheduled task's `machine_id`, a chat's
+/// `target_id`. `None` for a command about this computer.
+fn machine_field(kind: &str) -> Option<&'static str> {
+    match kind {
+        "automation_job_create" | "automation_job_update" => Some("machine_id"),
+        "ssh_launch" => Some("target_id"),
+        _ => None,
     }
 }
 
 /// Refuses a Remote command that names a folder outside every known project (see [`folder_known`]).
 fn folder_refusal(db: &Database, kind: &str, request: &Value) -> Option<Value> {
-    // A scheduled task on an SSH machine names a folder there: it is checked as that machine's
-    // folder, never as one on this computer.
-    let machine = matches!(kind, "automation_job_create" | "automation_job_update")
-        .then(|| request.get("machine_id").and_then(Value::as_str))
-        .flatten()
+    if kind == "ssh_target_save" {
+        return machine_folder_refusal(db, request);
+    }
+    // A scheduled task or a chat on an SSH machine names a folder there: it is checked as that
+    // machine's folder, never as one on this computer.
+    let machine = machine_field(kind)
+        .and_then(|field| request.get(field).and_then(Value::as_str))
         .map(str::trim)
         .filter(|id| !id.is_empty());
     let target = match machine {
-        // An unknown machine is refused when the task is saved.
+        // An unknown machine is refused when the task is saved or the chat starts.
         Some(id) => Some(
             crate::ssh::load_targets(db)
                 .into_iter()
@@ -351,20 +364,53 @@ fn folder_refusal(db: &Database, kind: &str, request: &Value) -> Option<Value> {
         .then(|| refusal(kind, UNKNOWN_FOLDER))
 }
 
+/// Refuses a phone's SSH machine save that would make a new folder known: a new machine, or
+/// another folder, address, user or port for a saved one. The folder must already be a known
+/// project there; saving a machine as it is (a new name) is fine.
+fn machine_folder_refusal(db: &Database, request: &Value) -> Option<Value> {
+    let asked = crate::ssh::requested_target(request)?;
+    let label = crate::ssh_remote::workspace_label(&asked, &asked.cwd);
+    let saved = crate::ssh::load_targets(db)
+        .into_iter()
+        .find(|t| t.id == asked.id)
+        .map(|t| crate::ssh_remote::workspace_label(&t, &t.cwd));
+    (saved.as_deref() != Some(label.as_str()) && !folder_known(&known_folders(db), &label))
+        .then(|| refusal("ssh_target_save", UNKNOWN_FOLDER))
+}
+
+/// The real spelling of a folder on this computer: links, `/private/var` and Windows short
+/// (8.3) names resolved, in [`crate::project_trust::normalize`] spelling. A folder that does
+/// not exist yet is resolved through its nearest existing parent. `None` for a WSL or network
+/// share or an SSH label, which are matched by their spelling: resolving them could wake a
+/// stopped distribution, wait on the network, or read this computer for another machine's path.
+/// Blocking: call it off the async workers.
+fn real_spelling(folder: &str) -> Option<String> {
+    let spelled = crate::project_trust::normalize(folder);
+    if spelled.starts_with("//") || spelled.contains("://") {
+        return None;
+    }
+    let path = std::path::Path::new(folder.trim());
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut rest = Vec::new();
+    for parent in path.ancestors() {
+        if let Ok(real) = parent.canonicalize() {
+            let real = rest.iter().rev().fold(real, |real, part| real.join(part));
+            return Some(crate::project_trust::normalize(&real.to_string_lossy()));
+        }
+        rest.push(parent.file_name()?);
+    }
+    None
+}
+
 fn add_known(known: &mut Vec<String>, folder: &str) {
     if folder.trim().is_empty() {
         return;
     }
-    let spelled = crate::project_trust::normalize(folder);
-    // A WSL or network share is not resolved for every request: that can wake a stopped
-    // distribution or wait on the network. Its own spelling is matched (both WSL share names).
-    let share = spelled.starts_with("//") || spelled.starts_with("wsl://");
-    known.push(spelled);
-    if share {
-        return;
-    }
-    if let Ok(real) = std::path::Path::new(folder).canonicalize() {
-        known.push(crate::project_trust::normalize(&real.to_string_lossy()));
+    known.push(crate::project_trust::normalize(folder));
+    if let Some(real) = real_spelling(folder) {
+        known.push(real);
     }
 }
 
@@ -405,6 +451,9 @@ pub(crate) fn known_folders(db: &Database) -> Vec<String> {
             &crate::ssh_remote::workspace_label(target, &target.cwd),
         ));
     }
+    for folder in crate::ssh_remote::clone_folders(db) {
+        known.push(crate::project_trust::normalize(&folder));
+    }
     for session in crate::ssh_remote::load_sessions(db) {
         if let Some(target) = targets.iter().find(|t| t.id == session.target_id) {
             // A worktree chat's repository too: it is the project the chat is listed under and
@@ -420,39 +469,58 @@ pub(crate) fn known_folders(db: &Database) -> Vec<String> {
     known
 }
 
-/// A folder that holds everything (a drive or WSL root, `/`, the home folder): naming it is
-/// fine when it is known, but it does not make every folder under it a project.
-fn holds_everything(folder: &str) -> bool {
+/// A folder that holds everything (a drive or WSL root, `/`, the home folder, an SSH machine's
+/// root or home): naming it is fine when it is known, but it does not make every folder under
+/// it a project.
+/// `home` holds the home folder's spellings ([`home_spellings`]).
+fn holds_everything(folder: &str, home: &[String]) -> bool {
     folder == "/"
         || folder.ends_with(":/")
         || folder
             .strip_prefix("wsl://")
             .is_some_and(|rest| !rest.trim_end_matches('/').contains('/'))
-        || folder
-            == crate::project_trust::normalize(&noyce_platform::user_home_dir().to_string_lossy())
+        || folder.strip_prefix("ssh://").is_some_and(remote_home)
+        || home.iter().any(|home| folder == home)
+}
+
+/// This computer's home folder as written and by its real path.
+fn home_spellings() -> Vec<String> {
+    let mut home = Vec::new();
+    add_known(
+        &mut home,
+        &noyce_platform::user_home_dir().to_string_lossy(),
+    );
+    home
+}
+
+/// Whether the part of an `ssh://` label after the scheme is the machine's root or a home
+/// folder there (`~`, `/root`, `/home/<user>`, `/Users/<user>`, or the folder holding them).
+fn remote_home(label: &str) -> bool {
+    let Some((_, path)) = label.split_once('/') else {
+        return true;
+    };
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    matches!(
+        parts.as_slice(),
+        [] | ["~"] | ["root"] | ["home" | "Users"] | ["home" | "Users", _]
+    )
 }
 
 /// Whether `path` is a known folder (normalized, see [`known_folders`]) or inside one. A `..`
-/// step is refused outright, and a folder on this computer must also be inside a known one by
-/// its real path, so a link inside a project cannot lead out of it.
+/// step is refused outright. A folder on this computer is compared by its real path (see
+/// [`real_spelling`]), as the known folders also are: a project reached through a link, a short
+/// Windows name or `/var` for `/private/var` matches, and a link inside a project cannot lead
+/// out of it. WSL, network share and SSH folders are compared by their spelling. Blocking.
 pub(crate) fn folder_known(known: &[String], path: &str) -> bool {
     if path.split(['/', '\\']).any(|step| step == "..") {
         return false;
     }
-    let inside = |folder: &str| {
-        known.iter().any(|root| {
-            folder == root
-                || (!holds_everything(root) && crate::project_trust::within(folder, root))
-        })
-    };
-    if !inside(&crate::project_trust::normalize(path)) {
-        return false;
-    }
-    std::path::Path::new(path)
-        .canonicalize()
-        .map_or(true, |real| {
-            inside(&crate::project_trust::normalize(&real.to_string_lossy()))
-        })
+    let folder = real_spelling(path).unwrap_or_else(|| crate::project_trust::normalize(path));
+    let home = home_spellings();
+    known.iter().any(|root| {
+        folder == *root
+            || (!holds_everything(root, &home) && crate::project_trust::within(&folder, root))
+    })
 }
 
 /// Drops entries about unshared chats from a list reply sent to a Remote client.
@@ -522,6 +590,7 @@ pub(crate) fn apply_update(db: &Database, payload: &Value) -> Result<Value, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn a_phone_may_use_the_terminals_it_opened_through_a_checked_command() {
@@ -694,13 +763,57 @@ mod tests {
         let k = known(&[&project.to_string_lossy()]);
         assert!(folder_known(&k, &project.join("src").to_string_lossy()));
         assert!(!folder_known(&k, &project.join("escape").to_string_lossy()));
-        // A project reached through a link still matches its real folder.
+        // A project reached through a link still matches its real folder, both ways, and so
+        // does a folder in it that does not exist yet.
         let alias = dir.path().join("alias");
         std::os::unix::fs::symlink(&project, &alias).expect("alias");
+        let by_alias = known(&[&alias.to_string_lossy()]);
+        assert!(folder_known(&by_alias, &project.to_string_lossy()));
         assert!(folder_known(
-            &known(&[&alias.to_string_lossy()]),
-            &project.to_string_lossy()
+            &by_alias,
+            &project.join("src").to_string_lossy()
         ));
+        assert!(folder_known(&k, &alias.join("src").to_string_lossy()));
+        assert!(folder_known(
+            &k,
+            &alias.join("new").join("deeper").to_string_lossy()
+        ));
+        assert!(!folder_known(&by_alias, &outside.to_string_lossy()));
+        assert!(!folder_known(
+            &k,
+            &alias.join("escape").join("x").to_string_lossy()
+        ));
+    }
+
+    /// The temp folder is reached through a link on macOS (`/var` is `/private/var`) and by a
+    /// short 8.3 name on Windows CI: either spelling of a project, its subfolders and a folder
+    /// not made yet match the other, on every system.
+    #[test]
+    fn a_project_matches_by_its_real_path_on_every_system() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join("src")).expect("project");
+        let real = project.canonicalize().expect("real");
+        let written = project.to_string_lossy().into_owned();
+        let resolved = noyce_platform::workspaces::display_path(&real);
+        for (saved, asked) in [(&written, &resolved), (&resolved, &written)] {
+            let k = known(&[saved]);
+            for folder in [
+                asked.clone(),
+                Path::new(asked).join("src").to_string_lossy().into_owned(),
+                Path::new(asked)
+                    .join("later")
+                    .to_string_lossy()
+                    .into_owned(),
+            ] {
+                assert!(folder_known(&k, &folder), "{saved} {folder}");
+            }
+            assert!(!folder_known(&k, &dir.path().to_string_lossy()), "{saved}");
+            assert!(
+                !folder_known(&k, &format!("{asked}2")),
+                "a neighbour sharing the prefix"
+            );
+        }
     }
 
     #[test]
@@ -778,6 +891,83 @@ mod tests {
         .expect("bot");
         assert!(!refused(
             json!({"type": "bot_connector_save", "repo": bot_folder})
+        ));
+    }
+
+    /// Issue 694 on SSH machines: a chat's folder there is checked like a scheduled task's, an
+    /// SSH machine's root or home is not a project for everything under it, and a phone cannot
+    /// make a new folder known by saving a machine.
+    #[test]
+    fn a_phone_starts_ssh_chats_only_in_known_folders_there() {
+        let db = Database::open_in_memory().expect("db");
+        let targets = json!([
+            {"id": "vm", "host": "vm.example", "user": "dev", "cwd": "/srv/site"},
+            {"id": "root", "host": "root.example", "user": "dev", "cwd": "/"},
+            {"id": "home", "host": "home.example", "user": "dev", "cwd": "/home/dev"},
+            {"id": "tilde", "host": "tilde.example", "cwd": "~"},
+        ]);
+        db.conn_execute_pref("ssh_targets", &targets.to_string())
+            .expect("ssh targets");
+        let refused = |request: Value| {
+            remote_refusal(&db, &request).is_some_and(|reply| reply["message"] == UNKNOWN_FOLDER)
+        };
+        let launch = |target: &str, folder: &str| json!({"type": "ssh_launch", "target_id": target, "agent": "codex", "folder": folder});
+        // A chat in the machine's folder, or inside it, starts; anywhere else it does not.
+        assert!(!refused(json!({"type": "ssh_launch", "target_id": "vm"})));
+        assert!(!refused(launch("vm", "/srv/site")));
+        assert!(!refused(launch("vm", "/srv/site/app")));
+        assert!(refused(launch("vm", "/etc")));
+        assert!(refused(launch("vm", "/srv/site/../../etc")));
+        // A machine saved at its root or a home folder opens nothing under it.
+        assert!(!refused(launch("root", "/")));
+        assert!(refused(launch("root", "/etc")));
+        assert!(refused(launch("home", "/home/dev/other")));
+        assert!(refused(launch("tilde", "~/other")));
+        for folder in [
+            "ssh://dev@root.example/etc",
+            "ssh://dev@home.example/home/dev/.ssh",
+        ] {
+            assert!(
+                refused(json!({"type": "set_project_trust", "folder": folder, "level": "full"})),
+                "{folder}"
+            );
+        }
+        // A repository Noyce cloned there (or updated) is a project.
+        let clone = "/home/dev/noyce/repos/github.com/acme/widgets";
+        assert!(refused(launch("home", clone)));
+        db.conn_execute_pref(
+            "ssh_cloned_folders",
+            &json!([format!("ssh://dev@home.example{clone}")]).to_string(),
+        )
+        .expect("clones");
+        assert!(!refused(launch("home", clone)));
+        assert!(!refused(launch("home", &format!("{clone}/src"))));
+
+        // Saving a machine from a phone: as it is (a new name) is fine; another folder, address,
+        // user or port, or a new machine, must name a folder that is already known.
+        let save = |fields: Value| {
+            let mut request = json!({"type": "ssh_target_save", "id": "vm", "host": "vm.example", "user": "dev", "cwd": "/srv/site"});
+            for (key, value) in fields.as_object().expect("fields") {
+                request[key] = value.clone();
+            }
+            refused(request)
+        };
+        assert!(!save(json!({"name": "Build box"})));
+        assert!(!save(json!({"cwd": "/srv/site/app"})));
+        assert!(save(json!({"cwd": "/"})));
+        assert!(save(json!({"cwd": "/etc"})));
+        assert!(save(json!({"host": "other.example"})));
+        assert!(save(json!({"user": "root"})));
+        assert!(save(json!({"port": 2222})));
+        assert!(save(
+            json!({"id": "new", "host": "new.example", "cwd": "/"})
+        ));
+        assert!(
+            !save(json!({"id": "new"})),
+            "another entry for a known folder"
+        );
+        assert!(!save(
+            json!({"id": "home", "host": "home.example", "cwd": clone})
         ));
     }
 

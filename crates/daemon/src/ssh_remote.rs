@@ -1559,8 +1559,8 @@ async fn clone_repo(db: &Db, request: &Value) -> Value {
     match ran {
         Ok(ran) if ran.code == 0 => {
             let folder = String::from_utf8_lossy(&ran.stdout).trim().to_owned();
-            // The person picked this repository: its agents need not ask to trust the folder.
-            crate::project_trust::note_clone(&*db.lock().await, &workspace_label(&target, &folder));
+            // The folder a phone may start the chat in, whether it was cloned or updated.
+            remember_clone(&*db.lock().await, &workspace_label(&target, &folder));
             json!({"type": "ssh_cloned", "target_id": target.id, "folder": folder})
         }
         Ok(ran) => {
@@ -1620,6 +1620,31 @@ fi
 printf '%s
 ' "$d""#
     )
+}
+
+const CLONES_KEY: &str = "ssh_cloned_folders";
+
+/// Folders Noyce cloned or updated on SSH machines, as `ssh://` labels: known projects, so a
+/// phone may start a chat there (`remote_scope::known_folders`).
+pub(crate) fn clone_folders(db: &Database) -> Vec<String> {
+    db.conn_query_pref(CLONES_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn remember_clone(db: &Database, label: &str) {
+    let mut folders = clone_folders(db);
+    if folders.iter().any(|folder| folder == label) {
+        return;
+    }
+    folders.push(label.to_owned());
+    if let Ok(json) = serde_json::to_string(&folders)
+        && db.conn_execute_pref(CLONES_KEY, &json).is_err()
+    {
+        tracing::warn!("could not note a folder Noyce cloned on an SSH machine");
+    }
 }
 
 pub(crate) async fn launch(db: &Db, request: &Value) -> Value {

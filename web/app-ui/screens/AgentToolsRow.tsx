@@ -8,7 +8,7 @@ import { Group, Row, Segmented } from './Settings';
 
 export type AgentToolProvider = 'github' | 'gitlab' | 'bitbucket' | 'jira' | 'linear' | 'slack' | 'discord';
 type Policy = 'ask' | 'allow' | 'off';
-type PolicyReply = { type: 'agent_tool_policy'; profile_id: string; policies: Partial<Record<AgentToolProvider, Policy>> };
+type PolicyReply = { type: 'agent_tool_policy'; profile_id: string; policies: Partial<Record<AgentToolProvider, Policy>>; allow_lapsed?: AgentToolProvider[] };
 
 const OPTIONS: [Policy, string][] = [['ask', 'Ask first'], ['allow', 'Allow'], ['off', 'Off']];
 
@@ -21,6 +21,11 @@ function describe(policy: Policy, name: string, postsOnly: boolean): string {
   }
 }
 
+// An Allow chosen before the tool could do some of the writes it can do now asks first again.
+function lapsedNote(name: string): string {
+  return `You chose Allow when agents could do less in ${name}. They can now do more, such as create issues or close and move them, so they ask first again. Choose Allow again to let them do all of it without asking.`;
+}
+
 function message(e: unknown, fallback: string): string {
   return e instanceof Error && e.message ? e.message : fallback;
 }
@@ -29,12 +34,17 @@ export function AgentToolsRow({ source, provider, name }: { source: Source; prov
   const [policy, setPolicy] = useState<Policy | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [lapsed, setLapsed] = useState(false);
   const postsOnly = provider === 'slack' || provider === 'discord';
 
   useEffect(() => {
     let live = true;
     source.command({ type: 'agent_tool_policy' }, 'agent_tool_policy')
-      .then((reply) => { if (live) { setPolicy((reply as unknown as PolicyReply).policies[provider] ?? 'ask'); setError(''); } })
+      .then((reply) => {
+        if (!live) return;
+        const r = reply as unknown as PolicyReply;
+        setPolicy(r.policies[provider] ?? 'ask'); setLapsed(r.allow_lapsed?.includes(provider) ?? false); setError('');
+      })
       .catch((e: unknown) => { if (live) setError(`Could not load the Agent tools setting: ${message(e, 'Noyce did not answer')}. Reopen Settings to try again.`); });
     return () => { live = false; };
   }, [source, provider]);
@@ -46,6 +56,7 @@ export function AgentToolsRow({ source, provider, name }: { source: Source; prov
     try {
       const reply = await source.command({ type: 'agent_tool_policy_set', provider, policy: next }, 'agent_tool_policy') as unknown as PolicyReply;
       setPolicy(reply.policies[provider] ?? next);
+      setLapsed(reply.allow_lapsed?.includes(provider) ?? false);
     } catch (e) {
       setPolicy(before);
       setError(`Could not save the Agent tools setting: ${message(e, 'Noyce did not answer')}. It is still ${OPTIONS.find(([v]) => v === before)?.[1] ?? 'Ask first'}; try again.`);
@@ -61,6 +72,7 @@ export function AgentToolsRow({ source, provider, name }: { source: Source; prov
           <Segmented value={policy ?? 'ask'} options={OPTIONS} label={`Agent tools: what agents may ${postsOnly ? 'post' : 'write'} to ${name}`}
             disabled={policy === null || saving} onChange={(v) => void choose(v)} />
         </Row>
+        {lapsed && policy === 'ask' && <div className="set-row"><p className="small" role="status">{lapsedNote(name)}</p></div>}
         {error && <div className="set-row"><p className="error small" role="alert">{error}</p></div>}
       </div>
     </Group>
