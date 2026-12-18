@@ -46,6 +46,6 @@ test('PR 4.0 app.css defines tonal hairlines, floating surface, composer gradien
 test('PR 4.0 Chat renders transient toast inside .chat-composer above the viewport-docked composer', () => {
   const chat = readUi('app-ui/screens/Chat.tsx');
   const css = readUi('app-ui/app.css');
-  assert.match(chat, /<div className="chat-composer">\s*\{\/\*[^}]*\*\/\}\s*\{error \? <p className="chat-toast notice" role="alert">[^\n]*\n\s*: toast && <p className=\{`transient-notice chat-toast/, 'chat toast and errors stay pinned in .chat-composer');
+  assert.match(chat, /<div className="chat-composer"[^\n]*\s*\{\/\*[\s\S]*?\*\/\}\s*\{error \? <p className="chat-toast notice" role="alert">[^\n]*\n\s*: toast && <p className=\{`transient-notice chat-toast/, 'chat toast and errors stay pinned in .chat-composer');
   assert.match(css, /\.chat-composer > \.chat-toast\s*\{/, '.chat-toast spacing rule defined');
 });

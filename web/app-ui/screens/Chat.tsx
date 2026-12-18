@@ -1045,9 +1045,11 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         }} />}
       {lightbox && <Lightbox image={lightbox} onClose={() => setLightbox(null)}
         onOpenInPane={(shown) => onOpenPreview({ path: shown.name, name: shown.name, kind: 'image', language: '', dataUrl: shown.dataUrl, truncated: false, gallery: shown.gallery, chatGallery: lightbox.chatGallery })} />}
-      <div className="chat-composer">
-        {/* Both float above the box, so neither moves the transcript; a problem takes the place of a routine note. */}
-        {error ? <p className="chat-toast notice" role="alert"><span className="grow">{error}</span></p>
+      {/* Typing in the box means the person has moved on from a problem shown above it. */}
+      <div className="chat-composer" onInput={error ? () => setError('') : undefined}>
+        {/* Both float above the box, so neither moves the transcript; a problem takes the place of a routine note.
+            A problem stays until dismissed, so it can be read in full. */}
+        {error ? <p className="chat-toast notice" role="alert"><span className="grow">{error}</span><button type="button" className="icon-btn chat-toast-close" aria-label="Dismiss" onClick={() => setError('')}><Icon name="close" size={14} /></button></p>
           : toast && <p className={`transient-notice chat-toast${toastIsProblem(toast) ? ' notice' : ''}`} data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
         <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
         {/* A card above answers the agent here, so a banner sending you to its terminal would ask twice. */}

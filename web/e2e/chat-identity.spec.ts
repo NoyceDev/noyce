@@ -202,3 +202,28 @@ test('a refused model change floats over the chat without moving it and clears w
   working = false;
   await expect(notice).toBeHidden({ timeout: 20_000 });
 });
+
+test('a problem shown over an idle chat can be dismissed and goes once the person types', async ({ page, openApp, daemon }) => {
+  const chat = await seededChat(daemon, /claude/);
+  await editList(page, (row) => { if (row.id === chat.id) Object.assign(row, { managed: true, hosted_id: 'host-idle', status: 'idle' }); });
+  await page.route(/\/api\/v1\/model-catalog$/, (route) => route.fulfill({ json: catalog('claude-code') }));
+  await page.route(/\/handoff\/prepare$/, (route) => route.fulfill({ json: { needs_question: false } }));
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/switch$/, (route) => route.fulfill({ status: 502, json: { message: 'Claude Code did not start with Model B. Check that it is signed in, then try again.' } }));
+  await openApp(`#/chat/${encodeURIComponent(chat.id)}`);
+  await expect(page.locator('section[data-pane="chat"] [data-event-id]').first()).toBeVisible({ timeout: 30_000 });
+  const notice = page.locator('section[data-pane="chat"] [role="alert"]').filter({ hasText: 'did not start with Model B' });
+  const refuse = async () => {
+    await page.locator('section[data-pane="chat"] .model-btn').first().click();
+    await page.getByRole('menu', { name: 'Agent' }).getByRole('menuitemradio', { name: /Model B/ }).click();
+    await expect(notice).toBeVisible();
+  };
+  await refuse();
+  // Nothing ends a turn here, so the problem stays until the person moves on.
+  await page.waitForTimeout(6000);
+  await expect(notice).toBeVisible();
+  await notice.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(notice).toHaveCount(0);
+  await refuse();
+  await page.getByRole('textbox', { name: 'Message' }).pressSequentially('n');
+  await expect(notice).toHaveCount(0);
+});
