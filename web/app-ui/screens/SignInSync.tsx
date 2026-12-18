@@ -97,6 +97,8 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
   // A change in flight (up to 15 s for a machine or distro): the background read skips its turn,
   // or its answer would make the change's own answer, or its error, look stale and be dropped.
   const changing = useRef(false);
+  // A change's error stays until the next change: a background read replaces or clears only its own.
+  const changeFailed = useRef(false);
   const send = useCallback(async (change: Record<string, unknown> = {}) => {
     // A background refresh leaves the switches usable.
     const acting = Object.keys(change).length > 0;
@@ -107,7 +109,7 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
       const next = await source.command({ type: 'credential_sync', ...change }, 'credential_sync', 15000) as unknown as View;
       if (mine !== latest.current) return;
       setView(next);
-      setError('');
+      if (acting || !changeFailed.current) { setError(''); changeFailed.current = false; }
       if (acting) {
         followUps.current.forEach((t) => window.clearTimeout(t));
         followUps.current = AFTER_CHANGE_MS.map((ms) => window.setTimeout(() => void send(), ms));
@@ -115,6 +117,8 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
     } catch (e) {
       if (mine !== latest.current) return;
       if (e instanceof CommandError && e.message === UNSUPPORTED) { setUnsupported(true); return; }
+      if (!acting && changeFailed.current) return;
+      changeFailed.current = acting;
       setError(e instanceof Error && e.message ? e.message : 'Noyce did not answer. Try again.');
     } finally {
       if (acting) { changing.current = false; setBusy(false); }
