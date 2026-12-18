@@ -1248,7 +1248,7 @@ pub(crate) async fn terminal_command(db: &Db, session_id: &str, request: &Value)
                 &[&session.folder, &terminal_tmux(&next)],
             );
             let workspace = crate::ssh_remote::workspace_label(&target, &session.folder);
-            match crate::ssh_remote::start_client(&next, &target, &workspace, remote).await {
+            match crate::ssh_remote::start_client(&next, &target, &workspace, remote, None).await {
                 Ok(record) => {
                     json!({"type": "workspace_terminal", "session_id": session_id, "terminal_id": record.session_id, "remote": true})
                 }

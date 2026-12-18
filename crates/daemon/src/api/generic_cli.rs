@@ -174,6 +174,7 @@ pub(super) fn prepare(
         cwd,
         env: profile.env.into_iter().collect(),
         mcp,
+        screen_agent: None,
     })
 }
 

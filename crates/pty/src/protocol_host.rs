@@ -427,6 +427,7 @@ pub async fn run_protocol_host(
         resize: Arc::new(|_, _| {}),
         protocol: true,
         native_id: None,
+        screen_agent: None,
         turn: Some(TurnControl {
             busy: Arc::clone(&busy_flag),
             cancel: cancel_tx,
