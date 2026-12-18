@@ -75,6 +75,23 @@ test('daemonRequest sends optional JSON POST body cleanly', async () => {
   }
 });
 
+test('a running daemon that answers slowly is waited for, not started again', async () => {
+  const { daemonProcessAlive } = require('../dist/daemon-client.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'noyce-daemon-alive-'));
+  try {
+    const bootedAt = Date.parse('2026-01-01T00:00:00Z');
+    const write = info => fs.writeFile(path.join(dir, 'daemon.json'), JSON.stringify({ port: 1, token: 'a'.repeat(64), ...info }));
+    assert.equal(await daemonProcessAlive(dir, () => true, bootedAt), false, 'no daemon.json');
+    await write({ pid: process.pid, started_at: '2026-01-02T00:00:00Z' });
+    assert.equal(await daemonProcessAlive(dir, undefined, bootedAt), true, 'this process is alive');
+    assert.equal(await daemonProcessAlive(dir, () => false, bootedAt), false, 'exited daemon');
+    await write({ pid: process.pid, started_at: '2025-12-31T00:00:00Z' });
+    assert.equal(await daemonProcessAlive(dir, () => true, bootedAt), false, 'PID from before this boot');
+    await write({ pid: 0, started_at: '2026-01-02T00:00:00Z' });
+    assert.equal(await daemonProcessAlive(dir, () => true, bootedAt), false, 'invalid PID');
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
 test('only bounded plain-text notice bodies are shown', () => {
   const { noticeBodies } = require('../dist/daemon-client.js');
   assert.deepEqual(noticeBodies(null), []);

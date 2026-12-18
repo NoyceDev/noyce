@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, uptime } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { get, request as httpRequest } from 'node:http';
 import * as path from 'node:path';
@@ -24,7 +24,7 @@ export async function readDaemon(home: string): Promise<string | null> {
     if (!url) return null;
     const parsed = new URL(url);
     const healthy = await new Promise<boolean>(resolve => {
-      const request = get({ hostname: '127.0.0.1', port: parsed.port, path: '/health', headers: { Authorization: `Bearer ${parsed.searchParams.get('token')}`, Host: `127.0.0.1:${parsed.port || '80'}` }, timeout: 1000 }, response => { response.resume(); resolve(response.statusCode === 200); });
+      const request = get({ hostname: '127.0.0.1', port: parsed.port, path: '/health', headers: { Authorization: `Bearer ${parsed.searchParams.get('token')}`, Host: `127.0.0.1:${parsed.port || '80'}` }, timeout: 3000 }, response => { response.resume(); resolve(response.statusCode === 200); });
       request.on('timeout', () => request.destroy());
       request.on('error', () => resolve(false));
     });
@@ -32,6 +32,24 @@ export async function readDaemon(home: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether daemon.json names a daemon process that is still running (started after this boot, so a
+ * reused PID from before a restart does not count). While it runs the app waits for it to answer
+ * instead of starting a second one, which would only print "already active" and exit.
+ */
+export async function daemonProcessAlive(home: string, isAlive: (pid: number) => boolean = processAlive, bootedAt = Date.now() - uptime() * 1000): Promise<boolean> {
+  try {
+    const { pid, started_at: startedAt } = JSON.parse(await readFile(path.join(home, 'daemon.json'), 'utf8'));
+    return Number.isInteger(pid) && pid > 0 && Date.parse(startedAt) >= bootedAt && isAlive(pid);
+  } catch {
+    return false;
+  }
+}
+
+function processAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
 /** Notification bodies from the daemon's claim reply: strings only, single-line, at most 512 characters. */

@@ -12,7 +12,7 @@ import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
 import { activationArguments, workspaceLaunchHash, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayBadgeName, trayTooltip, windowChrome } from './security';
 import { handleLinks } from './links';
-import { dataHome, readDaemon, daemonRequest, noticeBodies } from './daemon-client';
+import { dataHome, readDaemon, daemonRequest, daemonProcessAlive, noticeBodies } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
 import { formatTrayMenu, formatTrayTooltip, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
@@ -50,7 +50,8 @@ function notify(body: string): void {
   notification.show();
 }
 
-const DAEMON_CONNECT_ATTEMPTS = 160;
+// A deadline, not a count: each health check may now wait up to 3 s.
+const DAEMON_CONNECT_MS = 40_000;
 const DAEMON_CONNECT_INTERVAL_MS = 250;
 
 function noyceBinary(): string {
@@ -105,22 +106,35 @@ function spawnDaemonBinary(): { child: ChildProcess; exitedEarly: () => boolean 
   return { child, exitedEarly: () => exited };
 }
 
+let daemonSlowLogged = false;
+
+/** One line in the desktop app's own log (desktop.log in its data folder). */
+function desktopLog(line: string): void {
+  createFileLogger(path.join(app.getPath('userData'), 'logs'))(line);
+}
+
 async function connectDaemon(): Promise<string> {
   const running = await readDaemon(dataHome());
   if (running) return running;
-  let spawned = spawnDaemonBinary();
+  // A running daemon that is slow to answer gets waited for, not a second copy.
+  const alive = await daemonProcessAlive(dataHome());
+  if (alive && !daemonSlowLogged) {
+    daemonSlowLogged = true;
+    desktopLog('daemon is running but did not answer its health check in time; waiting for it');
+  }
+  let spawned = alive ? null : spawnDaemonBinary();
   let retried = false;
-  for (let attempt = 0; attempt < DAEMON_CONNECT_ATTEMPTS; attempt++) {
+  for (const deadline = Date.now() + DAEMON_CONNECT_MS; Date.now() < deadline;) {
     await new Promise(resolve => setTimeout(resolve, DAEMON_CONNECT_INTERVAL_MS));
     const url = await readDaemon(dataHome());
-    if (url) return url;
+    if (url) { daemonSlowLogged = false; return url; }
     // Retry spawning once if the first boot spawn exited prematurely during AV/login contention.
-    if (spawned.exitedEarly() && !retried) {
+    if (spawned?.exitedEarly() && !retried) {
       retried = true;
       await new Promise(resolve => setTimeout(resolve, 500));
       const raceUrl = await readDaemon(dataHome());
       if (raceUrl) return raceUrl;
-      spawned = spawnDaemonBinary();
+      if (!await daemonProcessAlive(dataHome())) spawned = spawnDaemonBinary();
     }
   }
   throw new Error('The local daemon could not be started. Check the installation and try again.');
@@ -372,7 +386,7 @@ async function start(): Promise<void> {
   });
   current.webContents.on('render-process-gone', clearBrowserPanes);
   watchRenderer(current.webContents, {
-    log: createFileLogger(path.join(app.getPath('userData'), 'logs')),
+    log: desktopLog,
     visibility: {
       isHidden: () => current.isDestroyed() || !current.isVisible() || current.isMinimized(),
       onShown: (listener) => { current.on('show', listener); current.on('restore', listener); },
