@@ -1,4 +1,5 @@
-// Home: a greeting, at most two ways to pick up where you left off, and the message box.
+// Home: a greeting, at most two ways to pick up where you left off, and the message box. The folder
+// and agent come preselected; every other choice is one click away in the box (issue #709).
 import { foldersFor, pickFolder, pickTarget, projectsChanged, seedPlace, settlePlace, stoppedDistro, type Distro, type NewChatPlace } from '../data/new-chat-place';
 import { loadMachines, type Machine } from '../data/machines';
 import { Select, SelectOption } from '../ui/Select';
@@ -9,7 +10,6 @@ import { useDataChanged } from '../data/changes';
 import { Mark } from '../ui/Icon';
 import { Composer, effortLabel, profileState, seedComposer, type SendOptions } from '../shell/Composer';
 import { RepoPicker, RepoPrepProgress } from './RepoSource';
-import { Segmented } from './Settings';
 import type { RepoChoice, RepoPrep } from '../ui/repo-prep';
 import { attachmentPayload, FolderBrowser, previewLocalFile, withAttachments, type Preview } from './ChatTools';
 import { reason } from '../ui/format';
@@ -61,7 +61,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const [error, setError] = useState('');
   const [browsing, setBrowsing] = useState(false);
   const nativePicker = source.kind === 'local' && typeof window !== 'undefined' && Boolean((window as unknown as { noyceDesktop?: { chooseWorkspace?: unknown } }).noyceDesktop?.chooseWorkspace);
-  const chooseFolder = (next: Project) => { launched.current = null; setPlace((p) => pickFolder(p, next, lists.current.distros, lists.current.machines)); };
+  const chooseFolder = (next: Project) => { launched.current = null; setStartFrom('folder'); setPlace((p) => pickFolder(p, next, lists.current.distros, lists.current.machines)); };
   const useFolder = (picked: string) => {
     // A Linux path typed while a distro is chosen means that distro's folder.
     const path = target.distro && picked.trim().startsWith('/') ? wslFolder(target.distro, picked) : picked;
@@ -129,9 +129,9 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const compareName = AGENT_NAMES[compareWith] ?? compareWith;
   const [worktree, setWorktree] = useState(false);
   // Where the new chat's files come from: a folder here, or a hosted repository Noyce prepares.
-  const [startChoice, setStartFrom] = useState<'folder' | 'repo'>('folder');
-  const startFrom = startChoice;
+  const [startFrom, setStartFrom] = useState<'folder' | 'repo'>('folder');
   const [repo, setRepo] = useState<RepoChoice | null>(null);
+  const [picking, setPicking] = useState(false);
   const [prep, setPrep] = useState<RepoPrep | null>(null);
   // The message waiting for a preparation, so Retry finishes the same start.
   const repoSend = useRef<{ key: string; prepId: string; text: string; options: SendOptions } | null>(null);
@@ -139,7 +139,8 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   useEffect(() => () => { mounted.current = false; }, []);
   const [preview, setPreview] = useState<Preview | null>(null);
   const waiting = (chats || []).find((c) => c.state === 'waiting');
-  const recent = (chats || []).filter((c) => c !== waiting).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
+  // Continue only offers a chat Noyce can carry on (not one that started in an IDE or the desktop app).
+  const recent = (chats || []).filter((c) => c !== waiting && c.canContinueHere !== false).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
 
   // Chats already started for the message being sent: when the agent started but the message
   // did not reach it, sending again reuses them instead of starting another agent.
@@ -238,7 +239,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const startRepo = async (text: string, options: SendOptions): Promise<boolean> => {
     const { files, effort, profileId } = options;
     if (!repo) {
-      setError('Choose a repository first, or switch to Folder to start in a folder.');
+      setError('Choose a repository first, or pick a folder for the new chat.');
       return false;
     }
     if (target.ssh) {
@@ -383,6 +384,55 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   };
 
   const stopped = stoppedDistro(target, distros);
+  // Compare with and Isolate in worktree, in the Options menu by Send.
+  const options = (
+    <div className="new-chat-options">
+      {onCompare && (
+        <label className="compare-pick">
+          Compare with
+          <Select value={compareWith} onValueChange={setCompareWith} aria-label="Compare with another agent">
+            <SelectOption value="">Off</SelectOption>
+            {target.ssh
+              ? target.ssh.agents.filter((a) => a !== agent).map((a) => <SelectOption key={a} value={a}>{REMOTE_AGENTS.find((r) => r.agent === a)?.name ?? AGENT_NAMES[a] ?? a}</SelectOption>)
+              : (['claude-code', 'codex', 'antigravity'] as const).filter((a) => a !== agent).map((a) => <SelectOption key={a} value={a}>{AGENT_NAMES[a]}</SelectOption>)}
+          </Select>
+        </label>
+      )}
+      {onCompare && compareWith && compareModels.length > 0 && (
+        <label className="compare-pick">
+          {compareName} model
+          <Select value={compareModel} onValueChange={(next) => { setCompareModel(next); setCompareEffort(''); }} aria-label={`Model for ${compareName}`}>
+            <SelectOption value="">Default</SelectOption>
+            {compareModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
+          </Select>
+        </label>
+      )}
+      {onCompare && compareWith && compareLevels.length > 0 && !target.ssh && (
+        <label className="compare-pick">
+          {compareName} effort
+          <Select value={compareEffort} onValueChange={setCompareEffort} aria-label={`Thinking effort for ${compareName}`}>
+            <SelectOption value="">Provider default</SelectOption>
+            {compareLevels.map((level) => <SelectOption key={level} value={level}>{effortLabel(level)}</SelectOption>)}
+          </Select>
+        </label>
+      )}
+      {onCompare && compareWith && compareProfiles.length > 0 && !target.ssh && (
+        <label className="compare-pick">
+          {compareName} profile
+          <Select value={compareProfile} onValueChange={setCompareProfile} aria-label={`Account profile for ${compareName}`}>
+            <SelectOption value="">Default sign-in</SelectOption>
+            {compareProfiles.map((p) => <SelectOption key={p.id} value={p.id}>{p.label} ({profileState(p).label})</SelectOption>)}
+          </Select>
+        </label>
+      )}
+      {!compareWith && (
+        <label className="compare-pick">
+          <input className="control-check" type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
+          Isolate in worktree
+        </label>
+      )}
+    </div>
+  );
 
   return (
     <main className="panel home">
@@ -407,65 +457,12 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       </div>
 
       <div className="composer-wrap">
-        <div className="start-from">
-          <Segmented value={startFrom} label="Start from" disabled={busy}
-            options={[['folder', target.ssh ? `Folder on ${target.label}` : target.distro ? 'Folder in WSL' : 'Folder on this computer'], ['repo', 'Repository']]}
-            onChange={(next) => { setStartFrom(next); setError(''); launched.current = null; }} />
-        </div>
-        {startFrom === 'repo' && (prep
-          ? <RepoPrepProgress prep={prep} busy={busy}
-            onCancel={() => { void source.command({ type: 'repo_prep_cancel', id: prep.id }, 'repo_prep', 15000).then((r) => setPrep(r.prep as RepoPrep)).catch((e) => setError(reason(e, 'Cancel did not reach your desktop'))); }}
-            onRetry={() => { const pending = repoSend.current; if (pending) void startRepo(pending.text, pending.options); }}
-            onClose={() => { setPrep(null); repoSend.current = null; }} />
-          : <RepoPicker source={source} distro={target.distro} machine={target.ssh ? target.label : null} choice={repo} onChoice={setRepo} disabled={busy} />)}
-        {startFrom === 'folder' && <div className="row-actions" style={{ justifyContent: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-          {onCompare && (
-            <label className="compare-pick faint small">
-              Compare with
-              <Select value={compareWith} onValueChange={setCompareWith} aria-label="Compare with another agent">
-                <SelectOption value="">Off</SelectOption>
-                {target.ssh
-                  ? target.ssh.agents.filter((a) => a !== agent).map((a) => <SelectOption key={a} value={a}>{REMOTE_AGENTS.find((r) => r.agent === a)?.name ?? AGENT_NAMES[a] ?? a}</SelectOption>)
-                  : (['claude-code', 'codex', 'antigravity'] as const).filter((a) => a !== agent).map((a) => <SelectOption key={a} value={a}>{AGENT_NAMES[a]}</SelectOption>)}
-              </Select>
-            </label>
-          )}
-          {onCompare && compareWith && compareModels.length > 0 && (
-            <label className="compare-pick faint small">
-              {compareName} model
-              <Select value={compareModel} onValueChange={(next) => { setCompareModel(next); setCompareEffort(''); }} aria-label={`Model for ${compareName}`}>
-                <SelectOption value="">Default</SelectOption>
-                {compareModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
-              </Select>
-            </label>
-          )}
-          {onCompare && compareWith && compareLevels.length > 0 && !target.ssh && (
-            <label className="compare-pick faint small">
-              {compareName} effort
-              <Select value={compareEffort} onValueChange={setCompareEffort} aria-label={`Thinking effort for ${compareName}`}>
-                <SelectOption value="">Provider default</SelectOption>
-                {compareLevels.map((level) => <SelectOption key={level} value={level}>{effortLabel(level)}</SelectOption>)}
-              </Select>
-            </label>
-          )}
-          {onCompare && compareWith && compareProfiles.length > 0 && !target.ssh && (
-            <label className="compare-pick faint small">
-              {compareName} profile
-              <Select value={compareProfile} onValueChange={setCompareProfile} aria-label={`Account profile for ${compareName}`}>
-                <SelectOption value="">Default sign-in</SelectOption>
-                {compareProfiles.map((p) => <SelectOption key={p.id} value={p.id}>{p.label} ({profileState(p).label})</SelectOption>)}
-              </Select>
-            </label>
-          )}
-          {!compareWith && (
-            <label className="compare-pick faint small">
-              <input className="control-check" type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
-              Isolate in worktree
-            </label>
-          )}
-        </div>}
-        {startFrom === 'folder' && stopped && <p className="small faint" role="status" style={{ marginBottom: 10 }}>{stopped} is not running. Noyce starts it when you send.</p>}
-        {error && <p className="error" role="alert" style={{ marginBottom: 10 }}>{error}</p>}
+        {startFrom === 'repo' && prep && <RepoPrepProgress prep={prep} busy={busy}
+          onCancel={() => { void source.command({ type: 'repo_prep_cancel', id: prep.id }, 'repo_prep', 15000).then((r) => setPrep(r.prep as RepoPrep)).catch((e) => setError(reason(e, 'Cancel did not reach your desktop'))); }}
+          onRetry={() => { const pending = repoSend.current; if (pending) void startRepo(pending.text, pending.options); }}
+          onClose={() => { setPrep(null); repoSend.current = null; }} />}
+        {startFrom === 'folder' && stopped && <p className="small faint" role="status">{stopped} is not running. Noyce starts it when you send.</p>}
+        {error && <p className="error" role="alert">{error}</p>}
         <Composer
           source={source}
           target={target}
@@ -479,7 +476,10 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           model={model}
           effortOnLaunch={!target.distro && !target.ssh}
           onAgent={(provider, m) => { onAgent(provider); setModel(m); }}
-          folderChip={startFrom === 'folder'}
+          repo={startFrom === 'repo' && repo ? `${repo.fullName}${repo.branch ? ` (${repo.branch})` : ''}` : null}
+          onRepository={busy ? undefined : () => setPicking(true)}
+          options={startFrom === 'folder' ? options : undefined}
+          optionsLabel={startFrom !== 'folder' ? '' : compareWith ? `Compare with ${compareName}` : worktree ? 'Isolate in worktree' : ''}
           project={startFrom === 'repo' ? null : folder?.folder ?? (target.ssh ? target.ssh.folder : null)}
           projects={foldersFor(projects, target)}
           onProject={chooseFolder}
@@ -496,6 +496,9 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           }}
           onSend={start}
         />
+        {picking && <RepoPicker source={source} distro={target.distro} machine={target.ssh ? target.label : null} initial={repo}
+          onClose={() => setPicking(false)}
+          onUse={(choice) => { setRepo(choice); setStartFrom('repo'); setError(''); launched.current = null; setPicking(false); }} />}
         {preview && (
           <div className="modal-backdrop" role="presentation" onClick={() => setPreview(null)}>
             <div className="modal" role="dialog" aria-modal="true" aria-label={preview.name} style={{ width: 'min(760px, 94vw)', maxHeight: '75vh', display: 'flex', flexDirection: 'column', gap: 'var(--s3)' }} onClick={(e) => e.stopPropagation()}>

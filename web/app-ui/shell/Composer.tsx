@@ -22,6 +22,7 @@ import { COMPOSER_HANDOFF, type ComposerHandoff } from '../ui/annotate';
 import { insertQuote } from '../ui/side-chat';
 import { Confirm } from '../ui/Confirm';
 import { AgentMark } from '../ui/AgentMark';
+import { CopyButton } from '../ui/Copy';
 import { loadTrust, openProjectTrust } from '../ui/ProjectTrust';
 import { TRUST_CHANGED_EVENT, trustTitle, type TrustState } from '../ui/project-trust';
 import { drafts } from '../ui/drafts';
@@ -138,7 +139,7 @@ function slashTag(c: AgentCommand): string {
   return '';
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, folderChip = true, switchOff }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, repo = null, onRepository, options, optionsLabel = '', switchOff }: {
   source: Source;
   /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
   onOpenTerminal?: () => void;
@@ -150,8 +151,14 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   project: string | null;
   placeholder: string;
   onSend: (text: string, options: SendOptions) => void | Promise<boolean>;
-  /** Show the folder chip (off while a new chat starts from a hosted repository instead). */
-  folderChip?: boolean;
+  /** The hosted repository a new chat starts from, by name; the folder chip shows it instead of a folder. */
+  repo?: string | null;
+  /** Opens the repository picker from the folder menu. */
+  onRepository?: () => void;
+  /** A new chat's other choices (Compare with, Isolate in worktree), in the Options menu by Send. */
+  options?: ReactNode;
+  /** What those choices are set to, in words, shown on the Options button; empty when all are off. */
+  optionsLabel?: string;
   onPreviewFile?: (file: File) => void;
   running?: boolean;
   /** Pending queued messages exist, so Send now can jump ahead even between turns. */
@@ -222,7 +229,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const [menu, setMenu] = useState<'agent' | 'limits' | 'folder' | 'target' | 'later' | 'effort' | 'profile' | 'dictate' | 'approvals' | null>(null);
+  const [menu, setMenu] = useState<'agent' | 'limits' | 'folder' | 'options' | 'later' | 'effort' | 'profile' | 'dictate' | 'approvals' | null>(null);
   const [focused, setFocused] = useState(false);
   const [trust, setTrust] = useState<TrustState | null>(null);
   const [dictModel, setDictModel] = useState('whisper-tiny-en');
@@ -271,7 +278,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // Remove runs once: the ref stops a second press that lands before the button is disabled.
   const profileRemoving = useRef('');
   const [removingProfile, setRemovingProfile] = useState('');
+  // The Options button: it opens the account profile popover too, so focus returns to it.
   const profileTrigger = useRef<HTMLButtonElement>(null);
+  const folderTrigger = useRef<HTMLButtonElement>(null);
   const [effortChoice, setEffortChoice] = useState<{ agent: string; model: string; value: string }>();
   const [effortError, setEffortError] = useState('');
   const [effortSaving, setEffortSaving] = useState(false);
@@ -300,7 +309,24 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const pluginAgents = usePluginContributions(source).agents;
   const noAgentFound = target?.ssh
     ? target.ssh.agents.length === 0
-    : catalogAgents !== null && !shownCards.some((card) => rowOf(card.provider) === 'show') && terminalRows.length === 0 && !pluginAgents.some((a) => a.installed);
+    : catalogAgents !== null && !Object.keys(catalogAgents).some((key) => rowOf(key) === 'show') && terminalRows.length === 0 && !pluginAgents.some((a) => a.installed);
+  // A new chat never starts with an agent surely missing where it runs (a remembered pick, say).
+  useEffect(() => {
+    if (!chips || target?.ssh || !catalogAgents || catalogAgents[agent]?.installed !== false) return;
+    const found = Object.keys(catalogAgents).find((key) => catalogAgents[key].installed === true);
+    if (found) onAgent(found, null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when what is installed or the pick changes
+  }, [catalogAgents, agent]);
+  const installNote = noAgentFound && (
+    <>
+      <p className="faint">{target?.ssh
+        ? `No agent CLI found on ${target.label}. Install Claude Code, Codex, Antigravity or OpenCode there, then press Test for that machine in Settings, Machines.`
+        : 'No agent CLI found. Install Claude Code, Codex, Antigravity or OpenCode, then refresh.'}</p>
+      {!target?.ssh && Object.values(catalogAgents || {}).filter((a) => a.install).map((a) => (
+        <p key={a.name} className="faint install-line">{a.name}: <code>{a.install}</code><CopyButton text={a.install} label={`Copy the ${a.name} install command`} /></p>
+      ))}
+    </>
+  );
   // A chat records the full ID (`claude-opus-5-5`); the catalog may list it under an alias (`opus`).
   // Claude's CLI may list the alias without a version: match the family (`claude-opus-5` -> `opus`).
   useEffect(() => { if (agent === 'claude-code') rememberClaudeModel(model); }, [agent, model]);
@@ -529,6 +555,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
   const agentProfiles = profiles.filter((p) => p.agent === agent);
   const selectedProfile = agentProfiles.find((p) => p.id === profileId);
+  // A new chat's account profile lives in the Options menu; SSH machines and terminal agents have none.
+  const accountChoice = chips && !agent.startsWith('generic-cli:') && !target?.ssh;
+  const optionsSummary = [optionsLabel, accountChoice && selectedProfile ? `Account: ${selectedProfile.label}` : ''].filter(Boolean).join(', ');
 
   const saveProfile = async (): Promise<boolean> => {
     setProfileError('');
@@ -580,7 +609,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     const close = (e: Event) => {
       if (e instanceof KeyboardEvent ? e.key === 'Escape' : !box.current?.contains(e.target as Node)) {
         if (menu === 'effort' && e instanceof KeyboardEvent) effortTrigger.current?.focus();
-        if (menu === 'profile' && e instanceof KeyboardEvent) profileTrigger.current?.focus();
+        if ((menu === 'profile' || menu === 'options') && e instanceof KeyboardEvent) profileTrigger.current?.focus();
+        if (menu === 'folder' && e instanceof KeyboardEvent) folderTrigger.current?.focus();
         setMenu(null);
 
       }
@@ -679,11 +709,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   }, [query, mention]);
 
   useEffect(() => {
-    if (menu === 'target' && distros === null) {
+    if (menu === 'folder' && distros === null) {
       source.command({ type: 'wsl_distros' }, 'wsl_distros').then((r) => setDistros((r.distros as { name: string; label: string }[]) || [])).catch(() => setDistros([]));
     }
     // Machines are read each time the menu opens: a Test in Settings may have just passed.
-    if (menu === 'target') {
+    if (menu === 'folder') {
       loadMachines(source).then(({ machines }) => setSshMachines(machines.filter((m) => m.kind === 'ssh'))).catch(() => setSshMachines([]));
     }
   }, [menu, distros, source]);
@@ -849,12 +879,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           )}
           {noAgentFound && (
             <div className="model-list" role="note">
-              <p className="faint">{target?.ssh
-                ? `No agent CLI found on ${target.label}. Install Claude Code, Codex, Antigravity or OpenCode there, then press Test for that machine in Settings, Machines.`
-                : 'No agent CLI found. Install Claude Code, Codex, Antigravity or OpenCode, then refresh.'}</p>
-              {!target?.ssh && Object.values(catalogAgents || {}).filter((a) => a.install).map((a) => (
-                <p key={a.name} className="faint">{a.name}: <code>{a.install}</code></p>
-              ))}
+              {installNote}
               {!target?.ssh && <button type="button" className="menu-item" onClick={() => setAgentsRevision((n) => n + 1)}><span className="grow">Refresh</span></button>}
             </div>
           )}
@@ -891,57 +916,48 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       {menu === 'folder' && (() => {
         const recentProjects = projects.filter((p) => !p.archived).slice(0, 8);
         return (
-          <div className="menu" role="menu" aria-label="Folder" style={{ ...menuStyle, width: 320, maxWidth: 'calc(100vw - 32px)', display: 'flex', flexDirection: 'column', maxHeight: 'min(360px, calc(100dvh - 16px))', overflowY: 'hidden' }}>
-            <div className="label" style={{ flex: '0 0 auto' }}>Run in</div>
-            <div style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
+          <div className="menu folder-menu-pop" role="menu" aria-label="Folder" style={{ ...menuStyle, width: 320, maxWidth: 'calc(100vw - 32px)' }}>
+            <div className="label menu-head"><span className="grow">Folder</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => setMenu(null)}><Icon name="close" size={16} /></button></div>
+            <div role="group" aria-label="Folders">
               {target?.ssh && <div className="foot">On {target.label} the agent runs in {target.ssh.folder}, the folder saved for that machine. To use another folder, edit the machine in Settings, Machines.</div>}
               {!target?.ssh && recentProjects.length === 0 && <div className="foot">No recent project folders.</div>}
               {recentProjects.map((p) => (
-                <button key={p.folder} type="button" role="menuitemradio" aria-checked={p.folder === project} className="menu-item" data-active={p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
+                <button key={p.folder} type="button" role="menuitemradio" aria-checked={!repo && p.folder === project} className="menu-item" data-active={!repo && p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
                   <Icon name="folder" /><span className="grow ellipsis">{p.name}</span>
                 </button>
               ))}
             </div>
-            {onBrowse && (
-              <div style={{ flex: '0 0 auto' }}>
-                <hr />
-                <button type="button" className="menu-item" onClick={() => { setMenu(null); onBrowse(); }}><span className="grow">Browse folders...</span></button>
-              </div>
-            )}
+            {onBrowse && <button type="button" role="menuitem" className="menu-item" onClick={() => { setMenu(null); onBrowse(); }}><span className="grow">Browse folders...</span></button>}
+            {onRepository && <button type="button" role="menuitem" className="menu-item" aria-haspopup="dialog" onClick={() => { setMenu(null); folderTrigger.current?.focus(); onRepository(); }}><Icon name="branch" /><span className="grow">Start from a repository...</span></button>}
+            <hr />
+            <div className="label">Runs on</div>
+            <button type="button" role="menuitemradio" aria-checked={!target?.distro && !target?.ssh} className="menu-item" data-active={!target?.distro && !target?.ssh} onClick={() => { onTarget?.({ distro: null, label: 'This computer' }); setMenu(null); }}>
+              <Icon name="computer" /><span className="grow">This computer</span>
+            </button>
+            {distros === null && <SkRows n={2} icon={false} />}
+            {distros?.map((d) => (
+              <button key={d.name} type="button" role="menuitemradio" aria-checked={target?.distro === d.name} className="menu-item" data-active={target?.distro === d.name} onClick={() => { onTarget?.({ distro: d.name, label: d.label }); setMenu(null); }}>
+                <Icon name="terminal" /><span className="grow">{d.label}</span>
+              </button>
+            ))}
+            {sshMachines === null && <SkRows n={1} icon={false} />}
+            {sshMachines?.map((m) => (
+              // A saved machine that cannot take a chat now stays listed with its status and the reason.
+              <button key={m.id} type="button" role="menuitemradio" aria-checked={target?.ssh?.id === m.id} aria-disabled={m.blocked ? true : undefined} className="menu-item machine-item" data-active={target?.ssh?.id === m.id} title={`${m.address}:${m.folder}`}
+                aria-describedby={m.blocked ? `${machineIds}-why-${m.id}` : undefined}
+                onClick={() => { if (m.blocked) return; onTarget?.({ distro: null, label: m.name, ssh: { id: m.id, folder: m.folder || '', agents: m.agents } }); setMenu(null); }}>
+                <Icon name={m.status === 'offline' ? 'wifi-off' : 'server'} />
+                <span className="grow">
+                  <span className="ellipsis">{m.name}</span>
+                  {m.blocked && <span className="menu-reason" id={`${machineIds}-why-${m.id}`}>{m.blocked}</span>}
+                </span>
+                <span className="sub">{m.statusText}</span>
+              </button>
+            ))}
+            {sshMachines?.length === 0 && <div className="foot">To run agents on another machine over SSH, add it in Settings, Machines.</div>}
           </div>
         );
       })()}
-
-      {menu === 'target' && (
-        <div className="menu" role="menu" aria-label="Runs on" style={{ ...menuStyle, width: 280, maxWidth: 'calc(100vw - 32px)' }}>
-          <div className="label">Runs on</div>
-          <button type="button" role="menuitemradio" aria-checked={!target?.distro && !target?.ssh} className="menu-item" data-active={!target?.distro && !target?.ssh} onClick={() => { onTarget?.({ distro: null, label: 'This computer' }); setMenu(null); }}>
-            <Icon name="computer" /><span className="grow">This computer</span>
-          </button>
-          {distros === null && <SkRows n={2} icon={false} />}
-          {distros?.map((d) => (
-            <button key={d.name} type="button" role="menuitemradio" aria-checked={target?.distro === d.name} className="menu-item" data-active={target?.distro === d.name} onClick={() => { onTarget?.({ distro: d.name, label: d.label }); setMenu(null); }}>
-              <Icon name="terminal" /><span className="grow">{d.label}</span>
-            </button>
-          ))}
-          {distros?.length === 0 && <div className="foot">No WSL distributions on this computer.</div>}
-          {sshMachines === null && <SkRows n={1} icon={false} />}
-          {sshMachines?.map((m) => (
-            // A saved machine that cannot take a chat now stays listed with its status and the reason.
-            <button key={m.id} type="button" role="menuitemradio" aria-checked={target?.ssh?.id === m.id} aria-disabled={m.blocked ? true : undefined} className="menu-item machine-item" data-active={target?.ssh?.id === m.id} title={`${m.address}:${m.folder}`}
-              aria-describedby={m.blocked ? `${machineIds}-why-${m.id}` : undefined}
-              onClick={() => { if (m.blocked) return; onTarget?.({ distro: null, label: m.name, ssh: { id: m.id, folder: m.folder || '', agents: m.agents } }); setMenu(null); }}>
-              <Icon name={m.status === 'offline' ? 'wifi-off' : 'server'} />
-              <span className="grow">
-                <span className="ellipsis">{m.name}</span>
-                {m.blocked && <span className="menu-reason" id={`${machineIds}-why-${m.id}`}>{m.blocked}</span>}
-              </span>
-              <span className="sub">{m.statusText}</span>
-            </button>
-          ))}
-          {sshMachines?.length === 0 && <div className="foot">To run agents on another machine over SSH, add it in Settings, Machines.</div>}
-        </div>
-      )}
 
       {menu === 'later' && (
         <form className="menu" aria-label="Send later" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 280, maxWidth: 'calc(100vw - 32px)', padding: 12 }} onSubmit={(e) => { e.preventDefault(); const t = Date.parse(later); if (t > Date.now()) send(Math.floor(t / 1000)); }}>
@@ -1040,12 +1056,22 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         }}
       >
         {dragging && <div className="composer-drop" aria-hidden="true">Drop files to attach</div>}
-        {chips && (
-          <div className="chips">
-            <button type="button" className="chip" aria-haspopup="menu" aria-expanded={menu === 'target'} onClick={() => setMenu(menu === 'target' ? null : 'target')}><Icon name={target?.distro || target?.ssh ? 'terminal' : 'computer'} size={15} /><span className="ellipsis">{target?.label || 'This computer'}</span><Icon name="chevronDown" size={13} /></button>
-            {folderChip && <button type="button" className="chip" aria-haspopup="menu" aria-expanded={menu === 'folder'} onClick={() => setMenu(menu === 'folder' ? null : 'folder')}><Icon name="folder" size={15} /><span className="ellipsis">{projects.find((p) => p.folder === project)?.name || (project ? project.split(/[\\/]/).filter(Boolean).pop() : 'Choose a folder')}</span><Icon name="chevronDown" size={13} /></button>}
-          </div>
-        )}
+        {chips && (() => {
+          // One chip for where the chat starts: the folder (or repository) and, away from this computer, where it lives.
+          const place = target?.label || 'This computer';
+          const away = Boolean(target?.distro || target?.ssh);
+          const shown = repo || projects.find((p) => p.folder === project)?.name || (project ? project.split(/[\\/]/).filter(Boolean).pop() : 'Choose a folder');
+          return (
+            <div className="chips">
+              <button type="button" ref={folderTrigger} className="chip" aria-haspopup="menu" aria-expanded={menu === 'folder'} aria-label={`${repo ? 'Repository' : 'Folder'}: ${shown} on ${place}`}
+                onClick={() => setMenu(menu === 'folder' ? null : 'folder')}>
+                <Icon name={repo ? 'branch' : 'folder'} size={15} /><span className="ellipsis">{shown}</span>
+                {away && <span className="chip-place ellipsis">{place}</span>}
+                <Icon name="chevronDown" size={13} />
+              </button>
+            </div>
+          );
+        })()}
         {files.length > 0 && (
           <ul className="attachments" aria-label="Attached files">
             {files.map((f, i) => (
@@ -1102,6 +1128,14 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </button>
           </div>
         )}
+        {chips && noAgentFound ? (
+          // Nothing can start a chat here: one card with the install commands instead of the box.
+          <section className="agent-setup" aria-labelledby={`${slashId}-setup`}>
+            <h2 id={`${slashId}-setup`}>Set up an agent</h2>
+            {installNote}
+            {!target?.ssh && <button type="button" className="btn outline" onClick={() => setAgentsRevision((n) => n + 1)}>Refresh</button>}
+          </section>
+        ) : <>
         <label htmlFor="composer-input" className="sr">Message</label>
         <textarea
           id="composer-input"
@@ -1189,13 +1223,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {effortError && <p className="error" role="alert">{effortError}</p>}
             <button type="button" className="btn" disabled={effortSaving} onClick={() => { setMenu(null); effortTrigger.current?.focus(); }}>Done</button>
           </div>}
-          {chips && !agent.startsWith('generic-cli:') && !target?.ssh && <button type="button" className="btn sm profile-btn" ref={profileTrigger}
-            aria-label={selectedProfile ? `Account: ${selectedProfile.label}` : 'Account'}
-            aria-haspopup="dialog" aria-expanded={menu === 'profile'} onClick={() => setMenu(menu === 'profile' ? null : 'profile')}>
-            <Icon name="user" size={16} /><span className="profile-label">{selectedProfile ? `Account: ${selectedProfile.label}` : 'Account'}</span>
-          </button>}
           {menu === 'profile' && chips && <div role="dialog" aria-label="Account profile"
-            className="menu effort-menu profile-pop" style={menuStyle}>
+            className="menu effort-menu profile-pop" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)' }}>
             <p className="profile-intro">Run this agent with another sign-in, such as a work account. Each profile is its own config folder where the agent's CLI keeps its login. <a href="https://noyce.dev/docs/account-profiles" target="_blank" rel="noopener noreferrer">Learn more</a></p>
             <label className="profile-field"><span>Profile for this chat</span>
               <Select aria-label="Account profile" value={selectedProfile?.id ?? ''} disabled={profileSaving}
@@ -1293,6 +1322,18 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {sending && uploading && (
             <button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button>
           )}
+          {chips && (options || accountChoice) && <button type="button" className="btn sm profile-btn options-btn" ref={profileTrigger}
+            aria-label={optionsSummary ? `Options: ${optionsSummary}` : 'Options'} data-active={optionsSummary ? 'true' : undefined}
+            aria-haspopup="dialog" aria-expanded={menu === 'options' || menu === 'profile'} onClick={() => setMenu(menu === 'options' ? null : 'options')}>
+            <Icon name="more" size={16} /><span className="profile-label ellipsis">{optionsSummary || 'Options'}</span>
+          </button>}
+          {menu === 'options' && chips && <div role="dialog" aria-label="Options" className="menu effort-menu options-pop" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)' }}>
+            <div className="label menu-head"><span className="grow">Options</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); profileTrigger.current?.focus(); }}><Icon name="close" size={16} /></button></div>
+            {options}
+            {accountChoice && <button type="button" className="menu-item" aria-haspopup="dialog" onClick={() => setMenu('profile')}>
+              <Icon name="user" size={16} /><span className="grow">Account</span><span className="sub ellipsis">{selectedProfile ? selectedProfile.label : 'Default sign-in'}</span><Icon name="chevronRight" size={14} />
+            </button>}
+          </div>}
           {canSendNow && (
             <button type="button" className="icon-btn send-now-btn" aria-keyshortcuts="Alt+Enter" aria-label="Send now" title="Send now (Alt+Enter): jumps the queue and may interrupt the current turn."
               disabled={busy || sending || sendBlocked || disabled} onClick={() => void send(undefined, true)}><Icon name="send-now" size={17} /></button>
@@ -1303,6 +1344,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             <button type="button" className="send" aria-label={running ? 'Queue message' : 'Send'} disabled={(!text.trim() && files.length === 0) || busy || sending || sendBlocked || disabled} onClick={() => send()}><Icon name="send" size={17} /></button>
           )}
         </div>
+        </>}
       </div>
       {(compactSending || compactResult) && <div className="small faint" role="status">
         {compactSending ? 'Sending compact command...' : compactResult}

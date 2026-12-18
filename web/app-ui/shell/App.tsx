@@ -57,6 +57,7 @@ import { MobileHosts } from '../screens/MobileHosts';
 import { Switch } from '../screens/Settings';
 import type { RemoteToggleState } from '../data/source';
 import { remoteToggleError } from '../ui/remote-toggle';
+import { usePref } from '../ui/prefs';
 
 function DesktopRemotePill({
   source,
@@ -402,7 +403,8 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   const [limitsError, setLimitsError] = useState('');
   const [today, setToday] = useState<Today | null>(null);
   const [name, setName] = useState<string | null>(null);
-  const [agent, setAgent] = useState('claude-code');
+  // The agent a new chat starts with: the last one picked in this browser or app.
+  const [agent, setAgent] = usePref('new-chat-agent', 'claude-code');
   const [sidebarWidth, setSidebarWidth] = useStoredWidth('noyce-app-sidebar', 300, 220, 460);
   const [activityWidth, setActivityWidth] = useStoredWidth('noyce-app-activity', 340, 260, 520);
   const [activityOpen, setActivityOpen] = useState(false);

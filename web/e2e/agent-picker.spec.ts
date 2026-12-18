@@ -19,15 +19,17 @@ async function openPicker(page: import('@playwright/test').Page) {
   return page.getByRole('menu', { name: 'Agent' });
 }
 
-test('with no agent CLI the picker lists none and gives the install commands and a refresh', async ({ page }) => {
+test('with no agent CLI a new chat shows one setup card with the install commands and a refresh', async ({ page }) => {
   daemon = await startDaemon({ noAgents: true });
   await page.goto(daemon.consoleUrl);
-  const menu = await openPicker(page);
-  await expect(menu.getByText('No agent CLI found. Install Claude Code, Codex, Antigravity or OpenCode, then refresh.')).toBeVisible({ timeout: 30000 });
-  for (const name of ['Claude Code', 'Codex', 'Antigravity']) await expect(menu.getByRole('menuitemradio', { name: new RegExp(name) })).toHaveCount(0);
-  await expect(menu.getByText('npm install -g @openai/codex')).toBeVisible();
+  // Issue #709: the card takes the place of the box and its agent picker.
+  const card = page.getByRole('region', { name: 'Set up an agent' });
+  await expect(card.getByText('No agent CLI found. Install Claude Code, Codex, Antigravity or OpenCode, then refresh.')).toBeVisible({ timeout: 30000 });
+  await expect(page.locator('.home .composer .bar')).toHaveCount(0);
+  await expect(card.getByText('npm install -g @openai/codex')).toBeVisible();
+  await expect(card.getByRole('button', { name: /^Copy the .*Codex install command$/ })).toBeVisible();
   const refreshed = page.waitForResponse((r) => r.url().includes('/api/v1/model-catalog') && r.url().includes('refresh=true'));
-  await menu.getByRole('button', { name: 'Refresh' }).click();
+  await card.getByRole('button', { name: 'Refresh' }).click();
   await refreshed;
 });
 

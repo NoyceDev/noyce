@@ -40,6 +40,20 @@ const REPOS = [
   { provider: 'github', full_name: 'me/notes', owner: 'me', name: 'notes', clone_url: 'https://github.com/me/notes.git', default_branch: 'trunk', private: false, updated_at: '2026-11-01T00:00:00Z' },
 ];
 
+/** Opens the repository picker from the folder chip (issue #709); returns the menu item used. */
+async function openRepos(page: Page) {
+  await page.getByRole('button', { name: /^Folder: / }).click();
+  const item = page.getByRole('menuitem', { name: 'Start from a repository...' });
+  // Measured once the menu has finished opening (it rises in with a short scale).
+  await page.getByRole('menu', { name: 'Folder' }).evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  const height = (await item.boundingBox())?.height ?? 0;
+  await item.click();
+  await expect(page.getByRole('dialog', { name: 'Start from a repository' })).toBeVisible();
+  return height;
+}
+
+const useRepository = (page: Page) => page.getByRole('dialog', { name: 'Start from a repository' }).getByRole('button', { name: 'Use repository' }).click();
+
 /** Answers the repository commands; returns what was asked. */
 async function mockRepos(page: Page, statuses: unknown[]) {
   const asked: Record<string, unknown>[] = [];
@@ -83,16 +97,16 @@ test('a chat starts from a listed repository and branch, with step progress and 
   const { asked, prompts } = await mockRepos(page, [prep('running', 3), failed, prep('running', 5, { attempts: 2 }), prep('done', 7, { session_id: 'codex-1', attempts: 2 })]);
   await openApp('#/');
 
-  await page.getByRole('radiogroup', { name: 'Start from' }).getByRole('radio', { name: 'Repository' }).click();
+  await openRepos(page);
   const where = page.getByRole('radiogroup', { name: 'Where the repository is' });
   await expect(where.getByRole('radio', { name: 'GitHub' })).toBeChecked();
   await expect(where.getByRole('radio', { name: 'GitLab' })).toBeVisible();
   await expect(where.getByRole('radio', { name: 'Clone URL' })).toBeVisible();
   await expect(where.getByRole('radio', { name: 'Bitbucket' })).toHaveCount(0);
 
-  const list = page.getByRole('listbox', { name: 'GitHub repositories' });
-  await expect(list.getByRole('option')).toHaveCount(2);
+  await expect(page.getByRole('listbox', { name: 'Recent GitHub repositories' }).getByRole('option')).toHaveCount(2);
   await page.getByRole('searchbox', { name: 'Search GitHub repositories' }).fill('widg');
+  const list = page.getByRole('listbox', { name: 'GitHub repositories' });
   await expect(list.getByRole('option')).toHaveCount(1);
   await list.getByRole('option', { name: /acme\/widgets/ }).click();
   await expect(list.getByRole('option', { name: /acme\/widgets/ })).toHaveAttribute('aria-selected', 'true');
@@ -102,6 +116,8 @@ test('a chat starts from a listed repository and branch, with step progress and 
   await branch.click();
   await page.getByRole('option', { name: 'develop' }).click();
   await expect(page.getByText('Edits that were not committed and pushed, on this computer or another, are not included.')).toBeVisible();
+  await useRepository(page);
+  await expect(page.getByRole('button', { name: 'Repository: acme/widgets (develop) on This computer' })).toBeVisible();
 
   const box = page.locator('.composer textarea');
   await box.fill('Fix the flaky test');
@@ -127,9 +143,7 @@ test('on a phone, a clone URL is checked, prepared and can be cancelled with lar
   const { asked } = await mockRepos(page, [prep('running', 3)]);
   await openApp('#/');
 
-  const repository = page.getByRole('radiogroup', { name: 'Start from' }).getByRole('radio', { name: 'Repository' });
-  await repository.click();
-  expect((await repository.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(await openRepos(page)).toBeGreaterThanOrEqual(44);
   await page.getByRole('radiogroup', { name: 'Where the repository is' }).getByRole('radio', { name: 'Clone URL' }).click();
 
   const url = page.getByRole('textbox', { name: 'Clone URL' });
@@ -142,6 +156,7 @@ test('on a phone, a clone URL is checked, prepared and can be cancelled with lar
   await use.click();
   await expect(page.getByRole('combobox', { name: 'Branch' })).toContainText('Default branch (main)');
   expect(asked.find((a) => a.type === 'repo_branches')).toMatchObject({ clone_url: 'git@git.example.org:team/app.git' });
+  await useRepository(page);
 
   const box = page.locator('.composer textarea');
   await box.fill('Look around');
@@ -165,8 +180,9 @@ test('a new project from a repository asks the trust question before the agent s
   const waiting = prep('running', 6, { waiting_trust: folder, clone_path: folder });
   const { asked, prompts } = await mockRepos(page, [waiting, waiting, prep('done', 7, { session_id: 'codex-1' })]);
   await openApp('#/');
-  await page.getByRole('radiogroup', { name: 'Start from' }).getByRole('radio', { name: 'Repository' }).click();
-  await page.getByRole('listbox', { name: 'GitHub repositories' }).getByRole('option', { name: /acme\/widgets/ }).click();
+  await openRepos(page);
+  await page.getByRole('listbox', { name: 'Recent GitHub repositories' }).getByRole('option', { name: /acme\/widgets/ }).click();
+  await useRepository(page);
   const box = page.locator('.composer textarea');
   await box.fill('Fix the flaky test');
   await box.press('Enter');
@@ -197,14 +213,14 @@ test('GitHub without the Noyce app offers to choose repositories instead of an e
     return route.fallback();
   });
   await openApp('#/');
-  await page.getByRole('radiogroup', { name: 'Start from' }).getByRole('radio', { name: 'Repository' }).click();
+  await openRepos(page);
   const setup = page.locator('.repo-setup');
   await expect(setup.getByRole('link', { name: 'Choose repositories on GitHub' })).toHaveAttribute('href', /github\.com\/apps\/noyce-app\/installations\/new/);
   await expect(page.locator('.repo-picker [role="alert"]')).toHaveCount(0);
   await expect(page.getByText('Missing a repository?')).toHaveCount(0);
   installed = true;
   await setup.getByRole('button', { name: 'Refresh' }).click();
-  await expect(page.getByRole('listbox', { name: 'GitHub repositories' }).getByRole('option')).toHaveCount(2);
+  await expect(page.getByRole('listbox', { name: 'Recent GitHub repositories' }).getByRole('option')).toHaveCount(2);
   await expect(setup).toHaveCount(0);
 });
 

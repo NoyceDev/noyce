@@ -748,8 +748,8 @@ test('typing / offers quick actions and attachments show as chips', async ({ pag
 
 test('the folder browser opens from the folder menu and lists folders', async ({ page, openApp }) => {
   await openApp();
-  await page.locator('.chip').nth(1).click();
-  await page.getByRole('button', { name: 'Browse folders...' }).click();
+  await page.getByRole('button', { name: /^Folder: / }).click();
+  await page.getByRole('menuitem', { name: 'Browse folders...' }).click();
   const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('textbox', { name: 'Folder path' })).not.toHaveValue('');
@@ -766,8 +766,8 @@ test('a path typed before the first folder listing arrives is not overwritten by
     return route.fulfill({ json: { type: 'workspaces', path: 'C:/home', parent: null, roots: [], folders: [{ path: 'C:/home/home-child', name: 'home-child' }] } });
   });
   await openApp();
-  await page.locator('.chip').nth(1).click();
-  await page.getByRole('button', { name: 'Browse folders...' }).click();
+  await page.getByRole('button', { name: /^Folder: / }).click();
+  await page.getByRole('menuitem', { name: 'Browse folders...' }).click();
   const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
   await dialog.getByRole('textbox', { name: 'Folder path' }).fill('C:/typed');
   await dialog.getByRole('button', { name: 'Go' }).click();
@@ -1477,6 +1477,8 @@ test('an approval waiting in another chat shows on every screen and can be answe
 test('Home dropdown and checkbox work at phone width', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp();
+  await page.getByRole('button', { name: /^Options/ }).click();
+  await page.getByRole('dialog', { name: 'Options' }).evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
   const compare = page.getByRole('combobox', { name: 'Compare with another agent' });
   const isolate = page.getByRole('checkbox', { name: 'Isolate in worktree' });
   await isolate.focus();
@@ -1527,8 +1529,11 @@ test('compare starts two agents on one request in separate worktrees and lets yo
     return route.fulfill({ json: { type: 'worktree_action_ack', session_id: body.session_id, message: 'ok' } });
   });
   await openApp();
+  await page.getByRole('button', { name: /^Options/ }).click();
   await page.getByRole('combobox', { name: 'Compare with another agent' }).click();
   await page.getByRole('option').nth(1).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: /^Options: Compare with / })).toBeVisible();
   await page.getByRole('textbox', { name: 'Message' }).fill('add a retry');
   await page.getByRole('button', { name: 'Send' }).click();
   await acceptFirstProjectTrust(page);
@@ -2228,10 +2233,12 @@ test('worktrees: isolate toggle on Home and archive/recover actions in Overview 
   });
 
   await openApp();
-  const isolate = page.getByLabel('Isolate in worktree');
+  await page.getByRole('button', { name: /^Options/ }).click();
+  const isolate = page.getByRole('checkbox', { name: 'Isolate in worktree' });
   await expect(isolate).toBeVisible();
   await isolate.check();
   await expect(isolate).toBeChecked();
+  await page.keyboard.press('Escape');
 
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
@@ -2720,7 +2727,8 @@ test('provider profiles: select, add with error recovery, launch with profile_id
   });
 
   await openApp();
-  await page.getByRole('button', { name: 'Account', exact: true }).click();
+  await page.getByRole('button', { name: 'Options', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Options' }).getByRole('button', { name: /^Account/ }).click();
   const dialog = page.getByRole('dialog', { name: 'Account profile' });
   await expect(dialog).toBeVisible();
 
@@ -2743,7 +2751,7 @@ test('provider profiles: select, add with error recovery, launch with profile_id
 
 
   await dialog.getByRole('button', { name: 'Done' }).click();
-  await expect(page.getByRole('button', { name: 'Account: Personal' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Options: Account: Personal' })).toBeVisible();
 
   // Launch carries profile_id
   await page.getByPlaceholder(/Ask/i).fill('Check profile launch');
@@ -3076,7 +3084,7 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
     await page.keyboard.press('Escape');
     // Pick the claude agent, then compare environments.
     const pick = async (label: string) => {
-      await page.locator('.chip', { hasText: /This computer|WSL/ }).click();
+      await page.getByRole('button', { name: /^Folder: / }).click();
       await page.getByRole('menuitemradio', { name: label }).click();
     };
     await page.locator('.model-btn').first().click();
