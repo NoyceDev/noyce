@@ -146,7 +146,7 @@ test.describe('a fresh install whose agents already have history', () => {
       if (!world.wslRead) return route.fallback();
       const response = await route.fetch();
       const local = await response.json();
-      await route.fulfill({ response, json: [{ id: 'wsl-shop', name: 'shop', repo_root: '\\\\wsl.localhost\\Ubuntu-22.04\\home\\a\\shop', last_active: new Date().toISOString(), archived: false }, ...local] });
+      await route.fulfill({ response, json: [{ id: 'wsl-shop', name: 'shop', repo_root: '\\\\wsl.localhost\\Ubuntu-22.04\\home\\a\\shop', place: { kind: 'wsl', distro: 'Ubuntu-22.04' }, last_active: new Date().toISOString(), archived: false }, ...local] });
     });
     await page.goto(fresh.consoleUrl);
     const dialog = page.getByRole('dialog', { name: 'Set up Noyce' });

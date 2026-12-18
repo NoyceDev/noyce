@@ -113,22 +113,6 @@ export function noAgentsNudge(input: { usable: boolean | null; nudgedAt: number 
   return usable === false && (nudgedAt === null || now - nudgedAt >= NUDGE_EVERY_MS);
 }
 
-/** The WSL distro a folder lives in (`\\wsl.localhost\<distro>\...` or `\\wsl$\...`), or null for this computer. */
-export function distroOf(folder: string | null | undefined): string | null {
-  const m = /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(folder || '');
-  return m ? m[1] : null;
-}
-
-/** Distros that hold the given project folders, most recent first, each once. */
-export function projectDistros(folders: string[]): string[] {
-  return [...new Set(folders.map(distroOf).filter((d): d is string => Boolean(d)))];
-}
-
-/** Where projects live, most recent first, each once: a distro name, or null for this computer. */
-export function projectPlaces(folders: string[]): (string | null)[] {
-  return [...new Set(folders.map(distroOf))];
-}
-
 /** Where agents are checked, in words. */
 export function locationLabel(distro: string | null): string {
   return distro ? `WSL: ${distro}` : 'This computer';

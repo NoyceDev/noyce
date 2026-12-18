@@ -15,7 +15,7 @@ import { TRUST_AGENTS_NOTE, TRUST_CHANGED_EVENT, TRUST_OPTIONS, parseTrust, trus
 import { FolderBrowser } from '../screens/ChatTools';
 import { isRemoteProject } from '../data/new-chat-place';
 import {
-  STEPS, afterInstallNote, checklistItems, composerAgent, decideGate, detectedSelection, distroOf, firstChatAgent, folderLabel, freshState,
+  STEPS, afterInstallNote, checklistItems, composerAgent, decideGate, detectedSelection, firstChatAgent, folderLabel, freshState,
   listedTerminalAgents, locationLabel, nextStep, noAgentsNudge, phoneDone, previousStep, setupSteps, terminalVerdict, verdict, agentKeyOf,
   type ChecklistItem, type GateMode, type OnboardingState, type PhoneStatus, type ProviderStatus, type StepId, type TerminalAgent, type Verdict,
 } from './setup-flow';
@@ -186,14 +186,27 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
     });
     return () => { stop(); window.clearTimeout(timer); };
   }, [backend, loadPlaces]);
-  const projectDistro = state.project ? distroOf(state.project.folder) : undefined;
+  // The chosen project's distro, as the desktop names it. Until it answers, nothing is checked
+  // for that project, so agents found somewhere else are never selected for it.
+  const projectFolder = state.project?.folder;
+  const [placed, setPlaced] = useState<{ folder: string; distro: string | null } | null>(null);
+  useEffect(() => {
+    if (!projectFolder) return;
+    let live = true;
+    void backend.distroOf(projectFolder).catch(() => null).then((distro) => { if (live) setPlaced({ folder: projectFolder, distro }); });
+    return () => { live = false; };
+  }, [backend, projectFolder]);
+  const resolving = Boolean(projectFolder) && placed?.folder !== projectFolder;
+  const projectDistro = projectFolder && placed?.folder === projectFolder ? placed.distro : undefined;
   const runAt = projectDistro !== undefined ? projectDistro : projectAt?.[0] ?? null;
+  const runAtRef = useRef(runAt);
+  runAtRef.current = runAt;
   const places = [...new Set([null, ...(projectAt || []), runAt])];
   const shownAt = viewing !== undefined && places.includes(viewing) ? viewing : runAt;
   const placesKey = places.map((d) => d ?? '').join('|');
 
   const check = useCallback(async () => {
-    if (projectAt === null) return;
+    if (projectAt === null || resolving) return;
     setChecking(true);
     const wanted = placesKey.split('|').map((d) => d || null);
     const found = await Promise.all(wanted.map((where) => backend.terminalAgents(where).catch(() => [] as TerminalAgent[])));
@@ -206,7 +219,7 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
         setResults((r) => ({ ...r, [key]: { value: list, error: '', at: Date.now() } }));
         const current = stateRef.current;
         // Installed agents start selected, until the person picks for themselves.
-        const runKey = (current.project ? distroOf(current.project.folder) : projectAt[0] ?? null) ?? '';
+        const runKey = runAtRef.current ?? '';
         if (key === runKey && !current.picked) {
           const detected = detectedSelection(list, listedTerminalAgents(clis[key] ?? []));
           if (detected.join() !== current.selected.join()) changeRef.current({ ...current, selected: detected });
@@ -217,7 +230,7 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
       }
     }));
     setChecking(false);
-  }, [backend, projectAt, placesKey]);
+  }, [backend, projectAt, placesKey, resolving]);
 
   useEffect(() => { void check(); }, [check]);
   const providers = results[shownAt ?? ''] ?? empty<ProviderStatus[]>();
@@ -612,8 +625,8 @@ export function SetupChecklist({ backend, mode, state, chats, onUpdate, onOpen }
     const usedAgents = [...new Set(chats.map((c) => agentKeyOf(c.agent)).filter((k): k is string => Boolean(k)))];
     const existing = mode === 'existing';
     // Agents are checked where chats run: the chosen project's place, else where projects live.
-    const providers = backend.projectPlaces().catch(() => [] as (string | null)[])
-      .then((places) => backend.status((state?.project ? distroOf(state.project.folder) : places[0]) ?? null))
+    const providers = (state?.project ? backend.distroOf(state.project.folder) : backend.projectPlaces().then((places) => places[0] ?? null, () => null))
+      .then((distro) => backend.status(distro))
       .catch(() => null);
     Promise.all([
       providers,

@@ -8,10 +8,7 @@ import {
   composerAgent,
   decideGate,
   detectedSelection,
-  distroOf,
   noAgentsNudge,
-  projectDistros,
-  projectPlaces,
   firstChatAgent,
   freshState,
   listedTerminalAgents,
@@ -23,6 +20,10 @@ import {
   nextStep,
   previousStep,
 } from '../app-ui/ui/setup-flow.ts';
+import { register } from 'node:module';
+
+register('./ts-resolve-hook.mjs', import.meta.url);
+const { desktopBackend } = await import(new URL('../app-ui/data/onboarding.ts', import.meta.url));
 
 const step = (id, state, extra = {}) => ({ id, label: id, note: '', state, optional: false, command: null, ...extra });
 const provider = (key, name, steps) => ({ provider: key, name, ready: false, steps });
@@ -89,14 +90,37 @@ test('with no agent that can start a chat anywhere chats run, setup opens on the
   assert.equal(parseState({ version: 1, nudgedAt: 'soon' }).nudgedAt, null);
 });
 
-test('projects in WSL are checked inside their distro, and a missing agent names it', () => {
-  assert.equal(distroOf('\\\\wsl.localhost\\Ubuntu-22.04\\home\\ayesha\\shop'), 'Ubuntu-22.04');
-  assert.equal(distroOf('//wsl$/Debian/home/a'), 'Debian');
-  assert.equal(distroOf('C:\\code\\shop'), null);
-  assert.equal(distroOf('/home/a/shop'), null);
-  assert.deepEqual(projectDistros(['\\\\wsl.localhost\\Ubuntu-22.04\\a', 'C:\\b', '\\\\wsl$\\Ubuntu-22.04\\c', '\\\\wsl.localhost\\Debian\\d']), ['Ubuntu-22.04', 'Debian']);
-  // The place of the most recent project comes first, this computer included.
-  assert.deepEqual(projectPlaces(['C:\\a', '\\\\wsl.localhost\\Ubuntu-22.04\\b', 'C:\\c']), [null, 'Ubuntu-22.04']);
+test('setup checks agents where the desktop says projects and the chosen folder live', async () => {
+  const asked = [];
+  const source = {
+    kind: 'local',
+    desktop: { get: async () => ({}) },
+    projects: async () => [
+      { id: 'a', name: 'a', folder: 'C:\\a', archived: false, place: { kind: 'local' } },
+      { id: 'b', name: 'b', folder: '\\\\wsl.localhost\\Ubuntu-22.04\\b', archived: false, place: { kind: 'wsl', distro: 'Ubuntu-22.04' } },
+      // The daemon names the place; the folder's spelling does not decide it.
+      { id: 'c', name: 'c', folder: '/srv/app', archived: false, place: { kind: 'wsl', distro: 'Debian' } },
+      { id: 'd', name: 'd', folder: '/home/dev/app', archived: false, place: { kind: 'ssh', machine_id: 't1', machine: 'vm', folder: '/home/dev/app' } },
+      { id: 'e', name: 'e', folder: '\\\\wsl$\\Old\\e', archived: true, place: { kind: 'wsl', distro: 'Old' } },
+      { id: 'f', name: 'f', folder: 'C:\\f', archived: false },
+    ],
+    command: async (request) => {
+      asked.push(request);
+      if (request.folder === 'C:\\boom') throw new Error('no answer');
+      const place = request.folder.startsWith('/') ? { kind: 'wsl', distro: 'kali-linux' } : { kind: 'local' };
+      return { type: 'folder_place', folder: request.folder, place };
+    },
+  };
+  const backend = desktopBackend(source);
+  // The place of the most recent project comes first, this computer included; SSH and archived projects are not checked here.
+  assert.deepEqual(await backend.projectPlaces(), [null, 'Ubuntu-22.04', 'Debian']);
+  assert.equal(await backend.distroOf('/home/kali/shop'), 'kali-linux');
+  assert.equal(await backend.distroOf('C:\\code'), null);
+  assert.equal(await backend.distroOf('C:\\boom'), null);
+  assert.deepEqual(asked.map((r) => r.type), ['folder_place', 'folder_place', 'folder_place']);
+});
+
+test('a missing agent in a WSL distro names it', () => {
   const codexMissing = provider('codex', 'Codex', [step('installed', 'todo', { note: 'Not installed in WSL: Ubuntu-22.04', command: 'npm install -g @openai/codex' })]);
   assert.equal(verdict({ ...codexMissing, distro: 'Ubuntu-22.04' }).label, 'Not installed in WSL: Ubuntu-22.04');
   assert.equal(verdict(codexMissing).label, 'Not installed');
