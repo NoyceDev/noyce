@@ -11,6 +11,15 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('the project menu changes project trust, warns at Trust fully, and the choice sticks', async ({ page, openApp }) => {
+  // Whether Antigravity's command sandbox works depends on this computer's kernel (CI's Ubuntu
+  // blocks it, many desktops do not): pin the daemon's answer so the dialog shows it every time.
+  const agyNote = 'Antigravity cannot use its command sandbox on this computer, so at Trust fully it still asks before every command it runs there, and a scheduled task stops at the first one until you answer.';
+  await page.route('**/api/v1/command', async (route) => {
+    const type = (route.request().postDataJSON() as { type?: string } | null)?.type;
+    if (type !== 'project_trust' && type !== 'set_project_trust') return route.fallback();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), agy_sandbox: agyNote } });
+  });
   await openApp('#/');
   const sidebar = page.getByRole('navigation', { name: 'Projects and chats' });
   const more = sidebar.getByRole('button', { name: /^More for / }).first();
@@ -24,7 +33,10 @@ test('the project menu changes project trust, warns at Trust fully, and the choi
   await expect(dialog.getByRole('note')).toHaveCount(0);
 
   await group.getByRole('radio', { name: /^Trust fully/ }).check();
-  await expect(dialog.getByRole('note')).toContainText('can affect this computer, not just this project');
+  const notes = dialog.getByRole('note');
+  await expect(notes).toHaveCount(2);
+  await expect(notes.first()).toContainText('can affect this computer, not just this project');
+  await expect(notes.last()).toHaveText(agyNote);
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog).toBeHidden();
 
