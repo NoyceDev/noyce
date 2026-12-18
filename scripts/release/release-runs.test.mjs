@@ -573,3 +573,13 @@ test('a re-run of a dispatched ci.yml run does not need its branch, which prepar
   assert.ok(gated.length >= 10);
   for (const job of gated) assert.match(job, /\n {4}if: .*github\.event_name == 'workflow_dispatch'/, job.split('\n')[0]);
 });
+
+test('the MSRV check builds with the one toolchain it installs', () => {
+  const job = jobsOf(readWorkflow('ci.yml')).find((text) => text.startsWith('msrv:')) ?? '';
+  const msrv = /^rust-version = "(\d+\.\d+)"$/m.exec(readFileSync(new URL('../../Cargo.toml', import.meta.url), 'utf8'))?.[1];
+  assert.ok(msrv);
+  // One exact name for the job, cache key included: `cargo +1.88` beside a 1.88.0 install made rustup add a second.
+  assert.match(job, new RegExp(`\\n {4}env:\\n {6}RUSTUP_TOOLCHAIN: ${msrv.replace('.', '\\.')}\\.0\\n`));
+  assert.match(job, new RegExp(`\\n {6}- run: rustup toolchain install ${msrv.replace('.', '\\.')}\\.0 --profile minimal\\n`));
+  assert.doesNotMatch(job, /dtolnay\/|cargo \+/);
+});

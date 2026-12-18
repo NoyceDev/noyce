@@ -138,12 +138,14 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
     name: MSRV check
     runs-on: ubuntu-latest
+    # Overrides rust-toolchain.toml (the release toolchain) for every step, the cache key included.
+    env:
+      RUSTUP_TOOLCHAIN: 1.88.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@b0370f15e7a32973a9170f1a645263f87c5f1d19 # 1.88
+      - run: rustup toolchain install 1.88.0 --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # `+1.88` overrides rust-toolchain.toml (which pins the release toolchain).
-      - run: cargo +1.88 check --workspace
+      - run: cargo check --workspace
 
   deny:
     needs: changes
