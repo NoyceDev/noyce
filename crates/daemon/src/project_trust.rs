@@ -341,7 +341,9 @@ pub(crate) fn launched_with(
                     .iter()
                     .any(|folder| within(folder, &root))
         })
-        .filter_map(|host| launched_level(&host.session_id).filter(|level| *level != Level::SkipAll))
+        .filter_map(|host| {
+            launched_level(&host.session_id).filter(|level| *level != Level::SkipAll)
+        })
         // Any of them may be asking: one at its trust flags sends the edit to the person.
         .max_by_key(|level| matches!(level, Level::Edits | Level::Full))
 }
@@ -383,32 +385,75 @@ pub(crate) fn leaves_sandbox(agent: &str, tool: &str) -> bool {
 }
 
 /// Files and folders in a project that make an agent, an editor or a tool run code there
-/// (hooks, project MCP servers, agent and editor settings, Claude Code's protected paths): an
-/// edit to one, at any depth, is the person's to allow, as the folder-trust screen is.
-const RUNS_CODE: [&str; 23] = [
+/// (hooks, project MCP servers and skills, agent, editor, shell and build tool settings,
+/// Claude Code's protected paths): an edit to one, at any depth, is the person's to allow, as
+/// the folder-trust screen is.
+const RUNS_CODE: &[&str] = &[
+    // Git and agents.
     ".git",
+    ".gitconfig",
+    ".gitmodules",
+    ".gitattributes",
     ".claude",
     ".claude.json",
-    ".codex",
-    ".gemini",
     ".mcp.json",
+    ".codex",
+    ".agents",
+    ".agent",
+    ".gemini",
     ".opencode",
     "opencode.json",
     "opencode.jsonc",
+    // Editors and containers.
     ".vscode",
     ".idea",
-    ".husky",
+    ".cursor",
+    ".zed",
     ".devcontainer",
-    ".cargo",
+    ".devcontainer.json",
     ".config",
+    // Shells and environments.
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_aliases",
+    ".bash_logout",
+    ".zshrc",
+    ".zprofile",
+    ".zshenv",
+    ".zlogin",
+    ".zlogout",
+    ".profile",
     ".envrc",
-    ".gitmodules",
-    ".gitattributes",
+    "mise.toml",
+    ".mise.toml",
+    ".mise",
+    // Hooks and tools.
+    ".husky",
     ".pre-commit-config.yaml",
     "lefthook.yml",
+    "lefthook.yaml",
+    ".lefthook.yml",
+    ".lefthook.yaml",
+    ".ripgreprc",
+    "pyrightconfig.json",
+    // Package managers and build tools.
+    ".cargo",
     ".npmrc",
+    ".yarnrc",
     ".yarnrc.yml",
+    ".yarn",
+    ".pnp.cjs",
+    ".pnp.loader.mjs",
     ".pnpmfile.cjs",
+    "bunfig.toml",
+    ".bunfig.toml",
+    ".bazelrc",
+    ".bazelversion",
+    ".bazeliskrc",
+    ".mvn",
+    "gradle-wrapper.properties",
+    "maven-wrapper.properties",
 ];
 
 /// Whether `rest`, a path inside the project, passes through one of [`RUNS_CODE`]: without
@@ -1302,7 +1347,11 @@ mod tests {
                     let env = [(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())];
                     note_unattended(&host, agent, &env);
                     // OpenCode has no such options and asks about every edit.
-                    assert_eq!(held().await, agent == "opencode", "{agent} {level:?} {access}");
+                    assert_eq!(
+                        held().await,
+                        agent == "opencode",
+                        "{agent} {level:?} {access}"
+                    );
                     let _ = std::fs::remove_file(launch_record(&host));
                 }
                 note_unattended(&host, agent, &[]);
@@ -1466,6 +1515,28 @@ mod tests {
                 vec![text(&project.join("lefthook.yml"))],
                 vec![text(&project.join(".pre-commit-config.yaml"))],
                 vec![text(&project.join(".npmrc"))],
+                // Claude Code's protected files, and editor and tool settings that run code.
+                vec![text(&project.join(".gitconfig"))],
+                vec![text(&project.join(".bashrc"))],
+                vec![text(&project.join("sub").join(".zshrc"))],
+                vec![text(&project.join(".profile"))],
+                vec![text(&project.join(".ripgreprc"))],
+                vec![text(&project.join(".yarn").join("plugins").join("x.cjs"))],
+                vec![text(&project.join(".mvn").join("wrapper").join("x"))],
+                vec![text(&project.join("bunfig.toml"))],
+                vec![text(&project.join(".bazelrc"))],
+                vec![text(&project.join("lefthook.yaml"))],
+                vec![text(
+                    &project.join("gradle").join("gradle-wrapper.properties"),
+                )],
+                vec![text(&project.join(".devcontainer.json"))],
+                vec![text(&project.join("pyrightconfig.json"))],
+                vec![text(&project.join(".cursor").join("mcp.json"))],
+                vec![text(&project.join(".zed").join("settings.json"))],
+                vec![text(&project.join("mise.toml"))],
+                vec![text(&project.join(".mise.toml"))],
+                vec![text(&project.join(".agents").join("skills").join("x.md"))],
+                vec![text(&project.join(".agent").join("workflows").join("x.md"))],
             ] {
                 assert_eq!(
                     edit(&files, false),
