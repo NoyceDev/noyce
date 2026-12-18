@@ -90,6 +90,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      updated="2026-12-18"
       title={title}
       answer="To connect GitLab to Claude Code, Codex or Antigravity, run the agent in Noyce and open Settings, GitLab: select Sign in with GitLab on GitLab.com, or paste a personal access token with the api scope for self-hosted GitLab. Noyce then opens merge requests from the agent's branch, shows pipelines, approvals and comments in the Git pane, and lets you send failed pipelines and review comments back to the agent."
     >

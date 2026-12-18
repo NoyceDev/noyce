@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/terminals"
+      updated="2026-12-18"
       title="Agent Terminal and Workspace Terminals"
       answer="Each chat has two kinds of terminal. The agent terminal is the agent's own process, where you sign in, answer trust prompts and see raw output. A workspace terminal is a plain shell in the chat's folder for your own commands. Both open as panes and keep running when you hide them."
     >

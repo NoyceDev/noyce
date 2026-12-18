@@ -27,7 +27,8 @@ export default function Page() {
   return (
     <DocPage
       path={path}
-      updated="2026-12-18"
+      updated="2026-12-19"
+      published="2026-12-18"
       title="Control Codex on a Linux host from your phone"
       answer="OpenAI documents Codex remote access for hosts on macOS and Windows, not Linux. Noyce runs on the Linux machine, starts the official Codex CLI there, and lets your phone read the chat, send prompts and answer approvals over an end-to-end encrypted relay. The Linux machine has to stay on and online."
     >

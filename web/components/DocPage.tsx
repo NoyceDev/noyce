@@ -10,14 +10,17 @@ export default function DocPage({
   children,
   path,
   updated,
+  published,
 }: {
   title: string;
   answer: string;
   children: ReactNode;
   /** The page's own address, for breadcrumbs and the canonical entity. */
   path?: string;
-  /** ISO date of the notice itself, for legal pages; other pages show the site review date. */
+  /** ISO date this page last changed; a page that passes none shows the site review date. */
   updated?: string;
+  /** ISO date this page first went up, for a page added after the docs launched. */
+  published?: string;
 }) {
   const modified = updated ?? SITE_UPDATED;
   const shown = new Date(`${modified}T00:00:00Z`).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
@@ -27,7 +30,7 @@ export default function DocPage({
     "headline": title,
     "description": answer,
     "inLanguage": "en",
-    "datePublished": "2026-10-29",
+    "datePublished": published ?? "2026-10-29",
     "dateModified": modified,
     "image": `${branding.baseUrl}/og-image.png`,
     ...(path ? { "mainEntityOfPage": { "@type": "WebPage", "@id": `${branding.baseUrl}${path}` } } : {}),

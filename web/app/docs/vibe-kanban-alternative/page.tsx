@@ -21,7 +21,8 @@ export default function Page() {
   return (
     <DocPage
       path={path}
-      updated="2026-12-18"
+      updated="2026-12-19"
+      published="2026-12-18"
       title="A Vibe Kanban alternative that is open source and local"
       answer="Vibe Kanban still exists. Its maker, bloop, closed in April 2026 and said the project would live on as community-maintained open source. If you are looking for another open-source tool that runs Claude Code, Codex and other agents in parallel on your own machine, Noyce is a desktop app for Windows, macOS and Linux. The facts about Vibe Kanban below were checked on 18 December 2026."
     >

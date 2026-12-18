@@ -40,6 +40,8 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      updated="2026-12-19"
+      published="2026-12-18"
       title="Auto-resume Claude Code after the usage limit resets"
       answer="In a Noyce chat that has hit its limit, press Resume when it resets. Once Noyce reads that the limit has reset, it gets the Claude Code or Codex session running again and tells you it is ready. It does not type a prompt for you: to have the work carry on unattended, also schedule your next message with Send later for a time after the reset."
     >

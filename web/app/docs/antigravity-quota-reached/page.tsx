@@ -36,6 +36,8 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      updated="2026-12-19"
+      published="2026-12-18"
       title="Antigravity quota reached: what to do next"
       answer="When Antigravity says your quota is reached, check which model pool ran out and when it resets, switch to a model in another pool, or move the task to another agent you already pay for. Noyce shows each Antigravity pool's reset time and can hand the task to Claude Code or Codex with a short briefing."
     >

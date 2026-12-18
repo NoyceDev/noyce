@@ -24,7 +24,8 @@ export default function Page() {
   return (
     <DocPage
       path={path}
-      updated="2026-12-18"
+      updated="2026-12-19"
+      published="2026-12-18"
       title="A Paradev alternative that runs on Windows"
       answer="Paradev, formerly called Superset, has no Windows desktop app yet: its README lists Windows as not yet available. Noyce is an open-source desktop app that runs Claude Code, Codex and Antigravity side by side on Windows, and on macOS and Linux. The facts about Paradev below were checked on 18 December 2026."
     >

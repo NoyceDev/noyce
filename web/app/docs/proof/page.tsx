@@ -18,6 +18,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/proof"
+      updated="2026-12-18"
       title="Attach Proof: Screenshots, Test Output and Logs"
       answer="Proof is evidence attached to a chat that shows a change works: a screenshot, test output, a log or a trace. You or the agent add it, and you mark each item Looks good or Needs work before you open a pull request. Proof is stored in Noyce's own folder, never in your repository."
     >

@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/mcp-tools"
+      updated="2026-12-18"
       title="Noyce Tools for Agents (MCP Server)"
       answer="Noyce gives agents a small set of tools through a local MCP server, noyce mcp-server. With them an agent can read session state and limits, attach proof, drive the browser pane or a connected phone, and propose a handoff. The tools cannot approve anything, read chat text, start agents or change files. Agents started from Noyce get them automatically."
     >

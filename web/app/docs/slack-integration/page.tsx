@@ -91,6 +91,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      updated="2026-12-18"
       title={title}
       answer="To connect Slack to Claude Code, Codex or Antigravity, run the agent in Noyce and add a Slack bot token (xoxb-...) or an incoming webhook URL in Settings, Slack. Noyce then posts to a channel when an agent finishes, needs your input or approval, hits an error, or opens a pull request, and with a bot token agents can post a message after you approve it. This is a setting in Noyce, not a plugin installed into Claude Code, and alerts carry only metadata, never chat text."
     >

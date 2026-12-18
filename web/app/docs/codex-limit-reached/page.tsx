@@ -40,6 +40,8 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      updated="2026-12-19"
+      published="2026-12-18"
       title="Codex weekly limit reached: what are your options?"
       answer="When Codex says you have reached your weekly or 5-hour limit, you can wait for the reset or move the task to another agent you already pay for. Noyce shows when each Codex limit resets and can hand the task to Claude Code or Antigravity with a short briefing, so the work carries on while Codex is locked."
     >
