@@ -294,20 +294,35 @@ const EDIT_TOOLS: [&str; 7] = [
     "move",
     "applypatch",
 ];
-const COMMAND_TOOLS: [&str; 3] = ["bash", "execute", "shell"];
+const COMMAND_TOOLS: [&str; 4] = ["bash", "powershell", "execute", "shell"];
 
-/// Whether a request held for approval in `path` is already covered by the project's level:
-/// the folder-trust screen at any trusted level, edits at `edits`, edits and commands at `full`.
-/// Anything else (web, other tools, asking for more access) still asks.
-pub(crate) fn covers(path: &Path, tool: &str) -> bool {
-    let level = level_for(path);
-    let tool = tool.to_ascii_lowercase();
+/// Whether `tool` held for `agent` is a command from an agent that keeps its own sandbox at
+/// every trusted level below Skip all (Codex `workspace-write`, Antigravity `--sandbox`).
+/// Such an agent asks only to run a command outside that sandbox, so the person decides.
+pub(crate) fn leaves_sandbox(agent: &str, tool: &str) -> bool {
+    matches!(noyce_core::canonical_agent(agent), "codex" | "antigravity")
+        && COMMAND_TOOLS.contains(&tool.to_ascii_lowercase().as_str())
+}
+
+/// Whether a request `agent` holds for approval in `path` is already covered by the project's
+/// level: the folder-trust screen at any trusted level, edits at `edits`, edits and Claude
+/// Code's commands at `full` (its `full` options already allow `Bash` and `PowerShell`), and
+/// everything at an attended `skip_all`. Codex and Antigravity commands ([`leaves_sandbox`]),
+/// other agents' commands and anything else (web, other tools, asking for more access) still
+/// ask. A run nobody watches (`unattended`) never gets Skip all: it is covered as at `full`.
+pub(crate) fn covers(path: &Path, agent: &str, tool: &str, unattended: bool) -> bool {
+    let level = match level_for(path) {
+        Level::SkipAll if unattended => Level::Full,
+        level => level,
+    };
+    let edit = EDIT_TOOLS.contains(&tool.to_ascii_lowercase().as_str());
     match level {
         Level::Ask => false,
-        _ if tool == "trustfolder" => true,
-        Level::Edits => EDIT_TOOLS.contains(&tool.as_str()),
+        _ if tool.eq_ignore_ascii_case("trustfolder") => true,
+        Level::Edits => edit,
         Level::Full => {
-            EDIT_TOOLS.contains(&tool.as_str()) || COMMAND_TOOLS.contains(&tool.as_str())
+            edit || (noyce_core::canonical_agent(agent) == "claude-code"
+                && COMMAND_TOOLS.contains(&tool.to_ascii_lowercase().as_str()))
         }
         Level::SkipAll => true,
     }
@@ -721,6 +736,18 @@ mod tests {
         for agent in ["claude", "codex", "antigravity"] {
             assert!(escalates(&args_for(agent, "/p/skip")), "{agent}");
         }
+        // Held requests: Codex and Antigravity commands go to the person at every level below
+        // Skip all, and an unattended run never gets Skip all's answer-everything.
+        for agent in ["codex", "agy", "antigravity"] {
+            for unattended in [false, true] {
+                for folder in ["/p/ask", "/p/edits", "/p/full", "/p/skip"] {
+                    let held = !covers(Path::new(folder), agent, "execute", unattended);
+                    assert_eq!(held, unattended || folder != "/p/skip", "{agent} {folder}");
+                }
+            }
+        }
+        assert!(covers(Path::new("/p/skip"), "claude", "WebFetch", false));
+        assert!(!covers(Path::new("/p/skip"), "claude", "WebFetch", true));
         cache().write().unwrap().clear();
     }
 
@@ -734,20 +761,37 @@ mod tests {
         ];
         *cache().write().unwrap() = entries.to_vec();
         let path = Path::new;
-        assert!(!covers(path("/p/ask"), "Edit"));
-        assert!(!covers(path("/p/ask"), "TrustFolder"));
+        let covers = |folder, agent, tool| covers(path(folder), agent, tool, false);
+        assert!(!covers("/p/ask", "claude", "Edit"));
+        assert!(!covers("/p/ask", "claude", "TrustFolder"));
         assert!(!answers_in("/p/ask"));
-        assert!(!covers(path("/elsewhere"), "TrustFolder"));
-        assert!(covers(path("/p/edits/src"), "TrustFolder"));
+        assert!(!covers("/elsewhere", "claude", "TrustFolder"));
+        assert!(covers("/p/edits/src", "codex", "TrustFolder"));
         assert!(answers_in("/p/edits"));
-        assert!(covers(path("/p/edits"), "Write"));
-        assert!(covers(path("/p/edits"), "edit"));
-        assert!(!covers(path("/p/edits"), "Bash"));
-        assert!(!covers(path("/p/edits"), "execute"));
-        assert!(covers(path("/p/full"), "Bash"));
-        assert!(covers(path("/p/full"), "execute"));
-        assert!(!covers(path("/p/full"), "WebFetch"));
-        assert!(!covers(path("/p/full"), "Permissions"));
+        assert!(covers("/p/edits", "codex", "Write"));
+        assert!(covers("/p/edits", "antigravity", "edit"));
+        assert!(!covers("/p/edits", "claude-code", "Bash"));
+        assert!(!covers("/p/edits", "agy", "execute"));
+        // Trust fully allows Claude Code's commands, as its `--allowedTools Bash PowerShell`.
+        assert!(covers("/p/full", "claude-code", "Bash"));
+        assert!(covers("/p/full", "claude", "PowerShell"));
+        // Codex and Antigravity ask only to leave their sandbox: the person decides.
+        for agent in ["codex", "agy", "antigravity"] {
+            for tool in ["Bash", "execute", "shell", "PowerShell"] {
+                assert!(!covers("/p/full", agent, tool), "{agent} {tool}");
+                assert!(leaves_sandbox(agent, tool), "{agent} {tool}");
+            }
+            assert!(covers("/p/full", agent, "Edit"), "{agent}");
+        }
+        assert!(!leaves_sandbox("claude-code", "Bash"));
+        // Not widened for agents Noyce sets no permissions for.
+        for agent in ["opencode", "generic-cli:aider", "terminal"] {
+            assert!(!covers("/p/full", agent, "Bash"), "{agent}");
+        }
+        for agent in ["claude-code", "codex", "antigravity"] {
+            assert!(!covers("/p/full", agent, "WebFetch"));
+            assert!(!covers("/p/full", agent, "Permissions"));
+        }
         assert_eq!(
             args_for("claude-code", "/p/full"),
             noyce_pty::project_trust_args("claude", "full")
@@ -885,7 +929,9 @@ mod tests {
             assert!(args_for(agent, &local).is_empty(), "{agent}");
             assert!(args_for(agent, ssh).is_empty(), "{agent}");
         }
-        assert!(!covers(&clone, "Edit") && !covers(&clone, "Bash"));
+        assert!(
+            !covers(&clone, "claude", "Edit", false) && !covers(&clone, "claude", "Bash", false)
+        );
         // An SSH chat in a worktree Noyce cut reads the repository it was cut from.
         let tree = "/home/dev/.noyce/worktrees/checkouts/ssh-1/widgets";
         {
