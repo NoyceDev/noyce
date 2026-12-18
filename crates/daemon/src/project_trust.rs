@@ -275,8 +275,9 @@ pub(crate) fn unwatched_env(host: &str, agent: &str, repo: &Path) -> Option<(Str
 /// started with, as [`launch_level`] or [`unwatched_env`] noted it: `None` when no host is
 /// found or it noted none. A host that did not know its agent's chat yet is found by the
 /// daemon's binding. Until that binding exists (a fresh chat whose transcript is not read
-/// yet), a live host of `agent` in `path` that knows no chat and started below Skip all may be
-/// the one asking, so its level is taken: that only ever asks the person more.
+/// yet), any live host of `agent` in `path` that knows no chat and started below Skip all may
+/// be the one asking, so its level is taken, Trust edits or Trust fully first when several
+/// could be: that only ever asks the person more.
 pub(crate) fn launched_with(
     db: &Database,
     agent: &str,
@@ -318,7 +319,9 @@ pub(crate) fn launched_with(
                     .iter()
                     .any(|folder| within(folder, &root))
         })
-        .find_map(|host| launched_level(&host.session_id).filter(|level| *level != Level::SkipAll))
+        .filter_map(|host| launched_level(&host.session_id).filter(|level| *level != Level::SkipAll))
+        // Any of them may be asking: one at its trust flags sends the edit to the person.
+        .max_by_key(|level| matches!(level, Level::Edits | Level::Full))
 }
 
 /// Whether an agent that started with `launched` holds `tool` by its own choice: at Trust edits
@@ -1132,6 +1135,55 @@ mod tests {
         assert!(!started_below_skip_all(&db, "claude", "new-chat", &folder));
         for id in ["clicked", "fresh-auto"] {
             gone(id);
+        }
+        cache().write().unwrap().clear();
+    }
+
+    /// Two fresh chats of one agent in one project, neither bound to its host yet: one host
+    /// started at Ask, the other after the level was raised. Either may be the one asking, so
+    /// the held edit goes to the person whichever host is listed first.
+    #[tokio::test]
+    async fn an_unsure_fresh_host_sends_a_held_edit_to_the_person() {
+        let _turn = SHARED.lock().await;
+        let db = Database::open_in_memory().expect("db");
+        let dir = tempfile::tempdir().expect("dir");
+        let folder = dir.path().canonicalize().expect("real");
+        let folder = folder.to_string_lossy().into_owned();
+        *cache().write().unwrap() = vec![entry(&folder, Level::Edits)];
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        for agent in ["claude-code", "codex", "antigravity"] {
+            let hosts = [format!("unsure-a-{agent}"), format!("unsure-b-{agent}")];
+            for id in &hosts {
+                noyce_pty::save_session_record(&noyce_pty::SessionRecord {
+                    session_id: id.clone(),
+                    agent: agent.into(),
+                    repo_path: folder.clone(),
+                    model: None,
+                    host_pid: std::process::id(),
+                    child_pid: std::process::id(),
+                    port: 1,
+                    token: "fixture".into(),
+                    started_at: chrono::Utc::now().to_rfc3339(),
+                    native_id: None,
+                    first_input_at: None,
+                })
+                .expect("live host");
+            }
+            let held = |first: Level, second: Level| {
+                std::fs::write(launch_record(&hosts[0]), first.as_str()).expect("note");
+                std::fs::write(launch_record(&hosts[1]), second.as_str()).expect("note");
+                asks_by_choice(launched_with(&db, agent, "brand-new", &folder), "Edit")
+            };
+            for flags in [Level::Edits, Level::Full] {
+                assert!(held(Level::Ask, flags), "{agent} Ask then {flags:?}");
+                assert!(held(flags, Level::Ask), "{agent} {flags:?} then Ask");
+            }
+            // Both started at Ask: the level answers, as for one host.
+            assert!(!held(Level::Ask, Level::Ask), "{agent}");
+            for id in &hosts {
+                let _ = std::fs::remove_file(launch_record(id));
+                let _ = std::fs::remove_file(noyce_pty::session_file_path(id));
+            }
         }
         cache().write().unwrap().clear();
     }
