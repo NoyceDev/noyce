@@ -85,6 +85,13 @@ test('Edit fills the same form from a saved task', () => {
   assert.deepEqual(req.interval_minutes, 360);
   assert.equal(req.model, 'gemini-4-hydrogen-high');
   assert.equal(toRequest(defaultForm(), 0).model, null);
+  // Where it runs: this computer unless the task names an SSH machine.
+  assert.equal(form.machine, '');
+  assert.equal(req.machine_id, null);
+  const onVm = formFromJob({ ...job, machine_id: 'vm1', repo: '/home/ubuntu/app' });
+  assert.equal(onVm.machine, 'vm1');
+  assert.equal(toRequest(onVm, 0).machine_id, 'vm1');
+  assert.equal(toRequest(onVm, 0).repo, '/home/ubuntu/app');
   const tasks = read('app-ui/screens/automations/ScheduledTasksTab.tsx');
   assert.match(tasks, /aria-label="Model"/);
 });

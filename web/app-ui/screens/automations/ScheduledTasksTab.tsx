@@ -7,6 +7,7 @@ import { Select, SelectOption } from '../../ui/Select';
 import { LoadingState, SkRows } from '../../ui/Skeleton';
 import { Switch } from '../Settings';
 import { openProjectTrust } from '../../ui/ProjectTrust';
+import { RunsOnSelect, useSshMachines } from '../../ui/RunsOn';
 import {
   AGENT_NAMES, type AgentId, type FieldErrors, type FormState, type Job, type Run, TIMEOUTS, type Trust, type When,
   defaultForm, describeSchedule, formFromJob, formatWhen, isPullRequestWhen, lastRunByTask,
@@ -39,6 +40,10 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
   const [trust, setTrust] = useState<Trust | null>(null);
   const [models, setModels] = useState<Model[]>([]);
   const [now, setNow] = useState(() => new Date());
+  const machines = useSshMachines(source);
+  const machine = machines.find((m) => m.id === form.machine) ?? null;
+  // On a machine, the agents its last Test found; this computer has every agent.
+  const agentIds = (Object.keys(AGENT_NAMES) as AgentId[]).filter((a) => !machine || machine.agents.includes(a));
 
   const load = useCallback(() => {
     setLoadError('');
@@ -65,7 +70,8 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
   useEffect(() => {
     // The project's trust setting, so the form can say what a run may do on its own.
     const repo = form.repo.trim();
-    if (!editing || !repo) { setTrust(null); return undefined; }
+    // A folder on an SSH machine has no trust setting here to read.
+    if (!editing || !repo || form.machine) { setTrust(null); return undefined; }
     const timer = window.setTimeout(() => {
       source.command({ type: 'project_trust_get', repo }, 'project_trust', 5000)
         .then((reply) => setTrust(['ask', 'edits', 'full'].includes(String(reply.trust)) ? (reply.trust as Trust) : null))
@@ -78,7 +84,7 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
     };
     window.addEventListener('noyce:project-trust-changed', changed);
     return () => { window.clearTimeout(timer); window.removeEventListener('noyce:project-trust-changed', changed); };
-  }, [source, form.repo, editing]);
+  }, [source, form.repo, form.machine, editing]);
   const line = trustLine(trust);
 
   const live = (jobs ?? []).filter((job) => !job.cancelled);
@@ -126,6 +132,18 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
       .catch((e: Error) => setFormError(`Could not open the folder picker: ${e.message}. Type the folder path instead.`));
   };
 
+  // A machine's runs start in its project folder there, as a chat started on it does.
+  const pickMachine = (id: string) => {
+    const on = machines.find((m) => m.id === id);
+    setForm((f) => ({
+      ...f,
+      machine: id,
+      repo: on ? on.folder || '' : (f.machine ? '' : f.repo),
+      agent: on && !on.agents.includes(f.agent) ? ((on.agents.find((a) => a in AGENT_NAMES) as AgentId | undefined) ?? f.agent) : f.agent,
+      model: on && !on.agents.includes(f.agent) ? '' : f.model,
+    }));
+  };
+
   const preview = previewNextRun(form, now);
   const formOpen = editing !== null;
 
@@ -152,7 +170,7 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
             </Field>
             <div className="auto-pair">
               <Field label="Agent">
-                {(id) => <Select id={id} aria-label="Agent" value={form.agent} onValueChange={(v) => setForm((f) => ({ ...f, agent: v as AgentId, model: '' }))}>{(Object.keys(AGENT_NAMES) as AgentId[]).map((a) => <SelectOption key={a} value={a}>{AGENT_NAMES[a]}</SelectOption>)}</Select>}
+                {(id) => <Select id={id} aria-label="Agent" value={form.agent} onValueChange={(v) => setForm((f) => ({ ...f, agent: v as AgentId, model: '' }))}>{agentIds.map((a) => <SelectOption key={a} value={a}>{AGENT_NAMES[a]}</SelectOption>)}</Select>}
               </Field>
               <Field label="Model">
                 {(id) => (
@@ -171,7 +189,12 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
 
           <fieldset className="auto-form-section">
             <legend>Where</legend>
-            <Field label="Project folder" hint="Each run works in its own copy of this folder (a Git worktree), so your checkout is not touched." error={show('repo')}>
+            {(machines.length > 0 || form.machine) && (
+              <Field label="Runs on" hint={machine ? `Starts in ${machine.folder || 'the project folder'} on ${machine.name}, in its own worktree there. The machine must be on and reachable at run time.` : undefined}>
+                {(id) => <RunsOnSelect id={id} machines={machines} value={form.machine} onChange={pickMachine} />}
+              </Field>
+            )}
+            {!form.machine && <Field label="Project folder" hint="Each run works in its own copy of this folder (a Git worktree), so your checkout is not touched." error={show('repo')}>
               {(id, described) => (
                 <div className="auto-inline">
                   <input id={id} aria-describedby={described} aria-invalid={Boolean(show('repo'))} type="text" placeholder="Full path to a Git project" value={form.repo} onChange={(e) => set('repo', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, repo: true }))} />
@@ -179,7 +202,7 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
                   {source.kind === 'local' && <button type="button" className="btn outline" onClick={browse}>Browse</button>}
                 </div>
               )}
-            </Field>
+            </Field>}
           </fieldset>
 
           <fieldset className="auto-form-section">
@@ -210,7 +233,7 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
             <p className="auto-hint">Changes stay in their own worktree until you merge them, so your project is safe either way.</p>
             <p className={`auto-trust${line.warn ? ' warn' : ''}`} role="status">
               {line.text}{' '}
-              {source.kind === 'local' && form.repo.trim() && <button type="button" className="link-btn" onClick={() => openProjectTrust(form.repo.trim())}>Change</button>}
+              {source.kind === 'local' && form.repo.trim() && !form.machine && <button type="button" className="link-btn" onClick={() => openProjectTrust(form.repo.trim())}>Change</button>}
             </p>
             <div className="auto-switch-row">
               <div className="grow"><div id="sched-ask-label">Ask me before each run</div><div className="auto-hint">Off: each run starts on its own at its time. On: each run waits in Runs until you approve it.</div></div>
@@ -278,7 +301,7 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
                     {!job.paused && <span>{pr ? 'Checks GitHub every 2 minutes' : `Next: ${formatWhen(new Date(job.next_run_at), now)}`}</span>}
                     {last && <button type="button" className="link-btn" onClick={onShowRuns}>Last run: {runView(last).label}{last.finished_at ? `, ${formatWhen(new Date(last.finished_at), now)}` : ''}</button>}
                   </div>
-                  <div className="faint small auto-item-folder" title={job.repo}>{job.repo}</div>
+                  <div className="faint small auto-item-folder" title={job.repo}>{job.machine_id ? `${job.repo} on ${machines.find((m) => m.id === job.machine_id)?.name ?? 'an SSH machine'}` : job.repo}</div>
                   {skip && <div className="auto-item-skip small">{skip}</div>}
                 </div>
                 <div className="auto-item-actions">

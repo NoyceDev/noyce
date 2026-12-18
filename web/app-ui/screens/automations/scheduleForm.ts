@@ -29,6 +29,8 @@ export type Job = {
   timeout_minutes?: number;
   missed?: Missed;
   last_skip?: { at: string; reason: string; detail?: string | null } | null;
+  /** The SSH machine runs start on; absent for this computer. */
+  machine_id?: string | null;
 };
 
 /** One run as the desktop sends it (`automation_runs_list`). */
@@ -69,6 +71,8 @@ export type FormState = {
   askFirst: boolean;
   timeout: string;
   missed: Missed;
+  /** '' is this computer, else the SSH machine's id; `repo` is then the folder there. */
+  machine: string;
 };
 
 export const AGENT_NAMES: Record<AgentId, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
@@ -80,7 +84,7 @@ export const MIN_MINUTES = 5;
 export const MAX_MINUTES = 10080;
 
 export function defaultForm(): FormState {
-  return { name: '', agent: 'claude-code', model: '', repo: '', prompt: '', when: 'daily', every: '1', unit: 'hours', time: '09:00', access: 'project', askFirst: false, timeout: '60', missed: 'run_once' };
+  return { name: '', agent: 'claude-code', model: '', repo: '', prompt: '', when: 'daily', every: '1', unit: 'hours', time: '09:00', access: 'project', askFirst: false, timeout: '60', missed: 'run_once', machine: '' };
 }
 
 const PR_WHENS: When[] = ['pr_opened', 'pr_check_failed', 'pr_review_requested'];
@@ -107,6 +111,7 @@ export function formFromJob(job: Job): FormState {
     askFirst: job.ask_before_run === true,
     timeout: String(job.timeout_minutes ?? 60),
     missed: job.missed === 'skip' ? 'skip' : 'run_once',
+    machine: job.machine_id || '',
   };
 }
 
@@ -166,6 +171,7 @@ export function toRequest(state: FormState, timezoneOffsetMinutes: number): Reco
     access: state.access,
     timeout_minutes: Number(state.timeout) || 60,
     missed: state.missed,
+    machine_id: state.machine || null,
   };
 }
 
