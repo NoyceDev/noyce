@@ -13,7 +13,7 @@ type Pod = { name: string; namespace: string; ready_containers: number; total_co
   restarts: number; status_text: string; age_seconds?: number };
 type Docker = { available: boolean; containers: Container[]; notice?: string };
 type Kubernetes = { available: boolean; context?: string; pods: Pod[]; notice?: string };
-type Machine = { id: string; name: string; docker: Docker; kubernetes: Kubernetes };
+type Machine = { id: string; name: string; checking?: boolean; checked_at?: string; docker?: Docker; kubernetes?: Kubernetes };
 type Snapshot = { chats: RunningChat[]; observedAt: string; docker?: Docker; kubernetes?: Kubernetes; machines: Machine[] };
 
 const UNAVAILABLE = 'Running status unavailable. Refresh to retry.';
@@ -24,7 +24,11 @@ function groups<T>(items: T[], key: (item: T) => string): [string, T[]][] {
   return [...out];
 }
 
-const age = (seconds?: number) => (seconds == null ? '' : `${formatElapsedSeconds(seconds)} old`);
+/** Whole minutes, hours or days, so it reads right next to Docker's own "Up 3 hours". */
+function since(seconds: number) {
+  const [n, unit] = seconds < 3600 ? [Math.floor(seconds / 60), 'minute'] : seconds < 86400 ? [Math.floor(seconds / 3600), 'hour'] : [Math.floor(seconds / 86400), 'day'];
+  return n < 1 ? 'less than a minute ago' : `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+}
 
 type Heading = 'h3' | 'h4';
 
@@ -39,7 +43,7 @@ function DockerList({ docker, onStop, H }: { docker?: Docker; onStop: (c: Contai
       <ul>{list.map(c => <li key={`${c.engine ?? ''}:${c.id}`}>
         <div className="running-what"><span className="running-name">{c.name}</span><span className="faint small ellipsis">{c.image}</span></div>
         <div className="running-meta faint small">
-          <span>{c.status}</span>{c.age_seconds != null && <span>{age(c.age_seconds)}</span>}
+          <span>{c.status}</span>{c.age_seconds != null && <span>Created {since(c.age_seconds)}</span>}
           {c.engine?.startsWith('wsl:') && <span>WSL: {c.engine.slice(4)}</span>}
           {c.ports.map(p => <code key={p}>{p}</code>)}
         </div>
@@ -62,7 +66,7 @@ function PodList({ kube, H }: { kube?: Kubernetes; H: Heading }) {
         <div className="running-what"><span className="running-name">{p.name}</span></div>
         <div className="running-meta faint small">
           <span>{p.status_text}</span><span>{p.ready_containers}/{p.total_containers} ready</span>
-          {p.restarts > 0 && <span>{p.restarts} restarts</span>}{p.age_seconds != null && <span>{age(p.age_seconds)}</span>}
+          {p.restarts > 0 && <span>{p.restarts} restarts</span>}{p.age_seconds != null && <span>Started {since(p.age_seconds)}</span>}
         </div>
       </li>)}</ul>
     </div>)}
@@ -94,7 +98,7 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
         setError('');
       } catch (cause) {
         if (stopped) return;
-        setSnap(null);
+        // The last snapshot stays, under the error, until a read works again.
         setError(cause instanceof Error ? cause.message : UNAVAILABLE);
       }
       if (!stopped) timer = setTimeout(load, 10000);
@@ -125,7 +129,8 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
           <button type="button" className="btn outline" onClick={() => setRefresh(n => n + 1)}>Refresh</button>
         </div>
         {notice && <p role="status" className="small">{notice}</p>}
-        {error ? <p role="status">{error}</p> : snap === null ? <p role="status">Checking what is running...</p> : <>
+        {error && <p role="status">{error}{snap && ' Showing the last snapshot.'}</p>}
+        {snap === null ? !error && <p role="status">Checking what is running...</p> : <>
           {snap.observedAt && <p className="faint small">Snapshot at <time dateTime={snap.observedAt}>{new Date(snap.observedAt).toLocaleTimeString()}</time>. Which chat a process belongs to is worked out from its parent processes.</p>}
           <section className="running-section" aria-labelledby="running-chats">
             <h2 id="running-chats">Chats</h2>
@@ -148,10 +153,13 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
           </section>
           {snap.machines.map(machine => <section key={machine.id} className="running-section" aria-labelledby={`running-machine-${machine.id}`}>
             <h2 id={`running-machine-${machine.id}`}>On {machine.name}</h2>
+            {machine.checking ? <p role="status" className="faint small">Still checking {machine.name}. Its containers and pods show here once it answers.</p> : <>
+            {machine.checked_at && <p className="faint small">Checked at <time dateTime={machine.checked_at}>{new Date(machine.checked_at).toLocaleTimeString()}</time>.</p>}
             <h3 className="running-sub">Containers</h3>
             <DockerList docker={machine.docker} onStop={askStop} H="h4" />
             <h3 className="running-sub">Kubernetes pods</h3>
             <PodList kube={machine.kubernetes} H="h4" />
+            </>}
           </section>)}
         </>}
       </div>

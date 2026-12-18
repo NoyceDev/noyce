@@ -204,21 +204,138 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
     };
     let (inputs, places) = payload;
     let (folders, machines) = places.map_or((None, Vec::new()), |(f, m)| (Some(f), m));
-    // This computer and every machine are read at the same time; each machine fails open alone.
-    let here = tokio::task::spawn_blocking(move || inspect_with_containers(inputs, all, folders));
-    let there = futures_util::future::join_all(
-        machines
-            .into_iter()
-            .map(|(target, folders)| machine_containers(target, folders)),
-    );
-    let (here, there) = tokio::join!(here, there);
+    // Machines are read in the background, so this computer's snapshot never waits on one; a
+    // machine that answers while this computer is read is in this reply, a slower one in the next.
+    refresh_machines(&machines);
+    let here =
+        tokio::task::spawn_blocking(move || inspect_with_containers(inputs, all, folders)).await;
     let mut out = here.unwrap_or_else(
         |_| json!({"type":"error","message":"Running inspection stopped. Refresh to retry."}),
     );
     if out["type"] == "running" && out.get("docker").is_some() {
-        out["machines"] = Value::Array(there);
+        out["machines"] = Value::Array(machine_replies(machines));
     }
     out
+}
+
+/// A machine's last read, kept between polls.
+struct MachineRead {
+    /// The address it was read at: an edited machine starts afresh.
+    address: String,
+    /// Its containers and pods, and when they were read.
+    last: Option<(DockerSnapshot, K8sSnapshot, String)>,
+    reading: bool,
+    /// When the last read started, and how many reads in a row could not reach it.
+    started: Option<std::time::Instant>,
+    unreachable: u32,
+}
+
+static MACHINE_READS: std::sync::Mutex<Vec<(String, MachineRead)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// How long after a read starts the next one may: every poll for a machine that answers, then
+/// 30 seconds doubling to 5 minutes for one that cannot be reached, so an unreachable machine
+/// does not hold an ssh connection attempt open all the time.
+fn read_interval(unreachable: u32) -> std::time::Duration {
+    let backoff = 30_u64.saturating_mul(1 << unreachable.saturating_sub(1).min(4));
+    std::time::Duration::from_secs(if unreachable == 0 {
+        5
+    } else {
+        backoff.min(300)
+    })
+}
+
+fn address(target: &crate::ssh::SshTarget) -> String {
+    format!("{:?}", (&target.host, &target.user, target.port))
+}
+
+/// Starts a background read of every machine whose last read is old enough, one at a time each.
+fn refresh_machines(machines: &[(crate::ssh::SshTarget, Vec<String>)]) {
+    let Ok(mut reads) = MACHINE_READS.lock() else {
+        return;
+    };
+    reads.retain(|(id, _)| machines.iter().any(|(target, _)| &target.id == id));
+    for (target, _) in machines {
+        let here = address(target);
+        let index = match reads.iter().position(|(id, _)| id == &target.id) {
+            Some(index) if reads[index].1.address == here => index,
+            found => {
+                let fresh = MachineRead {
+                    address: here,
+                    last: None,
+                    reading: false,
+                    started: None,
+                    unreachable: 0,
+                };
+                if let Some(index) = found {
+                    reads[index].1 = fresh;
+                    index
+                } else {
+                    reads.push((target.id.clone(), fresh));
+                    reads.len() - 1
+                }
+            }
+        };
+        let read = &mut reads[index].1;
+        let due = read
+            .started
+            .is_none_or(|at| at.elapsed() >= read_interval(read.unreachable));
+        if read.reading || !due {
+            continue;
+        }
+        read.reading = true;
+        read.started = Some(std::time::Instant::now());
+        let target = target.clone();
+        tokio::spawn(async move {
+            let result = read_machine(&target, false).await;
+            let at = chrono::Utc::now().to_rfc3339();
+            let Ok(mut reads) = MACHINE_READS.lock() else {
+                return;
+            };
+            let Some((_, read)) = reads
+                .iter_mut()
+                .find(|(id, read)| id == &target.id && read.address == address(&target))
+            else {
+                return;
+            };
+            read.reading = false;
+            read.unreachable = if result.is_ok() {
+                0
+            } else {
+                read.unreachable.saturating_add(1)
+            };
+            let (docker, kubernetes) = result.unwrap_or_else(|message| failed(&message));
+            read.last = Some((docker, kubernetes, at));
+        });
+    }
+}
+
+/// Each machine's last read, stamped with its projects now, or `checking` before its first read
+/// has answered.
+fn machine_replies(machines: Vec<(crate::ssh::SshTarget, Vec<String>)>) -> Vec<Value> {
+    let reads = MACHINE_READS.lock().ok();
+    machines
+        .into_iter()
+        .map(|(target, folders)| {
+            let name = crate::ssh::machine_name(&target);
+            let last = reads.as_ref().and_then(|reads| {
+                reads
+                    .iter()
+                    .find(|(id, read)| id == &target.id && read.address == address(&target))
+                    .and_then(|(_, read)| read.last.clone())
+            });
+            let Some((mut docker, mut kubernetes, at)) = last else {
+                return json!({"id": target.id, "name": name, "checking": true});
+            };
+            let engine = format!("ssh:{}", target.id);
+            for container in &mut docker.containers {
+                container.engine.clone_from(&engine);
+            }
+            stamp(&mut docker, &mut kubernetes, &folders);
+            json!({"id": target.id, "name": name, "checked_at": at,
+                "docker": docker, "kubernetes": kubernetes})
+        })
+        .collect()
 }
 
 /// Gives each container its age and the daemon's stop decision, and each pod its age.
@@ -233,19 +350,21 @@ fn stamp(docker: &mut DockerSnapshot, kubernetes: &mut K8sSnapshot, folders: &[S
     }
 }
 
+fn failed(message: &str) -> (DockerSnapshot, K8sSnapshot) {
+    (
+        DockerSnapshot::unavailable(message),
+        K8sSnapshot::unavailable(None, message),
+    )
+}
+
 /// One machine's containers and pods, read with one ssh command through the shared connection.
-/// A machine that is off, unreachable or slow says so in its own snapshots.
+/// A machine that answered says what it could not read in its own snapshots; one that could not
+/// be reached (off, unreachable or slow) is an error in plain words.
 async fn read_machine(
     target: &crate::ssh::SshTarget,
     docker_only: bool,
-) -> (DockerSnapshot, K8sSnapshot) {
+) -> Result<(DockerSnapshot, K8sSnapshot), String> {
     let args: &[&str] = if docker_only { &["docker-only"] } else { &[] };
-    let failed = |message: String| {
-        (
-            DockerSnapshot::unavailable(message.clone()),
-            K8sSnapshot::unavailable(None, message),
-        )
-    };
     match crate::ssh_remote::run_raw(
         target,
         noyce_core::containers::MACHINE_SNAPSHOT_SCRIPT,
@@ -255,33 +374,20 @@ async fn read_machine(
     )
     .await
     {
-        Ok(ran) => noyce_core::containers::parse_machine_snapshot(&String::from_utf8_lossy(
-            &ran.stdout,
-        ))
+        Ok(ran) => Ok(noyce_core::containers::parse_machine_snapshot(
+            &String::from_utf8_lossy(&ran.stdout),
+        )
         .unwrap_or_else(|| {
-            failed(format!(
+            failed(&format!(
                 "{} answered, but Noyce could not read what runs there. It needs a POSIX sh on that machine.",
                 crate::ssh::machine_name(target)
             ))
-        }),
-        Err(error) => failed(
-            error.reply()["message"]
-                .as_str()
-                .unwrap_or("Noyce could not reach that machine.")
-                .to_owned(),
-        ),
+        })),
+        Err(error) => Err(error.reply()["message"]
+            .as_str()
+            .unwrap_or("Noyce could not reach that machine.")
+            .to_owned()),
     }
-}
-
-async fn machine_containers(target: crate::ssh::SshTarget, folders: Vec<String>) -> Value {
-    let (mut docker, mut kubernetes) = read_machine(&target, false).await;
-    let engine = format!("ssh:{}", target.id);
-    for container in &mut docker.containers {
-        container.engine.clone_from(&engine);
-    }
-    stamp(&mut docker, &mut kubernetes, &folders);
-    json!({"id": target.id, "name": crate::ssh::machine_name(&target),
-        "docker": docker, "kubernetes": kubernetes})
 }
 
 #[cfg(test)]
@@ -466,7 +572,10 @@ async fn stop_on_machine(db: &Arc<Mutex<Database>>, machine: String, id: String)
     else {
         return json!({"type":"error","message":"That machine is no longer saved, or no chat ran there, so nothing was stopped."});
     };
-    let (docker, _) = read_machine(&target, true).await;
+    let docker = match read_machine(&target, true).await {
+        Ok((docker, _)) => docker,
+        Err(message) => return json!({"type":"error","message":message}),
+    };
     let Some(container) = docker.containers.iter().find(|c| c.id == id) else {
         let message = docker.notice.unwrap_or_else(|| {
             "That container is no longer running. Refresh to see what is.".to_owned()
@@ -800,6 +909,8 @@ mod tests {
             tool(
                 "podman",
                 r#"if [ "$1" = stop ]; then echo "$@" > "$0.stopped"; exit 0; fi
+# A slow machine: this computer's snapshot must not wait for it.
+/bin/sleep 2
 echo '[{"Id":"5e6f7a8b9c0d1e2f","Names":["shop_web_1"],"Image":"node:22","State":"running","Status":"Up 2 minutes","Labels":{"com.docker.compose.project":"shop","com.docker.compose.project.working_dir":"/srv/shop"}},{"Id":"0a1b2c3d4e5f","Names":["by_hand"],"Image":"redis","State":"running","Status":"Up 1 hour"}]'
 "#,
             );
@@ -847,14 +958,32 @@ echo '{"kind":"List","items":[{"metadata":{"name":"api-1","namespace":"shop"},"s
                 )
                 .unwrap();
         }
-        let reply = command(&db, &json!({"type": "running"})).await;
-        let machines = reply["machines"].as_array().expect("machines");
+        let started = std::time::Instant::now();
+        let first = command(&db, &json!({"type": "running"})).await;
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(1500),
+            "this computer's snapshot waited {:?} for a machine",
+            started.elapsed()
+        );
+        let machines = first["machines"].as_array().expect("machines");
         assert_eq!(
             machines.len(),
             1,
-            "a machine with no chat is not read: {reply}"
+            "a machine with no chat is not read: {first}"
         );
-        let vm = &machines[0];
+        // Still being read: it says so, and never reads as a machine with nothing running.
+        assert_eq!(machines[0]["checking"], true, "{first}");
+        assert!(machines[0].get("docker").is_none(), "{first}");
+        let mut reply = first;
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            reply = command(&db, &json!({"type": "running"})).await;
+            if reply["machines"][0].get("docker").is_some() {
+                break;
+            }
+        }
+        let vm = &reply["machines"][0];
+        assert!(vm["checked_at"].is_string(), "{vm}");
         assert_eq!(
             (vm["id"].as_str(), vm["name"].as_str()),
             (Some("vm"), Some("Lab VM"))
@@ -884,6 +1013,17 @@ echo '{"kind":"List","items":[{"metadata":{"name":"api-1","namespace":"shop"},"s
         assert_eq!(stopped["type"], "running_container_stop", "{stopped}");
         let args = std::fs::read_to_string(Path::new(&bin).join("podman.stopped")).unwrap();
         assert_eq!(args.trim(), "stop --time 10 5e6f7a8b9c0d");
+    }
+
+    /// A machine that answers is read every poll; one that cannot be reached waits longer each
+    /// time, up to five minutes.
+    #[test]
+    fn unreachable_machines_are_read_less_often() {
+        let secs = |n| read_interval(n).as_secs();
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5, 60].map(secs),
+            [5, 30, 60, 120, 240, 300, 300]
+        );
     }
 
     #[tokio::test]

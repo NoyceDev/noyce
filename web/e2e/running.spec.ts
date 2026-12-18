@@ -107,6 +107,7 @@ for (const width of [1200, 390]) {
           docker: { available: true, trust: 'exact', containers: [
             ...(stopped ? [] : [{ id: 'b0e74ecf17b4', name: 'shop-api-1', image: 'ghcr.io/example/api:1.4.2', state: 'running', status: 'Up 37 minutes (healthy)', ports: ['0.0.0.0:8080->8080/tcp'], project: 'shop', age_seconds: 7200, stoppable: true, trust: 'exact' }]),
             { id: 'aa11bb22cc33', name: 'k8s_coredns_coredns', image: 'registry.k8s.io/coredns/coredns:v1.11.3', state: 'running', status: 'Up 8 days', ports: [], stoppable: false, trust: 'exact' },
+            { id: 'cc44dd55ee66', name: 'old-db', image: 'postgres:16', state: 'running', status: 'Up 3 hours', ports: [], age_seconds: 287 * 3600 + 60, stoppable: false, trust: 'exact' },
           ] },
           kubernetes: { available: true, trust: 'exact', context: 'kind-dev', pods: [
             { name: 'worker-5f9b7c8d9-abcde', namespace: 'shop', phase: 'Running', ready_containers: 0, total_containers: 1, restarts: 12, status_text: 'CrashLoopBackOff', age_seconds: 3600, trust: 'exact' },
@@ -121,7 +122,11 @@ for (const width of [1200, 390]) {
     await expect(main.getByText('shop-api-1')).toBeVisible();
     await expect(main.getByText('Compose project shop')).toBeVisible();
     await expect(main.getByText('0.0.0.0:8080->8080/tcp')).toBeVisible();
-    await expect(main.getByText('2h old').first()).toBeVisible();
+    await expect(main.getByText('Created 2 hours ago')).toBeVisible();
+    await expect(main.getByText('Started 1 hour ago')).toBeVisible();
+    // A long-lived container reads in days, as created, next to Docker's own "Up 3 hours".
+    await expect(main.getByText('Created 11 days ago')).toBeVisible();
+    await expect(main.getByText(/287h/)).toHaveCount(0);
     await expect(main.getByText('CrashLoopBackOff')).toBeVisible();
     await expect(main.getByText('0/1 ready')).toBeVisible();
     await expect(main.getByText('Namespace shop')).toBeVisible();
@@ -169,6 +174,7 @@ for (const width of [1200, 390]) {
               kubernetes: { available: true, trust: 'exact', context: 'k3s-lab', pods: [
                 { name: 'api-7c9d', namespace: 'shop', phase: 'Running', ready_containers: 1, total_containers: 1, restarts: 0, status_text: 'Running', trust: 'exact' },
               ] } },
+            { id: 'new', name: 'New box', checking: true },
             { id: 'off', name: 'Old box',
               docker: { available: false, containers: [], trust: 'unknown', notice: 'Old box did not answer within 12 seconds. Check that the machine is on and your network or VPN works, then try again.' },
               kubernetes: { available: false, pods: [], trust: 'unknown', notice: 'Old box did not answer within 12 seconds. Check that the machine is on and your network or VPN works, then try again.' } },
@@ -189,6 +195,11 @@ for (const width of [1200, 390]) {
     const off = main.getByRole('region', { name: 'On Old box' });
     await expect(off.getByText('did not answer within 12 seconds').first()).toBeVisible();
     await expect(off.getByText('No running containers.')).toHaveCount(0);
+    // A machine still being read says so instead of holding up the page or reading as empty.
+    const fresh = main.getByRole('region', { name: 'On New box' });
+    await expect(fresh.getByText('Still checking New box.', { exact: false })).toBeVisible();
+    await expect(fresh.getByText('No running containers.')).toHaveCount(0);
+    await expect(fresh.getByText('Not checked.')).toHaveCount(0);
     // Stop only for the project's container, after confirmation, sent to that machine.
     await expect(main.getByRole('button', { name: /^Stop / })).toHaveCount(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
@@ -221,6 +232,38 @@ for (const width of [1200, 390]) {
     await expect(main.getByText('Docker is installed but not running.', { exact: false })).toBeVisible();
     await expect(main.getByText('kubectl is not installed', { exact: false })).toBeVisible();
     await expect(main.getByText(/\b0 (containers|pods)\b/)).toHaveCount(0);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  });
+
+  test(`Running page keeps the last snapshot when a later read fails at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    let reads = 0;
+    await page.route(`${origin}/**`, route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/') return route.fulfill({ path: path.join(assets, 'app-ui.html') });
+      if (url.pathname === '/app/app.js') return route.fulfill({ path: path.join(assets, 'app-ui.js') });
+      if (url.pathname === '/app/app.css') return route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css') });
+      if (url.pathname === '/api/v1/sessions') return route.fulfill({ json: { sessions: [] } });
+      if (url.pathname === '/api/v1/command') {
+        const request = route.request().postDataJSON();
+        if (request.type === 'running') {
+          reads += 1;
+          if (reads > 1) return route.fulfill({ json: { type: 'error', message: 'Running status unavailable. Refresh to retry.' } });
+          return route.fulfill({ json: { type: 'running', observed_at: '2026-12-18T02:00:00Z', chats: [],
+            docker: { available: true, trust: 'exact', containers: [{ id: 'b0e74ecf17b4', name: 'shop-api-1', image: 'api:1', state: 'running', status: 'Up 1 minute', ports: [], stoppable: false, trust: 'exact' }] },
+            kubernetes: { available: false, pods: [], trust: 'unknown', notice: 'kubectl is not installed on this computer, or Noyce cannot find it on the PATH.' } } });
+        }
+        return route.fulfill({ json: { type: request.type } });
+      }
+      return route.fulfill({ status: 404 });
+    });
+    await page.goto(`${origin}/#/running`);
+    const main = page.getByRole('main', { name: 'Running' });
+    await expect(main.getByText('shop-api-1')).toBeVisible();
+    await main.getByRole('button', { name: 'Refresh' }).click();
+    // One failed read says so above what was last seen; it does not blank the page.
+    await expect(main.getByText('Running status unavailable. Refresh to retry. Showing the last snapshot.')).toBeVisible();
+    await expect(main.getByText('shop-api-1')).toBeVisible();
     await page.unrouteAll({ behavior: 'ignoreErrors' });
   });
 }
