@@ -2268,9 +2268,11 @@ fn permission_marks(agent: &str) -> &'static [&'static str] {
     }
 }
 
-/// A terminal host (`generic-cli`, how every agent on an SSH machine runs) does not know which
-/// agent it shows. It knows the folder questions of Claude Code, Codex and Antigravity, in words
-/// no other screen uses (Gemini's "Do you trust this folder?" menu is left alone).
+/// A terminal host (`generic-cli`) that was not told which agent it shows. An SSH agent chat names
+/// its agent (`GenericLaunch::screen_agent`) and is read by that agent's own rules; this covers a
+/// terminal with no named agent. It knows the folder questions of Claude Code, Codex and
+/// Antigravity, in words no other screen uses (Gemini's "Do you trust this folder?" menu is left
+/// alone).
 const TERMINAL_TRUST_MARKS: &[&str] = &[
     "yes, i trust this folder",
     "do you trust the contents of this directory",
