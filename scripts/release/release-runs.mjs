@@ -5,11 +5,14 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // Every ci.yml job gates a release except those with continue-on-error, which cannot fail the run.
 const NON_GATING_JOB = /^handoff evals/;
 // A package=true run has all four; the two smoke jobs are listed only once the jobs they need finish.
 const PACKAGE_JOBS = ['native archive', 'desktop package', 'packaged smoke', 'desktop smoke'];
+// gh finds the repository from its working folder, so it runs there wherever the script was started.
+const root = fileURLToPath(new URL('../../', import.meta.url));
 
 /**
  * The artifacts the release downloads: prepare takes `windows` from the ci.yml run; finish takes `ci` from
@@ -51,7 +54,7 @@ export function cmdArgs(args) {
 }
 
 function gh(args) {
-  return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+  return execFileSync('gh', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
 }
 
 function sleep(ms) {
@@ -90,7 +93,7 @@ export function publishedState({ status, stdout, stderr }, notFound) {
 
 const published = (command, args, notFound) => {
   const shell = process.platform === 'win32' && command === 'npm';
-  return publishedState(spawnSync(command, shell ? cmdArgs(args) : args, { encoding: 'utf8', shell }), notFound);
+  return publishedState(spawnSync(command, shell ? cmdArgs(args) : args, { cwd: root, encoding: 'utf8', shell }), notFound);
 };
 /** Whether v`version` has a GitHub release: 'yes', 'no' or 'unknown'. */
 export const releaseState = (version) => published('gh', ['release', 'view', `v${version}`, '--json', 'tagName'], /release not found/i);
@@ -254,7 +257,7 @@ export function waitForReleaseRun(runId, attempts = 240, wait = sleep, view = ()
 /** Waits for a run and throws unless it succeeded. */
 export function waitForRun(runId) {
   try {
-    execFileSync('gh', ['run', 'watch', String(runId), '--exit-status'], { stdio: 'inherit' });
+    execFileSync('gh', ['run', 'watch', String(runId), '--exit-status'], { cwd: root, stdio: 'inherit' });
   } catch (error) {
     const { conclusion } = JSON.parse(gh(['run', 'view', String(runId), '--json', 'conclusion']));
     if (conclusion && conclusion !== 'success') throw new RunFailedError(runId, `Run ${runId} ended as ${conclusion}.`);

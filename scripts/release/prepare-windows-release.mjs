@@ -88,7 +88,7 @@ try {
     const work = tempDir(`noyce-windows-release-v${version}`);
     mkdirSync(work, { recursive: true });
     try {
-      execFileSync('gh', downloadArgs(packageRun, ARTIFACTS.windows, work), { stdio: 'inherit' });
+      execFileSync('gh', downloadArgs(packageRun, ARTIFACTS.windows, work), { cwd: root, stdio: 'inherit' });
       // Each setup is built in the same job as the noyce.exe beside it, which check-inputs.cjs ties to the staged copy.
       assertEmbedsKey(path.join(work, 'release-windows-x64', 'noyce.exe'), key);
       assertEmbedsKey(path.join(work, 'release-windows-arm64', 'noyce.exe'), key);

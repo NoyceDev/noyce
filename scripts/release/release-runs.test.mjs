@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertBuiltCommit, cmdArgs, assertNotReleased, assertEmbedsKey, newRun, pollForRun, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
+import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, cmdArgs, assertNotReleased, assertEmbedsKey, newRun, pollForRun, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun, releaseState } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 const packaged = [
@@ -184,6 +184,34 @@ esac
     assert.throws(() => startRun('npm-release-build.yml', 'main', 'a'.repeat(40), [], ['5']), (error) => error.moved && /Cancelled run 7\. Cancelled run 5\. Start the release again from main's new head\./.test(error.message));
     assert.match(readFileSync(path.join(dir, 'calls'), 'utf8'), /run cancel 7\nrun cancel 5\n$/);
   } finally {
+    process.env.PATH = PATH;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('gh runs in the repository whatever folder the release is started from', { skip: process.platform === 'win32' }, () => {
+  // gh finds the repository from its working folder; started elsewhere, every gh call failed.
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-gh-'));
+  const PATH = process.env.PATH;
+  const cwd = process.cwd();
+  try {
+    writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+pwd >> "${dir}/calls"
+case "$1 $2" in
+  "release view") echo '{"tagName":"v2.3.3"}' ;;
+  "run view") echo '{"headSha":"${'a'.repeat(40)}","workflowName":"CI","conclusion":"success"}' ;;
+esac
+`);
+    chmodSync(path.join(dir, 'gh'), 0o755);
+    process.env.PATH = `${dir}${path.delimiter}${PATH}`;
+    process.chdir(dir);
+    assert.equal(releaseState('2.3.3'), 'yes');
+    assertRunBuilt('1', 'a'.repeat(40), 'ci.yml');
+    waitForRun('1');
+    const root = fileURLToPath(new URL('../../', import.meta.url)).replace(/[\\/]$/, '');
+    assert.deepEqual(readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n'), [root, root, root]);
+  } finally {
+    process.chdir(cwd);
     process.env.PATH = PATH;
     rmSync(dir, { recursive: true, force: true });
   }
