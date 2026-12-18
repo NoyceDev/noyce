@@ -340,13 +340,13 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     if (found) onAgent(found, null);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when what is installed or the pick changes
   }, [catalogAgents, agent]);
-  const installNote = noAgentFound && (
+  const installNote = (role?: 'menuitem') => noAgentFound && (
     <>
       <p className="faint">{target?.ssh
         ? `No agent CLI found on ${target.label}. Install Claude Code, Codex, Antigravity or OpenCode there, then press Test for that machine in Settings, Machines.`
         : `No agent CLI found ${placeWords}. Install Claude Code, Codex, Antigravity or OpenCode${target?.distro ? ' there' : ''}, then refresh.`}</p>
       {!target?.ssh && Object.values(catalogAgents || {}).filter((a) => a.install).map((a) => (
-        <p key={a.name} className="faint install-line">{a.name}: <code>{a.install}</code><CopyButton text={a.install} label={`Copy the ${a.name} install command`} /></p>
+        <p key={a.name} className="faint install-line"><span className="install-name">{a.name}</span><code>{a.install}</code><CopyButton role={role} text={a.install} label={`Copy the ${a.name} install command`} /></p>
       ))}
     </>
   );
@@ -839,7 +839,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     if ((was === 'folder' || was === 'agent') && menu === null && lost) menuOpener.current?.focus();
     if (menu !== 'folder' && menu !== 'agent') return;
     menuOpener.current = menu === 'folder' ? folderTrigger.current : document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const pop = box.current?.querySelector<HTMLElement>('.menu[role="menu"]');
+    const pop = box.current?.querySelector<HTMLElement>('[role="menu"]');
     (pop?.querySelector<HTMLElement>('[role^="menuitem"][aria-checked="true"]:not([disabled])') ?? pop?.querySelector<HTMLElement>('[role^="menuitem"]:not([disabled])'))?.focus();
   }, [menu]);
   // Tab leaves a menu as if from its button, and closes it.
@@ -853,15 +853,18 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     <div ref={box} style={{ position: 'relative' }}>
       {menu !== null && <div className="menu-backdrop" aria-hidden="true" onPointerDown={() => { setMenu(null); }} />}
       {menu === 'agent' && (
-        <div className="menu agent-menu" role="menu" aria-label="Agent" style={{ ...menuStyle, width: 360 }} onKeyDown={menuKeys}>
+        <div className="menu agent-menu" style={{ ...menuStyle, width: 360 }} onKeyDown={menuKeys}>
           <div className="label menu-head"><span className="grow">Agent</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); }}><Icon name="close" size={16} /></button></div>
-          {switchOff ? <p className="model-list faint" role="note">{switchOff}</p> : <>
+          {/* Only items, groups and separators belong in a menu: the sheet's title and Close sit above it, and its notes describe the item they are about. */}
+          <div role="menu" aria-label="Agent" aria-describedby={switchOff ? `${slashId}-agent-note` : undefined}>
+          {switchOff ? <p id={`${slashId}-agent-note`} className="faint menu-text">{switchOff}</p> : <>
           {shownCards.map((card) => {
             const p = limitsForOrigin(limits, card.provider, runOrigin);
             const missing = rowOf(card.provider) === 'disabled';
             const sub = missing ? (target?.ssh ? `Not found on ${target?.label}` : 'Not installed') : p ? leftText(p) : noLimitsText(card.name, runWhere);
             return (
             <button key={card.provider} type="button" role="menuitemradio" aria-checked={card.provider === agent} className="menu-item" data-active={card.provider === agent} disabled={missing}
+              aria-describedby={card.provider === agent && modelNotes[agent] && !models.some((m) => m.agent === agent) ? `${slashId}-agent-note` : undefined}
               title={missing ? (target?.ssh ? `Install it on ${target?.label}, then press Test for that machine in Settings, Machines.` : catalogAgents?.[card.provider]?.message) : undefined} onClick={() => { onAgent(card.provider, null); if (card.provider === agent) setMenu(null); }}>
               <span className="grow">{card.name}{p?.plan && <span className="sub"> {p.plan}</span>}</span>
               {sub && <span className={`sub left ${leftTone(p?.headline?.leftPct ?? null)}`} title={sub}>{missing || /% left$/.test(sub) ? sub : 'No reading yet'}</span>}
@@ -874,7 +877,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             const list = models.filter((m) => m.agent === agent);
             // An agent with no models says why (signed out here, not installed in this distro).
             if (list.length === 0 && modelNotes[agent]) {
-              return [row, <p key={`${p.provider}:models-note`} className="model-list faint" role="note">{modelNotes[agent]}</p>];
+              return [row, <p key={`${p.provider}:models-note`} id={`${slashId}-agent-note`} className="faint menu-text">{modelNotes[agent]}</p>];
             }
             return [row, list.length > 0 && <div key={`${p.provider}:models`} className="model-list" role="group" aria-label={`${p.name} models`}>{list.map((m) => {
               const picked = m === currentModel;
@@ -945,31 +948,31 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                 <Icon name={moreAgents ? 'chevronDown' : 'chevronRight'} size={14} />
               </button>
               {moreAgents && (
-                <div className="model-list" role="note">
+                <div role="group" aria-label="Install commands">
                   {missingAgents.filter((a) => a.install).map((a) => (
-                    <p key={a.name} className="faint install-line">{a.name}: <code>{a.install}</code><CopyButton text={a.install} label={`Copy the ${a.name} install command`} /></p>
+                    <p key={a.name} className="faint menu-text install-line"><span className="install-name">{a.name}</span><code>{a.install}</code><CopyButton role="menuitem" text={a.install} label={`Copy the ${a.name} install command`} /></p>
                   ))}
-                  <p className="faint">{target?.ssh
+                  <p id={`${slashId}-install-how`} className="faint menu-text">{target?.ssh
                     ? `Run it on ${target.label}, then press Test for that machine in Settings, Machines.`
                     : `Run it in ${target?.distro ? `a ${target.label} terminal` : 'a terminal'}, then refresh.`}</p>
-                  {!target?.ssh && <button type="button" className="menu-item" onClick={() => setAgentsRevision((n) => n + 1)}><span className="grow">Refresh</span></button>}
+                  {!target?.ssh && <button type="button" role="menuitem" className="menu-item" aria-describedby={`${slashId}-install-how`} onClick={() => setAgentsRevision((n) => n + 1)}><span className="grow">Refresh</span></button>}
                 </div>
               )}
             </>
           )}
           {noAgentFound && (
-            <div className="model-list" role="note">
-              {installNote}
-              {!target?.ssh && <button type="button" className="menu-item" onClick={() => setAgentsRevision((n) => n + 1)}><span className="grow">Refresh</span></button>}
+            <div role="group" aria-label="Install commands">
+              {installNote('menuitem')}
+              {!target?.ssh && <button type="button" role="menuitem" className="menu-item" onClick={() => setAgentsRevision((n) => n + 1)}><span className="grow">Refresh</span></button>}
             </div>
           )}
           </>}
           <hr />
-          <button type="button" className="menu-item" aria-haspopup="dialog" onClick={() => setMenu('limits')}>
+          <button type="button" role="menuitem" className="menu-item" aria-haspopup="dialog" onClick={() => setMenu('limits')}>
             <span className="grow">Limits for every agent</span>
             <Icon name="chevronRight" size={14} />
           </button>
-
+          </div>
         </div>
       )}
 
@@ -996,8 +999,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       {menu === 'folder' && (() => {
         const recentProjects = projects.filter((p) => !p.archived).slice(0, 8);
         return (
-          <div className="menu folder-menu-pop" role="menu" aria-label="Folder" style={{ ...menuStyle, width: 320, maxWidth: 'calc(100vw - 32px)' }} onKeyDown={menuKeys}>
+          <div className="menu folder-menu-pop" style={{ ...menuStyle, width: 320, maxWidth: 'calc(100vw - 32px)' }} onKeyDown={menuKeys}>
             <div className="label menu-head"><span className="grow">Folder</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => setMenu(null)}><Icon name="close" size={16} /></button></div>
+            <div role="menu" aria-label="Folder">
             <div role="group" aria-label="Folders">
               {target?.ssh && <div className="foot">{recentProjects.length > 0
                 ? `Folders on ${target.label} that chats used before. For another folder there, change the machine's folder in Settings, Machines.`
@@ -1012,7 +1016,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {onBrowse && <button type="button" role="menuitem" className="menu-item" aria-haspopup="dialog" onClick={() => { setMenu(null); folderTrigger.current?.focus(); onBrowse(); }}><span className="grow">Browse folders...</span></button>}
             {onRepository && <button type="button" role="menuitem" className="menu-item" aria-haspopup="dialog" onClick={() => { setMenu(null); folderTrigger.current?.focus(); onRepository(); }}><Icon name="branch" /><span className="grow">Start from a repository...</span></button>}
             <hr />
-            <div className="label">Runs on</div>
+            <div role="group" aria-labelledby={`${machineIds}-runs-on`}>
+            <div className="label" id={`${machineIds}-runs-on`}>Runs on</div>
             <button type="button" role="menuitemradio" aria-checked={!target?.distro && !target?.ssh} className="menu-item" data-active={!target?.distro && !target?.ssh} onClick={() => { onTarget?.({ distro: null, label: 'This computer' }); setMenu(null); }}>
               <Icon name="computer" /><span className="grow">This computer</span>
             </button>
@@ -1037,6 +1042,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               </button>
             ))}
             {sshMachines?.length === 0 && <div className="foot">To run agents on another machine over SSH, add it in Settings, Machines.</div>}
+            </div>
+            </div>
           </div>
         );
       })()}
@@ -1051,7 +1058,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       )}
 
       {menu === 'approvals' && approvals && (
-        <div className="menu chat-approval-menu" role="menu" aria-label="Approval settings" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 320, maxWidth: 'calc(100vw - 32px)' }}>
+        <div className="menu chat-approval-menu" role="dialog" aria-label="Approval settings" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 320, maxWidth: 'calc(100vw - 32px)' }}>
           <div className="label menu-head" style={{ padding: 0 }}>
             <span className="grow">Approval settings</span>
             <button type="button" className="menu-close" aria-label="Close menu" onClick={() => setMenu(null)}><Icon name="close" size={16} /></button>
@@ -1214,7 +1221,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           // Nothing can start a chat here: one card with the install commands instead of the box.
           <section className="agent-setup" aria-labelledby={`${slashId}-setup`}>
             <h2 id={`${slashId}-setup`}>Set up an agent</h2>
-            {installNote}
+            {installNote()}
             {!target?.ssh && <button type="button" className="btn outline" onClick={() => setAgentsRevision((n) => n + 1)}>Refresh</button>}
           </section>
         ) : <>
@@ -1389,7 +1396,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               className="icon-btn approvals-btn"
               data-trust={trust?.level ?? 'ask'}
               aria-label="Approval settings"
-              aria-haspopup="menu"
+              aria-haspopup="dialog"
               aria-expanded={menu === 'approvals'}
               title={`Approval settings · ${trustTitle(trust?.level ?? 'ask')}`}
               onClick={() => setMenu(menu === 'approvals' ? null : 'approvals')}

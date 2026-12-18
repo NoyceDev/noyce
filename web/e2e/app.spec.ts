@@ -212,7 +212,7 @@ test('the agent menu shows limits for every agent', async ({ page, openApp }) =>
   await page.locator('.model-btn').click();
   const menu = page.getByRole('menu', { name: 'Agent' });
   await expect(menu).toBeVisible();
-  await menu.getByRole('button', { name: 'Limits for every agent' }).click();
+  await menu.getByRole('menuitem', { name: 'Limits for every agent' }).click();
   await expect(menu).toBeHidden();
   await expect(page.getByRole('dialog', { name: 'Limits', exact: true })).toContainText('Codex');
   await page.keyboard.press('Escape');
@@ -3317,7 +3317,7 @@ for (const phone of [
 
     // Approval settings opens inside the composer menu and closes cleanly.
     await approvals.click();
-    const approvalMenu = page.getByRole('menu', { name: 'Approval settings' });
+    const approvalMenu = page.getByRole('dialog', { name: 'Approval settings' });
     await expect(approvalMenu).toBeVisible();
     await expect(approvalMenu).toContainText('Trust edits');
     expect(inside(await approvalMenu.boundingBox(), phone)).toBe(true);

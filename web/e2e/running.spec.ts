@@ -38,7 +38,7 @@ for (const width of [1200, 390]) {
     const nextBounds = await media.getByRole('button', { name: 'Next track', exact: true }).boundingBox();
     expect(nextBounds!.x + nextBounds!.width).toBeLessThanOrEqual(mediaBounds!.x + mediaBounds!.width + 1);
     await page.locator('.model-btn').click();
-    await page.getByRole('button', { name: 'Limits for every agent' }).click();
+    await page.getByRole('menuitem', { name: 'Limits for every agent' }).click();
     await expect(page.getByRole('menu', { name: 'Agent', exact: true })).toBeHidden();
     await expect(page.getByRole('dialog', { name: 'Limits', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');

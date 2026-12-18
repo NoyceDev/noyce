@@ -47,7 +47,7 @@ async function openRepos(page: Page) {
   await page.getByRole('button', { name: /^Folder: / }).click();
   const item = page.getByRole('menuitem', { name: 'Start from a repository...' });
   // Measured once the menu has finished opening (it rises in with a short scale).
-  await page.getByRole('menu', { name: 'Folder' }).evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  await page.locator('.menu.folder-menu-pop').evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
   const height = (await item.boundingBox())?.height ?? 0;
   await item.click();
   await expect(page.getByRole('dialog', { name: 'Start from a repository' })).toBeVisible();
