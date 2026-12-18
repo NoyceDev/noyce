@@ -341,6 +341,9 @@ pub struct CreateBody {
     /// Questions the agent asks, for a question card; empty for a tool approval.
     #[serde(default)]
     pub questions: Vec<Question>,
+    /// The files an edit writes, as the agent names them; empty when it names none.
+    #[serde(default)]
+    pub paths: Vec<String>,
 }
 
 /// Resolves the daemon-owned workspace identity; aliases and symlinks share one grant.
@@ -374,6 +377,7 @@ pub(crate) async fn project_trusted(
     session_id: &str,
     agent: &str,
     tool: &str,
+    files: &[String],
 ) -> bool {
     if tool == noyce_core::approval::ESCALATION_TOOL {
         return false;
@@ -382,22 +386,30 @@ pub(crate) async fn project_trusted(
     let session_id = session_id.to_owned();
     let agent = agent.to_owned();
     let tool = tool.to_owned();
+    let files = files.to_vec();
     tokio::task::spawn_blocking(move || {
         let guard = db.blocking_lock();
         let Some(path) = approval_project_path(&guard, &agent, &session_id) else {
             return false;
         };
         // The project's trust level already answers what it covers (edits, commands). A
-        // remembered project never answers a request to leave the agent's own sandbox.
+        // remembered project never answers a request to leave the agent's own sandbox, nor an
+        // edit outside the project.
         // A run nobody watches, or a chat Noyce restarted on its own, never gets Skip all.
         let unattended =
             crate::automation_runs::unattended_session(&guard, &agent, &session_id, Some(&path))
-                || crate::project_trust::started_below_skip_all(&agent, &session_id);
-        crate::project_trust::covers(std::path::Path::new(&path), &agent, &tool, unattended)
-            || (!crate::project_trust::leaves_sandbox(&agent, &tool)
-                && guard
-                    .trusted_projects()
-                    .is_ok_and(|paths| paths.contains(&path)))
+                || crate::project_trust::started_below_skip_all(&guard, &agent, &session_id, &path);
+        crate::project_trust::covers(
+            std::path::Path::new(&path),
+            &agent,
+            &tool,
+            &files,
+            unattended,
+        ) || (!crate::project_trust::leaves_sandbox(&agent, &tool)
+            && crate::project_trust::stays_inside(std::path::Path::new(&path), &tool, &files)
+            && guard
+                .trusted_projects()
+                .is_ok_and(|paths| paths.contains(&path)))
     })
     .await
     .unwrap_or(false)
@@ -454,8 +466,15 @@ pub(crate) async fn create_handler(
     let asking = !body.questions.is_empty();
     // A standing grant needs nobody watching: the person already answered for this session.
     // Only the person answers a question, so no grant or trusted project covers one.
-    let project_granted =
-        !asking && project_trusted(&state.db, &body.session_id, &body.agent, &body.tool).await;
+    let project_granted = !asking
+        && project_trusted(
+            &state.db,
+            &body.session_id,
+            &body.agent,
+            &body.tool,
+            &body.paths,
+        )
+        .await;
     let granted = project_granted || (!asking && registry.granted(&body.session_id, &body.tool));
     if !(granted || registry.console_watching() || state.remote.reachable().await) {
         return Ok(Json(json!({"hold": false, "reason": "no_listener"})));
@@ -987,6 +1006,13 @@ pub mod client {
     /// Budget for the daemon to answer a short request.
     pub const REPLY_BUDGET: Duration = Duration::from_millis(500);
 
+    /// `path` by its real path where the hook runs (links followed, in WSL too), so the daemon
+    /// can tell whether an edit stays inside its project. As given when it cannot be read.
+    #[must_use]
+    pub fn real_path(path: &str) -> String {
+        crate::remote_scope::real_spelling(path).unwrap_or_else(|| path.to_owned())
+    }
+
     /// Where the running daemon listens.
     #[derive(Debug, Clone)]
     pub struct Endpoint {
@@ -1117,13 +1143,31 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(project_trusted(&state.db, "project-future", "codex", "Edit").await);
+        let inside = vec![
+            folder
+                .path()
+                .join("src")
+                .join("a.rs")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        let outside = vec![other.path().join("a.rs").to_string_lossy().into_owned()];
+        let trusted = |session: &'static str, tool: &'static str, files: Vec<String>| {
+            let db = Arc::clone(&state.db);
+            async move { project_trusted(&db, session, "codex", tool, &files).await }
+        };
+        assert!(trusted("project-future", "Edit", inside.clone()).await);
+        // An edit is answered only for files inside the project: one outside, or one that
+        // names no file, goes to the person.
+        assert!(!trusted("project-future", "Edit", outside.clone()).await);
+        assert!(!trusted("project-future", "Edit", Vec::new()).await);
+        assert!(!trusted("project-future", "Edit", [inside.clone(), outside].concat()).await);
         // A remembered project never lets Codex or Antigravity leave their sandbox.
-        assert!(!project_trusted(&state.db, "project-future", "codex", "Bash").await);
-        assert!(!project_trusted(&state.db, "other-project", "codex", "Edit").await);
-        assert!(!project_trusted(&state.db, "project-future", "codex", "Permissions").await);
-        assert!(!project_trusted(&state.db, "missing", "codex", "Edit").await);
-        let response = app.clone().oneshot(request("POST", "/api/v1/approvals", json!({"agent":"codex","session_id":"project-future","tool":"Edit","summary":"test"}))).await.expect("response");
+        assert!(!trusted("project-future", "Bash", Vec::new()).await);
+        assert!(!trusted("other-project", "Edit", inside.clone()).await);
+        assert!(!trusted("project-future", "Permissions", Vec::new()).await);
+        assert!(!trusted("missing", "Edit", inside.clone()).await);
+        let response = app.clone().oneshot(request("POST", "/api/v1/approvals", json!({"agent":"codex","session_id":"project-future","tool":"Edit","summary":"test","paths":inside}))).await.expect("response");
         let bytes = axum::body::to_bytes(response.into_body(), 8192)
             .await
             .expect("body");
@@ -1146,7 +1190,7 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(!project_trusted(&state.db, "project-future", "codex", "Edit").await);
+        assert!(!trusted("project-future", "Edit", inside).await);
     }
 
     fn state() -> AppState {

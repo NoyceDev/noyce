@@ -216,6 +216,35 @@ fn hook_does_not_wait_when_the_daemon_says_nobody_can_answer() {
     assert!(elapsed < Duration::from_secs(3));
 }
 
+/// An edit names the file it writes by its real path where the hook runs (links followed, in
+/// WSL too), so the daemon can tell whether it stays inside the project.
+#[cfg(unix)]
+#[test]
+fn an_edit_names_its_file_by_its_real_path() {
+    let home = tempfile::tempdir().expect("home");
+    let real = home.path().canonicalize().expect("real");
+    std::fs::create_dir_all(real.join("outside")).expect("outside");
+    std::os::unix::fs::symlink(real.join("outside"), real.join("link")).expect("link");
+    let (port, daemon) = fake_daemon(vec![r#"{"hold":false,"reason":"no_listener"}"#]);
+    write_daemon_info(home.path(), port);
+    let edit = serde_json::json!({
+        "session_id": "sess-hook-1",
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "Write",
+        "tool_input": {"file_path": real.join("link").join("new.txt"), "content": "secret body"}
+    });
+    let (_, ok, _) = run_hook(home.path(), &edit.to_string());
+    assert!(ok);
+    let seen = daemon.join().expect("daemon");
+    let expected = serde_json::json!([real.join("outside").join("new.txt")]).to_string();
+    assert!(
+        seen[0].contains(&format!("\"paths\":{expected}")),
+        "{}",
+        seen[0]
+    );
+    assert!(!seen[0].contains("secret body"));
+}
+
 #[test]
 fn hook_never_trusts_a_malformed_id_from_the_daemon() {
     let home = tempfile::tempdir().expect("home");

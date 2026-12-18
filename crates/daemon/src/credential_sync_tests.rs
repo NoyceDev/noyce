@@ -401,6 +401,8 @@ fn every_agent_has_a_sign_in_file_or_a_reason_and_a_bad_file_is_never_sent_or_wr
 #[derive(Default)]
 struct FakeMachine {
     files: Shared<BTreeMap<String, Vec<u8>>>,
+    /// Item -> the file that names its account there (Claude Code's `.claude.json`).
+    profiles: Shared<BTreeMap<String, Vec<u8>>>,
     backups: Shared<BTreeMap<String, Vec<u8>>>,
     offline: bool,
     reads: std::sync::atomic::AtomicU64,
@@ -429,6 +431,9 @@ impl Machine for FakeMachine {
                 .or_insert(old);
         }
         Ok(())
+    }
+    async fn profile(&self, item: &str) -> Option<Vec<u8>> {
+        self.profiles.lock().unwrap().get(item).cloned()
     }
 }
 
@@ -599,9 +604,16 @@ async fn ssh_machines_get_this_computers_sign_in_and_send_back_their_renewals() 
     assert_eq!(machine.files.lock().unwrap()["codex"], b"{\"tok");
 }
 
+/// Claude Code's `.claude.json` beside its sign-in, naming the account it is for.
+fn claude_profile(account: &str) -> String {
+    json!({"numStartups": 3, "oauthAccount": {"accountUuid": account, "emailAddress": "dev@example.com"}}).to_string()
+}
+
 /// A changed sign-in on an SSH machine or WSL distro reaches every host from here, so it comes
-/// back only for the same account: Codex names its account and user; Claude Code and OpenCode
-/// files name none, so theirs never come back, and neither side is written.
+/// back only for the same account: Codex names its account and user in its file, Claude Code in
+/// `.claude.json` beside it; OpenCode names none. Another or an unnamed account's renewal is
+/// left there until this computer's sign-in renews, which then goes there: an item never stays
+/// stuck.
 #[tokio::test]
 async fn a_machines_renewal_comes_back_only_for_the_same_account() {
     let mut a = Host::new(A);
@@ -618,6 +630,8 @@ async fn a_machines_renewal_comes_back_only_for_the_same_account() {
     a.sign_in("codex", &mine);
     a.sign_in("claude-code", claude);
     a.sign_in("opencode", opencode);
+    let claude_dir = a.path("claude-code").parent().expect("dir").to_owned();
+    std::fs::write(claude_dir.join(".claude.json"), claude_profile("acct-c1")).expect("profile");
     assert_eq!(ssh_round(&mut a, "vm", &machine).await, "In step.");
     let there = |item: &str| machine.files.lock().unwrap()[item].clone();
     let put = |item: &str, text: &str| {
@@ -627,6 +641,13 @@ async fn a_machines_renewal_comes_back_only_for_the_same_account() {
             .unwrap()
             .insert(item.into(), text.as_bytes().to_vec());
     };
+    let profile_there = |account: &str| {
+        machine
+            .profiles
+            .lock()
+            .unwrap()
+            .insert("claude-code".into(), claude_profile(account).into_bytes());
+    };
     // Someone else signs in there: another user in the same workspace, another account, or a
     // file that does not say.
     for (other, why) in [
@@ -634,7 +655,7 @@ async fn a_machines_renewal_comes_back_only_for_the_same_account() {
         (codex_auth("acct-2", "user-1", "rt-x"), "another account"),
         (
             r#"{"OPENAI_API_KEY":"sk-other"}"#.to_owned(),
-            "does not say which account",
+            "cannot tell which account",
         ),
     ] {
         put("codex", &other);
@@ -650,27 +671,91 @@ async fn a_machines_renewal_comes_back_only_for_the_same_account() {
         );
         assert_eq!(there("codex"), other.as_bytes(), "left there");
     }
-    // Claude Code and OpenCode files name no account: never taken back, never overwritten.
-    put(
-        "claude-code",
-        r#"{"claudeAiOauth":{"accessToken":"at-2","refreshToken":"rt-2"}}"#,
+    // This computer's sign-in renews: it wins, and goes there.
+    let mine = codex_auth("acct-1", "user-1", "rt-3");
+    a.sign_in("codex", &mine);
+    ssh_round(&mut a, "vm", &machine).await;
+    assert_eq!(
+        there("codex"),
+        mine.as_bytes(),
+        "a renewal here is never stuck"
     );
+    // Claude Code there for another account, or one Noyce cannot read: left there.
+    let renewed_claude = r#"{"claudeAiOauth":{"accessToken":"at-2","refreshToken":"rt-2"}}"#;
+    put("claude-code", renewed_claude);
+    profile_there("acct-c2");
+    let note = ssh_round(&mut a, "vm", &machine).await;
+    assert!(
+        note.contains("Claude Code: the sign-in there is for another account"),
+        "{note}"
+    );
+    machine.profiles.lock().unwrap().clear();
+    let note = ssh_round(&mut a, "vm", &machine).await;
+    assert!(
+        note.contains(
+            "Claude Code: the sign-in there changed, but Noyce cannot tell which account"
+        ),
+        "{note}"
+    );
+    assert_eq!(a.sign_in_text("claude-code").as_deref(), Some(claude));
+    // The same Claude account renewed there: it comes back, so this computer keeps a refresh
+    // token the renewal there did not retire.
+    profile_there("acct-c1");
+    ssh_round(&mut a, "vm", &machine).await;
+    assert_eq!(
+        a.sign_in_text("claude-code").as_deref(),
+        Some(renewed_claude)
+    );
+    // OpenCode names no account: never taken back, until this computer's renews and wins.
     put(
         "opencode",
         r#"{"anthropic":{"type":"oauth","refresh":"rt-2","access":"at-2"}}"#,
     );
     let note = ssh_round(&mut a, "vm", &machine).await;
-    for name in ["Claude Code", "OpenCode"] {
-        assert!(note.contains(&format!("{name}: the sign-in there changed, but {name}'s sign-in file does not say which account")), "{note}");
-    }
-    assert_eq!(a.sign_in_text("claude-code").as_deref(), Some(claude));
+    assert!(
+        note.contains("OpenCode: the sign-in there changed, but Noyce cannot tell which account"),
+        "{note}"
+    );
     assert_eq!(a.sign_in_text("opencode").as_deref(), Some(opencode));
-    assert!(there("claude-code").ends_with(br#""rt-2"}}"#));
-    // The same account renewed there: it comes back.
-    let renewed = codex_auth("acct-1", "user-1", "rt-2");
+    let opencode = r#"{"anthropic":{"type":"oauth","refresh":"rt-3","access":"at-3"}}"#;
+    a.sign_in("opencode", opencode);
+    ssh_round(&mut a, "vm", &machine).await;
+    assert_eq!(there("opencode"), opencode.as_bytes());
+    // The same Codex account renewed there: it comes back.
+    let renewed = codex_auth("acct-1", "user-1", "rt-4");
     put("codex", &renewed);
     ssh_round(&mut a, "vm", &machine).await;
     assert_eq!(a.sign_in_text("codex"), Some(renewed));
+}
+
+/// The account script reads Claude Code's `.claude.json` where Claude Code does: in
+/// `CLAUDE_CONFIG_DIR` when set, else in the home folder, and prints only the account id.
+#[cfg(unix)]
+#[test]
+fn the_profile_script_names_only_claude_codes_account() {
+    let home = tempfile::tempdir().expect("home");
+    let (code, _) = run_script(home.path(), &profile_script("claude-code"), &[], b"");
+    assert_eq!(code, 3, "no .claude.json");
+    std::fs::write(
+        home.path().join(".claude.json"),
+        serde_json::to_string_pretty(&json!({"projects": {"/x": {"history": ["secret prompt"]}}, "oauthAccount": {"accountUuid": "acct-9", "emailAddress": "dev@example.com"}})).expect("json"),
+    )
+    .expect("profile");
+    let (code, out) = run_script(home.path(), &profile_script("claude-code"), &[], b"");
+    assert_eq!(code, 0);
+    let profile = between_marks(&out).expect("marks");
+    assert!(!String::from_utf8_lossy(profile).contains("secret prompt"));
+    assert_eq!(
+        account_of("claude-code", b"{}", Some(profile)).as_deref(),
+        Some("acct-9")
+    );
+    for item in ["codex", "opencode", "antigravity"] {
+        assert_eq!(
+            run_script(home.path(), &profile_script(item), &[], b"").0,
+            4,
+            "{item}"
+        );
+    }
 }
 
 #[tokio::test]
