@@ -814,7 +814,7 @@ mod tests {
         assert!(switch(false).launch_env("by-hand").is_empty());
         assert_eq!(launched_level("by-hand"), None);
         // Project trust lists the agent Noyce started at Trust fully, for a restart by hand.
-        noyce_pty::save_session_record(&noyce_pty::SessionRecord {
+        let switched = noyce_pty::SessionRecord {
             session_id: "switched".into(),
             agent: "claude-code".into(),
             repo_path: folder.clone(),
@@ -826,8 +826,10 @@ mod tests {
             started_at: chrono::Utc::now().to_rfc3339(),
             native_id: None,
             first_input_at: None,
-        })
-        .expect("host");
+        };
+        noyce_pty::save_session_record(&switched).expect("host");
+        // Held back, so a restart after a crash keeps it held back.
+        assert!(held_back(&switched));
         let running = || async {
             remote_command(&db, &json!({"type": "project_trust", "folder": folder})).await
                 ["running"]
@@ -843,6 +845,7 @@ mod tests {
             Some("skip_all")
         );
         assert_eq!(running().await, json!([]));
+        assert!(!held_back(&switched));
         cache().write().unwrap().clear();
     }
 }

@@ -848,7 +848,13 @@ async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
         if headless {
             record_interrupted_headless_host(db, &lost).await;
         } else {
-            auto_resume_lost(db, &lost.session_id, index < AUTO_RESUME_PER_SWEEP).await;
+            auto_resume_lost(
+                db,
+                &lost.session_id,
+                index < AUTO_RESUME_PER_SWEEP,
+                crate::project_trust::held_back(&lost),
+            )
+            .await;
         }
     }
     let Ok(records) = noyce_pty::try_list_active_sessions() else {
@@ -977,8 +983,8 @@ async fn record_interrupted_headless_host(
 /// same path as Resume, so no permission flag is ever added. Only the conversation's latest host
 /// is restarted; a deliberate stop, Ctrl+C or the agent's own exit never reaches here.
 /// `NOYCE_AUTO_RESUME=0` turns it off. The outcome is recorded so the chat can say what
-/// happened.
-async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) {
+/// happened. A host Noyce had `held_back` below Skip all permissions restarts held back too.
+async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool, held_back: bool) {
     let mut info = noyce_pty::read_exit_info(host).unwrap_or(noyce_pty::ExitInfo {
         exit_code: None,
         reason: noyce_pty::ExitReason::HostLost,
@@ -1026,7 +1032,7 @@ async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) 
         // Counted before trying, so a restart that fails also waits out the cooldown.
         note_auto_resume(&log, &conversation, now);
         let _control = crate::CONVERSATION_CONTROL.lock().await;
-        match crate::ensure_conversation_running(db, &conversation).await {
+        match crate::ensure_conversation_running_with(db, &conversation, held_back).await {
             Ok(_) => info.resumed = true,
             Err(error) => {
                 info.resume_error = Some(format!(
