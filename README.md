@@ -63,7 +63,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows installers are not Authenticode-signed yet, so SmartScreen may warn. If it warns, choose More info, then Run anyway. macOS apps are not notarized, so macOS may say Noyce is damaged or cannot be verified: allow it in System Settings > Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/Noyce.app`. [Open Noyce the first time](https://noyce.dev/docs/install-unsigned) has every step. Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. The Windows on ARM desktop app (Noyce-Setup-arm64.exe) is built natively for ARM64, so it runs without x64 emulation. On Windows, Noyce reads running WSL distros and launches agents inside them. Your data stays in `~/.noyce` when you update or reinstall.
+Windows installers are not Authenticode-signed, so SmartScreen may warn. If it warns, choose More info, then Run anyway. macOS apps are not notarized, so macOS may say Noyce is damaged or cannot be verified: allow it in System Settings > Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/Noyce.app`. [Open Noyce the first time](https://noyce.dev/docs/install-unsigned) has every step. Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. The Windows on ARM desktop app (Noyce-Setup-arm64.exe) is built natively for ARM64, so it runs without x64 emulation. On Windows, Noyce reads running WSL distros and launches agents inside them. Your data stays in `~/.noyce` when you update or reinstall.
 
 </details>
 

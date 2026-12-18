@@ -34,7 +34,7 @@ Windows (x64 and ARM64) is the only platform whose desktop app installs updates 
 - Process termination through `taskkill /F /T`.
 
 ### Known gaps
-- Windows installers are not Authenticode-signed yet, so SmartScreen may warn.
+- Windows installers are not Authenticode-signed, so SmartScreen may warn.
 - The Rust test suite and console e2e run on Windows x64 only; on ARM64, CI builds and install-tests the desktop app.
 - Media controls in the status bar use the system media sessions through one PowerShell helper that stays open while the player is shown. System media sessions do not offer volume, so OS fallback has no volume slider; connecting Spotify in Settings > Integrations > Spotify enables Spotify Connect playback, volume, devices, queue, and library browsing. With nothing playing, Play starts the Spotify app on this computer and plays there; its window comes to the front.
 
