@@ -25,6 +25,16 @@ fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
     }
 }
 
+/// Stops the daemon when the test ends, also when an assertion or `wait_for` panics first.
+struct Stop(std::process::Child);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn isolated<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
     command
         .env_remove("NOYCE_HOME")
@@ -50,21 +60,22 @@ fn daemon_moves_the_old_data_folder_logs_there_and_leaves_its_start_folder() {
         .and_then(|listener| listener.local_addr())
         .expect("free port")
         .port();
-    let mut daemon = isolated(
-        Command::new(env!("CARGO_BIN_EXE_noyce")).args(["daemon", "--port", &port.to_string()]),
-        home.path(),
-    )
-    .current_dir(start.path())
-    .spawn()
-    .expect("daemon");
+    let daemon = Stop(
+        isolated(
+            Command::new(env!("CARGO_BIN_EXE_noyce")).args(["daemon", "--port", &port.to_string()]),
+            home.path(),
+        )
+        .current_dir(start.path())
+        .spawn()
+        .expect("daemon"),
+    );
     let data = home.path().join(".noyce");
     wait_for("daemon.json", || data.join("daemon.json").is_file());
-    let cwd = working_dir(daemon.id());
+    let cwd = working_dir(daemon.0.id());
     // The start folder can go while the daemon runs (Windows refuses a folder in use).
     let removed = std::fs::remove_dir(start.path());
     let log = std::fs::read_to_string(data.join("logs").join("daemon.log")).unwrap_or_default();
-    let _ = daemon.kill();
-    let _ = daemon.wait();
+    drop(daemon);
     assert!(data.join("kept.txt").is_file());
     assert!(!home.path().join(".gnomcode").exists());
     assert!(log.contains("daemon started"), "{log}");
@@ -97,11 +108,19 @@ fn a_session_host_launched_with_a_relative_folder_leaves_the_terminal_folder() {
             .unwrap_or_default()
     };
     let session = field("Session ID:");
+    // Stops the host when the test ends, also when an assertion panics first.
+    struct StopHost<'a>(&'a dyn Fn(&[&str]) -> std::process::Output, &'a str);
+    impl Drop for StopHost<'_> {
+        fn drop(&mut self) {
+            (self.0)(&["stop", self.1]);
+        }
+    }
+    let host_guard = StopHost(&noyce, &session);
     let host: u32 = field("Host PID:").parse().expect("host pid");
     let cwd = working_dir(host);
     let record = std::fs::read_to_string(data.join("sessions").join(format!("{session}.json")))
         .unwrap_or_default();
-    noyce(&["stop", &session]);
+    drop(host_guard);
     assert_eq!(cwd, data.canonicalize().ok());
     let record: serde_json::Value = serde_json::from_str(&record).expect("record");
     assert_eq!(
