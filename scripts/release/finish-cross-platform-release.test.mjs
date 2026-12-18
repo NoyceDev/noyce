@@ -6,7 +6,6 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const { assertChecksums, assertListedSha256, assertUnlistedUnchanged, assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, ensureConsoleBundle, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, siteServes, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
@@ -224,8 +223,11 @@ test('siteServes compares what the site serves with the local files, and waits f
   const dir = mkdtempSync(path.join(tmpdir(), 'noyce-site-'));
   const served = { 'latest.json': 'old', SHA256SUMS: 'sums' };
   let requests = 0;
+  // The request from which the site serves the new latest.json. Counted, not timed: a busy machine can delay the
+  // first request past any timer, so a deploy timed to go live during the wait could already be live at the start.
+  let liveFrom = Infinity;
   const server = createServer((request, response) => {
-    requests++;
+    if (++requests >= liveFrom) served['latest.json'] = 'new';
     const name = request.url.replace('/downloads/', '');
     if (served[name] === undefined) { response.statusCode = 404; response.end(); return; }
     response.end(served[name]);
@@ -237,19 +239,21 @@ test('siteServes compares what the site serves with the local files, and waits f
     writeFileSync(path.join(dir, 'SHA256SUMS'), 'sums');
     const names = ['latest.json', 'SHA256SUMS'];
     assert.equal(await siteServes(baseUrl, dir, names), false);
-    // The deploy goes live during the wait.
+    // The deploy goes live during the wait: at the third check, whichever of its two requests comes first.
     requests = 0;
-    delay(30).then(() => { served['latest.json'] = 'new'; });
-    assert.equal(await siteServes(baseUrl, dir, names, 20, 20), true);
-    assert.ok(requests > 2);
+    liveFrom = 5;
+    assert.equal(await siteServes(baseUrl, dir, names, 20, 1), true);
+    assert.equal(requests, 6);
     delete served.SHA256SUMS;
     assert.equal(await siteServes(baseUrl, dir, names, 3, 1), false);
+    // Nothing listening: not served, never a crash. latest.json matches what the server served, so only the closed
+    // server makes this false.
+    await new Promise((resolve) => server.close(resolve));
+    assert.equal(await siteServes(baseUrl, dir, ['latest.json']), false);
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }
-  // Nothing listening: not served, never a crash.
-  assert.equal(await siteServes(baseUrl, dir, ['latest.json']), false);
 });
 
 test('assertListedSha256 checks one npm tarball against its SHA256SUMS line', () => {
