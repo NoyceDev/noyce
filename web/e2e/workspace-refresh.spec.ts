@@ -391,7 +391,8 @@ test('real workspace shells detach from their own group and keep separate proces
     await mkdir(project, { recursive: true });
     await mkdir(logs, { recursive: true });
     const sample = await readFile(path.resolve(__dirname, '../../fixtures/claude-code/v2.1/session_sample.jsonl'), 'utf8');
-    await writeFile(path.join(logs, '11111111-1111-4111-8111-111111111111.jsonl'), sample.replaceAll('"/workspace/sample-project"', JSON.stringify(project)));
+    // A terminal chat, so the new chat screen offers it under Continue (an IDE chat is not offered).
+    await writeFile(path.join(logs, '11111111-1111-4111-8111-111111111111.jsonl'), sample.replaceAll('"/workspace/sample-project"', JSON.stringify(project)).replaceAll('"entrypoint":"claude-vscode"', '"entrypoint":"cli"'));
   } });
   const shells: string[] = [];
   const command = async (body: Record<string, unknown>) => {
