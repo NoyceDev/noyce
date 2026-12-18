@@ -281,6 +281,9 @@ fn config_folder_refusal(db: &Database, kind: &str, request: &Value) -> Option<V
         .then(|| refusal(kind, NEW_CONFIG_FOLDER))
 }
 
+/// Said when a phone names a folder on an SSH machine that starts with neither `/` nor `~`.
+pub(crate) const RELATIVE_FOLDER: &str = "From a phone, name a folder on an SSH machine from its root or home folder, starting with / or ~ (for example ~/app). Noyce cannot tell a folder like app from /app there, so it did not use it.";
+
 /// Said to a phone that names a folder Noyce does not know as a project.
 pub(crate) const UNKNOWN_FOLDER: &str = "That folder is not one of your projects. From a phone, Noyce works only in project folders it already knows. Start a chat in that folder from Noyce on your computer first, then try again here.";
 
@@ -339,8 +342,9 @@ fn named_folders(
         let saved = crate::ssh::load_targets(db)
             .into_iter()
             .find(|t| t.id == asked.id)
-            .map(|t| crate::ssh_remote::workspace_label(&t, &t.cwd));
-        return (saved.as_deref() != Some(label.as_str())).then(|| {
+            .map(|t| (crate::ssh_remote::workspace_label(&t, &t.cwd), t.cwd));
+        // The folder as given too: `srv/app` and `/srv/app` share a label.
+        return (saved != Some((label.clone(), asked.cwd.clone()))).then(|| {
             (
                 vec![(label, asked.cwd.clone())],
                 Some(asked),
@@ -390,7 +394,19 @@ fn named_folders(
 
 /// Refuses a Remote command that names a folder outside every known project (see [`folder_known`]).
 fn folder_refusal(db: &Database, kind: &str, request: &Value) -> Option<Value> {
-    let (named, _, known) = named_folders(db, kind, request)?;
+    let (named, target, known) = named_folders(db, kind, request)?;
+    // A relative SSH folder is labelled as one at the root: only the machine's own, as saved.
+    if let Some(target) = target {
+        let saved = crate::ssh::load_targets(db)
+            .into_iter()
+            .find(|t| t.id == target.id)
+            .map(|t| t.cwd);
+        if named.iter().any(|(_, given)| {
+            !given.starts_with(['/', '~']) && saved.as_deref() != Some(given.as_str())
+        }) {
+            return Some(refusal(kind, RELATIVE_FOLDER));
+        }
+    }
     named
         .iter()
         .any(|(path, _)| !folder_known(&known, path))
@@ -1261,6 +1277,54 @@ mod tests {
         ));
     }
 
+    /// A relative SSH folder is inside the home folder there, yet its label spells it as one at
+    /// the root (`srv/app` and `/srv/app` are both `ssh://h/srv/app`), so from a phone it could
+    /// pass as a known absolute folder. A phone names SSH folders from `/` or `~`; only a saved
+    /// machine's own relative folder, as saved, is taken.
+    #[test]
+    fn a_phone_names_ssh_folders_from_the_root_or_home() {
+        let db = Database::open_in_memory().expect("db");
+        db.conn_execute_pref(
+            "ssh_targets",
+            r#"[{"id":"vm","host":"vm.example","user":"dev","cwd":"/srv/app"},
+                {"id":"rel","host":"rel.example","user":"dev","cwd":"site"}]"#,
+        )
+        .expect("ssh targets");
+        let message = |request: Value| {
+            remote_refusal(&db, &request)
+                .map(|reply| reply["message"].as_str().unwrap_or_default().to_owned())
+        };
+        let relative = Some(RELATIVE_FOLDER.to_owned());
+        let launch = |target: &str, folder: &str| json!({"type": "ssh_launch", "target_id": target, "agent": "codex", "folder": folder});
+        assert_eq!(message(launch("vm", "srv/app")), relative);
+        assert_eq!(message(launch("vm", "srv/app/x")), relative);
+        assert_eq!(message(launch("vm", "/srv/app")), None);
+        assert_eq!(
+            message(launch("rel", "site")),
+            None,
+            "the machine's own folder"
+        );
+        assert_eq!(message(launch("rel", "site/app")), relative);
+        assert_eq!(
+            message(
+                json!({"type": "automation_job_create", "machine_id": "vm", "repo": "srv/app"})
+            ),
+            relative
+        );
+        assert_eq!(
+            message(
+                json!({"type": "ssh_target_save", "id": "vm", "host": "vm.example", "user": "dev", "cwd": "srv/app"})
+            ),
+            relative
+        );
+        assert_eq!(
+            message(
+                json!({"type": "ssh_target_save", "id": "rel", "host": "rel.example", "user": "dev", "cwd": "site", "name": "Box"})
+            ),
+            None
+        );
+    }
+
     #[test]
     fn a_scheduled_task_on_an_ssh_machine_names_a_folder_there() {
         let db = Database::open_in_memory().expect("db");
@@ -1356,11 +1420,6 @@ mod tests {
         assert_eq!(
             checked(&trust("ssh://dev@vm.example/srv/site/link")),
             one("vm", "/srv/site/link", &["/srv/site"])
-        );
-        // A relative folder there is inside the home folder, as the chat would start in it.
-        assert_eq!(
-            checked(&launch("rel", "site/app")),
-            one("rel", "site/app", &["site"])
         );
         assert_eq!(
             checked(&trust(r"\\wsl.localhost\Ubuntu\home\me\proj\link")),
