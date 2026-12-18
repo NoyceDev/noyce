@@ -368,7 +368,6 @@ async function mountPr4aApp(page: Page, scenario: Scenario, theme: Theme, hash =
     if (pathname.endsWith('/proof')) {
       return route.fulfill({ json: { session_id: 'chat-main', summary: { total: 0, unreviewed: 0, looks_good: 0, needs_work: 0 }, items: [] } });
     }
-    if (pathname.endsWith('/jira')) return route.fulfill({ json: { issue: null } });
     if (pathname === '/api/v1/changes') return route.fulfill({ status: 404, body: '' });
 
     if (pathname === '/api/v1/command') {
