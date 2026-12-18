@@ -53,6 +53,7 @@ export function LimitsSettings({ api }: { api: DesktopApi }) {
               title={s.name}
               desc={<>
                 <span className="desc-line">Reads your {s.name} limits from the provider every five minutes with its own sign-in, even when no {s.name} agent is running, so an early reset shows up. Never a model request.</span>
+                <span className="desc-line" data-testid={`limits-terms-${s.id}`}>Your {s.name} sign-in is used by Noyce, not by {s.name}&apos;s own app. The provider may not allow that, and it could affect your account. Without this, Noyce estimates your limits.</span>
                 {s.enabled && s.issue && <span className="desc-line" role="status" data-testid={`limits-issue-${s.id}`}>{s.issue}</span>}
               </>}
             >

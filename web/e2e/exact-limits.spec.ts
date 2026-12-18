@@ -38,6 +38,10 @@ test('every provider has the same switch, and a signed-out one says how to recov
     const sw = group.getByRole('switch', { name: `Exact ${name} limits` });
     await expect(sw).toBeVisible();
     await expect(sw).toHaveAttribute('aria-checked', 'false');
+    // Before it is turned on, each row says whose app uses the sign-in and what that can risk.
+    await expect(group.getByTestId(`limits-terms-${name.toLowerCase()}`)).toHaveText(
+      `Your ${name} sign-in is used by Noyce, not by ${name}'s own app. The provider may not allow that, and it could affect your account. Without this, Noyce estimates your limits.`,
+    );
   }
   await expect(group.getByText('Off', { exact: true })).toHaveCount(3);
 
