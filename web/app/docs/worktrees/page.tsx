@@ -8,7 +8,7 @@ export const metadata = pageMetadata(
 );
 
 const howto = buildHowToJsonLd("Run an agent in its own worktree", "Start a chat in a separate Git worktree and bring the result back into your project.", [
-  { name: "Turn on isolation", text: "On the new chat screen, tick Isolate in worktree under the message box." },
+  { name: "Turn on isolation", text: "On the new chat screen, open Options next to Send and tick Isolate in worktree." },
   { name: "Send the first message", text: "Pick the folder and agent, type the request and send. The agent works on its own branch." },
   { name: "Check for conflicts", text: "Open Overview and look at Merge conflicts to see whether the branch merges cleanly." },
   { name: "Finish", text: "When the agent is idle, open Overview > Actions and choose Merge into the project, Open a pull request or Discard the branch." },
@@ -19,12 +19,12 @@ export default function Page() {
     <DocPage
       path="/docs/worktrees"
       title="Git Worktrees for Each Agent"
-      answer="A worktree is a second checkout of your repository on its own branch. When a chat runs in a worktree, the agent edits that copy and never touches your main checkout until you merge. Tick Isolate in worktree on the new chat screen, then use Overview > Actions to merge, open a pull request or discard the branch."
+      answer="A worktree is a second checkout of your repository on its own branch. When a chat runs in a worktree, the agent edits that copy and never touches your main checkout until you merge. Tick Isolate in worktree under Options on the new chat screen, then use Overview > Actions to merge, open a pull request or discard the branch."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
       <section>
         <h2>{"How do I start a chat in a worktree?"}</h2>
-        <p>{"On the new chat screen, tick Isolate in worktree above the message box. It is off by default and is not remembered between chats. The folder must be a Git repository. Other ways to get a worktree:"}</p>
+        <p>{"On the new chat screen, open Options next to Send and tick Isolate in worktree. It is off by default and is not remembered between chats. The folder must be a Git repository. Other ways to get a worktree:"}</p>
         <ul>
           <li>{"Compare with another agent always gives each agent its own worktree."}</li>
           <li>{"Workers always run in their own worktree."}</li>

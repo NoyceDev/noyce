@@ -27,12 +27,12 @@ export default function Page() {
       <section>
         <h2>{"On the new chat screen"}</h2>
         <ul>
-          <li>{"Runs on picks where the chat runs: This computer, a WSL distribution, or an SSH machine you added in Settings, Machines."}</li>
-          <li>{"Start from chooses a folder or a repository. The folder choice is named for where the chat runs: Folder on this computer, Folder in WSL, or Folder on and the machine's name."}</li>
-          <li>{"The folder chip lists recent project folders. Browse folders... picks another."}</li>
-          <li>{"Repository lists your GitHub, GitLab or Bitbucket repositories once you have signed in to them in Settings, or takes a clone address you paste. Noyce clones it, makes the chat's worktree and asks how far to trust the project before the agent starts. On an SSH machine the clone goes to that machine; see Agents on a remote machine over SSH."}</li>
-          <li>{"Profile starts the agent with another account. A chat keeps that profile, also when it resumes; start a new chat to use another account. See account profiles."}</li>
-          <li>{"Compare with and Isolate in worktree sit above the box. With Compare on, you can also pick the second agent's model, effort and profile there."}</li>
+          <li>{"The box opens with your last project folder and your last agent already picked, so you can type and send. Continue above it reopens your most recent chat that Noyce can carry on; it is not shown when there is none."}</li>
+          <li>{"The folder chip above the box shows the folder, and where it runs when that is not this computer. Its menu lists recent project folders for that place, Browse folders... to pick another, Start from a repository..., and Runs on: This computer, a WSL distribution, or an SSH machine you added in Settings, Machines. A folder brings its own place, and a place brings its newest folder."}</li>
+          <li>{"Start from a repository... opens a picker with your five most recent GitHub, GitLab or Bitbucket repositories once you have signed in to them in Settings; search to find the rest, or choose Clone URL to paste an address. Pick a branch, then Use repository. Noyce clones it, makes the chat's worktree and asks how far to trust the project before the agent starts. On an SSH machine the clone goes to that machine; see Agents on a remote machine over SSH."}</li>
+          <li>{"Options, next to Send, holds Compare with, Isolate in worktree and Account. With Compare on, you can also pick the second agent's model, effort and profile there. Account starts the agent with another account profile; a chat keeps that profile, also when it resumes. See account profiles. The button shows what is turned on."}</li>
+          <li>{"If no agent CLI is installed where the chat runs, a Set up an agent card takes the place of the box, with each install command and Refresh."}</li>
+          <li>{"If the agent cannot start, the reason shows right above the box and your message stays in it."}</li>
         </ul>
         <p>{"The new chat starts when you send the first message."}</p>
       </section>

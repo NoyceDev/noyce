@@ -32,7 +32,7 @@ export default function Page() {
           <li>{"Put the public key on the machine. On macOS and Linux:"}<pre><code>{"ssh-copy-id user@host"}</code></pre>{"On Windows, in PowerShell:"}<pre><code>{'type $env:USERPROFILE\\.ssh\\id_ed25519.pub | ssh user@host "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"'}</code></pre>{"Both ask for your password on the machine one last time. On a cloud server you can instead paste the contents of id_ed25519.pub into the provider's SSH keys page when you create the server."}</li>
           <li>{"Sign in once by hand, so this computer learns the machine's fingerprint. Answer yes when ssh asks whether to continue connecting. It should now sign you in without a password. Type exit to leave."}<pre><code>{"ssh user@host"}</code></pre></li>
           <li>{"Optional: give the machine a short name. Add these lines to the file named config in the same .ssh folder (create it if it is not there), then ssh mybox works on its own and you can type mybox as the Host in Noyce. If your provider gave you a key file instead, point IdentityFile at that file."}<pre><code>{"Host mybox\n  HostName 203.0.113.10\n  User ubuntu\n  IdentityFile ~/.ssh/id_ed25519"}</code></pre></li>
-          <li>{"In Noyce, open Settings and choose Machines. Under Add a machine, fill in Host (the address or the short name), User, and the Project folder on the machine, then select Add and test. When the card says Online you can pick the machine under Runs on in a new chat."}</li>
+          <li>{"In Noyce, open Settings and choose Machines. Under Add a machine, fill in Host (the address or the short name), User, and the Project folder on the machine, then select Add and test. When the card says Online you can pick the machine under Runs on in the folder chip of a new chat."}</li>
         </ol>
         <p>{"If ssh user@host in step 3 still asks for a password, the key did not get copied: repeat step 2. If Noyce says an agent is not found, install that agent on the machine and sign in to it there, then press Test."}</p>
       </section>
@@ -64,10 +64,10 @@ export default function Page() {
       <section>
         <h2>{"Start an agent there"}</h2>
         <ol>
-          <li>{"On the new chat screen, open Runs on and pick the machine. Machines whose last Test did not pass, or found no agent, stay listed with their status and the reason a chat cannot start there."}</li>
+          <li>{"On the new chat screen, open the folder chip above the box and pick the machine under Runs on. Machines whose last Test did not pass, or found no agent, stay listed with their status and the reason a chat cannot start there."}</li>
           <li>{"Choose the folder. The folder list shows the folders on that machine where you already had a chat, newest first; with none chosen, the chat starts in the machine's project folder. When your most recent project is on a machine, a new chat already has that machine and folder picked. If the machine was removed or cannot take a chat now, the new chat starts on This computer and asks for a folder."}</li>
           <li>{"Pick the agent. Agents the Test did not find on that machine are marked Not found on it; other agent CLIs it found are listed under Also found on, followed by the machine name."}</li>
-          <li>{"Turn on Isolate in worktree to give the agent its own git worktree on that machine, then send your first message."}</li>
+          <li>{"Turn on Isolate in worktree under Options, next to Send, to give the agent its own git worktree on that machine, then send your first message."}</li>
         </ol>
         <p>{"Noyce opens ssh -t to the machine, changes to the project folder and starts the agent in a tmux session named noyce-ssh- followed by the chat id. The chat shows the agent terminal and a bar that says where it runs and whether it is connected. Its name says where it runs, such as Codex on build-box."}</p>
         <p>{"The first time Codex opens a folder on a machine it asks its own question about trusting that folder. Answer it in the chat's terminal."}</p>
@@ -75,7 +75,7 @@ export default function Page() {
       </section>
       <section id="repository">
         <h2>{"Start from a repository on the machine"}</h2>
-        <p>{"With a machine picked under Runs on, choose Repository instead of the folder, then pick a GitHub, GitLab or Bitbucket repository or paste a clone address. Noyce clones it on the machine into ~/noyce/repos/ followed by the host, owner and name, or updates the copy already there, and starts the chat in it."}</p>
+        <p>{"With a machine picked under Runs on, choose Start from a repository... in the folder chip, then pick a GitHub, GitLab or Bitbucket repository or paste a clone address. Noyce clones it on the machine into ~/noyce/repos/ followed by the host, owner and name, or updates the copy already there, and starts the chat in it."}</p>
         <p>{"Your GitHub, GitLab or Bitbucket sign-in on this computer is used for that clone only and is never saved on the machine. Pushing from the machine later uses the machine's own git sign-in, so set that up there if you want to push."}</p>
       </section>
       <section>
