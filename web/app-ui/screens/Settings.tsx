@@ -39,6 +39,7 @@ import { GenericCliSettings } from './GenericCliSettings';
 import { PluginsPanel, PluginThemes } from './PluginsSettings';
 import { WorkersSettings } from './WorkersSettings';
 import { MachinesSettings } from './MachinesSettings';
+import { SignInSync } from './SignInSync';
 import { ReportProblem } from './ReportProblem';
 import { AccountDevices } from './AccountDevices';
 import { SlackSettings } from './SlackSettings';
@@ -79,7 +80,7 @@ const SECTION_TERMS: Record<Section, string> = {
   Appearance: 'theme mode light dark system high contrast accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
   Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce',
   Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop',
-  Machines: 'ssh remote server host computer machine runs on vm devbox test rename port forward tunnel tmux worktrees',
+  Machines: 'ssh remote server host computer machine runs on vm devbox test rename port forward tunnel tmux worktrees sign-in sync credentials login token copy',
   'Agent habits': 'instructions check limits attach proof pull request project overrides',
   'Quick actions': 'saved prompts slash commands review',
   'MCP servers': 'mcp tools servers',
@@ -506,8 +507,9 @@ function AccountWeb({ source }: { source: Source }) {
           </div>
         ))}
       </Group>}
+      {link?.state === 'ready' && <SignInSync source={source} host={link.desktopName || 'your desktop'} />}
       <Group title="Your data">
-        <Row title="Export my data" desc="Download a copy of everything your account holds: desktops, paired devices, desktop summaries, usage backup and notification addresses.">
+        <Row title="Export my data" desc="Download a copy of everything your account holds: desktops, paired devices, desktop summaries, usage backup, notification addresses and encrypted sign-in sync data.">
           <button type="button" className="btn outline" disabled={busy} onClick={() => void exportData()}>{busy && !confirming ? 'Working...' : 'Export'}</button>
         </Row>
         <Row title="Delete my account" desc="Deletes your account and everything above from Noyce's servers, and signs out here. Chats and history on your desktop stay there.">
