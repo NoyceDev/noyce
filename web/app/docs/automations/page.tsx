@@ -64,7 +64,7 @@ export default function Page() {
       <section>
         <h2>{"When a run needs you"}</h2>
         <p>{"If the agent stops to ask something anyway (a permission question, a sign-in or a trust screen in its terminal), the run shows Needs you in Runs and in Activity, and Noyce sends one notification. Open chat goes to the agent's chat and terminal so you can answer. Noyce reads these questions from the terminal of Claude Code and Codex. For Antigravity it sees sign-in and trust screens only, so another question waits until the time limit."}</p>
-        <p>{"If the agent reaches its usage limit, the run shows Needs you with Resume when it resets, which continues the chat once the limit resets."}</p>
+        <p>{"If the agent reaches its usage limit, the run shows Needs you with Resume when it resets: once the limit resets, Noyce reopens the chat and sends one message asking the agent to continue. Antigravity runs cannot be resumed this way; send a message in the chat after the reset."}</p>
       </section>
       <section>
         <h2>{"Runs"}</h2>

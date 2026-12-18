@@ -193,12 +193,14 @@ enum Commands {
         #[arg(short, long)]
         model: String,
     },
-    /// Resume an idle or rate-limited session when quota resets.
+    /// Queue a stopped or rate-limited Claude Code or Codex session to continue when its limit
+    /// resets: Noyce reopens it and sends one message asking the agent to continue. Antigravity
+    /// sessions cannot be queued.
     Resume {
         /// Session ID to resume.
         session_id: String,
-        /// Prompt sent on resume. Only `continue` (the default) is accepted, so no chat text is
-        /// stored while the session waits.
+        /// Only `continue` (the default) is accepted: Noyce sends its own fixed message, so no
+        /// chat text is stored while the session waits.
         #[arg(short, long)]
         prompt: Option<String>,
     },
@@ -1930,7 +1932,9 @@ async fn cmd_resume(session_id: &str, prompt: Option<String>, db_path: &Path) ->
     };
     db.arm_resume_queue(&entry)?;
     println!("[RUN] Session {} armed in Resume Queue", session_id);
-    println!("Session will resume automatically upon quota reset.");
+    println!(
+        "When the limit resets, Noyce reopens the session and sends one message asking the agent to continue."
+    );
     Ok(())
 }
 

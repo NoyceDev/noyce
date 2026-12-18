@@ -121,7 +121,12 @@ impl Database {
                 entry.session_id,
                 entry.agent.as_str(),
                 entry.cwd,
-                "continue",
+                // Never chat text: only these two markers are stored.
+                if entry.resume_prompt == "reconnect" {
+                    "reconnect"
+                } else {
+                    "continue"
+                },
                 entry.max_runs,
                 entry.runs_completed,
                 entry.eligible_after.to_rfc3339(),
@@ -244,6 +249,15 @@ mod tests {
         db.arm_resume_queue(&entry).expect("arm");
         let stored = db.list_resume_queue().expect("list");
         assert_eq!(stored[0].resume_prompt, "continue");
+        db.arm_resume_queue(&ResumeQueueEntry {
+            resume_prompt: "reconnect".to_owned(),
+            ..entry
+        })
+        .expect("arm by routing");
+        assert_eq!(
+            db.list_resume_queue().expect("list")[0].resume_prompt,
+            "reconnect"
+        );
     }
 
     #[test]

@@ -863,7 +863,11 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                     if waiting {
                         if run.needs_you.is_none() {
                             let message = if run.limit_hit && screen.is_none() {
-                                "The agent reached its usage limit. Choose Resume when it resets and the run continues after the reset (the task\u{2019}s time limit still applies).".to_owned()
+                                if matches!(run.request.agent.as_str(), "antigravity" | "agy") {
+                                    "The agent reached its usage limit. Noyce cannot resume Antigravity on its own: open the chat and send a message after the limit resets.".to_owned()
+                                } else {
+                                    "The agent reached its usage limit. Choose Resume when it resets and the run continues after the reset (the task\u{2019}s time limit still applies).".to_owned()
+                                }
                             } else {
                                 waiting_message(screen)
                             };
