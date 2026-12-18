@@ -19,7 +19,7 @@ export function CopyCommand({ command, label = "command" }: { command: string; l
   return (
     <div className={`pm-copy${feedback.startsWith("Copy failed") ? " is-error" : ""}`}>
       <code>{command}</code>
-      <button type="button" onClick={copyCommand} aria-label={feedback === "Copied" ? `${label} copied` : `Copy ${label}: ${command}`} title={feedback === "Copied" ? "Copied" : `Copy ${label}`}>
+      <button type="button" onClick={copyCommand} aria-label={feedback === "Copied" ? `${label[0].toUpperCase()}${label.slice(1)} copied` : `Copy ${label}: ${command}`} title={feedback === "Copied" ? "Copied" : `Copy ${label}`}>
         <span className="sp-copy-icon" dangerouslySetInnerHTML={{ __html: feedback === "Copied" ? CHECK_ICON_SVG : COPY_ICON_SVG }} />
       </button>
       <span className="pm-copy-status" role="status" aria-live="polite">{feedback}</span>

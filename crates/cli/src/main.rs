@@ -2150,6 +2150,45 @@ async fn daemon_reply(response: reqwest::Response) -> Result<serde_json::Value> 
     )
 }
 
+/// Said when the daemon predates `noyce account login`.
+const UPDATE_NOYCE: &str = "This Noyce daemon cannot sign in from a terminal yet. Update Noyce so the CLI and app match, then retry.";
+
+/// Whether an authorize URL returns to the website's code page, which only a daemon that knows
+/// `noyce account login` asks for; an older one returns to its own loopback port.
+fn returns_to_code_page(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        url.query_pairs()
+            .any(|(key, value)| key == "redirect_to" && value.ends_with("/auth/cli"))
+    })
+}
+
+/// Asks for a password and reads it with echo off. Ctrl+C turns echo back on before exiting.
+async fn read_password(prompt: &str) -> Result<String> {
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        eprintln!(
+            "This is not a terminal, so the password will show as you type. In Git Bash on Windows, run `winpty noyce account login --email ADDRESS`, or sign in with GitHub using `noyce account login`."
+        );
+    }
+    print!("{prompt}");
+    std::io::Write::flush(&mut std::io::stdout())?;
+    let echo = noyce_platform::hide_input();
+    let read = tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map(|_| line)
+    });
+    let line = tokio::select! {
+        line = read => line,
+        Ok(()) = tokio::signal::ctrl_c() => {
+            drop(echo);
+            println!();
+            std::process::exit(130);
+        }
+    };
+    drop(echo);
+    println!();
+    Ok(line??.trim_end_matches(['\r', '\n']).to_owned())
+}
+
 /// `noyce account`: the desktop's Settings > Account sign-in for a machine with no desktop. The
 /// daemon does the work and saves the session exactly as the app does (ADR 0068).
 async fn cmd_account(action: AccountAction) -> Result<()> {
@@ -2176,9 +2215,7 @@ async fn cmd_account(action: AccountAction) -> Result<()> {
             return Ok(());
         }
         AccountAction::Login { email: Some(email) } => {
-            prompt(&format!("Password for {email}: "))?;
-            let password = noyce_platform::read_hidden_line()?;
-            println!();
+            let password = read_password(&format!("Password for {email}: ")).await?;
             let response = request(reqwest::Method::POST, "/api/v1/auth/signin")
                 .json(&serde_json::json!({"email": email, "password": password}))
                 .send()
@@ -2191,6 +2228,17 @@ async fn cmd_account(action: AccountAction) -> Result<()> {
                 reqwest::StatusCode::UNAUTHORIZED => anyhow::bail!(
                     "That email and password did not sign in. Check them, or confirm the address from the email Noyce sent, then retry. A GitHub account signs in with `noyce account login` alone."
                 ),
+                reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                    anyhow::bail!("Too many sign-in attempts. Wait a minute, then retry.")
+                }
+                reqwest::StatusCode::INTERNAL_SERVER_ERROR => anyhow::bail!(
+                    "Signed in, but this computer could not save the session. Check that the Noyce data folder is writable, then retry."
+                ),
+                reqwest::StatusCode::BAD_GATEWAY | reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+                    anyhow::bail!(
+                        "Noyce could not reach your account. Check your internet connection, then retry."
+                    )
+                }
                 _ => daemon_reply(response).await?,
             };
         }
@@ -2199,17 +2247,36 @@ async fn cmd_account(action: AccountAction) -> Result<()> {
                 .json(&serde_json::json!({"provider": "github", "out_of_band": true}))
                 .send();
             let start = daemon_reply(reply.await.context(HOST_UNREACHABLE)?).await?;
-            let url = start["url"].as_str().context(
-                "The Noyce daemon sent no sign-in link. Update Noyce so the CLI and app match, then retry.",
-            )?;
+            let url = start["url"]
+                .as_str()
+                .filter(|url| returns_to_code_page(url));
+            let url = url.context(UPDATE_NOYCE)?;
             println!("Open this link on any device and sign in with GitHub:\n\n{url}\n");
-            prompt("Paste the code the page shows, then press Enter: ")?;
-            let mut code = String::new();
-            std::io::stdin().read_line(&mut code)?;
-            let reply = request(reqwest::Method::POST, "/api/v1/auth/oauth/finish")
-                .json(&serde_json::json!({"code": code.trim()}))
-                .send();
-            daemon_reply(reply.await.context(HOST_UNREACHABLE)?).await?;
+            // A paste that is not a code keeps the sign-in waiting, so offer a few more tries.
+            for attempt in 1..=3 {
+                prompt("Paste the code the page shows, then press Enter: ")?;
+                let mut code = String::new();
+                std::io::stdin().read_line(&mut code)?;
+                anyhow::ensure!(
+                    !code.trim().is_empty(),
+                    "No code was pasted. Run `noyce account login` again."
+                );
+                let reply = request(reqwest::Method::POST, "/api/v1/auth/oauth/finish")
+                    .json(&serde_json::json!({"code": code.trim()}))
+                    .send()
+                    .await
+                    .context(HOST_UNREACHABLE)?;
+                match reply.status() {
+                    reqwest::StatusCode::NOT_FOUND => anyhow::bail!(UPDATE_NOYCE),
+                    reqwest::StatusCode::BAD_REQUEST if attempt < 3 => println!(
+                        "That is not the code the sign-in page shows. Copy the whole code and try again."
+                    ),
+                    _ => {
+                        daemon_reply(reply).await?;
+                        break;
+                    }
+                }
+            }
         }
     }
     let reply = request(reqwest::Method::GET, "/api/v1/auth/session").send();
@@ -2364,7 +2431,7 @@ async fn cmd_remote(action: RemoteAction) -> Result<()> {
             println!();
             if !account_access {
                 println!(
-                    "Remote access is currently disabled on this host. Sign in with `noyce account login`, then re-run `noyce remote pair --confirm`."
+                    "Remote access is off on this host. If it is not signed in, run `noyce account login`; then run `noyce remote pair --confirm`."
                 );
             } else {
                 println!(
@@ -2511,6 +2578,25 @@ mod host_cli_tests {
                 action: HostAction::Revoke { device: Some(_) }
             })
         ));
+    }
+
+    #[test]
+    fn login_needs_a_daemon_that_returns_to_the_code_page() {
+        let authorize = |redirect: &str| {
+            reqwest::Url::parse_with_params(
+                "https://example.supabase.co/auth/v1/authorize",
+                &[("provider", "github"), ("redirect_to", redirect)],
+            )
+            .expect("url")
+            .to_string()
+        };
+        assert!(returns_to_code_page(&authorize(
+            "https://noyce.dev/auth/cli"
+        )));
+        assert!(!returns_to_code_page(&authorize(
+            "http://127.0.0.1:41738/auth/callback"
+        )));
+        assert!(!returns_to_code_page("not a url"));
     }
 
     #[test]

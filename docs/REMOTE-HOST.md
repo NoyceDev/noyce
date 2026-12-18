@@ -19,7 +19,7 @@ Enrollment needs a Noyce account signed in on that machine. Without the app, sig
 noyce account login
 ```
 
-It prints a GitHub sign-in link. Open it on any device (the server needs no browser), sign in, and paste the code the page shows back into the terminal. The code works once, only for that sign-in, so paste it within a few minutes. An account made with an email address signs in with `noyce account login --email you@example.com` and asks for the password without showing it. The session is saved exactly as the app saves it. `noyce account logout` signs out and turns phone access off.
+It prints a GitHub sign-in link. Open it on any device (the server needs no browser), sign in, and paste the code the page shows back into the terminal. The code works once, only for that sign-in; paste it within 5 minutes of opening the link. A newer sign-in on the same computer, from the app or the CLI, replaces a waiting one. An account made with an email address signs in with `noyce account login --email you@example.com`, which asks for the password without showing it in a terminal. Git Bash on Windows is not a terminal to programs, so the password would show: run `winpty noyce account login --email ...` there, or use the GitHub sign-in. The session is saved exactly as the app saves it. `noyce account logout` signs out and turns phone access off.
 
 ## 3. Explicit headless enrollment
 

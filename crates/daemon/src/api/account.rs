@@ -115,8 +115,11 @@ pub(super) async fn auth_signin_handler(
         .send()
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    if !response.status().is_success() {
-        return Err(StatusCode::UNAUTHORIZED);
+    match response.status() {
+        status if status.is_success() => {}
+        StatusCode::TOO_MANY_REQUESTS => return Err(StatusCode::TOO_MANY_REQUESTS),
+        status if status.is_server_error() => return Err(StatusCode::BAD_GATEWAY),
+        _ => return Err(StatusCode::UNAUTHORIZED),
     }
     let session = response
         .json::<Value>()
@@ -230,8 +233,9 @@ fn callback_page(ok: bool) -> axum::response::Html<String> {
     ))
 }
 
-/// Provider return for desktop OAuth. The browser holds no bearer, so this only completes a
-/// pending flow the console started: the code is useless without the in-memory verifier.
+/// Provider return for desktop OAuth. The browser holds no bearer, so this only completes the
+/// pending flow (the console's, or a waiting `noyce account login`'s): the code is useless
+/// without the in-memory verifier. A stray request can end a waiting sign-in, nothing more.
 pub(super) async fn auth_callback_handler(
     headers: HeaderMap,
     State(_): State<AppState>,
@@ -261,15 +265,15 @@ pub(super) async fn auth_oauth_finish_handler(
         Ok(()) => return Ok(Json(json!({"success": true})).into_response()),
         Err(StatusCode::BAD_REQUEST) => (
             StatusCode::BAD_REQUEST,
-            "That is not the code the sign-in page shows. Copy the whole code, then paste it again.",
+            "That is not the code the sign-in page shows. Run `noyce account login` again and copy the whole code.",
         ),
         Err(StatusCode::GONE) => (
             StatusCode::GONE,
-            "No sign-in is waiting, or it started more than 10 minutes ago. Run `noyce account login` again.",
+            "No sign-in is waiting: it started more than 10 minutes ago, or another sign-in on this computer replaced it. Run `noyce account login` again.",
         ),
         Err(StatusCode::UNAUTHORIZED) => (
             StatusCode::UNAUTHORIZED,
-            "Your account did not accept that code. A code works once, only for the sign-in it came from. Run `noyce account login` again.",
+            "Your account did not accept that code. It may have expired (paste it within 5 minutes), been used already, or another sign-in on this computer replaced this one. Run `noyce account login` again.",
         ),
         Err(StatusCode::INTERNAL_SERVER_ERROR) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -532,6 +536,33 @@ mod tests {
         }
         let (status, _) = send("POST", "/api/v1/auth/oauth/finish", finish("good-code")).await;
         assert_eq!(status, StatusCode::GONE);
+
+        // The desktop flow still returns to loopback and finishes through the same exchange.
+        let desktop_start = Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/oauth/start")
+            .header("Host", "127.0.0.1:41738")
+            .header("Authorization", "Bearer oob")
+            .header("Content-Type", "application/json")
+            .body(Body::from(json!({"provider": "github"}).to_string()))
+            .expect("request");
+        let response = app.clone().oneshot(desktop_start).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let callback = Request::builder()
+            .uri("/auth/callback?code=good-code")
+            .header("Host", "127.0.0.1")
+            .body(Body::empty())
+            .expect("request");
+        let response = app.clone().oneshot(callback).await.expect("response");
+        let page = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("page");
+        assert!(String::from_utf8_lossy(&page).contains("<h1>Signed in</h1>"));
+        let (_, body) = send("GET", "/api/v1/auth/session", Value::Null).await;
+        assert_eq!(body["paired"], true);
+        std::fs::remove_file(super::session_file_path()).expect("sign out");
+        let (_, body) = send("GET", "/api/v1/auth/session", Value::Null).await;
+        assert_eq!(body["paired"], false);
 
         // The right code signs in exactly like the desktop: same session file, same state.
         let (status, _) = send("POST", "/api/v1/auth/oauth/start", start).await;
