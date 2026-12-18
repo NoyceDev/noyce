@@ -382,11 +382,10 @@ test('prepareFailureHint offers to reuse the runs only while they may still be r
   assert.match(prepareFailureHint(new RunFailedError('33', 'x'), { runs, started: true, passed: false })[0], /shows it finished, re-run the failed and cancelled jobs with: gh run rerun 33 --failed$/);
   assert.equal(prepareFailureHint(new Error('x'), { runs, started: true, passed: false })[0],
     `release-build.yml run 11, ci.yml run 33, npm-release-build.yml run 22 may still be running; reuse them with ${all}.`);
-  // Stopped after starting only the release build: say how to start the other two by hand.
-  const partial = prepareFailureHint(new Error('x'), { runs: { '--package-run': '11' }, started: true, passed: false }).join('\n');
-  assert.match(partial, /reuse them with --package-run 11 --ci-run <id> --npm-run <id>/);
-  assert.match(partial, /gh workflow run ci\.yml --ref main -f package=true/);
-  assert.match(partial, /gh workflow run npm-release-build\.yml --ref main$/m);
+  // Stopped after starting only the release build: a run started by hand on main could build a later commit, and
+  // prepare deletes the release branch, so cancel and start all three again.
+  assert.deepEqual(prepareFailureHint(new Error('x'), { runs: { '--package-run': '11', '--ci-run': '33' }, started: true, passed: false }),
+    ['Not every run started. Cancel release-build.yml run 11, ci.yml run 33 with: gh run cancel 11 && gh run cancel 33, then run prepare again.']);
   // After all passed: a missing key, a failed download or a leftover file, never "may still be running".
   const done = prepareFailureHint(new Error('x'), { runs, started: true, passed: true }).join('\n');
   assert.doesNotMatch(done, /still be running/);
@@ -484,6 +483,52 @@ test('every release job has a time limit', () => {
       const job = jobsOf(readWorkflow(file)).find((text) => text.startsWith(`${name}:`)) ?? '';
       assert.match(job, /\n {4}timeout-minutes: \d+\n/, `${file}: ${name}`);
     }
+  }
+});
+
+test('prepare starts the runs on a release branch at HEAD when main has moved on, and deletes the branch', { skip: process.platform === 'win32' }, () => {
+  // Stand-in git and gh: main moved past the release commit; the three runs pass; the download then fails.
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
+  const commit = 'a'.repeat(40);
+  const { version } = JSON.parse(readFileSync(new URL('../../web/package.json', import.meta.url), 'utf8'));
+  const jobs = { 11: ['native archive (x86_64-unknown-linux-gnu)', 'desktop package (windows-latest / x64)'], 33: packaged.map(({ name }) => name), 22: ['npm binary (win32-arm64)'] };
+  try {
+    for (const [id, names] of Object.entries(jobs)) writeFileSync(path.join(dir, `view-${id}.json`), JSON.stringify({ status: 'completed', conclusion: 'success', jobs: names.map((name) => job(name)) }));
+    writeFileSync(path.join(dir, 'git'), `#!/bin/sh
+echo "git $*" >> "${dir}/calls"
+case "$*" in
+  "rev-parse HEAD") echo ${commit} ;;
+  *refs/heads/main*) printf '${'b'.repeat(40)}\trefs/heads/main\n' ;;
+esac
+`);
+    writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+echo "gh $*" >> "${dir}/calls"
+case "$1 $2" in
+  "release view") echo 'release not found' >&2; exit 1 ;;
+  "run list") echo '[]' ;;
+  "workflow run") case "$3" in release-build.yml) id=11 ;; ci.yml) id=33 ;; *) id=22 ;; esac; echo "https://github.com/o/r/actions/runs/$id" ;;
+  "run view") case "$5" in databaseId*) echo "{\\"databaseId\\":$3,\\"headSha\\":\\"${commit}\\",\\"url\\":\\"u\\"}" ;; *) cat "${dir}/view-$3.json" ;; esac ;;
+  "run download") exit 1 ;;
+esac
+`);
+    chmodSync(path.join(dir, 'git'), 0o755);
+    chmodSync(path.join(dir, 'gh'), 0o755);
+    const { status, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL('./prepare-windows-release.mjs', import.meta.url))], {
+      encoding: 'utf8', env: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, TMPDIR: dir, NOYCE_UPDATE_PUBLIC_KEY: 'a'.repeat(64) },
+    });
+    assert.equal(status, 1, stderr);
+    assert.doesNotMatch(stderr, /origin\/main is at/);
+    assert.match(stdout, /started release-build\.yml run 11/);
+    const calls = readFileSync(path.join(dir, 'calls'), 'utf8');
+    const branch = `release/v${version}`;
+    assert.ok(calls.includes(`git push origin ${commit}:refs/heads/${branch}\n`), calls);
+    for (const dispatch of [`release-build.yml --ref ${branch}\n`, `ci.yml --ref ${branch} -f package=true\n`, `npm-release-build.yml --ref ${branch}\n`]) {
+      assert.ok(calls.includes(`gh workflow run ${dispatch}`), dispatch);
+    }
+    // Deleted once prepare stops, after the runs, even though the download failed.
+    assert.ok(calls.endsWith(`git push origin :refs/heads/${branch}\n`), calls);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

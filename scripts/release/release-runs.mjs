@@ -170,15 +170,16 @@ export function prepareFailureHint(error, { runs, started, passed }) {
   }
   if (!started || error.moved) return [];
   const named = flags.filter((flag) => runs[flag]).map((flag) => `${RUN_WORKFLOWS[flag]} run ${runs[flag]}`).join(', ');
+  // A run started by hand would need the release branch prepare deletes, so start all three again.
+  if (flags.some((flag) => !runs[flag])) {
+    return [`Not every run started. Cancel ${named} with: ${flags.filter((flag) => runs[flag]).map((flag) => `gh run cancel ${runs[flag]}`).join(' && ')}, then run prepare again.`];
+  }
   if (passed) {
     return [
       `${named} passed; fix the problem above. If it was on this machine (a download, a leftover file), run again with ${reuse}; if it is in what the runs built, such as a missing update key, fix that and start new runs.`,
     ];
   }
-  return [
-    `${named} may still be running; reuse them with ${reuse}.`,
-    ...flags.filter((flag) => !runs[flag]).map((flag) => `If no ${RUN_WORKFLOWS[flag]} run started, start it with: gh workflow run ${RUN_WORKFLOWS[flag]} --ref main${flag === '--ci-run' ? ' -f package=true' : ''}`),
-  ];
+  return [`${named} may still be running; reuse them with ${reuse}.`];
 }
 
 /** The run's gating jobs that finished without passing (a skipped job counts: it did not run). */

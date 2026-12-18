@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Bring the Windows release files down from CI and prepare the unsigned update manifest.
 //
-// Run on main right after the release PR merges, with an authenticated gh and
-// NOYCE_UPDATE_PUBLIC_KEY set. It starts release-build.yml (the files that ship), ci.yml (package=true:
-// every test, and the smoke and e2e tests of the same packages) and npm-release-build.yml on main and
-// checks each run builds HEAD, so origin/main must still be at HEAD; or it reuses the runs given with
-// --package-run, --ci-run and --npm-run that built HEAD, which must be on origin/main. It waits for all three to pass
+// Run at the merged release commit (HEAD, which must be on origin/main; main may have moved on), with an
+// authenticated gh and NOYCE_UPDATE_PUBLIC_KEY set. It pushes the branch release/vX.Y.Z at HEAD, starts
+// release-build.yml (the files that ship), ci.yml (package=true: every test, and the smoke and e2e tests of the same
+// packages) and npm-release-build.yml on it, checks each run builds HEAD, and deletes the branch when it stops; or it
+// reuses the runs given with --package-run, --ci-run and --npm-run that built HEAD. It waits for all three to pass
 // (the first failed job stops it and cancels the runs that have not passed),
 // checks the Windows x64 and arm64 noyce.exe embed the update public key, and copies the Windows
 // files from the release-build.yml run into web/public/downloads: Noyce-Setup.exe, Noyce-Setup-arm64.exe,
@@ -45,6 +45,8 @@ const reuse = Object.keys(runs).length > 0;
 let started = false;
 // Set once every run passed: from then on they are not running, so reusing them cannot help by itself.
 let passed = false;
+// The branch the runs are started on, once pushed; deleted when prepare stops.
+let branch;
 try {
   const dryRun = process.argv.includes('--dry-run');
   if (reuse && Object.keys(runs).length !== flags.length) throw new Error(`Pass all of ${flags.join(', ')}, or none.`);
@@ -60,26 +62,26 @@ try {
   if (tagCommit && tagCommit !== commit) throw staleTagError(version, tagCommit, commit);
   // Even at this commit: once released, rewriting latest.json unsigned would break Windows updates on the next deploy.
   assertNotReleased(version, releaseState(version));
+  git(['fetch', 'origin', 'main']);
+  try { git(['merge-base', '--is-ancestor', commit, 'origin/main']); } catch { throw new Error(`HEAD (${commit}) is not on origin/main; only a commit on main can be released.`); }
   if (reuse) {
-    git(['fetch', 'origin', 'main']);
-    try { git(['merge-base', '--is-ancestor', commit, 'origin/main']); } catch { throw new Error(`HEAD (${commit}) is not on origin/main; only a commit on main can be released.`); }
     // Each flag must name a run of its own workflow: a ci.yml run as --package-run would ship files built beside third-party test code.
     assertRunsBuilt(runs, commit);
     started = true;
-  } else {
-    const remote = git(['ls-remote', 'origin', 'refs/heads/main']).split('\t')[0];
-    if (remote !== commit) throw new Error(`origin/main is at ${remote || 'nothing'}, not HEAD (${commit}). Check out main at the release commit, or pass ${flags.join(', ')} to reuse runs that built it.`);
   }
   const named = () => flags.map((flag) => `${RUN_WORKFLOWS[flag]} run ${runs[flag]}`).join(', ');
 
   if (dryRun) {
-    log(reuse ? `would reuse ${named()}` : 'would start release-build.yml, ci.yml (package=true) and npm-release-build.yml on main');
+    log(reuse ? `would reuse ${named()}` : `would push release/v${version} at ${commit} and start release-build.yml, ci.yml (package=true) and npm-release-build.yml on it`);
     log(`preconditions OK for v${version} at ${commit}`);
   } else {
     if (!reuse) {
+      // A dispatched run builds its branch's head, and main may have moved on since the merge: start them on a branch at HEAD.
+      git(['push', 'origin', `${commit}:refs/heads/release/v${version}`]);
+      branch = `release/v${version}`;
       for (const flag of flags) {
-        // A run started for this release is cancelled with the new one if main moves.
-        const run = startRun(RUN_WORKFLOWS[flag], 'main', commit, flag === '--ci-run' ? ['package=true'] : [], Object.values(runs));
+        // A run started for this release is cancelled with the new one if the branch moves.
+        const run = startRun(RUN_WORKFLOWS[flag], branch, commit, flag === '--ci-run' ? ['package=true'] : [], Object.values(runs));
         runs[flag] = run.id;
         started = true;
         log(`started ${RUN_WORKFLOWS[flag]} run ${run.id}: ${run.url}`);
@@ -115,4 +117,9 @@ try {
   console.error(error instanceof Error ? error.message : 'Preparing the Windows release failed.');
   for (const line of prepareFailureHint(error, { runs, started, passed })) console.error(line);
   process.exitCode = 1;
+} finally {
+  // Runs check out their commit, so they and their re-runs do not need the branch.
+  if (branch) {
+    try { git(['push', 'origin', `:refs/heads/${branch}`]); } catch { console.error(`Could not delete ${branch}; run: git push origin :refs/heads/${branch}`); }
+  }
 }
