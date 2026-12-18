@@ -37,6 +37,8 @@ test('releaseRunState fails on any failed gating job or a run without the packag
   // package=false: the package jobs are skipped.
   assert.equal(releaseRunState({ status: 'completed', jobs: [job('rustfmt'), job('native archive (${{ matrix.target }})', 'completed', 'skipped')] }), 'failed');
   assert.equal(releaseRunState({ status: 'completed', jobs: [job('rustfmt')] }), 'failed');
+  // A gating job that was skipped did not run, so it did not pass.
+  assert.equal(releaseRunState({ status: 'completed', jobs: [...packaged, job('rustfmt', 'completed', 'skipped')] }), 'failed');
 });
 
 test('waitForReleaseRun says a package=false run built no packages instead of suggesting a rerun', () => {
