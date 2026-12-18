@@ -4,7 +4,7 @@
 //!
 //! Each host already judges its own screen (`/health` reports `setup`); this only asks every few
 //! seconds and remembers the answer. The only question answered here is folder trust, and only
-//! in a project the person trusted (Project trust).
+//! in a project the person trusted (Project trust) or remembered with "Trust this project".
 
 use noyce_pty::SetupBlocker;
 use noyce_store::Database;
@@ -83,9 +83,10 @@ pub(crate) async fn poll(db: &Arc<Mutex<Database>>) {
             Ok(blocker) => blocker,
             Err(_) => previous.get(&record.session_id).copied(),
         };
-        // A trusted project already answered the agent's folder question (Project trust).
+        // A trusted or remembered project already answered the agent's folder question, as when
+        // the chat is open (`session_setup::status`).
         if blocker == Some(SetupBlocker::TrustFolder)
-            && crate::project_trust::answers_folder_question(db, record).await
+            && crate::session_setup::answers_trust(db, record).await
             && noyce_pty::confirm_trust(record).await.unwrap_or(false)
         {
             tracing::info!(agent = %record.agent, "folder trust answered for a trusted project");

@@ -40,16 +40,28 @@ async fn host_of(db: &Arc<Mutex<Database>>, id: &str) -> Option<noyce_pty::Sessi
     .flatten()
 }
 
-/// Whether Noyce answers the agent's folder-trust screen for the chat `id`: only on the person's
+/// Whether Noyce answers the folder-trust screen of the hosted agent `record`: only on the person's
 /// own say-so, either the project's level is above Ask (Project trust) or they remembered the
 /// project with "Trust this project" on an approval. Never otherwise.
 pub(crate) async fn answers_trust(
     db: &Arc<Mutex<Database>>,
-    id: &str,
     record: &noyce_pty::SessionRecord,
 ) -> bool {
-    crate::project_trust::answers_folder_question(db, record).await
-        || crate::approvals::project_trusted(db, id, &record.agent, "TrustFolder").await
+    if crate::project_trust::answers_folder_question(db, record).await {
+        return true;
+    }
+    // A remembered project is this computer's folder, by its real path (`approvals::project_path`).
+    let Some(path) = std::path::Path::new(&record.repo_path)
+        .canonicalize()
+        .ok()
+        .and_then(|path| path.to_str().map(str::to_owned))
+    else {
+        return false;
+    };
+    db.lock()
+        .await
+        .trusted_projects()
+        .is_ok_and(|paths| paths.contains(&path))
 }
 
 /// What the conversation's hosted agent is waiting on: `blocker` is `trust_folder`, `setup`
@@ -60,7 +72,7 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
     };
     let mut blocker = noyce_pty::setup_blocker(&record).await;
     if blocker == Some(SetupBlocker::TrustFolder)
-        && answers_trust(db, id, &record).await
+        && answers_trust(db, &record).await
         && noyce_pty::confirm_trust(&record).await.unwrap_or(false)
     {
         blocker = None;
