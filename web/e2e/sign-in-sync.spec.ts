@@ -66,3 +66,31 @@ for (const outcome of ['answer', 'error'] as const) {
     }
   });
 }
+
+test('the setting keeps its place while it loads, then reads again soon after a change', async ({ page }) => {
+  const { answer, count } = await open(page);
+  await expect.poll(count).toBe(1);
+  // Before the first answer: the heading and a placeholder row, not nothing.
+  await expect(page.getByRole('heading', { name: 'Sign-in sync' })).toBeVisible();
+  await expect(page.getByRole('status', { name: 'Loading settings' })).toBeVisible();
+  await answer(0, false);
+  const toggle = page.getByRole('switch', { name: 'Keep agent sign-ins the same on my machines' });
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await toggle.click();
+  await expect.poll(count).toBe(2);
+  await answer(1, true);
+  // The code and the account's note come from a sync that runs after the change: read again in
+  // seconds, not at the next 20 s poll.
+  await page.clock.runFor(2_000);
+  await expect.poll(count).toBe(3);
+});
+
+test('a desktop from before sign-in sync is told in words and not asked again', async ({ page }) => {
+  const { fail, count } = await open(page);
+  await expect.poll(count).toBe(1);
+  await fail(0, 'Unsupported remote command');
+  await expect(page.getByText('runs a Noyce from before sign-in sync', { exact: false })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.clock.runFor(60_000);
+  expect(await count()).toBe(1);
+});

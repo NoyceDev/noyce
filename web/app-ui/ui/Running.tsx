@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import type { Source } from '../data/source';
 import { Confirm } from './Confirm';
 import { formatElapsedSeconds } from './live-activity';
+import { agentName } from './format';
 
 type Task = { id: string; label: string; state: string; elapsed_seconds: number | null; trust: string };
-type RunningChat = { session_id: string; agent: string; tasks: Task[]; tasks_notice: string | null;
+type RunningChat = { session_id: string; agent: string; title?: string | null; tasks: Task[]; tasks_notice: string | null;
   processes: { pid: number; name: string; started_at: number }[];
   ports: { pid: number; address: string }[]; process_notice: string | null };
 type Container = { id: string; name: string; image: string; state: string; status: string; ports: string[];
@@ -28,6 +29,14 @@ function groups<T>(items: T[], key: (item: T) => string): [string, T[]][] {
 function since(seconds: number) {
   const [n, unit] = seconds < 3600 ? [Math.floor(seconds / 60), 'minute'] : seconds < 86400 ? [Math.floor(seconds / 3600), 'hour'] : [Math.floor(seconds / 86400), 'day'];
   return n < 1 ? 'less than a minute ago' : `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+}
+
+/** The time, with the date too once it is not today: a machine's last read may be from yesterday. */
+function checkedAt(iso: string) {
+  const at = new Date(iso);
+  return at.toDateString() === new Date().toDateString()
+    ? at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : at.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 type Heading = 'h3' | 'h4';
@@ -135,9 +144,9 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
           <section className="running-section" aria-labelledby="running-chats">
             <h2 id="running-chats">Chats</h2>
             {snap.chats.length === 0 ? <p className="faint small">No running work observed. Background jobs without lifecycle evidence remain unknown.</p> : snap.chats.map(chat => <div className="running-chat" key={chat.session_id}>
-              <div className="running-row"><b>{chat.agent}</b><button type="button" className="btn sm outline" onClick={() => onOpenChat?.(chat.session_id)}>Open chat</button></div>
+              <div className="running-row"><div className="running-what"><span className="running-name ellipsis">{chat.title || agentName(chat.agent)}</span>{chat.title && <span className="faint small">{agentName(chat.agent)}</span>}</div><button type="button" className="btn sm outline" onClick={() => onOpenChat?.(chat.session_id)}>Open chat</button></div>
               {chat.tasks_notice && <p className="faint small">{chat.tasks_notice}</p>}
-              {chat.tasks.length > 0 && <ul aria-label="Background tasks">{chat.tasks.map(task => <li key={task.id}><span>{task.label}</span><span className="faint">{task.state}{task.elapsed_seconds !== null ? `, ${formatElapsedSeconds(task.elapsed_seconds)}${task.trust === 'exact' ? '' : ' (about)'}` : ', duration unknown'}</span></li>)}</ul>}
+              {chat.tasks.length > 0 && <ul aria-label="Background tasks">{chat.tasks.map(task => <li key={task.id}><span>{task.label}</span><span className="faint">{task.state}{task.elapsed_seconds !== null ? `, ${task.trust === 'exact' ? '' : 'about '}${formatElapsedSeconds(task.elapsed_seconds)}` : ', duration unknown'}</span></li>)}</ul>}
               {chat.process_notice && <p className="faint small">{chat.process_notice}</p>}
               {chat.processes.length > 0 && <ul aria-label="Processes">{chat.processes.map(process => <li key={process.pid}><span>{process.name}</span><span className="faint">PID {process.pid}</span></li>)}</ul>}
               {chat.ports.length > 0 && <ul aria-label="Listening TCP ports">{chat.ports.map(port => <li key={`${port.pid}:${port.address}`}><code>{port.address}</code><span className="faint">PID {port.pid}</span></li>)}</ul>}
@@ -154,7 +163,7 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
           {snap.machines.map(machine => <section key={machine.id} className="running-section" aria-labelledby={`running-machine-${machine.id}`}>
             <h2 id={`running-machine-${machine.id}`}>On {machine.name}</h2>
             {machine.checking ? <p role="status" className="faint small">Still checking {machine.name}. Its containers and pods show here once it answers.</p> : <>
-            {machine.checked_at && <p className="faint small">Checked at <time dateTime={machine.checked_at}>{new Date(machine.checked_at).toLocaleTimeString()}</time>.</p>}
+            {machine.checked_at && <p className="faint small">Checked at <time dateTime={machine.checked_at}>{checkedAt(machine.checked_at)}</time>.</p>}
             <h3 className="running-sub">Containers</h3>
             <DockerList docker={machine.docker} onStop={askStop} H="h4" />
             <h3 className="running-sub">Kubernetes pods</h3>

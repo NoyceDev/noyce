@@ -3824,6 +3824,13 @@ html[data-resizing='true'] body { user-select: none; }
 @media (max-width: 899px), (pointer: coarse) { .running-page li { flex-wrap: wrap; } .running-page .btn.sm { min-height: 44px; } }
 
 .home > .composer-wrap { flex-shrink: 0; }
+/* In a desktop window the hero gives up its height first and scrolls on its own, so the panel never
+   clips: the message box menus (Folder, Agent) open up past it to the title bar, not to the
+   panel's top, and keep room in a short window. */
+@media (min-width: 761px) and (min-height: 400px) {
+  .home { overflow: visible; }
+  .home .hero { min-height: 0; overflow: hidden auto; justify-content: safe center; }
+}
 
 /* Live activity pill + modal above chat composer */
 .live-activity-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); margin-bottom: var(--s2); }

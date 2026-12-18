@@ -1487,6 +1487,7 @@ fn list_session_rows(
                 crate::remote::attachment_folder_chat_project(db, &s.id, &s.project_name)
             {
                 row["project_name"] = serde_json::json!(project.name);
+                row["project_id"] = serde_json::json!(project.id);
                 row["repo_path"] = serde_json::json!(repo);
             }
             row["managed"] = serde_json::json!(managed);

@@ -197,16 +197,17 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
           <fieldset className="auto-form-section">
             <legend>Where</legend>
             {(machines.length > 0 || form.machine) && (
-              <Field label="Runs on" hint={machine ? `Starts in ${machine.folder || 'the project folder'} on ${machine.name}, in its own worktree there. The machine must be on and reachable at run time.` : undefined}>
+              <Field label="Runs on" hint={machine ? `Starts in ${form.repo.trim() || 'the project folder below'} on ${machine.name}, in its own worktree there. The machine must be on and reachable at run time.` : undefined}>
                 {(id) => <RunsOnSelect id={id} machines={machines} value={form.machine} onChange={pickMachine} />}
               </Field>
             )}
-            {!form.machine && <Field label="Project folder" hint="Each run works in its own copy of this folder (a Git worktree), so your checkout is not touched." error={show('repo')}>
+            {/* A machine's runs start in its saved folder; a machine saved without one asks for it here. */}
+            {(!form.machine || !machine?.folder) && <Field label={machine ? `Project folder on ${machine.name}` : 'Project folder'} hint={machine ? undefined : 'Each run works in its own copy of this folder (a Git worktree), so your checkout is not touched.'} error={show('repo')}>
               {(id, described) => (
                 <div className="auto-inline">
                   <input id={id} aria-describedby={described} aria-invalid={Boolean(show('repo'))} type="text" placeholder="Full path to a Git project" value={form.repo} onChange={(e) => set('repo', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, repo: true }))} />
-                  {folders.length > 0 && <Select aria-label="Pick one of your projects" value="" onValueChange={(v) => { if (v) { set('repo', v); setTouched((t) => ({ ...t, repo: true })); } }}><SelectOption value="">Your projects</SelectOption>{folders.map((f) => <SelectOption key={f} value={f}>{f.split(/[\\/]/).filter(Boolean).pop() ?? f}</SelectOption>)}</Select>}
-                  {source.kind === 'local' && <button type="button" className="btn outline" onClick={browse}>Browse</button>}
+                  {folders.length > 0 && !form.machine && <Select aria-label="Pick one of your projects" value="" onValueChange={(v) => { if (v) { set('repo', v); setTouched((t) => ({ ...t, repo: true })); } }}><SelectOption value="">Your projects</SelectOption>{folders.map((f) => <SelectOption key={f} value={f}>{f.split(/[\\/]/).filter(Boolean).pop() ?? f}</SelectOption>)}</Select>}
+                  {source.kind === 'local' && !form.machine && <button type="button" className="btn outline" onClick={browse}>Browse</button>}
                 </div>
               )}
             </Field>}

@@ -4,6 +4,8 @@ import { type Daemon, startDaemon } from './daemon';
 interface Fixtures {
   /** Opens the app the way the desktop shell does and waits until it is interactive. */
   openApp: (hash?: string) => Promise<void>;
+  /** Off by default: when on, the model catalog reports Claude Code installed, see `page`. */
+  claudeInstalled: boolean;
 }
 
 /** One real daemon per worker; every test opens the app in a fresh browser context. */
@@ -16,16 +18,20 @@ export const test = base.extend<Fixtures, { daemon: Daemon }>({
     },
     { scope: 'worker' },
   ],
+  claudeInstalled: [false, { option: true }],
   // CI machines have no agent CLIs, and a new chat with none shows a setup card instead of the
-  // message box (issue #709). Unless a test answers the catalog itself, the test daemon's console
-  // runs as on a developer's computer with Claude Code installed.
-  page: async ({ page, daemon }, use) => {
-    await page.route(`${daemon.base}/api/v1/model-catalog**`, async (route) => {
-      const response = await route.fetch();
-      const json = await response.json() as { providers?: { agent?: string; installed?: boolean | null }[] };
-      for (const p of json.providers ?? []) if (p.agent === 'claude' && p.installed === false) p.installed = true;
-      await route.fulfill({ response, json });
-    });
+  // message box (issue #709). A spec that needs the new chat's message box turns this on
+  // (`test.use({ claudeInstalled: true })`): its console then runs as on a developer's computer
+  // with Claude Code installed. Every other spec sees what the daemon really reports.
+  page: async ({ page, daemon, claudeInstalled }, use) => {
+    if (claudeInstalled) {
+      await page.route(`${daemon.base}/api/v1/model-catalog**`, async (route) => {
+        const response = await route.fetch();
+        const json = await response.json() as { providers?: { agent?: string; installed?: boolean | null }[] };
+        for (const p of json.providers ?? []) if (p.agent === 'claude' && p.installed === false) p.installed = true;
+        await route.fulfill({ response, json });
+      });
+    }
     await use(page);
   },
   openApp: async ({ page, daemon }, use) => {

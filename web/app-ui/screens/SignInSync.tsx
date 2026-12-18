@@ -2,9 +2,10 @@
 // The desktop does the work (crates/daemon/src/credential_sync.rs); this shows it and changes it,
 // on the desktop or, for a VM, on the host picked over Remote.
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import type { Source } from '../data/source';
+import { CommandError, type Source } from '../data/source';
 import { loadMachines, machineName, type SshTarget } from '../data/machines';
 import { Group, Row, Switch } from './Settings';
+import { SkSettings } from '../ui/Skeleton';
 
 type Agent = { id: string; name: string; on: boolean; available: boolean; note?: string | null };
 /** Another host on the account. It carries no code: the person types the one that host shows. */
@@ -27,6 +28,11 @@ type View = {
 };
 
 const POLL_MS = 20000;
+/** After a change the desktop syncs with the account in the background: read again soon after, so
+ * this machine's code and the account's note show without waiting for the next poll. */
+const AFTER_CHANGE_MS = [2000, 6000];
+/** What a desktop from before sign-in sync answers. */
+const UNSUPPORTED = 'Unsupported remote command';
 
 /** A host's code: 20 hex digits, read in groups of four. Paste, spaces, dashes and capitals are fine. */
 const CODE_DIGITS = 20;
@@ -81,6 +87,9 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
   const [targets, setTargets] = useState<SshTarget[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // A desktop too old for sign-in sync: said once, and not asked again.
+  const [unsupported, setUnsupported] = useState(false);
+  const followUps = useRef<number[]>([]);
 
   // A background read and a change can both be in flight: only the newest answer shows, so an
   // older one landing last never flips a switch back.
@@ -99,8 +108,13 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
       if (mine !== latest.current) return;
       setView(next);
       setError('');
+      if (acting) {
+        followUps.current.forEach((t) => window.clearTimeout(t));
+        followUps.current = AFTER_CHANGE_MS.map((ms) => window.setTimeout(() => void send(), ms));
+      }
     } catch (e) {
       if (mine !== latest.current) return;
+      if (e instanceof CommandError && e.message === UNSUPPORTED) { setUnsupported(true); return; }
       setError(e instanceof Error && e.message ? e.message : 'Noyce did not answer. Try again.');
     } finally {
       if (acting) { changing.current = false; setBusy(false); }
@@ -108,15 +122,22 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
   }, [source]);
 
   useEffect(() => {
+    if (unsupported) return undefined;
     void send();
     loadMachines(source).then((m) => setTargets(m.targets), () => setTargets([]));
     const timer = setInterval(() => void send(), POLL_MS);
-    return () => clearInterval(timer);
-  }, [source, send]);
+    return () => { clearInterval(timer); followUps.current.forEach((t) => window.clearTimeout(t)); };
+  }, [source, send, unsupported]);
 
   const title = host ? `Sign-in sync on ${host}` : 'Sign-in sync';
+  if (unsupported) {
+    return <Group title={title}><p className="set-desc">{host ?? 'This desktop'} runs a Noyce from before sign-in sync. Update Noyce there to see and change it from here.</p></Group>;
+  }
   if (!view) {
-    return error ? <Group title={title}><p className="set-desc" role="alert">{error}</p></Group> : null;
+    // The same place the setting will take, so nothing below it jumps when it arrives.
+    return error
+      ? <Group title={title}><p className="set-desc" role="alert">{error}</p></Group>
+      : <section className="set-group"><h2>{title}</h2><SkSettings rows={1} /></section>;
   }
   const names = (ids: string[]) => view.agents.filter((a) => ids.includes(a.id)).map((a) => a.name).join(', ') || 'nothing yet';
   const chosen = view.agents.filter((a) => a.on).map((a) => a.id);

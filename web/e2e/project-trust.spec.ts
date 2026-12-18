@@ -1,5 +1,7 @@
 import path from 'node:path';
 import { test, expect } from './fixtures';
+// Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).
+test.use({ claudeInstalled: true });
 
 // Project trust against the real daemon: the project menu reads and saves the level through the
 // command protocol, the chat header shows it, and the first chat in a new folder asks once.
@@ -75,4 +77,40 @@ test('the first chat in a folder with no setting asks once, with Ask selected', 
   await expect(dialog).toBeHidden();
   expect(sent).toEqual([expect.objectContaining({ type: 'set_project_trust', level: 'edits' })]);
   await expect.poll(() => launches).toBe(1);
+});
+
+// Two projects may share a name (a folder here and its copy on a VM): the sidebar keeps them
+// apart by id, says where each lives, and its menu acts on the project it is under.
+test('same-named projects stay apart, and each menu acts on its own project', async ({ page, openApp }) => {
+  const VM_FOLDER = 'ssh://ubuntu@vm.example/srv/shop';
+  await page.route('**/api/v1/projects?**', (route) => route.fulfill({ json: [
+    { id: 'p-local', name: 'shop', repo_root: '/work/shop', last_active: '2026-12-18T10:00:00Z', archived: false, place: { kind: 'local' } },
+    { id: 'p-vm', name: 'shop', repo_root: '', last_active: '2026-12-18T09:00:00Z', archived: false, place: { kind: 'ssh', machine_id: 'vm', machine: 'build-vm', folder: '/srv/shop', workspace: VM_FOLDER } },
+  ] }));
+  // The daemon's two seeded chats, one in each project.
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json() as { sessions?: Record<string, unknown>[] };
+    (body.sessions ?? []).filter((row) => !row.parent_session_id).forEach((row, i) => Object.assign(row, { project_name: 'shop', project_id: i === 0 ? 'p-local' : 'p-vm' }));
+    await route.fulfill({ response, json: body });
+  });
+  const asked: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'project_trust') { asked.push(body); return route.fulfill({ json: { type: 'project_trust', folder: body.folder, project_folder: body.folder, level: null, trust: 'ask', projects: [], running: [] } }); }
+    return route.fallback();
+  });
+  const archived: string[] = [];
+  await page.route('**/api/v1/projects/*/archive', (route) => { archived.push(new URL(route.request().url()).pathname); return route.fulfill({ json: { ok: true, archived: true } }); });
+  await openApp('#/');
+  const sidebar = page.getByRole('navigation', { name: 'Projects and chats' });
+  await expect(sidebar.locator('.folder').filter({ hasText: 'shop' })).toHaveCount(2);
+  await expect(sidebar.getByRole('button', { name: 'More for shop on this computer' })).toBeVisible();
+  await sidebar.getByRole('button', { name: 'More for shop on build-vm' }).click();
+  await page.getByRole('menuitem', { name: 'Project trust...' }).click();
+  await expect.poll(() => asked.at(-1)?.folder).toBe(VM_FOLDER);
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await sidebar.getByRole('button', { name: 'More for shop on build-vm' }).click();
+  await page.getByRole('menuitem', { name: 'Archive project' }).click();
+  await expect.poll(() => archived).toEqual(['/api/v1/projects/p-vm/archive']);
 });

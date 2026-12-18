@@ -3,6 +3,8 @@ import path from 'node:path';
 import { expect, test } from './fixtures';
 import type { Page } from '@playwright/test';
 import { startDaemon } from './daemon';
+// Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).
+test.use({ claudeInstalled: true });
 
 async function managedTerminalFixture(page: Page) {
   await page.route(/\/api\/v1\/sessions\?/, async (route) => {
@@ -3045,6 +3047,42 @@ test('a scheduled task can run on an SSH machine, chosen with the same Runs on p
   await expect.poll(() => created.length).toBe(1);
   expect(created[0]).toMatchObject({ machine_id: 'vm1', repo: '/home/ubuntu/app', agent: 'codex' });
   await expect(page.locator('.auto-item').filter({ hasText: 'Nightly check' })).toContainText('/home/ubuntu/app on My VM');
+});
+
+test('a scheduled task on a machine saved without a folder asks for the folder there', async ({ page, openApp }) => {
+  const created: Array<Record<string, unknown>> = [];
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'ssh_targets') return route.fulfill({ json: {
+      type: 'ssh_targets', tunnels: [], sessions: [],
+      targets: [{ id: 'vm1', name: 'My VM', host: 'vm.example', user: 'ubuntu', cwd: '' }],
+      checks: { vm1: { reachable: true, checked_at: new Date().toISOString(), agents: [{ id: 'codex', path: '/usr/bin/codex' }], git: true, folder: '', folder_exists: true, git_repo: false, tmux: '/usr/bin/tmux' } },
+    } });
+    if (body.type === 'automation_jobs_list') return route.fulfill({ json: { type: 'automation_jobs_list', jobs: [] } });
+    if (body.type === 'automation_job_create') {
+      created.push(body);
+      return route.fulfill({ json: { type: 'automation_job_created', job: { ...body, id: 'job-vm' }, jobs: [] } });
+    }
+    return route.continue();
+  });
+  await openApp('#/automations');
+  await page.getByRole('button', { name: 'New scheduled task' }).click();
+  await page.getByLabel('Task name').fill('Nightly check');
+  await page.getByRole('combobox', { name: 'Runs on' }).click();
+  await page.getByRole('option', { name: 'My VM' }).click();
+  await page.getByLabel('What should the agent do?').fill('Check CI status');
+  // No saved folder there: the field Save waits for is shown, without this computer's picker.
+  const folder = page.getByLabel('Project folder on My VM');
+  await expect(folder).toBeVisible();
+  const form = page.getByRole('form', { name: 'New scheduled task' });
+  await expect(form.getByRole('button', { name: 'Save task' })).toBeVisible();
+  await expect(form.getByRole('button', { name: 'Browse' })).toHaveCount(0);
+  await expect(form.getByRole('combobox', { name: 'Pick one of your projects' })).toHaveCount(0);
+  await folder.fill('/srv/app');
+  await expect(page.getByText('Starts in /srv/app on My VM')).toBeVisible();
+  await page.getByRole('button', { name: 'Save task' }).click();
+  await expect.poll(() => created.length).toBe(1);
+  expect(created[0]).toMatchObject({ machine_id: 'vm1', repo: '/srv/app' });
 });
 
 // The Bots tab is covered in bots.spec.ts.

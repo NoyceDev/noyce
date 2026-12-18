@@ -119,6 +119,10 @@ test('Jira issue picker filters issues, starts a chat, and shows linked issue in
   });
 
   await openApp();
+  // Before any link, a chat's header has no Jira badge.
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  await expect(page.getByRole('region', { name: 'Session Git toolbar' })).toBeVisible();
+  await expect(page.getByTestId('session-jira-badge')).toHaveCount(0);
   await page.getByRole('button', { name: 'Tasks', exact: true }).click();
   await page.getByRole('tab', { name: 'Jira' }).click();
   await expect(page.getByRole('combobox', { name: 'Project folder' })).toBeEnabled();

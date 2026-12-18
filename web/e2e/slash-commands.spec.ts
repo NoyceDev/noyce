@@ -1,6 +1,8 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, test } from './fixtures';
+// Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).
+test.use({ claudeInstalled: true });
 
 // The composer's "/" menu lists the agent's own commands: skills from its folders, built-ins its
 // protocol leaves out, and how each runs. Commands that cannot answer in the chat say so.

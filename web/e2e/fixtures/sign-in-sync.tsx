@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { SignInSync } from '../../app-ui/screens/SignInSync';
-import type { Source } from '../../app-ui/data/source';
+import { CommandError, type Source } from '../../app-ui/data/source';
 
 // Sign-in sync with each answer held until the test releases it, to land them out of order.
 type Held = { request: Record<string, unknown>; answer: (enabled: boolean) => void; fail: (message: string) => void };
@@ -14,7 +14,7 @@ const source = {
   desktop: null,
   command: (request: Record<string, unknown>) => {
     if (request.type === 'ssh_targets') return Promise.resolve({ type: 'ssh_targets', targets: [], sessions: [], tunnels: [], checks: {} });
-    return new Promise((resolve, reject) => held.push({ request, answer: (enabled) => resolve(view(enabled)), fail: (message) => reject(new Error(message)) }));
+    return new Promise((resolve, reject) => held.push({ request, answer: (enabled) => resolve(view(enabled)), fail: (message) => reject(new CommandError({ type: 'error', message })) }));
   },
 } as unknown as Source;
 
