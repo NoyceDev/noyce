@@ -43,8 +43,9 @@
 // run). A run stopped during step 5 leaves a checksums branch the next run leaves for main by itself.
 // Steps 1-4 start again from scratch. Step 5 is skipped
 // once its files are on main, pushes onto an open checksums PR for this version rather than opening
-// a second one, and on failure returns to main and closes its PR. Step 6 uploads every asset again
-// over the existing release (they are byte-identical on a re-run). Step 7 skips the deploy when the
+// a second one, and on failure returns to main and closes its PR. Step 6 uploads to the existing release only
+// the assets it lacks, holds unfinished or holds with another SHA-256 (size, for assets without a digest), so the
+// live ones stay up. Step 7 skips the deploy when the
 // site already serves this release's latest.json and SHA256SUMS, and the Scoop, Homebrew and npm
 // steps skip what is already at this version.
 
@@ -128,17 +129,30 @@ function run(command, args, options = {}) {
 let version = '';
 
 /**
- * Creates the GitHub release for `version` with `files`, or on a re-run uploads them again and publishes it,
- * and returns whether it existed. Throws unless it ends up published: latest.json, Scoop and Homebrew point
- * at its assets, which a draft does not serve.
+ * Creates the GitHub release for `version` with `files`, or on a re-run uploads the ones it lacks or holds
+ * different and publishes it, and returns whether it existed. Throws unless it ends up published: latest.json,
+ * Scoop and Homebrew point at its assets, which a draft does not serve.
  */
 export function publishRelease(version, files, notesPath, tagCommit) {
   const tag = `v${version}`;
-  let exists = true;
-  try { run('gh', ['release', 'view', tag, '--json', 'tagName']); } catch { exists = false; }
+  let assets;
+  try { assets = JSON.parse(run('gh', ['release', 'view', tag, '--json', 'assets'])).assets; } catch { /* no release yet */ }
+  const exists = Boolean(assets);
   if (exists) {
     // A re-run after a partial failure, or over the draft a killed `gh release create` leaves while it uploads.
-    run('gh', ['release', 'upload', tag, '--clobber', ...files]);
+    // --clobber deletes an asset before uploading it again, so a live release keeps every asset that already matches.
+    const live = new Map(assets.map((asset) => [asset.name, asset]));
+    const missing = [];
+    const replace = [];
+    for (const file of files) {
+      const asset = live.get(path.basename(file));
+      if (!asset) missing.push(file);
+      else if (asset.state !== 'uploaded') replace.push(file);
+      // Assets uploaded before GitHub recorded digests (mid-2025), or read by an older gh, have none: size is all there is.
+      else if (asset.digest ? asset.digest !== `sha256:${createHash('sha256').update(readFileSync(file)).digest('hex')}` : asset.size !== statSync(file).size) replace.push(file);
+    }
+    if (missing.length) run('gh', ['release', 'upload', tag, ...missing]);
+    if (replace.length) run('gh', ['release', 'upload', tag, '--clobber', ...replace]);
     run('gh', ['release', 'edit', tag, '--notes-file', notesPath, '--draft=false']);
   } else {
     run('gh', ['release', 'create', tag, '--title', `Noyce ${tag}`, '--notes-file', notesPath, '--target', tagCommit, ...files]);

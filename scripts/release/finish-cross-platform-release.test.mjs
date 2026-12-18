@@ -167,7 +167,7 @@ test('publishRelease publishes the draft a killed gh release create left, and re
 echo "$*" >> "${dir}/calls"
 case "$1 $2 $5" in
   "release view isDraft") if [ -e "${dir}/draft" ]; then echo '{"isDraft":true}'; else echo '{"isDraft":false}'; fi ;;
-  "release view tagName") echo '{"tagName":"v2.3.3"}' ;;
+  "release view assets") echo '{"assets":[]}' ;;
 esac
 case "$*" in *--draft=false*) [ -z "$KEEP_DRAFT" ] && rm -f "${dir}/draft" ;; esac
 exit 0
@@ -177,8 +177,8 @@ exit 0
     writeFileSync(path.join(dir, 'draft'), '');
     assert.equal(publishRelease('2.3.3', ['/f/a.zip'], '/f/notes.md', 'c'.repeat(40)), true);
     assert.equal(readFileSync(path.join(dir, 'calls'), 'utf8'), [
-      'release view v2.3.3 --json tagName',
-      'release upload v2.3.3 --clobber /f/a.zip',
+      'release view v2.3.3 --json assets',
+      'release upload v2.3.3 /f/a.zip',
       'release edit v2.3.3 --notes-file /f/notes.md --draft=false',
       'release view v2.3.3 --json isDraft',
       '',
@@ -189,6 +189,48 @@ exit 0
   } finally {
     process.env.PATH = PATH;
     delete process.env.KEEP_DRAFT;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('publishRelease uploads again only the assets that are missing, broken or different, so a re-run keeps the live ones', { skip: process.platform === 'win32' }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-gh-'));
+  const PATH = process.env.PATH;
+  try {
+    const sha = (text) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
+    const files = { 'same.exe': 'same', 'changed.dmg': 'new', 'missing.zip': 'm', 'broken.tgz': 'b', 'old.json': 'old', 'resized.txt': 'longer' };
+    for (const [name, text] of Object.entries(files)) writeFileSync(path.join(dir, name), text);
+    const assets = [
+      { name: 'same.exe', state: 'uploaded', size: 4, digest: sha('same') },
+      { name: 'changed.dmg', state: 'uploaded', size: 3, digest: sha('old') },
+      { name: 'broken.tgz', state: 'starter', size: 0, digest: sha('b') },
+      // Assets uploaded before GitHub recorded digests have none: compared by size.
+      { name: 'old.json', state: 'uploaded', size: 3 },
+      { name: 'resized.txt', state: 'uploaded', size: 5 },
+    ];
+    writeFileSync(path.join(dir, 'assets.json'), JSON.stringify({ assets }));
+    writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+echo "$*" >> "${dir}/calls"
+case "$1 $2 $5" in
+  "release view assets") cat "${dir}/assets.json" ;;
+  "release view isDraft") echo '{"isDraft":false}' ;;
+esac
+exit 0
+`);
+    chmodSync(path.join(dir, 'gh'), 0o755);
+    process.env.PATH = `${dir}${path.delimiter}${PATH}`;
+    const at = (name) => path.join(dir, name);
+    assert.equal(publishRelease('2.3.3', Object.keys(files).map(at), '/f/notes.md', 'c'.repeat(40)), true);
+    assert.equal(readFileSync(path.join(dir, 'calls'), 'utf8'), [
+      'release view v2.3.3 --json assets',
+      `release upload v2.3.3 ${at('missing.zip')}`,
+      `release upload v2.3.3 --clobber ${at('changed.dmg')} ${at('broken.tgz')} ${at('resized.txt')}`,
+      'release edit v2.3.3 --notes-file /f/notes.md --draft=false',
+      'release view v2.3.3 --json isDraft',
+      '',
+    ].join('\n'));
+  } finally {
+    process.env.PATH = PATH;
     rmSync(dir, { recursive: true, force: true });
   }
 });
