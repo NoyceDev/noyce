@@ -181,6 +181,16 @@ impl Files {
         }
     }
 
+    /// Claude Code's `.claude.json`, which names the account its sign-in is for: beside the
+    /// sign-in when `CLAUDE_CONFIG_DIR` is set, else in the home folder (`~/.claude/..`).
+    fn profile(&self, item: &str) -> Option<Vec<u8>> {
+        let dir = self.path(item).ok()?.parent()?;
+        [Some(dir), dir.parent()]
+            .into_iter()
+            .flatten()
+            .find_map(|dir| std::fs::read(dir.join(".claude.json")).ok())
+    }
+
     /// Replaces the sign-in. The first file it replaces is kept as `<name>.noyce-backup`.
     fn write(&self, item: &str, bytes: &[u8]) -> Result<(), &'static str> {
         let path = self.path(item)?;
@@ -568,14 +578,18 @@ pub(crate) enum MachineError {
 pub(crate) trait Machine {
     async fn read(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError>;
     async fn write(&self, item: &str, bytes: &[u8]) -> Result<(), MachineError>;
+    /// The file that names the account `item` is signed in to there, when it is not the sign-in
+    /// file itself (Claude Code's `.claude.json`).
+    async fn profile(&self, item: &str) -> Option<Vec<u8>>;
 }
 
 /// Keeps one SSH machine or WSL distro in step with this computer. `written`: item -> hash of
 /// the sign-in Noyce last wrote or took there. A sign-in that machine renewed after Noyce wrote it
 /// comes back here (and from here to the other hosts) only for the same account
-/// ([`account_of`]); a changed file for another or an unnamed account is left on both sides.
-/// Otherwise this computer's wins. Signed out
-/// on either side after a sync: neither is signed back in.
+/// ([`account_of`]): a renewal there can retire the refresh token this computer holds too, so
+/// taking it back keeps this computer signed in. A changed file for another or an unnamed
+/// account is left there until this computer's sign-in renews; a renewal here always wins and
+/// is written there. Signed out on either side after a sync: neither is signed back in.
 pub(crate) async fn machine_round<M: Machine>(
     items: &BTreeSet<String>,
     written: &mut BTreeMap<String, String>,
@@ -621,20 +635,30 @@ pub(crate) async fn machine_round<M: Machine>(
                 "{name}: signed out on this computer, so Noyce leaves that machine as it is."
             )),
             (Some(local), Some(remote), Some(last))
-                if remote_hash.as_ref() != Some(last) && remote_hash != local_hash =>
+                if remote_hash.as_ref() != Some(last)
+                    && remote_hash != local_hash
+                    && local_hash.as_ref() == Some(last) =>
             {
                 // A renewal there reaches every host from here, so only the same account's comes
-                // back. Neither side is written otherwise.
-                match (account_of(&item, local), account_of(&item, remote)) {
+                // back. Neither side is written otherwise, until this computer's renews.
+                let (here, there) = if item == "claude-code" {
+                    (files.profile(&item), machine.profile(&item).await)
+                } else {
+                    (None, None)
+                };
+                match (
+                    account_of(&item, local, here.as_deref()),
+                    account_of(&item, remote, there.as_deref()),
+                ) {
                     (Some(here), Some(there)) if here == there => match files.write(&item, remote) {
                         Ok(()) => wrote = remote_hash.clone(),
                         Err(note) => notes.push(format!("{name}: {note}")),
                     },
                     (Some(_), Some(_)) => notes.push(format!(
-                        "{name}: the sign-in there is for another account, so Noyce did not take it. Both machines keep their own until you sign in there with the same account, or turn this machine off and on here to send this computer's sign-in."
+                        "{name}: the sign-in there is for another account, so Noyce did not take it. This computer's sign-in goes there when it next renews here, or now if you turn this machine off and on here."
                     )),
                     _ => notes.push(format!(
-                        "{name}: the sign-in there changed, but {name}'s sign-in file does not say which account it is for, so Noyce did not take it. Turn this machine off and on here to send this computer's sign-in there."
+                        "{name}: the sign-in there changed, but Noyce cannot tell which account it is for, so it did not take it. This computer's sign-in goes there when it next renews here, or now if you turn this machine off and on here."
                     )),
                 }
             }
@@ -662,10 +686,20 @@ pub(crate) async fn machine_round<M: Machine>(
     }
 }
 
-/// The account a sign-in file is for, when the agent writes it there: Codex names the ChatGPT
-/// account (`tokens.account_id`) and the user in it (`sub` of `tokens.id_token`; workspace members
-/// share the account). Claude Code's `.credentials.json` and OpenCode's `auth.json` name none.
-fn account_of(item: &str, bytes: &[u8]) -> Option<(String, String)> {
+/// The account a sign-in is for, when the agent names it: Codex names the ChatGPT account
+/// (`tokens.account_id`) and the user in it (`sub` of `tokens.id_token`; workspace members share
+/// the account) in its `auth.json`; Claude Code names its account (`oauthAccount.accountUuid`) in
+/// `profile`, its `.claude.json`. OpenCode's `auth.json` holds bare tokens for each provider and
+/// names none.
+fn account_of(item: &str, bytes: &[u8], profile: Option<&[u8]>) -> Option<String> {
+    if item == "claude-code" {
+        let file: Value = serde_json::from_slice(profile?).ok()?;
+        return file
+            .pointer("/oauthAccount/accountUuid")?
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+    }
     if item != "codex" {
         return None;
     }
@@ -682,7 +716,7 @@ fn account_of(item: &str, bytes: &[u8]) -> Option<(String, String)> {
     let payload = crate::plugins::decode_base64(&payload.replace('-', "+").replace('_', "/"))?;
     let claims: Value = serde_json::from_slice(&payload).ok()?;
     let user = claims["sub"].as_str().filter(|sub| !sub.is_empty())?;
-    Some((account.to_owned(), user.to_owned()))
+    Some(format!("{account} {user}"))
 }
 
 /// The sign-in file of `item` on a POSIX machine, as `$f`. Exit 4: not kept in a file there.
@@ -697,6 +731,22 @@ fn remote_file(item: &str) -> &'static str {
         "antigravity" => "exit 4",
         _ => r#"f=${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json"#,
     }
+}
+
+/// Prints, between the read script's marks, only the account line of Claude Code's
+/// `.claude.json` (in `CLAUDE_CONFIG_DIR` when set, else the home folder), as
+/// `{"oauthAccount":{"accountUuid":...}}`: the rest of that file stays there. Exit 3: no such
+/// file; 4: `item` names its account in its sign-in file, or names none.
+fn profile_script(item: &str) -> String {
+    if item != "claude-code" {
+        return "exit 4".to_owned();
+    }
+    r#"f=${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json
+[ -f "$f" ] || exit 3
+printf '\036NOYCE-SIGN-IN\036{"oauthAccount":{'
+grep -o '"accountUuid"[[:space:]]*:[[:space:]]*"[^"]*"' "$f" | head -n 1
+printf '}}\036NOYCE-END\036'"#
+        .to_owned()
 }
 
 /// Marks around the file in the read script's output; a login shell may print before or after.
@@ -762,6 +812,14 @@ fn write_answer(code: i32) -> Result<(), MachineError> {
 }
 
 impl Machine for Ssh {
+    async fn profile(&self, item: &str) -> Option<Vec<u8>> {
+        let ran =
+            crate::ssh_remote::run_raw(&self.0, &profile_script(item), &[], None, SSH_TIMEOUT)
+                .await
+                .ok()?;
+        read_answer(ran.code, &ran.stdout).ok().flatten()
+    }
+
     async fn read(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {
         match crate::ssh_remote::run_raw(&self.0, &read_script(item), &[], None, SSH_TIMEOUT).await
         {
@@ -850,6 +908,11 @@ impl Wsl {
 }
 
 impl Machine for Wsl {
+    async fn profile(&self, item: &str) -> Option<Vec<u8>> {
+        let (code, stdout) = self.run(&profile_script(item), &[], None).await.ok()?;
+        read_answer(code, &stdout).ok().flatten()
+    }
+
     async fn read(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {
         let (code, stdout) = self.run(&read_script(item), &[], None).await?;
         read_answer(code, &stdout)
