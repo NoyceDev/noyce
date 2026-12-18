@@ -726,15 +726,17 @@ pub(crate) fn parse_worktrees(stdout: &str) -> Vec<WorktreeEntry> {
 /// The agent's command line for the launch script. The host's PATH is kept as it is when it
 /// already has the agent's folder anywhere, so its own order (pyenv, nvm or asdf shims first)
 /// still wins; otherwise the folder goes first, so an npm CLI found in an nvm folder starts
-/// with the Node beside it rather than an older system one.
+/// with the Node beside it rather than an older system one. tmux runs the line with the
+/// person's own shell (fish, tcsh, ...), so the sh part goes to `/bin/sh` as one quoted word.
 fn launch_line(path: &str, args: &[String]) -> String {
     let line = agent_command_line(path, args);
     match path.rsplit_once('/') {
         Some((dir, _)) if !dir.is_empty() => {
             let dir = sh_quote(dir);
-            format!(
+            let line = format!(
                 r#"env PATH="$(case ":$PATH:" in (*:{dir}:*) printf %s "$PATH";; (*) printf %s {dir}"${{PATH:+:$PATH}}";; esac)" {line}"#
-            )
+            );
+            format!("/bin/sh -c {}", sh_quote(&line))
         }
         _ => line,
     }
@@ -3173,6 +3175,96 @@ mod tests {
         assert_eq!(
             path_in_agent(&format!("{shims}:/usr/bin:/bin")),
             format!("{bin}:{shims}:/usr/bin:/bin")
+        );
+    }
+
+    /// tmux runs the agent line with the person's own shell (`$SHELL -c`, or tmux's
+    /// default-shell), which may be fish, tcsh or nushell: the line is plain words and '...'
+    /// strings that any of them runs, never sh syntax.
+    #[cfg(unix)]
+    #[test]
+    fn the_agent_line_runs_under_a_shell_that_is_not_sh() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("root");
+        let executable = |path: &Path, body: &str| {
+            std::fs::write(path, body).expect("write");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        };
+        // Refuses anything outside '...' strings but plain words, as fish or nushell would.
+        let shell = root.path().join("plainsh");
+        executable(
+            &shell,
+            r#"#!/bin/sh
+S=$2 awk 'BEGIN { s = ENVIRON["S"]; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1)
+  if (q) { q = c != "\047"; continue }
+  if (c == "\047") q = 1; else if (c == "\\") i++; else if (c !~ /[A-Za-z0-9 \/._=:@,+%-]/) exit 1 }
+  exit q }' || { echo "refused: $2" >&2; exit 1; }
+exec /bin/sh -c "$2"
+"#,
+        );
+        let bin = root.path().join("opt bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let out = root.path().join("out");
+        let agent = bin.join("agent");
+        executable(
+            &agent,
+            &format!("#!/bin/sh\necho \"started $*\" > '{}'\n", out.display()),
+        );
+        let line = launch_line(&agent.to_string_lossy(), &["it's".to_owned()]);
+        let ran = std::process::Command::new(&shell)
+            .args(["-c", &line])
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("shell");
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&out).expect("ran"),
+            "started it's\n"
+        );
+        std::fs::remove_file(&out).expect("reset");
+
+        // The same through a real tmux, when this machine has one (detached: no terminal here).
+        if std::process::Command::new("tmux")
+            .arg("-V")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let tmux = |command: &mut std::process::Command| {
+            command
+                .env_remove("TMUX")
+                .env("TMUX_TMPDIR", root.path())
+                .env("HOME", root.path())
+                .env("SHELL", &shell)
+                .output()
+                .expect("tmux")
+        };
+        let script = launch_script().replace("new-session -A", "new-session -d");
+        let started = tmux(std::process::Command::new("sh").args([
+            "-c",
+            &remote_sh(
+                &script,
+                &[&root.path().to_string_lossy(), "noyce-test", &line],
+            ),
+        ]));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !out.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        tmux(std::process::Command::new("tmux").arg("kill-server"));
+        assert!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&out).expect("ran in tmux"),
+            "started it's\n"
         );
     }
 

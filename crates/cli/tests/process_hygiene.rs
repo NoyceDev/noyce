@@ -122,3 +122,45 @@ fn a_session_host_launched_with_a_relative_folder_leaves_the_terminal_folder() {
         repo.path().canonicalize().ok()
     );
 }
+
+/// An ssh chat's workspace is the label `ssh://user@host:port/folder`: the host keeps it as given,
+/// not as a folder under the one it started in, so project trust still finds the ssh project.
+#[test]
+fn a_session_host_keeps_an_ssh_workspace_label_as_given() {
+    let home = tempfile::tempdir().expect("home");
+    let data = home.path().join("data");
+    let label = "ssh://dev@box:2222/srv/app";
+    let session = "ssh-label";
+    #[cfg(windows)]
+    let (program, arguments) = ("cmd.exe", ["/c", "ping -n 30 127.0.0.1 >nul"]);
+    #[cfg(not(windows))]
+    let (program, arguments) = ("sh", ["-c", "sleep 30"]);
+    let launch = serde_json::json!({
+        "command": {"executable": program, "arguments": arguments},
+        "cwd": home.path(),
+        "env": [],
+    });
+    let noyce = |args: &[&str]| {
+        let mut command = common::noyce(home.path());
+        isolated(command.args(args)).env("NOYCE_HOME", &data);
+        command
+    };
+    let host = Stop(
+        noyce(&["pty-host", session, "generic-cli", label])
+            .env("NOYCE_INTERNAL_GENERIC_LAUNCH", launch.to_string())
+            .spawn()
+            .expect("host"),
+    );
+    let path = data.join("sessions").join(format!("{session}.json"));
+    let mut record = serde_json::Value::Null;
+    wait_for("the session record", || {
+        record = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        !record.is_null()
+    });
+    let _ = noyce(&["stop", session]).status();
+    drop(host);
+    assert_eq!(record["repo_path"], label);
+}

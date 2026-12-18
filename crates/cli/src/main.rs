@@ -428,7 +428,7 @@ async fn main() -> Result<()> {
             effort,
             env,
         } => {
-            let repo = std::path::absolute(&repo).unwrap_or(repo);
+            // `repo` stays as given: absolute from the daemon and `noyce launch`, or an ssh:// label.
             leave_start_folder();
             cmd_pty_host(
                 &db_path,

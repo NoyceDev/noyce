@@ -50,7 +50,7 @@ Windows (x64 and ARM64) is the only platform whose desktop app installs updates 
 ## SSH machines
 
 - Only POSIX login shells are supported (sh, bash, zsh, dash, ksh). Noyce runs every command on the machine as `sh -lc` through the account's login shell, so the machine needs a POSIX `sh`; without it, Test says so. Sign-in sync to a machine has the same limit.
-- A chat runs inside tmux when the machine has it, so the agent keeps running when the connection drops. Without tmux, Noyce asks before it starts the chat, and the agent stops when the connection closes.
+- A chat runs inside tmux when the machine has it, so the agent keeps running when the connection drops. Noyce hands tmux the agent command as plain quoted words (the PATH setup runs in `/bin/sh`), so a tmux `default-shell` such as fish or tcsh works. Without tmux, Noyce asks before it starts the chat, and the agent stops when the connection closes.
 - Scheduled tasks need tmux on the machine. Nobody watches a scheduled run, so without tmux the run is refused and shows Failed with the reason.
 - A new chat runs where its folder lives. When the most recent project is on a machine, the new chat screen picks that machine and folder under Runs on, and the folder list shows the folders on that machine where you already had a chat. A machine that was removed, or whose last Test did not pass or found no agent, falls back to This computer with no folder chosen. A machine you chose yourself, or a project on it you started a new chat in, stays picked: the new chat screen says why it cannot take a chat now, and Send waits until you choose another place.
 

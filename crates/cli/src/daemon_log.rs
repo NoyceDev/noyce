@@ -106,15 +106,20 @@ pub(crate) fn init(dir: &Path) -> io::Result<()> {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // Only a literal message: a formatted one could carry data.
-        let message = info.payload().downcast_ref::<&str>().copied().unwrap_or("");
+        let detail = info.payload().downcast_ref::<&str>().copied().unwrap_or("");
         let location = info
             .location()
             .map(|at| format!("{}:{}", at.file(), at.line()))
             .unwrap_or_default();
-        tracing::error!(%location, message, "panic");
+        log_panic(&location, detail);
         default(info);
     }));
     Ok(())
+}
+
+/// `detail`, not `message`: that name is the line's own text ("panic").
+fn log_panic(location: &str, detail: &str) {
+    tracing::error!(%location, detail, "panic");
 }
 
 #[cfg(test)]
@@ -137,6 +142,20 @@ mod tests {
         let all = previous + &fs::read_to_string(dir.path().join("daemon.log")).expect("log");
         assert!(!all.contains("noisy dependency"), "{all}");
         assert_eq!(all.matches("something degraded").count(), 4, "{all}");
+    }
+
+    /// A panic line names the panic once, with its place and literal message as their own fields.
+    #[test]
+    fn a_panic_line_has_one_message() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = DaemonLog::open(dir.path(), MAX_BYTES).expect("open");
+        tracing::subscriber::with_default(subscriber(log), || log_panic("src/a.rs:7", "boom"));
+        let text = fs::read_to_string(dir.path().join("daemon.log")).expect("log");
+        assert!(
+            text.trim_end()
+                .ends_with(r#"panic location=src/a.rs:7 detail="boom""#),
+            "{text}"
+        );
     }
 
     /// When the full log cannot be moved aside (on Windows, another program holding it open), it
