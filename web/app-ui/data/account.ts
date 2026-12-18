@@ -20,6 +20,7 @@ import {
 import { attachmentPreviewKind } from '../shell/sources';
 import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { diffStats } from './local';
+import { drafts } from '../ui/drafts';
 import { mergeSnapshotChats } from './snapshot-chats';
 import { projectsFromRows, type ProjectRow } from './new-chat-place';
 
@@ -79,6 +80,7 @@ export class AccountSource implements Source {
         await forgetDevice(session.user.id, this.link.desktopId || undefined).catch(() => undefined);
       }
       await offlineChatStore?.clearAll?.().catch(() => undefined);
+      drafts.clearAll();
       writeLastLink(null);
       await supabase.auth.signOut();
       this.chatCursors.clear();
