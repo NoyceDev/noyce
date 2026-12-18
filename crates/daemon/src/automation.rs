@@ -1931,9 +1931,14 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
                 continue;
             }
             let result = async {
-                let prepared =
-                    crate::prepare_model_change(db, &id, &choice.model, Some(&choice.agent))
-                        .await?;
+                let prepared = crate::prepare_model_change_with(
+                    db,
+                    &id,
+                    &choice.model,
+                    Some(&choice.agent),
+                    true,
+                )
+                .await?;
                 let record = crate::execute_switch(prepared).await?;
                 crate::remote::persist_model_change(db, &id, &record).await?;
                 Ok::<_, crate::HandoffError>(record)
@@ -2937,7 +2942,7 @@ mod tests {
         .await;
         assert_eq!(trust["level"], "skip_all", "{trust}");
         assert_eq!(
-            crate::project_trust::auto_resume_env(repo.path()),
+            crate::project_trust::unattended_launch_env("probe-host", repo.path()),
             [(noyce_pty::UNATTENDED_ENV.to_owned(), "commands".to_owned())]
         );
         set_state(SessionState::Error).await;

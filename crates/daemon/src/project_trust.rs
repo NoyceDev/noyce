@@ -282,11 +282,16 @@ pub(crate) fn unattended_access(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// Launch environment when auto-resume reopens a chat in `path`: the project's own level, except
-/// that Skip all permissions starts at what an unattended run gets (invariant 7).
-pub(crate) fn auto_resume_env(path: &Path) -> Vec<(String, String)> {
+/// Launch environment for `host`, an agent Noyce starts on its own in `path` (auto-resume, an
+/// automatic switch): the project's own level, except that Skip all permissions starts at what an
+/// unattended run gets (invariant 7). That host is noted as started at Trust fully, so Project
+/// trust offers the person a restart at the project's level.
+pub(crate) fn unattended_launch_env(host: &str, path: &Path) -> Vec<(String, String)> {
     match (level_for(path), unattended_access(path)) {
         (Level::SkipAll, Some(access)) => {
+            if let Err(error) = std::fs::write(launch_record(host), Level::Full.as_str()) {
+                tracing::debug!(%error, "could not note the trust a host started with");
+            }
             vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())]
         }
         _ => Vec::new(),
@@ -660,10 +665,14 @@ mod tests {
         assert_eq!(unattended_access(path("/p/full/x")), Some("commands"));
         assert_eq!(unattended_access(path("/p/edits")), Some("edits"));
         assert_eq!(unattended_access(path("/p/ask")), None);
-        // Below Skip all, auto-resume keeps the project's own level.
+        // Below Skip all, an agent Noyce starts on its own keeps the project's own level.
         for folder in ["/p/ask", "/p/edits", "/p/full"] {
-            assert!(auto_resume_env(path(folder)).is_empty(), "{folder}");
+            assert!(
+                unattended_launch_env("never-noted", path(folder)).is_empty(),
+                "{folder}"
+            );
         }
+        assert_eq!(launched_level("never-noted"), None);
         assert!(args_for("codex", "/p/ask").is_empty());
         cache().write().unwrap().clear();
     }
@@ -728,20 +737,84 @@ mod tests {
             ["--dangerously-bypass-approvals-and-sandbox"]
         );
         assert_eq!(args_for("antigravity", &sub.to_string_lossy()), ["--yolo"]);
-        // Auto-resume starts there at the unattended level, with no skip or bypass flag.
-        let env = auto_resume_env(&sub);
-        assert_eq!(
-            env,
-            [(noyce_pty::UNATTENDED_ENV.to_owned(), "commands".to_owned())]
-        );
+        cache().write().unwrap().clear();
+    }
+
+    #[tokio::test]
+    async fn agents_noyce_starts_on_its_own_never_skip_all_and_a_restart_by_hand_does() {
+        if !crate::isolated_home(
+            "project_trust::tests::agents_noyce_starts_on_its_own_never_skip_all_and_a_restart_by_hand_does",
+        ) {
+            return;
+        }
+        let _turn = SHARED.lock().await;
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let dir = tempfile::tempdir().expect("dir");
+        let folder = dir.path().to_string_lossy().into_owned();
+        let skip = remote_command(
+            &db,
+            &json!({"type": "set_project_trust", "folder": folder, "level": "skip_all"}),
+        )
+        .await;
+        assert_eq!(skip["level"], "skip_all");
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        let switch = |unattended| crate::PreparedSwitch {
+            agent: "claude-code",
+            repo: folder.clone(),
+            model: "@default".into(),
+            native: None,
+            resume_native: None,
+            env_overrides: Vec::new(),
+            conversation: "chat".into(),
+            after_turn: false,
+            unattended,
+        };
+        let unattended = [(noyce_pty::UNATTENDED_ENV.to_owned(), "commands".to_owned())];
+        // Auto-resume and an automatic switch start at the unattended level, never with a skip
+        // or bypass flag.
+        assert_eq!(unattended_launch_env("resumed", dir.path()), unattended);
+        assert_eq!(switch(true).launch_env("switched"), unattended);
         for agent in ["claude", "codex"] {
-            let args = noyce_pty::unattended_args(agent, &env[0].1);
+            let args = noyce_pty::unattended_args(agent, "commands");
             assert!(!args.is_empty());
             assert!(
                 args.iter().all(|arg| !arg.contains("dangerously")),
                 "{args:?}"
             );
         }
+        // A switch the person starts adds nothing, so the launch takes the project's level.
+        assert!(switch(false).launch_env("by-hand").is_empty());
+        assert_eq!(launched_level("by-hand"), None);
+        // Project trust lists the agent Noyce started at Trust fully, for a restart by hand.
+        noyce_pty::save_session_record(&noyce_pty::SessionRecord {
+            session_id: "switched".into(),
+            agent: "claude-code".into(),
+            repo_path: folder.clone(),
+            model: None,
+            host_pid: std::process::id(),
+            child_pid: std::process::id(),
+            port: 1,
+            token: "fixture".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            native_id: None,
+            first_input_at: None,
+        })
+        .expect("host");
+        let running = || async {
+            remote_command(&db, &json!({"type": "project_trust", "folder": folder})).await
+                ["running"]
+                .clone()
+        };
+        let listed = running().await;
+        assert_eq!(listed[0]["host"], "switched", "{listed}");
+        assert_eq!(listed[0]["launched"], "full", "{listed}");
+        // That restart (`resume_conversation`) passes no unattended level, so its launch gets
+        // the project's own level, Skip all, and the row goes away.
+        assert_eq!(
+            launch_level("switched", "claude-code", dir.path()).as_deref(),
+            Some("skip_all")
+        );
+        assert_eq!(running().await, json!([]));
         cache().write().unwrap().clear();
     }
 }
