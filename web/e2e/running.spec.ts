@@ -86,3 +86,85 @@ test('real daemon projects ingested background tasks without exposing results', 
     await expect(page.locator('.live-activity-pill')).toHaveCount(0);
   } finally { await daemon.stop(); }
 });
+
+for (const width of [1200, 390]) {
+  test(`Running page shows containers and pods and stops only with confirmation at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1300 });
+    const requests: Record<string, unknown>[] = [];
+    let stopped = false;
+    await page.route(`${origin}/**`, route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/') return route.fulfill({ path: path.join(assets, 'app-ui.html') });
+      if (url.pathname === '/app/app.js') return route.fulfill({ path: path.join(assets, 'app-ui.js') });
+      if (url.pathname === '/app/app.css') return route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css') });
+      if (url.pathname === '/api/v1/sessions') return route.fulfill({ json: { sessions: [] } });
+      if (url.pathname === '/api/v1/command') {
+        const request = route.request().postDataJSON();
+        requests.push(request);
+        if (request.type === 'running_container_stop') { stopped = true; return route.fulfill({ json: { type: 'running_container_stop', id: request.id, name: 'shop-api-1' } }); }
+        if (request.type === 'running') return route.fulfill({ json: {
+          type: 'running', observed_at: '2026-12-18T02:00:00Z', chats: [], profile_id: 'default',
+          docker: { available: true, trust: 'exact', containers: [
+            ...(stopped ? [] : [{ id: 'b0e74ecf17b4', name: 'shop-api-1', image: 'ghcr.io/example/api:1.4.2', state: 'running', status: 'Up 37 minutes (healthy)', ports: ['0.0.0.0:8080->8080/tcp'], project: 'shop', age_seconds: 7200, stoppable: true, trust: 'exact' }]),
+            { id: 'aa11bb22cc33', name: 'k8s_coredns_coredns', image: 'registry.k8s.io/coredns/coredns:v1.11.3', state: 'running', status: 'Up 8 days', ports: [], stoppable: false, trust: 'exact' },
+          ] },
+          kubernetes: { available: true, trust: 'exact', context: 'kind-dev', pods: [
+            { name: 'worker-5f9b7c8d9-abcde', namespace: 'shop', phase: 'Running', ready_containers: 0, total_containers: 1, restarts: 12, status_text: 'CrashLoopBackOff', age_seconds: 3600, trust: 'exact' },
+          ] },
+        } });
+        return route.fulfill({ json: { type: request.type } });
+      }
+      return route.fulfill({ status: 404 });
+    });
+    await page.goto(`${origin}/#/running`);
+    const main = page.getByRole('main', { name: 'Running' });
+    await expect(main.getByText('shop-api-1')).toBeVisible();
+    await expect(main.getByText('Compose project shop')).toBeVisible();
+    await expect(main.getByText('0.0.0.0:8080->8080/tcp')).toBeVisible();
+    await expect(main.getByText('2h old').first()).toBeVisible();
+    await expect(main.getByText('CrashLoopBackOff')).toBeVisible();
+    await expect(main.getByText('0/1 ready')).toBeVisible();
+    await expect(main.getByText('Namespace shop')).toBeVisible();
+    await expect(main.getByText(/Context kind-dev\./)).toBeVisible();
+    // Only the project's container has Stop; system containers and pods have none.
+    await expect(main.getByRole('button', { name: /^Stop / })).toHaveCount(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+    await page.screenshot({ path: `test-results/running-page-${width}.png` });
+    await main.getByRole('button', { name: 'Stop shop-api-1' }).click();
+    const confirm = page.getByRole('alertdialog', { name: 'Stop shop-api-1?' });
+    await expect(confirm).toBeVisible();
+    await confirm.getByRole('button', { name: 'Cancel' }).click();
+    expect(requests.some(r => r.type === 'running_container_stop')).toBeFalsy();
+    await main.getByRole('button', { name: 'Stop shop-api-1' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Stop container' }).click();
+    await expect(main.getByText('Stopped shop-api-1.')).toBeVisible();
+    expect(requests.find(r => r.type === 'running_container_stop')).toMatchObject({ id: 'b0e74ecf17b4', engine: '' });
+    await expect(main.getByRole('button', { name: /^Stop / })).toHaveCount(0);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  });
+
+  test(`Running page says Docker and kubectl are missing instead of showing zero at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    await page.route(`${origin}/**`, route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/') return route.fulfill({ path: path.join(assets, 'app-ui.html') });
+      if (url.pathname === '/app/app.js') return route.fulfill({ path: path.join(assets, 'app-ui.js') });
+      if (url.pathname === '/app/app.css') return route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css') });
+      if (url.pathname === '/api/v1/sessions') return route.fulfill({ json: { sessions: [] } });
+      if (url.pathname === '/api/v1/command') {
+        const request = route.request().postDataJSON();
+        if (request.type === 'running') return route.fulfill({ json: { type: 'running', observed_at: '2026-12-18T02:00:00Z', chats: [],
+          docker: { available: false, containers: [], trust: 'unknown', notice: 'Docker is installed but not running. Start Docker Desktop or the Docker service, then refresh.' },
+          kubernetes: { available: false, pods: [], trust: 'unknown', notice: 'kubectl is not installed on this computer, or Noyce cannot find it on the PATH.' } } });
+        return route.fulfill({ json: { type: request.type } });
+      }
+      return route.fulfill({ status: 404 });
+    });
+    await page.goto(`${origin}/#/running`);
+    const main = page.getByRole('main', { name: 'Running' });
+    await expect(main.getByText('Docker is installed but not running.', { exact: false })).toBeVisible();
+    await expect(main.getByText('kubectl is not installed', { exact: false })).toBeVisible();
+    await expect(main.getByText(/\b0 (containers|pods)\b/)).toHaveCount(0);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  });
+}

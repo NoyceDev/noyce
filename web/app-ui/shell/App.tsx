@@ -52,6 +52,7 @@ import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
 import { ProfileSwitcher } from '../ui/ProfileSwitcher';
 import { activateUnifiedProfile, listUnifiedProfiles, type UnifiedProfile } from '../data/profiles';
 import { Tasks } from '../screens/Tasks';
+import { Running } from '../ui/Running';
 import { MobileHosts } from '../screens/MobileHosts';
 import { Switch } from '../screens/Settings';
 import type { RemoteToggleState } from '../data/source';
@@ -172,7 +173,7 @@ function DesktopRemotePill({
   );
 }
 
-type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'browser' | 'compare' | 'tasks' | 'hosts'; chatId: string | null };
+type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'browser' | 'compare' | 'tasks' | 'hosts' | 'running'; chatId: string | null };
 
 const legacy = () => legacyLink(window.location.hash);
 
@@ -181,7 +182,7 @@ function readRoute(): Route {
   const [view, id] = hash.split('/');
   if (view === 'chat' && id) return { view: 'chat', chatId: decodeURIComponent(id) };
   if (view === 'compare' && id) return { view: 'compare', chatId: decodeURIComponent(id) };
-  if (view === 'insights' || view === 'automations' || view === 'browser' || view === 'tasks' || view === 'hosts') return { view, chatId: null };
+  if (view === 'insights' || view === 'automations' || view === 'browser' || view === 'tasks' || view === 'hosts' || view === 'running') return { view, chatId: null };
   // Old links: the phone's PRs & Linear tab is now Tasks.
   if (view === 'prs') return { view: 'tasks', chatId: null };
   return { view: 'home', chatId: null };
@@ -911,6 +912,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             { id: 'nav-tasks', title: 'Tasks', detail: 'Navigation', action: () => go('tasks') },
             { id: 'nav-hosts', title: 'Hosts', detail: 'Navigation', action: () => go('hosts') },
             { id: 'nav-insights', title: 'Insights', detail: 'Navigation', action: () => go('insights') },
+            { id: 'nav-running', title: 'Running', detail: 'Navigation', action: () => go('running') },
             { id: 'nav-automations', title: 'Automations', detail: 'Navigation', action: () => go('automations') },
             { id: 'nav-browser', title: 'Open browser', detail: 'Navigation', action: () => go('browser') },
             { id: 'nav-profiles', title: 'Manage profiles', detail: 'Settings', action: () => { setSettingsInitial('Profiles'); setSettingsOpen(true); } },
@@ -1082,6 +1084,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
         )}
         {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}
         {route.view === 'automations' && <Automations source={source} />}
+        {route.view === 'running' && <Running source={source} onOpenChat={(id) => go('chat', id)} />}
         {route.view === 'browser' && (
           <main className="browser-standalone-wrap">
             <BrowserPane

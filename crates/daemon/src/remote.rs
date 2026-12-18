@@ -2340,6 +2340,7 @@ async fn dispatch_request(
             | "worktree_setup_retry",
         ) => crate::worktree_api::remote_command(db, &request).await,
         Some("running") => crate::running::command(db, &request).await,
+        Some("running_container_stop") => crate::running::stop_container(db, &request).await,
         Some("conflicts" | "conflict_notify") => {
             crate::conflicts::remote_command(db, &request).await
         }

@@ -1,7 +1,5 @@
 //! Read-only Running snapshots shared by local and encrypted Remote consoles.
-use noyce_core::containers::{
-    DockerSnapshot, K8S_MONITOR_CONFIG_PREF_KEY, K8sMonitorConfig, K8sSnapshot,
-};
+use noyce_core::containers::{DockerSnapshot, K8sSnapshot, age_seconds, stop_refusal};
 use noyce_core::running::TaskMonitor;
 use noyce_platform::listening_ports;
 use noyce_store::Database;
@@ -14,6 +12,8 @@ use tokio::sync::Mutex;
 
 const SOURCE_LIMIT: u64 = 2 * 1024 * 1024;
 const CONTAINER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+/// `docker stop --time 10` waits up to ten seconds before it kills, plus time to answer.
+const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn read_jobs(path: &Path, agent: &str, monitor: &mut TaskMonitor) -> std::io::Result<bool> {
     let mut file = noyce_platform::open_shared_read(path).map_err(std::io::Error::other)?;
@@ -126,26 +126,25 @@ fn inputs(
     Ok(out)
 }
 
-fn read_k8s_config(db: &Database, profile_id: &str) -> Result<K8sMonitorConfig, String> {
-    let raw = db
-        .get_profile_pref(profile_id, K8S_MONITOR_CONFIG_PREF_KEY)
-        .map_err(|e| format!("Could not read Kubernetes monitor configuration: {e}"))?;
-    match raw {
-        Some(text) if !text.trim().is_empty() => serde_json::from_str::<K8sMonitorConfig>(&text)
-            .map_err(|_| "Saved Kubernetes monitor configuration could not be read.".to_owned()),
-        _ => Ok(K8sMonitorConfig::default()),
-    }
+/// Folders the user's projects live in: project roots and chat folders, never a home or drive
+/// root or a scratch folder. Containers started from one of these may be stopped.
+fn project_folders(db: &Database) -> Result<Vec<String>, noyce_store::Error> {
+    Ok(db
+        .known_workspace_folders()?
+        .into_iter()
+        .filter(|folder| {
+            let project = noyce_core::Project::from_origin(None, folder, None);
+            !project.is_unassigned() && !project.is_scratch()
+        })
+        .collect())
 }
 
-type RunningReadPayload = (Vec<ChatInput>, String, Result<K8sMonitorConfig, String>);
+/// Chats, and project folders when the reply includes containers.
+type RunningReadPayload = (Vec<ChatInput>, Option<Vec<String>>);
 
 pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let requested = request
         .get("session_id")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let requested_profile = request
-        .get("profile_id")
         .and_then(Value::as_str)
         .map(str::to_owned);
     let all = requested.is_none();
@@ -163,33 +162,25 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
     };
     let result = crate::reads::read(
         db,
-        move |db| -> Result<Result<RunningReadPayload, String>, noyce_store::Error> {
-            let profile_id =
-                match crate::profiles::effective_profile_id(db, requested_profile.as_deref()) {
-                    Ok(pid) => pid,
-                    Err(err) => return Ok(Err(err)),
-                };
-            let k8s_config = if include_containers {
-                read_k8s_config(db, &profile_id)
+        move |db| -> Result<RunningReadPayload, noyce_store::Error> {
+            let folders = if include_containers {
+                Some(project_folders(db)?)
             } else {
-                Ok(K8sMonitorConfig::default())
+                None
             };
-            let inputs = inputs(db, requested.as_deref(), &hosted)?;
-            Ok(Ok((inputs, profile_id, k8s_config)))
+            Ok((inputs(db, requested.as_deref(), &hosted)?, folders))
         },
     )
     .await;
     let payload = match result {
-        Some(Ok(Ok(payload))) => payload,
-        Some(Ok(Err(message))) => return json!({"type":"error","message":message}),
+        Some(Ok(payload)) => payload,
         _ => {
             return json!({"type":"error","message":"Running status unavailable. Refresh to retry."});
         }
     };
     tokio::task::spawn_blocking(move || {
-        let (inputs, profile_id, k8s_config) = payload;
-        let container_target = include_containers.then_some((profile_id, k8s_config));
-        inspect_with_containers(inputs, all, container_target)
+        let (inputs, folders) = payload;
+        inspect_with_containers(inputs, all, folders)
     })
     .await
     .unwrap_or_else(
@@ -202,17 +193,12 @@ fn inspect(inputs: Vec<ChatInput>, all: bool) -> Value {
     inspect_with_containers(inputs, all, None)
 }
 
-fn collect_containers(
-    k8s_state: Result<K8sMonitorConfig, String>,
-) -> (DockerSnapshot, K8sSnapshot) {
-    let k8s_context = k8s_state.as_ref().ok().and_then(|c| c.normalized().context);
+fn collect_containers() -> (DockerSnapshot, K8sSnapshot) {
     std::thread::scope(|scope| {
         let docker_job =
             scope.spawn(|| noyce_platform::containers::collect_docker_snapshot(CONTAINER_TIMEOUT));
-        let k8s_job = scope.spawn(move || match k8s_state {
-            Ok(cfg) => noyce_platform::containers::collect_k8s_snapshot(&cfg, CONTAINER_TIMEOUT),
-            Err(err) => K8sSnapshot::unavailable(k8s_context, err),
-        });
+        let k8s_job =
+            scope.spawn(|| noyce_platform::containers::collect_k8s_snapshot(CONTAINER_TIMEOUT));
         let docker = docker_job
             .join()
             .unwrap_or_else(|_| DockerSnapshot::unavailable("Docker collector failed."));
@@ -226,7 +212,7 @@ fn collect_containers(
 fn inspect_with_containers(
     inputs: Vec<ChatInput>,
     all: bool,
-    containers: Option<(String, Result<K8sMonitorConfig, String>)>,
+    folders: Option<Vec<String>>,
 ) -> Value {
     let now = chrono::Utc::now().to_rfc3339();
     let (snapshot, ports_available) = match listening_ports::snapshot() {
@@ -318,13 +304,59 @@ fn inspect_with_containers(
             "processes":processes,"ports":ports,"process_notice":process_notice,"attribution_trust":"estimated","observed_at":now}));
     }
     let mut out = json!({"type":"running","chats":chats,"observed_at":now});
-    if let Some((profile_id, k8s_state)) = containers {
-        let (docker, kubernetes) = collect_containers(k8s_state);
-        out["profile_id"] = json!(profile_id);
+    if let Some(folders) = folders {
+        let (mut docker, mut kubernetes) = collect_containers();
+        let now = chrono::Utc::now();
+        for container in &mut docker.containers {
+            container.age_seconds = age_seconds(container.created_at.as_deref(), now);
+            container.stoppable = stop_refusal(container, &folders).is_none();
+        }
+        for pod in &mut kubernetes.pods {
+            pod.age_seconds = age_seconds(pod.started_at.as_deref(), now);
+        }
         out["docker"] = json!(docker);
         out["kubernetes"] = json!(kubernetes);
     }
     out
+}
+
+/// Stops one Docker container named by `id` and `engine`, if the stop rule allows it. The rule is
+/// checked here against a fresh snapshot: a console only offers Stop, the daemon decides. Local
+/// and Remote consoles get the same rule, as they get the same Running snapshot.
+pub(crate) async fn stop_container(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    let field = |key: &str| {
+        request
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (id, engine) = (field("id"), field("engine"));
+    let Some(Ok(folders)) = crate::reads::read(db, project_folders).await else {
+        return json!({"type":"error","message":"Noyce could not read your projects, so nothing was stopped. Try again."});
+    };
+    tokio::task::spawn_blocking(move || {
+        let snapshot = noyce_platform::containers::collect_docker_snapshot(CONTAINER_TIMEOUT);
+        let Some(container) = snapshot
+            .containers
+            .iter()
+            .find(|c| c.id == id && c.engine == engine)
+        else {
+            let message = snapshot.notice.unwrap_or_else(|| {
+                "That container is no longer running. Refresh to see what is.".to_owned()
+            });
+            return json!({"type":"error","message":message});
+        };
+        if let Some(reason) = stop_refusal(container, &folders) {
+            return json!({"type":"error","message":reason});
+        }
+        match noyce_platform::containers::stop_docker_container(&engine, &container.id, STOP_TIMEOUT) {
+            Ok(()) => json!({"type":"running_container_stop","id":container.id,"name":container.name}),
+            Err(message) => json!({"type":"error","message":message}),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| json!({"type":"error","message":"Stopping the container did not finish. Refresh to see whether it stopped."}))
 }
 
 fn record_notifications(
@@ -612,14 +644,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn running_command_includes_docker_and_k8s_and_fails_closed_for_unknown_profile() {
+    async fn running_command_includes_docker_and_k8s_only_when_asked() {
         let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
 
-        // Full Running request includes profile_id, docker, and kubernetes alongside chats.
+        // Full Running request includes docker and kubernetes alongside chats.
         let full = command(&db, &json!({"type": "running"})).await;
         assert_eq!(full["type"], "running");
         assert!(full["chats"].is_array());
-        assert_eq!(full["profile_id"], "default");
         assert!(full["docker"]["available"].is_boolean());
         assert!(full["docker"]["containers"].is_array());
         assert!(full["docker"]["trust"].is_string());
@@ -627,64 +658,34 @@ mod tests {
         assert!(full["kubernetes"]["pods"].is_array());
         assert!(full["kubernetes"]["trust"].is_string());
 
+        // Every container carries the daemon's stop decision; command lines and folders stay home.
+        for container in full["docker"]["containers"].as_array().unwrap() {
+            assert!(container["stoppable"].is_boolean());
+            assert!(container.get("command").is_none() && container.get("workdir").is_none());
+        }
+        // Stop names a container the daemon cannot find, or one no project started: never stopped.
+        for request in [
+            json!({"type":"running_container_stop","id":"ffffffffffff"}),
+            json!({"type":"running_container_stop","id":"--all"}),
+        ] {
+            assert_eq!(stop_container(&db, &request).await["type"], "error");
+        }
+
         // Single-chat poll omits docker/kubernetes unless include_containers is requested.
         let scoped = command(&db, &json!({"type": "running", "session_id": "missing"})).await;
         assert_eq!(scoped["type"], "running");
         assert!(scoped.get("docker").is_none());
         assert!(scoped.get("kubernetes").is_none());
 
-        // Unknown profile fails closed.
-        let missing = command(
+        // A single chat's poll can ask for them too; a stale profile_id from an older console
+        // is ignored rather than refused.
+        let asked = command(
             &db,
-            &json!({"type": "running", "profile_id": "no-such-profile"}),
+            &json!({"type": "running", "profile_id": "no-such-profile", "session_id": "chat-1", "include_containers": true}),
         )
         .await;
-        assert_eq!(missing["type"], "error");
-
-        // Invalid profile K8s config fails closed to unavailable without breaking chats or docker.
-        let mut work = noyce_core::profiles::Profile::default_personal("2026-12-13T00:00:00Z");
-        work.id = "work".into();
-        work.name = "Work".into();
-        work.is_default = false;
-        {
-            let guard = db.lock().await;
-            guard.save_profile(&work).unwrap();
-            guard
-                .set_profile_pref(
-                    "work",
-                    K8S_MONITOR_CONFIG_PREF_KEY,
-                    &json!({"context": "--server=https://invalid"}).to_string(),
-                )
-                .unwrap();
-        }
-        let with_bad_k8s = command(
-            &db,
-            &json!({"type": "running", "profile_id": "work", "session_id": "chat-1", "include_containers": true}),
-        )
-        .await;
-        assert_eq!(with_bad_k8s["type"], "running");
-        assert_eq!(with_bad_k8s["profile_id"], "work");
-        assert!(with_bad_k8s["chats"].is_array());
-        assert!(with_bad_k8s["docker"]["available"].is_boolean());
-        assert_eq!(with_bad_k8s["kubernetes"]["available"], false);
-        assert_eq!(with_bad_k8s["kubernetes"]["trust"], "unknown");
-        assert!(
-            with_bad_k8s["kubernetes"]["notice"]
-                .as_str()
-                .unwrap()
-                .contains("cannot start with '-'")
-        );
-
-        // Corrupt JSON in profile pref also fails closed to unavailable.
-        db.lock()
-            .await
-            .set_profile_pref("work", K8S_MONITOR_CONFIG_PREF_KEY, "{not-json")
-            .unwrap();
-        let with_corrupt_k8s =
-            command(&db, &json!({"type": "running", "profile_id": "work"})).await;
-        assert_eq!(with_corrupt_k8s["type"], "running");
-        assert_eq!(with_corrupt_k8s["kubernetes"]["available"], false);
-        assert_eq!(with_corrupt_k8s["kubernetes"]["trust"], "unknown");
+        assert_eq!(asked["type"], "running");
+        assert!(asked["kubernetes"]["available"].is_boolean());
     }
 }
 

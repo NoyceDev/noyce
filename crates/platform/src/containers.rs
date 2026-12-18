@@ -6,7 +6,8 @@
 
 use crate::executables::background_command;
 use noyce_core::containers::{
-    DockerSnapshot, K8sMonitorConfig, K8sSnapshot, parse_docker_ps_json, parse_kubectl_pods_json,
+    DockerSnapshot, K8sSnapshot, docker_failure_notice, kubectl_failure_notice,
+    parse_docker_ps_json, parse_kubectl_pods_json,
 };
 use noyce_core::redact::redact_summary;
 use std::io::{self, Read};
@@ -130,26 +131,101 @@ fn first_redacted_line(bytes: &[u8]) -> Option<String> {
     }
 }
 
-/// Collects local Docker containers via `docker ps --no-trunc --format json`, bounded by `timeout`.
+/// `docker` for an engine: this computer's (`""`) or a WSL distro's (`wsl:<distro>`).
+fn docker_command(engine: &str) -> Command {
+    if let Some(distro) = engine.strip_prefix("wsl:") {
+        let mut cmd = background_command("wsl.exe");
+        cmd.args(["-d", distro, "--exec", "docker"]);
+        cmd
+    } else {
+        background_command("docker")
+    }
+}
+
+/// Collects running Docker containers via `docker ps --no-trunc --format json`, bounded by `timeout`.
 ///
 /// Fails open with `DockerSnapshot::unavailable(...)` when `docker` is missing, the daemon is stopped,
-/// or inspection times out.
+/// or inspection times out. On Windows, when this computer's `docker` does not answer, running WSL
+/// distros with their own `docker` are asked instead (Docker Desktop already serves its WSL
+/// integration through the Windows CLI).
 #[must_use]
 pub fn collect_docker_snapshot(timeout: Duration) -> DockerSnapshot {
-    let mut cmd = background_command("docker");
+    let mut cmd = docker_command("");
     cmd.args(["ps", "--no-trunc", "--format", "json"]);
-    collect_docker_with_cmd(&mut cmd, timeout)
+    let host = collect_docker_with_cmd(&mut cmd, timeout);
+    #[cfg(windows)]
+    if !host.available
+        && let Some(found) = wsl_docker_snapshot(timeout)
+    {
+        return found;
+    }
+    host
 }
+
+#[cfg(windows)]
+fn wsl_docker_snapshot(timeout: Duration) -> Option<DockerSnapshot> {
+    let mut merged: Option<DockerSnapshot> = None;
+    for distro in crate::wsl::distros_with_cli("docker") {
+        if distro.starts_with("docker-desktop") {
+            continue;
+        }
+        let engine = format!("wsl:{distro}");
+        let mut cmd = docker_command(&engine);
+        cmd.args(["ps", "--no-trunc", "--format", "json"]);
+        let mut snapshot = collect_docker_with_cmd(&mut cmd, timeout);
+        if !snapshot.available {
+            continue;
+        }
+        for container in &mut snapshot.containers {
+            container.engine.clone_from(&engine);
+        }
+        match &mut merged {
+            Some(all) => all.containers.extend(snapshot.containers),
+            None => merged = Some(snapshot),
+        }
+    }
+    merged
+}
+
+/// Runs `docker stop` for one container of `engine`, bounded by `timeout`.
+///
+/// # Errors
+/// Returns plain words when the id or engine is malformed, or Docker refuses or does not answer.
+pub fn stop_docker_container(engine: &str, id: &str, timeout: Duration) -> Result<(), String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("That is not a Docker container id.".to_owned());
+    }
+    if !engine.is_empty() && !noyce_core::wsl::valid_origin(engine) {
+        return Err("That is not a Docker engine Noyce knows.".to_owned());
+    }
+    let mut cmd = docker_command(engine);
+    cmd.args(["stop", "--time", "10", id]);
+    match run_bounded_command(&mut cmd, timeout, MAX_STDERR_BYTES) {
+        Ok(out) if out.status_ok => Ok(()),
+        Ok(out) => Err(docker_failure_notice(
+            &first_redacted_line(&out.stderr).unwrap_or_default(),
+        )),
+        Err(BoundedError::NotFound) => Err(DOCKER_MISSING.to_owned()),
+        Err(BoundedError::TimedOut) => Err(
+            "Docker did not finish stopping the container in time. Refresh to see whether it stopped."
+                .to_owned(),
+        ),
+        Err(BoundedError::Failed(msg)) => Err(redact_summary("", &msg)),
+    }
+}
+
+const DOCKER_MISSING: &str =
+    "Docker is not installed on this computer, or Noyce cannot find it on the PATH.";
 
 fn collect_docker_with_cmd(cmd: &mut Command, timeout: Duration) -> DockerSnapshot {
     let output = match run_bounded_command(cmd, timeout, MAX_STDOUT_BYTES) {
         Ok(out) => out,
         Err(BoundedError::NotFound) => {
-            return DockerSnapshot::unavailable("Docker CLI is not installed or not on PATH.");
+            return DockerSnapshot::unavailable(DOCKER_MISSING);
         }
         Err(BoundedError::TimedOut) => {
             return DockerSnapshot::unavailable(
-                "Docker daemon did not respond within the timeout.",
+                "Docker did not answer in time. It may still be starting; refresh to try again.",
             );
         }
         Err(BoundedError::Failed(msg)) => {
@@ -160,8 +236,8 @@ fn collect_docker_with_cmd(cmd: &mut Command, timeout: Duration) -> DockerSnapsh
     if !output.status_ok {
         let detail = first_redacted_line(&output.stderr)
             .or_else(|| first_redacted_line(&output.stdout))
-            .unwrap_or_else(|| "Docker daemon is unavailable.".to_owned());
-        return DockerSnapshot::unavailable(format!("Docker unavailable: {detail}"));
+            .unwrap_or_default();
+        return DockerSnapshot::unavailable(docker_failure_notice(&detail));
     }
 
     if output.truncated {
@@ -180,34 +256,56 @@ fn collect_docker_with_cmd(cmd: &mut Command, timeout: Duration) -> DockerSnapsh
     }
 }
 
-/// Collects Kubernetes pods via `kubectl get pods -o json` scoped to `config`, bounded by `timeout`.
+/// Collects pods in every namespace of kubectl's current context, bounded by `timeout` per call.
 ///
-/// Never modifies process environment or `~/.kube/config`. Validates fields fail-closed before launch
-/// and returns `K8sSnapshot::unavailable(...)` if `kubectl` is missing, unreachable, or times out.
+/// Reads the current context first, so the snapshot names the cluster it shows and a computer with
+/// no cluster set up is told so without a network attempt. The pod list is pinned to that context.
+/// Never changes `~/.kube/config` or the environment. Returns `K8sSnapshot::unavailable(...)` if
+/// `kubectl` is missing, has no context, is unreachable, or times out.
 #[must_use]
-pub fn collect_k8s_snapshot(config: &K8sMonitorConfig, timeout: Duration) -> K8sSnapshot {
-    let cfg = config.normalized();
-    if let Err(err) = cfg.validate() {
-        return K8sSnapshot::unavailable(cfg.context.clone(), err);
-    }
+pub fn collect_k8s_snapshot(timeout: Duration) -> K8sSnapshot {
+    collect_k8s_from("kubectl", timeout)
+}
 
-    let mut cmd = background_command("kubectl");
-    if let Some(kubeconfig) = &cfg.kubeconfig {
-        cmd.args(["--kubeconfig", kubeconfig]);
+const KUBECTL_MISSING: &str =
+    "kubectl is not installed on this computer, or Noyce cannot find it on the PATH.";
+
+fn collect_k8s_from(kubectl: &str, timeout: Duration) -> K8sSnapshot {
+    let mut current = background_command(kubectl);
+    current.args(["config", "current-context"]);
+    let context = match run_bounded_command(&mut current, timeout, MAX_STDERR_BYTES) {
+        Ok(out) if out.status_ok => String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+        Ok(_) => String::new(),
+        Err(BoundedError::NotFound) => return K8sSnapshot::unavailable(None, KUBECTL_MISSING),
+        Err(BoundedError::TimedOut) => {
+            return K8sSnapshot::unavailable(
+                None,
+                "kubectl did not answer in time. Refresh to try again.",
+            );
+        }
+        Err(BoundedError::Failed(msg)) => {
+            return K8sSnapshot::unavailable(None, redact_summary("", &msg));
+        }
+    };
+    if context.is_empty() {
+        return K8sSnapshot::unavailable(
+            None,
+            "kubectl has no current context, so there is no cluster to show. Pick one with kubectl config use-context.",
+        );
     }
-    if let Some(context) = &cfg.context {
-        cmd.args(["--context", context]);
-    }
-    cmd.args(["get", "pods"]);
-    if let Some(namespace) = &cfg.namespace {
-        cmd.args(["-n", namespace]);
-    } else {
-        cmd.arg("-A");
-    }
+    let mut cmd = background_command(kubectl);
+    // One argument, so a context name can never be read as another flag.
+    cmd.arg(format!("--context={context}"));
     let req_secs = timeout.as_secs().clamp(1, 5);
-    cmd.args(["-o", "json", &format!("--request-timeout={req_secs}s")]);
-
-    collect_k8s_with_cmd(&mut cmd, cfg.context, timeout)
+    cmd.args([
+        "get",
+        "pods",
+        "-A",
+        "-o",
+        "json",
+        &format!("--request-timeout={req_secs}s"),
+    ]);
+    collect_k8s_with_cmd(&mut cmd, Some(redact_summary("", &context)), timeout)
 }
 
 fn collect_k8s_with_cmd(
@@ -218,12 +316,12 @@ fn collect_k8s_with_cmd(
     let output = match run_bounded_command(cmd, timeout, MAX_STDOUT_BYTES) {
         Ok(out) => out,
         Err(BoundedError::NotFound) => {
-            return K8sSnapshot::unavailable(context, "kubectl is not installed or not on PATH.");
+            return K8sSnapshot::unavailable(context, KUBECTL_MISSING);
         }
         Err(BoundedError::TimedOut) => {
             return K8sSnapshot::unavailable(
                 context,
-                "Kubernetes API did not respond within the timeout.",
+                "The Kubernetes cluster did not answer in time. Refresh to try again.",
             );
         }
         Err(BoundedError::Failed(msg)) => {
@@ -234,8 +332,8 @@ fn collect_k8s_with_cmd(
     if !output.status_ok {
         let detail = first_redacted_line(&output.stderr)
             .or_else(|| first_redacted_line(&output.stdout))
-            .unwrap_or_else(|| "Kubernetes cluster is unreachable.".to_owned());
-        return K8sSnapshot::unavailable(context, format!("Kubernetes unavailable: {detail}"));
+            .unwrap_or_default();
+        return K8sSnapshot::unavailable(context, kubectl_failure_notice(&detail));
     }
 
     if output.truncated {
@@ -260,29 +358,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_binary_returns_not_found_and_k8s_rejects_flag_injection() {
+    fn missing_binary_returns_not_found() {
         let mut cmd = background_command("noyce-nonexistent-container-cli-binary");
         assert_eq!(
             run_bounded_command(&mut cmd, Duration::from_secs(1), MAX_STDOUT_BYTES),
             Err(BoundedError::NotFound)
         );
+    }
 
-        let bad_snap = collect_k8s_snapshot(
-            &K8sMonitorConfig {
-                context: Some("--server=https://evil".into()),
-                ..Default::default()
-            },
-            Duration::from_secs(1),
+    /// A stand-in kubectl: answers `config current-context` with `context` (failing when empty)
+    /// and any other call with an empty pod list, saving that call's arguments beside itself.
+    #[cfg(unix)]
+    fn fake_kubectl(dir: &std::path::Path, context: &str) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("kubectl");
+        let script = r#"#!/bin/sh
+if [ "$1" = config ]; then
+  [ -n 'CONTEXT' ] || { echo 'error: current-context is not set' >&2; exit 1; }
+  echo 'CONTEXT'; exit 0
+fi
+echo "$*" > "$0.args"
+echo '{"kind":"List","items":[]}'
+"#
+        .replace("CONTEXT", context);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pods_come_from_the_named_current_context_or_say_there_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let none = collect_k8s_from(&fake_kubectl(dir.path(), ""), Duration::from_secs(2));
+        assert_eq!((none.available, none.context.as_deref()), (false, None));
+        assert!(none.notice.unwrap().contains("no current context"));
+        let kubectl = fake_kubectl(dir.path(), "kind-dev");
+        let snap = collect_k8s_from(&kubectl, Duration::from_secs(2));
+        assert_eq!(
+            (snap.available, snap.context.as_deref()),
+            (true, Some("kind-dev"))
         );
-        assert!(!bad_snap.available);
-        assert_eq!(bad_snap.trust, "unknown");
+        let args = std::fs::read_to_string(format!("{kubectl}.args")).unwrap();
         assert!(
-            bad_snap
-                .notice
-                .as_deref()
-                .unwrap_or_default()
-                .contains("cannot start with '-'")
+            args.contains("--context=kind-dev get pods -A -o json"),
+            "{args}"
         );
+    }
+
+    #[test]
+    fn missing_docker_or_kubectl_is_unknown_in_plain_words_and_stop_validates_input() {
+        let mut docker = background_command("noyce-nonexistent-docker");
+        let snap = collect_docker_with_cmd(&mut docker, Duration::from_secs(1));
+        assert_eq!((snap.available, snap.trust), (false, "unknown"));
+        assert!(snap.containers.is_empty());
+        assert_eq!(snap.notice.as_deref(), Some(DOCKER_MISSING));
+        let mut kubectl = background_command("noyce-nonexistent-kubectl");
+        let pods = collect_k8s_with_cmd(&mut kubectl, None, Duration::from_secs(1));
+        assert_eq!((pods.available, pods.trust), (false, "unknown"));
+        assert!(pods.notice.unwrap().starts_with("kubectl is not installed"));
+        // Nothing reaches docker unless the id is hex and the engine a plain distro name.
+        for (engine, id) in [
+            ("", "--all"),
+            ("", ""),
+            ("", "abc def"),
+            ("wsl:../x", "abc123"),
+            ("ssh:box", "abc123"),
+        ] {
+            assert!(stop_docker_container(engine, id, Duration::from_secs(1)).is_err());
+        }
     }
 
     #[test]
