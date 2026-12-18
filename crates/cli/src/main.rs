@@ -727,7 +727,7 @@ async fn cmd_limits(
                 vendor_limits::set_refresh_enabled(!no_refresh)?;
             }
             println!(
-                "{provider} API limits {action}d. When enabled, Noyce reads {provider}'s local sign-in only to request your limits from the provider every 5 minutes; the token is never stored or logged."
+                "{provider} API limits {action}d. When enabled, Noyce reads {provider}'s local sign-in only to request your limits from the provider every minute; the token is never stored or logged."
             );
             if action == "enable"
                 && let Some(source) = vendor_limits::source(provider)

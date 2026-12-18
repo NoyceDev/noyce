@@ -14,7 +14,7 @@ test.beforeEach(async ({ page }) => {
 
 const section = (page: Page) => page.locator('section.set-group', { has: page.getByRole('heading', { name: 'Exact limits', exact: true }) });
 
-const SIGNED_OUT = 'Codex is signed out, so limits cannot refresh. Run `codex login` in a terminal; limits update within five minutes. Codex has no second sign-in that can read limits.';
+const SIGNED_OUT = 'Codex is signed out, so limits cannot refresh. Run `codex login` in a terminal; limits update within a minute. Codex has no second sign-in that can read limits.';
 
 test('every provider has the same switch, and a signed-out one says how to recover', async ({ page, openApp }) => {
   const posted: { id: string; body: unknown }[] = [];

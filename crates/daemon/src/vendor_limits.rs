@@ -120,7 +120,7 @@ pub fn signed_out(id: &str) -> String {
         || "Signed out, so limits cannot refresh.".to_owned(),
         |source| {
             format!(
-                "{} is signed out, so limits cannot refresh. {}; limits update within five minutes. {}",
+                "{} is signed out, so limits cannot refresh. {}; limits update within a minute. {}",
                 source.name, source.login, source.fallback
             )
         },
@@ -1047,7 +1047,7 @@ pub async fn check(provider: &str) -> Result<Vec<QuotaSnapshot>, String> {
         .map_err(|failure| failure.message)
 }
 
-/// Polls opted-in providers every five minutes and stores their quota rows. Each pass first
+/// Polls opted-in providers every minute and stores their quota rows. Each pass first
 /// keeps the Claude sign-in fresh when Noyce depends on it (see [`keepalive_due`]).
 pub fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
