@@ -10,7 +10,7 @@ export const metadata = pageMetadata(
 export default function Page() {
   return (
     <DocPage
-      path="/docs/settings-reference"
+      path="/docs/settings-reference" updated="2026-12-18"
       title="Noyce Settings Reference"
       answer="Settings opens from the sidebar. Its pages sit in six groups: General (General, Profiles, Appearance, Notifications), Agents (Agents, Machines, Agent habits, Quick actions, MCP servers, Plugins), Integrations (GitHub, GitLab, Bitbucket, Jira, Linear, Slack, Discord, Spotify), Phone and account (Devices and phone, Account, Security), Advanced (Advanced, Diagnostics) and Help (Report a problem, About). The search box at the top of the list finds a page by its name or by a setting on it, such as theme or token; Enter opens the first match and Escape clears the search. The website and phone show only Appearance, Notifications, Quick actions, Devices and phone, Account and Security, in the same groups; the rest is changed on the desktop."
     >
@@ -117,7 +117,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Diagnostics and About"}</h2>
-        <p>{"Diagnostics runs the same checks as noyce doctor, problems first, each marked OK, Needs attention or Problem with its To fix line, plus Check again and Handoff evals. About shows the version and where updates stand: Check now, Restart to update on Windows, Open downloads page on macOS and Linux, or the npm command to copy for an npm install. The switch below is Update automatically on Windows and Check for updates automatically elsewhere."}</p>
+        <p>{"Diagnostics runs the same checks as noyce doctor, problems first, each marked OK, Needs attention or Problem with its To fix line, plus Check again and Handoff evals. About shows the version and where updates stand: Check now, Restart to update on Windows, Open downloads page on macOS and Linux, or the update command to copy for an npm or Homebrew install. The switch below is Update automatically on Windows and Check for updates automatically elsewhere."}</p>
       </section>
       <section>
         <h2>{"Report a problem"}</h2>
