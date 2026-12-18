@@ -23,6 +23,8 @@ pub struct ReportRow {
     pub total_cache_savings_usd: f64,
     /// Total turns / usage records.
     pub turn_count: u64,
+    /// Usage records with no known price; the cost leaves them out.
+    pub unpriced_turns: u64,
 }
 
 /// Breakdown for a single model under a provider.
@@ -366,9 +368,10 @@ impl Database {
                 SUM(u.input_tokens) AS in_tok,
                 SUM(u.cache_read_tokens) AS read_tok,
                 SUM(u.output_tokens) AS out_tok,
-                SUM(u.cost_usd) AS total_cost,
-                SUM(u.cache_savings_usd) AS total_savings,
-                COUNT(u.dedup_key) AS turns
+                SUM(CASE WHEN u.cost_basis = 'unknown' THEN 0 ELSE u.cost_usd END) AS total_cost,
+                SUM(CASE WHEN u.cost_basis = 'unknown' THEN 0 ELSE u.cache_savings_usd END) AS total_savings,
+                COUNT(u.dedup_key) AS turns,
+                SUM(CASE WHEN u.cost_basis = 'unknown' THEN 1 ELSE 0 END) AS unpriced
             FROM usage_record u
             JOIN session s ON u.session_id = s.id
             JOIN project p ON s.project_id = p.id
@@ -399,6 +402,7 @@ impl Database {
                 total_cost_usd: row.get(6)?,
                 total_cache_savings_usd: row.get(7)?,
                 turn_count: u64::try_from(turn_count.max(0)).unwrap_or(0),
+                unpriced_turns: row.get::<_, i64>(9)?.max(0) as u64,
             }))
         })?;
 
@@ -418,6 +422,7 @@ impl Database {
                 row.total_cost_usd = in_c + out_c + read_c;
                 let full_in = (row.cache_read_tokens as f64 / mtok) * custom.input_per_mtok_usd;
                 row.total_cache_savings_usd = (full_in - read_c).max(0.0);
+                row.unpriced_turns = 0;
             }
             out.push(row);
         }
@@ -701,6 +706,7 @@ impl Database {
                 item.cost = in_c + out_c + read_c;
                 let full_in = (item.read_tok as f64 / mtok) * custom.input_per_mtok_usd;
                 item.savings = (full_in - read_c).max(0.0);
+                item.unpriced = 0;
             }
 
             total_spend += item.cost;
@@ -808,13 +814,12 @@ impl Database {
             day.level = activity_level(day.total_tokens, maximum);
         }
 
+        // Coverage comes from the same rows as the total, so a custom price counts as priced.
+        let unpriced_turns = providers.iter().map(|p| p.unpriced_turns).sum();
         Ok(TimelineReport {
-            priced_turns: daily.iter().map(|day| day.priced_turns).sum(),
-            unpriced_turns: daily.iter().map(|day| day.unpriced_turns).sum(),
-            cost_basis: if daily
-                .iter()
-                .any(|day| day.cost_basis == TrustLevel::Unknown)
-            {
+            priced_turns: providers.iter().map(|p| p.priced_turns).sum(),
+            unpriced_turns,
+            cost_basis: if unpriced_turns > 0 {
                 TrustLevel::Unknown
             } else {
                 TrustLevel::Estimated
@@ -1246,6 +1251,55 @@ mod tests {
             .expect("unmatched project");
         assert!(rows.is_empty());
         assert_eq!(count, 0);
+
+        // Nothing priced: the total is zero, and the counts say it is not a real zero.
+        db.conn
+            .execute("UPDATE usage_record SET cost_basis = 'unknown'", [])
+            .expect("unprice all");
+        let none = db
+            .generate_usage_report_timeline("all", None, None)
+            .expect("unpriced");
+        assert_eq!(
+            (none.priced_turns, none.unpriced_turns, none.cost_basis),
+            (0, 2, TrustLevel::Unknown)
+        );
+        assert_eq!(none.total_cost_usd, 0.0);
+        assert_eq!(
+            (
+                none.providers[0].priced_turns,
+                none.providers[0].unpriced_turns
+            ),
+            (0, 2)
+        );
+        let rows = db.generate_usage_report().expect("rows");
+        assert_eq!((rows[0].total_cost_usd, rows[0].unpriced_turns), (0.0, 2));
+        // A custom price prices it, in the total and in the counts.
+        db.set_custom_model_pricing(&crate::CustomModelPricing {
+            model_pattern: "gemini-2.5-pro".to_owned(),
+            input_per_mtok_usd: 1.0,
+            output_per_mtok_usd: 1.0,
+            cache_read_per_mtok_usd: 0.0,
+            updated_at: Utc::now().to_rfc3339(),
+        })
+        .expect("custom price");
+        let custom = db
+            .generate_usage_report_timeline("all", None, None)
+            .expect("custom");
+        assert_eq!(
+            (
+                custom.priced_turns,
+                custom.unpriced_turns,
+                custom.cost_basis
+            ),
+            (2, 0, TrustLevel::Estimated)
+        );
+        assert!(custom.total_cost_usd > 0.0);
+        assert_eq!(
+            db.generate_usage_report().expect("rows")[0].unpriced_turns,
+            0
+        );
+        db.delete_custom_model_pricing("gemini-2.5-pro")
+            .expect("drop custom price");
 
         db.conn.execute("UPDATE usage_record SET timestamp = '2026-10-27T23:30:00+05:00' WHERE dedup_key = 'old:1'", []).expect("before local midnight");
         db.conn.execute("UPDATE usage_record SET timestamp = '2026-10-28T01:30:00+05:00' WHERE dedup_key = 'now:1'", []).expect("after local midnight");

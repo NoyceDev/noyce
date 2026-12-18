@@ -34,7 +34,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Can I trust these numbers?"}</h2>
-        <p>{"Spend is what the same tokens would cost at public API prices. It is not your subscription bill. A dollar amount with ~ in front is an estimate; one without is exact. In Limits, Estimated marks a reading that is not exact and Stale marks one that is old. A reset that has passed shows Reset passed, waiting for a new reading, and a missing value shows Not reported rather than zero. The quota and cost guide explains the trust levels."}</p>
+        <p>{"Spend is what the same tokens would cost at public API prices. It is not your subscription bill. A dollar amount with ~ in front is an estimate; one without is exact. When none of the usage in a period has a known price, Spend says Cost not known instead of a number; when only part of it does, the amount counts the priced part and says + unpriced (the status bar shows today's spend the same way). In Limits, Estimated marks a reading that is not exact and Stale marks one that is old. A reset that has passed shows Reset passed, waiting for a new reading, and a missing value shows Not reported rather than zero. The quota and cost guide explains the trust levels."}</p>
       </section>
       <section>
         <h2>{"Why does an agent show no limits?"}</h2>

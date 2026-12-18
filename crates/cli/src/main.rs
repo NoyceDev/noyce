@@ -1128,6 +1128,24 @@ fn cmd_status(db_path: &std::path::Path, limit: usize) -> Result<()> {
     Ok(())
 }
 
+/// One report cost: "not known" when none of its usage has a known price, never a zero.
+fn cost_cell(usd: f64, unpriced: u64, turns: u64) -> String {
+    if unpriced > 0 && unpriced == turns {
+        "not known".to_owned()
+    } else {
+        format!("{usd:.2}")
+    }
+}
+
+/// The report total, saying so when it leaves out usage with no known price.
+fn cost_total(usd: f64, unpriced: u64, turns: u64) -> String {
+    match unpriced {
+        0 => format!("~${usd:.2}"),
+        n if n == turns => "not known (no usage here has a known price)".to_owned(),
+        n => format!("~${usd:.2}, not counting {n} calls with no known price"),
+    }
+}
+
 fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> Result<()> {
     let mut db = Database::open(db_path).context("failed to open database")?;
     let _ = ingest_all(&mut db);
@@ -1154,23 +1172,24 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
         for prov in &tl.providers {
             for m in &prov.models {
                 println!(
-                    "{:<20} {:<24} {:>10} {:>10} {:>10} {:>10.2}",
+                    "{:<20} {:<24} {:>10} {:>10} {:>10} {:>10}",
                     truncate_str(&prov.provider, 20),
                     truncate_str(&m.model, 24),
                     format_tokens(m.input_tokens),
                     format_tokens(m.cache_read_tokens),
                     format_tokens(m.output_tokens),
-                    m.cost_usd,
+                    cost_cell(m.cost_usd, m.unpriced_turns, m.turn_count),
                 );
             }
         }
         println!("{}", "-".repeat(90));
         println!(
-            "TOTAL: API-Equivalent Spend: ${:.2}  |  Prompt Cache Savings: ${:.2} EXACT",
-            tl.total_cost_usd, tl.total_cache_savings_usd
+            "TOTAL: API-equivalent spend: {}  |  Prompt cache savings: ~${:.2}",
+            cost_total(tl.total_cost_usd, tl.unpriced_turns, tl.total_turns),
+            tl.total_cache_savings_usd
         );
 
-        if let Some(price) = plan_usd {
+        if let Some(price) = plan_usd.filter(|_| tl.priced_turns > 0) {
             let (time_factor, period_label): (f64, &str) = match range {
                 "today" | "24h" => (1.0 / 30.0, "day"),
                 "7d" => (7.0 / 30.0, "7d"),
@@ -1180,7 +1199,7 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
             let eff_plan = price * time_factor;
             let roi = calculate_plan_roi(tl.total_cost_usd, eff_plan);
             println!(
-                "PLAN VALUE ROI: ${:.2}/{} Plan -> {:.1}x Value (Net Value: +${:.2}) EXACT",
+                "PLAN VALUE ROI: ${:.2}/{} Plan -> ~{:.1}x Value (Net Value: ~+${:.2})",
                 eff_plan, period_label, roi.multiplier, roi.net_savings_usd
             );
         }
@@ -1233,32 +1252,36 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
 
     let mut total_cost = 0.0;
     let mut total_savings = 0.0;
+    let (mut unpriced, mut turns) = (0, 0);
 
     for r in &report_rows {
         total_cost += r.total_cost_usd;
         total_savings += r.total_cache_savings_usd;
+        unpriced += r.unpriced_turns;
+        turns += r.turn_count;
         println!(
-            "{:<20} {:<12} {:<22} {:>10} {:>10} {:>10} {:>10.2} {:>10.2}",
+            "{:<20} {:<12} {:<22} {:>10} {:>10} {:>10} {:>10} {:>10.2}",
             truncate_str(&r.project_name, 20),
             r.agent.as_str(),
             truncate_str(&r.model, 22),
             format_tokens(r.input_tokens),
             format_tokens(r.cache_read_tokens),
             format_tokens(r.output_tokens),
-            r.total_cost_usd,
+            cost_cell(r.total_cost_usd, r.unpriced_turns, r.turn_count),
             r.total_cache_savings_usd
         );
     }
     println!("{}", "-".repeat(110));
     println!(
-        "TOTAL: API-Equivalent Spend: ${:.2}  |  Prompt Cache Savings: ${:.2} EXACT",
-        total_cost, total_savings
+        "TOTAL: API-equivalent spend: {}  |  Prompt cache savings: ~${:.2}",
+        cost_total(total_cost, unpriced, turns),
+        total_savings
     );
 
-    if let Some(price) = plan_usd {
+    if let Some(price) = plan_usd.filter(|_| unpriced < turns) {
         let roi = calculate_plan_roi(total_cost, price);
         println!(
-            "PLAN VALUE ROI: ${:.2}/mo Plan -> {:.1}x Value (Net Value: +${:.2}) EXACT",
+            "PLAN VALUE ROI: ${:.2}/mo Plan -> ~{:.1}x Value (Net Value: ~+${:.2})",
             price, roi.multiplier, roi.net_savings_usd
         );
     }
@@ -2335,6 +2358,21 @@ fn cmd_profile(db_path: &std::path::Path, action: ProfileAction) -> Result<()> {
 #[cfg(test)]
 mod host_cli_tests {
     use super::*;
+
+    #[test]
+    fn report_never_shows_unpriced_usage_as_zero() {
+        assert_eq!(cost_total(1.5, 0, 3), "~$1.50");
+        assert_eq!(
+            cost_total(0.0, 3, 3),
+            "not known (no usage here has a known price)"
+        );
+        assert_eq!(
+            cost_total(1.5, 1, 3),
+            "~$1.50, not counting 1 calls with no known price"
+        );
+        assert_eq!(cost_cell(0.0, 2, 2), "not known");
+        assert_eq!(cost_cell(1.5, 1, 2), "1.50");
+    }
 
     #[test]
     fn proof_session_prefers_the_flag_then_env_then_the_launching_chat() {

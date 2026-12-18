@@ -3,7 +3,7 @@
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { heatSlice, type Span } from '../ui/heat';
 import type { Insights as Data, ProviderLimits, Range, Source } from '../data/source';
-import { compact, money, usedTone, when } from '../ui/format';
+import { compact, costTotal, money, usedTone, when } from '../ui/format';
 import { Segmented } from './Settings';
 import { LoadingState, SkInsights, SkLimits } from '../ui/Skeleton';
 import { SpendingRules } from './automations/SpendingRules';
@@ -110,7 +110,10 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
         {data && (
           <>
             <p className="summary">
-              {RANGE_TEXT[range]} your agents used <b>{compact(data.tokens)} tokens</b>, worth about <b>{money(data.costUsd, data.basis)}</b> at API prices
+              {RANGE_TEXT[range]} your agents used <b>{compact(data.tokens)} tokens</b>
+              {data.costUsd == null
+                ? <>. Their cost is not known, because none of it has a known price</>
+                : <>, worth about <b>{money(data.costUsd, data.basis)}</b> at API prices{data.basis === 'unknown' && ', not counting usage with no known price'}</>}
               {data.cacheSavedUsd > 0 && <>. Caching saved another <b>{money(data.cacheSavedUsd, 'estimated')}</b></>}.
             </p>
 
@@ -140,7 +143,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
                 <tbody>
                   {data.agents.length === 0 && <tr><td colSpan={4} className="faint">No agent usage in this period.</td></tr>}
                   {data.agents.map((a) => (
-                    <tr key={a.name}><td>{a.name}</td><td>{money(a.costUsd, a.basis)}</td><td>{a.planUsd ? `$${Math.round(a.planUsd)}/mo` : 'Not set'}</td><td>{a.multiplier ? `${a.multiplier < 10 ? a.multiplier.toFixed(1) : Math.round(a.multiplier)}x your plan` : '-'}</td></tr>
+                    <tr key={a.name}><td>{a.name}</td><td>{costTotal(a.costUsd, a.basis)}</td><td>{a.planUsd ? `$${Math.round(a.planUsd)}/mo` : 'Not set'}</td><td>{a.multiplier ? `${a.multiplier < 10 ? a.multiplier.toFixed(1) : Math.round(a.multiplier)}x your plan` : '-'}</td></tr>
                   ))}
                 </tbody>
               </table>
@@ -155,7 +158,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
                 <table className="table">
                   <thead><tr><th scope="col">Project</th><th scope="col">Chats</th><th scope="col">Tokens</th><th scope="col">Spend</th></tr></thead>
                   <tbody>
-                    {data.projects.map((p) => <tr key={p.name}><td>{p.name}</td><td>{p.chats}</td><td>{compact(p.tokens)}</td><td>{money(p.costUsd, 'estimated')}</td></tr>)}
+                    {data.projects.map((p) => <tr key={p.name}><td>{p.name}</td><td>{p.chats}</td><td>{compact(p.tokens)}</td><td>{costTotal(p.costUsd, p.basis)}</td></tr>)}
                   </tbody>
                 </table>
                 </div>
