@@ -1032,7 +1032,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={(w) => { if (shouldCollapseSidebar(w)) setSidebarOpen(false); else setSidebarWidth(w); }} side="left" label="Resize sidebar" />}
         {route.view === 'home' && (
-          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
+          <Home key={startIn ? `${startIn.place?.kind === 'ssh' ? startIn.place.machine_id : ''}:${startIn.folder}` : 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
             checklist={setupBackend && !setup.open ? <SetupChecklist backend={setupBackend} mode={setup.mode} state={setup.state} chats={chats} onUpdate={setup.update} onOpen={(step) => startSetup(step)} /> : undefined} />
         )}
         {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} onOpenMachineSettings={source.kind === 'local' ? () => openSettings('Machines') : undefined} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={() => setPhonePanel(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
@@ -1134,7 +1134,8 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             setSetupOpen(false);
             // A real first chat: the message box, in the chosen project, with the chosen agent. Nothing is sent.
             if (picked) setAgent(picked);
-            if (project) setStartIn({ id: project.folder, name: project.name, folder: project.folder, archived: false });
+            // The listed project brings where it lives, so the new chat runs there too.
+            if (project) setStartIn(projects.find((p) => p.folder === project.folder) ?? { id: project.folder, name: project.name, folder: project.folder, archived: false });
             go('home');
             if (picked) focusWhenShown('composer-input');
           }} />

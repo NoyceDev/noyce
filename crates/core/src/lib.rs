@@ -22,6 +22,7 @@ pub mod handoff_eval;
 pub mod hibernation;
 pub mod integration;
 pub mod notifications;
+pub mod place;
 pub mod presence;
 pub mod pricing;
 pub mod profiles;

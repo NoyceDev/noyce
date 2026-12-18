@@ -408,6 +408,8 @@ export interface Project {
   name: string;
   folder: string;
   archived: boolean;
+  /** Where the folder lives (this computer, a WSL distro or an SSH machine), as the desktop says. */
+  place?: Place;
 }
 
 export type Range = 'today' | '7d' | '30d' | 'all';
@@ -435,6 +437,7 @@ export interface DesktopApi {
 }
 
 import type { HostCapabilities, PairedHost } from './host-selection';
+import type { Place } from './new-chat-place';
 export type { HostCapabilities, PairedHost };
 
 /** How the account source reaches the desktop; absent for the local source. */

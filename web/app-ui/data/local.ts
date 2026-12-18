@@ -1,6 +1,7 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, catalogNotes, type ModelCatalog, isHiddenProject, projectTotals, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { CHAT_PAGE, catalogModels, catalogNotes, type ModelCatalog, projectTotals, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { normalizeNativeQueue } from '../ui/queue';
+import { projectsFromRows, type ProjectRow } from './new-chat-place';
 
 function token(): string {
   try {
@@ -586,11 +587,8 @@ export class LocalSource implements Source {
   }
 
   async projects(): Promise<Project[]> {
-    const data = await get<{ id: string; name: string; repo_root?: string; last_active?: string | null; archived?: boolean }[]>('/api/v1/projects?range=all');
-    return data
-      .filter((p) => p.repo_root && !isHiddenProject(p.name))
-      .sort((a, b) => (Date.parse(b.last_active || '') || 0) - (Date.parse(a.last_active || '') || 0))
-      .map((p) => ({ id: p.id, name: p.name, folder: p.repo_root as string, archived: Boolean(p.archived) }));
+    // Every folder a chat can start in, SSH machines and VMs included, each with where it lives.
+    return projectsFromRows(await get<ProjectRow[]>('/api/v1/projects?range=all&ssh=true'));
   }
 
   async archiveProject(id: string, archived: boolean): Promise<void> {

@@ -1,0 +1,119 @@
+// Issue #711: a new chat's target and folder never disagree.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { register } from 'node:module';
+
+register('./ts-resolve-hook.mjs', import.meta.url);
+const {
+  THIS_COMPUTER, belongsTo, foldersFor, isRemoteProject, pickFolder, pickTarget, placeOf, projectsChanged,
+  projectsFromRows, seedPlace, settlePlace, stoppedDistro, targetFor, trustFolder,
+} = await import(new URL('../app-ui/data/new-chat-place.ts', import.meta.url));
+
+const UNC = '\\\\wsl.localhost\\Ubuntu-22.04\\home\\a\\shop';
+const ssh = (id, folder, machine = id) => ({ kind: 'ssh', machine_id: id, machine, folder, workspace: `ssh://dev@${id}${folder}` });
+const project = (id, folder, place) => ({ id, name: id, folder, archived: false, ...(place ? { place } : {}) });
+const machine = (id, over = {}) => ({ id, kind: 'ssh', name: id, address: `dev@${id}`, folder: `/home/dev`, status: 'online', statusText: 'Online', checkedAt: null, agents: ['claude-code', 'codex'], blocked: null, ...over });
+
+const local = project('site', 'C:\\work\\site', { kind: 'local' });
+const wsl = project('shop', UNC, { kind: 'wsl', distro: 'Ubuntu-22.04' });
+const remote = project('api', '/home/dev/api', ssh('vm1', '/home/dev/api', 'oracle-vm'));
+const distros = [{ name: 'Ubuntu-22.04', label: 'WSL: Ubuntu-22.04', running: true }, { name: 'Debian', label: 'WSL: Debian', running: false }];
+const machines = [{ id: 'local', kind: 'local', name: 'This computer', agents: [], blocked: null }, machine('vm1', { name: 'oracle-vm' }), machine('t2', { blocked: 'Offline at the last Test.' })];
+
+test('a folder names its place: the daemon first, else the WSL share or this computer', () => {
+  assert.deepEqual(placeOf({ folder: UNC }), { kind: 'wsl', distro: 'Ubuntu-22.04' });
+  assert.deepEqual(placeOf({ folder: '\\\\wsl$\\Debian\\srv' }), { kind: 'wsl', distro: 'Debian' });
+  assert.deepEqual(placeOf({ folder: '//wsl.localhost/Ubuntu/home/a' }), { kind: 'wsl', distro: 'Ubuntu' });
+  assert.deepEqual(placeOf({ folder: 'C:\\work\\site' }), { kind: 'local' });
+  assert.deepEqual(placeOf({ folder: '/Users/a/site' }), { kind: 'local' });
+  // An SSH folder looks like a local path; only its place says otherwise.
+  assert.equal(placeOf(remote).kind, 'ssh');
+  assert.equal(isRemoteProject(remote), true);
+  assert.equal(isRemoteProject(local), false);
+  assert.equal(trustFolder(remote), 'ssh://dev@vm1/home/dev/api');
+  assert.equal(trustFolder(local), 'C:\\work\\site');
+});
+
+test('the project list keeps SSH folders, newest first, and drops rows with no folder', () => {
+  const rows = [
+    { id: 'a', name: 'site', repo_root: 'C:\\work\\site', last_active: '2026-12-01T00:00:00Z', place: { kind: 'local' } },
+    { id: 'b', name: 'api', repo_root: '', last_active: '2026-12-03T00:00:00Z', place: ssh('vm1', '/home/dev/api') },
+    { id: 'c', name: 'scratch', repo_root: '', last_active: '2026-12-04T00:00:00Z', place: null },
+    { id: 'd', name: 'shop', repo_root: UNC, last_active: '2026-12-02T00:00:00Z' },
+  ];
+  assert.deepEqual(projectsFromRows(rows).map((p) => [p.id, p.folder, p.place?.kind ?? 'none']), [
+    ['b', '/home/dev/api', 'ssh'], ['d', UNC, 'none'], ['a', 'C:\\work\\site', 'local'],
+  ]);
+});
+
+test('each target lists only its own folders', () => {
+  const all = [local, wsl, remote];
+  assert.deepEqual(foldersFor(all, THIS_COMPUTER), [local]);
+  assert.deepEqual(foldersFor(all, { distro: 'ubuntu-22.04', label: 'WSL: Ubuntu-22.04' }), [wsl]);
+  assert.deepEqual(foldersFor(all, { distro: 'Debian', label: 'WSL: Debian' }), []);
+  assert.deepEqual(foldersFor(all, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev', agents: [] } }), [remote]);
+  assert.equal(belongsTo(remote, { distro: null, label: 'x', ssh: { id: 't2', folder: '', agents: [] } }), false);
+});
+
+test('the last project picks the place it lives in, for every place', () => {
+  assert.deepEqual(seedPlace(local).target, THIS_COMPUTER);
+  assert.deepEqual(seedPlace(wsl).target, { distro: 'Ubuntu-22.04', label: 'WSL: Ubuntu-22.04' });
+  assert.deepEqual(seedPlace(remote).target, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev/api', agents: [] } });
+  assert.deepEqual(seedPlace(remote, distros, machines).target, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev', agents: ['claude-code', 'codex'] } });
+  // An old link with only a folder still finds its distro.
+  assert.deepEqual(seedPlace(project('x', UNC)).target.distro, 'Ubuntu-22.04');
+  assert.deepEqual(seedPlace(null), { target: THIS_COMPUTER, folder: null, touched: false });
+});
+
+test('a stopped distro keeps its folder; a missing distro or machine falls back to this computer with no folder', () => {
+  const debian = project('db', '\\\\wsl.localhost\\Debian\\srv\\db', { kind: 'wsl', distro: 'Debian' });
+  const kept = settlePlace(seedPlace(debian), distros, machines);
+  assert.equal(kept.folder, debian);
+  assert.equal(kept.target.distro, 'Debian');
+  assert.equal(stoppedDistro(kept.target, distros), 'WSL: Debian');
+  assert.equal(stoppedDistro(seedPlace(wsl).target, distros), null);
+  // Not registered (or WSL off, or not Windows): nothing to start there.
+  assert.deepEqual(settlePlace(seedPlace(wsl), [], machines), { target: THIS_COMPUTER, folder: null, touched: true });
+  // A list not read yet never counts against the folder.
+  assert.equal(settlePlace(seedPlace(wsl), null, null).folder, wsl);
+  // A removed machine, or one that cannot take a chat now.
+  assert.deepEqual(settlePlace(seedPlace(remote), distros, [machines[0]]), { target: THIS_COMPUTER, folder: null, touched: true });
+  const blocked = project('b', '/srv/b', ssh('t2', '/srv/b'));
+  assert.deepEqual(settlePlace(seedPlace(blocked), distros, machines), { target: THIS_COMPUTER, folder: null, touched: true });
+  assert.equal(targetFor({ kind: 'local' }, [], []), THIS_COMPUTER);
+});
+
+test('changing where to run brings that place\'s newest folder, never one from elsewhere', () => {
+  const all = [local, wsl, remote];
+  const start = seedPlace(local);
+  const inWsl = pickTarget(start, { distro: 'Ubuntu-22.04', label: 'WSL: Ubuntu-22.04' }, all);
+  assert.equal(inWsl.folder, wsl);
+  const inDebian = pickTarget(start, { distro: 'Debian', label: 'WSL: Debian' }, all);
+  assert.equal(inDebian.folder, null);
+  const onVm = pickTarget(start, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev', agents: [] } }, all);
+  assert.equal(onVm.folder, remote);
+  // A later project-list change does not refill a folder from this computer.
+  assert.equal(projectsChanged(inDebian, all, distros, machines), inDebian);
+});
+
+test('picking a folder from another place moves the target there', () => {
+  const start = seedPlace(local);
+  const picked = pickFolder(start, project('typed', UNC), distros, machines);
+  assert.equal(picked.target.distro, 'Ubuntu-22.04');
+  const toVm = pickFolder(start, remote, distros, machines);
+  assert.equal(toVm.target.ssh?.id, 'vm1');
+  const back = pickFolder(toVm, project('c', 'C:\\c'), distros, machines);
+  assert.deepEqual(back.target, THIS_COMPUTER);
+  // A folder whose place cannot take a chat is not taken.
+  const refused = pickFolder(start, project('d', '\\\\wsl.localhost\\Gone\\x'), distros, machines);
+  assert.equal(refused.folder, local);
+  assert.deepEqual(refused.target, THIS_COMPUTER);
+});
+
+test('before anything is chosen, the newest project fills in with its place', () => {
+  const empty = seedPlace(null);
+  const filled = projectsChanged(empty, [remote, local], distros, machines);
+  assert.equal(filled.folder, remote);
+  assert.equal(filled.target.ssh?.id, 'vm1');
+  assert.equal(projectsChanged(empty, [], distros, machines), empty);
+});

@@ -13,6 +13,7 @@ import { useRefreshOnReturn } from './live';
 import { ProjectTrustDialog, loadTrust } from './ProjectTrust';
 import { TRUST_AGENTS_NOTE, TRUST_CHANGED_EVENT, TRUST_OPTIONS, parseTrust, trustTitle, type TrustLevel } from './project-trust';
 import { FolderBrowser } from '../screens/ChatTools';
+import { isRemoteProject } from '../data/new-chat-place';
 import {
   STEPS, afterInstallNote, checklistItems, composerAgent, decideGate, detectedSelection, distroOf, firstChatAgent, folderLabel, freshState,
   listedTerminalAgents, locationLabel, nextStep, noAgentsNudge, NUDGE_EVERY_MS, phoneDone, previousStep, setupSteps, terminalVerdict, verdict, agentKeyOf,
@@ -412,7 +413,8 @@ function ProjectStep({ source, state, onChange, heading }: {
   const project = state.project;
 
   useEffect(() => {
-    source.projects().then((list) => setRecent(list.filter((p) => !p.archived && !isHiddenProject(p.name)).slice(0, 4))).catch(() => setRecent([]));
+    // Folders on this computer and in WSL: setup's first chat and its trust question are local.
+    source.projects().then((list) => setRecent(list.filter((p) => !p.archived && !isHiddenProject(p.name) && !isRemoteProject(p)).slice(0, 4))).catch(() => setRecent([]));
   }, [source]);
 
   const readTrust = useCallback(() => {

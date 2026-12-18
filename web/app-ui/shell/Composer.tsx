@@ -17,6 +17,7 @@ import { usePluginContributions } from '../data/plugins';
 import { useConnectionRevision } from '../ui/live';
 import { REMOTE_AGENTS } from './RemoteSession';
 import { loadMachines, type Machine } from '../data/machines';
+import type { Target } from '../data/new-chat-place';
 import { COMPOSER_HANDOFF, type ComposerHandoff } from '../ui/annotate';
 import { insertQuote } from '../ui/side-chat';
 import { Confirm } from '../ui/Confirm';
@@ -110,12 +111,7 @@ function AttachmentThumb({ file }: { file: File }) {
 }
 
 /** Where a new chat runs: this computer, a WSL distribution on it, or an SSH target that passed Test. */
-export interface Target {
-  distro: string | null;
-  label: string;
-  /** An SSH target: its project folder there, and the agents its last Test found. */
-  ssh?: { id: string; folder: string; agents: string[] };
-}
+export type { Target };
 
 export interface SendOptions { files: File[]; sendNow?: boolean; shell?: boolean; dueAt?: number; effort?: string; profileId?: string; signal?: AbortSignal }
 

@@ -1672,6 +1672,18 @@ async fn dispatch_request(
             .unwrap_or_default();
             json!({"type":"wsl_distros","distros":distros})
         }
+        // The new-chat folder list, each folder with the place it runs in (this computer, a WSL
+        // distro or a saved SSH machine), the same list the desktop reads.
+        Some("projects") => {
+            match crate::reads::read(db, |guard| {
+                crate::ssh_remote::projects_with_machines(guard, "all", None, None)
+            })
+            .await
+            {
+                Some(Ok(projects)) => json!({"type":"projects","projects":projects}),
+                _ => json!({"type":"error","message":"Could not load projects."}),
+            }
+        }
         Some("workspaces") => {
             let path = request
                 .get("path")

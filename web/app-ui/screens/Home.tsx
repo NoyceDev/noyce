@@ -1,12 +1,13 @@
 // Home: a greeting, at most two ways to pick up where you left off, and the message box.
-import { originOfDistro, projectsFor } from '../data/limits-origin';
+import { foldersFor, pickFolder, pickTarget, projectsChanged, seedPlace, settlePlace, stoppedDistro, type Distro, type NewChatPlace } from '../data/new-chat-place';
+import { loadMachines, type Machine } from '../data/machines';
 import { Select, SelectOption } from '../ui/Select';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { dotState } from '../data/activity';
 import type { Chat, Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { Mark } from '../ui/Icon';
-import { Composer, effortLabel, profileState, seedComposer, type SendOptions, type Target } from '../shell/Composer';
+import { Composer, effortLabel, profileState, seedComposer, type SendOptions } from '../shell/Composer';
 import { RepoPicker, RepoPrepProgress } from './RepoSource';
 import { Segmented } from './Settings';
 import type { RepoChoice, RepoPrep } from '../ui/repo-prep';
@@ -48,13 +49,37 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   onCompare?: (a: string, b: string) => void;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
-  const [folder, setFolder] = useState<Project | null>(startIn);
+  // Where the chat runs and the folder it starts in move together: a folder brings its place
+  // (this computer, a WSL distro or an SSH machine) and a new place brings its own folder.
+  const [place, setPlace] = useState<NewChatPlace>(() => seedPlace(startIn));
+  const { folder, target } = place;
+  const [distros, setDistros] = useState<Distro[] | null>(null);
+  const [machines, setMachines] = useState<Machine[] | null>(null);
+  const lists = useRef<{ distros: Distro[] | null; machines: Machine[] | null }>({ distros: null, machines: null });
+  lists.current = { distros, machines };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [target, setTarget] = useState<Target>({ distro: null, label: 'This computer' });
   const [browsing, setBrowsing] = useState(false);
   const nativePicker = source.kind === 'local' && typeof window !== 'undefined' && Boolean((window as unknown as { noyceDesktop?: { chooseWorkspace?: unknown } }).noyceDesktop?.chooseWorkspace);
-  const useFolder = (path: string) => setFolder({ id: path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path, archived: false });
+  const chooseFolder = (next: Project) => { launched.current = null; setPlace((p) => pickFolder(p, next, lists.current.distros, lists.current.machines)); };
+  const useFolder = (picked: string) => {
+    // A Linux path typed while a distro is chosen means that distro's folder.
+    const path = target.distro && picked.trim().startsWith('/') ? wslFolder(target.distro, picked) : picked;
+    chooseFolder({ id: path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path, archived: false });
+  };
+
+  // Which distros and machines can take a chat: a folder whose distro is gone, or whose machine
+  // was removed or cannot start a chat now, gives way to this computer.
+  useEffect(() => {
+    let live = true;
+    source.command({ type: 'wsl_distros' }, 'wsl_distros')
+      .then((r) => { if (live) setDistros(Array.isArray(r.distros) ? r.distros as Distro[] : []); })
+      .catch(() => undefined);
+    // Without the machine list no SSH machine can be started, so a failed read counts as none.
+    loadMachines(source).then(({ machines: list }) => { if (live) setMachines(list); }).catch(() => { if (live) setMachines([]); });
+    return () => { live = false; };
+  }, [source]);
+  useEffect(() => { setPlace((p) => settlePlace(p, distros, machines)); }, [distros, machines]);
 
   // A project added or archived anywhere updates the picker at once.
   const [projectsHeard, setProjectsHeard] = useState(0);
@@ -63,11 +88,18 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     source.projects().then((list) => {
       const active = list.filter((p) => !p.archived);
       setProjects(active);
-      setFolder((f) => f ?? active[0] ?? null);
+      setPlace((p) => projectsChanged(p, active, lists.current.distros, lists.current.machines));
     }).catch(() => undefined);
   }, [source, projectsHeard]);
 
   const [model, setModel] = useState<string | null>(null);
+  // On a machine without the picked agent, switch to one its last Test found.
+  const machineAgents = target.ssh?.agents.join() ?? '';
+  useEffect(() => {
+    const found = machineAgents ? machineAgents.split(',') : [];
+    if (found[0] && !found.includes(agent)) { onAgent(found[0]); setModel(null); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the machine or what it has changes
+  }, [machineAgents]);
   const [compareWith, setCompareWithState] = useState('');
   // The second agent's own model, thinking effort and account profile: the first agent's
   // choices belong to another provider, so they cannot carry over.
@@ -114,7 +146,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const launched = useRef<{ key: string; ids: string[]; sent?: string[]; sendIds?: Record<string, string> } | null>(null);
 
   // A remote host without tmux: the person chooses whether to start without it.
-  const [noTmux, setNoTmux] = useState<{ text: string; files: File[]; message: string } | null>(null);
+  const [noTmux, setNoTmux] = useState<{ text: string; files: File[]; message: string; folder?: string } | null>(null);
   /**
    * Starts the agent on the SSH target; the first message starts its session. Attached files
    * are copied to the host first. With Compare on, a second agent starts on the same host, each
@@ -150,7 +182,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       return true;
     } catch (e) {
       const message = reason(e, 'The remote agent did not start');
-      if (persistent && /tmux is not installed/.test(message)) setNoTmux({ text, files, message });
+      if (persistent && /tmux is not installed/.test(message)) setNoTmux({ text, files, message, folder });
       else setError(`${message}.`);
       return false;
     } finally {
@@ -286,7 +318,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       if (compareWith && !target.ssh.agents.includes(compareWith)) { setError(`${AGENT_NAMES[compareWith] ?? compareWith} was not found on ${target.label} at the last Test. Compare with an agent found there, or turn Compare off.`); return false; }
       if (!remote) { setError(`Noyce cannot start ${name} on another machine. Pick an agent listed under ${target.label} in the agent menu.`); return false; }
       if (!target.ssh.agents.includes(agent)) { setError(`${name} was not found on ${target.label} at the last Test. Install ${remote.cli} there and press Test in Settings, Machines, or pick an agent the menu lists as found there.`); return false; }
-      return startRemote(text, true, files);
+      return startRemote(text, true, files, folder?.folder);
     }
     if (!folder) {
       setError('Choose a folder for the new chat first.');
@@ -349,6 +381,8 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       setBusy(false);
     }
   };
+
+  const stopped = stoppedDistro(target, distros);
 
   return (
     <main className="panel home">
@@ -430,16 +464,15 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
             </label>
           )}
         </div>}
+        {startFrom === 'folder' && stopped && <p className="small faint" role="status" style={{ marginBottom: 10 }}>{stopped} is not running. Noyce starts it when you send.</p>}
         {error && <p className="error" role="alert" style={{ marginBottom: 10 }}>{error}</p>}
         <Composer
           source={source}
           target={target}
           onTarget={(t) => {
-            // A folder belongs to where it was picked: another target needs its own.
-            if (t.distro !== target.distro || t.ssh?.id !== target.ssh?.id) { setFolder(null); launched.current = null; }
-            // On a machine without the picked agent, switch to one its last Test found.
-            if (t.ssh && !t.ssh.agents.includes(agent) && t.ssh.agents[0]) { onAgent(t.ssh.agents[0]); setModel(null); }
-            setTarget(t);
+            // A folder belongs to where it was picked: another target brings its own.
+            if (t.distro !== target.distro || t.ssh?.id !== target.ssh?.id) launched.current = null;
+            setPlace((p) => pickTarget(p, t, projects));
           }}
           limits={limits}
           agent={agent}
@@ -447,9 +480,9 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           effortOnLaunch={!target.distro && !target.ssh}
           onAgent={(provider, m) => { onAgent(provider); setModel(m); }}
           folderChip={startFrom === 'folder'}
-          project={startFrom === 'repo' ? null : target.ssh ? target.ssh.folder : folder?.folder ?? null}
-          projects={target.ssh ? [] : target.distro ? projectsFor(projects, originOfDistro(target.distro)) : projects}
-          onProject={setFolder}
+          project={startFrom === 'repo' ? null : folder?.folder ?? (target.ssh ? target.ssh.folder : null)}
+          projects={foldersFor(projects, target)}
+          onProject={chooseFolder}
           onBrowse={target.ssh ? undefined : () => {
             if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && useFolder(path)).catch((e: Error) => setError(`Could not open the folder picker: ${reason(e, 'no answer')}. Type the folder instead.`));
             else setBrowsing(true);
@@ -478,7 +511,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           </div>
         )}
         {noTmux && <Confirm title="Start without tmux?" body={noTmux.message} action="Start without tmux" tone="primary"
-          onCancel={() => setNoTmux(null)} onConfirm={() => { const { text, files } = noTmux; setNoTmux(null); void startRemote(text, false, files); }} />}
+          onCancel={() => setNoTmux(null)} onConfirm={() => { const { text, files, folder: there } = noTmux; setNoTmux(null); void startRemote(text, false, files, there); }} />}
         {trustAsk && <ProjectTrustDialog source={source} folder={trustAsk.folder} name={trustAsk.name} mode="first" initial={trustAsk.state}
           onCancel={() => { trustAsk.resolve(false); setTrustAsk(null); }} onDone={() => { trustAsk.resolve(true); setTrustAsk(null); }} />}
         {browsing && <FolderBrowser source={source} start={target.distro ? wslRoot(target.distro) : undefined} onClose={() => setBrowsing(false)} onPick={(path) => { useFolder(path); setBrowsing(false); }} />}
