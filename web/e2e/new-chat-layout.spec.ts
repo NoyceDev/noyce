@@ -277,6 +277,25 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
   });
 }
 
+for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+  test(`a double-click on More agents opens it once and refreshes nothing at ${width} px (#719)`, async ({ page, openApp }) => {
+    await page.setViewportSize({ width, height });
+    await world(page, { only: ['claude'] });
+    const refreshes: string[] = [];
+    page.on('request', (r) => { if (r.url().includes('/api/v1/model-catalog') && r.url().includes('refresh=true')) refreshes.push(r.url()); });
+    await openApp();
+    await expect(page.locator('.home .composer .bar .model-btn').first()).toContainText('Claude Code');
+    await page.locator('.home .composer .bar > button[aria-haspopup="menu"]').first().click();
+    const more = page.getByRole('menu', { name: 'Agent' }).getByRole('menuitem', { name: /^More agents: install / });
+    const at = await box(more);
+    // The menu grows upward as it opens, so the second click lands on another row.
+    await page.mouse.dblclick(at.x + at.width - 12, at.y + at.height / 2);
+    await expect(more).toHaveAttribute('aria-expanded', 'true');
+    await page.waitForTimeout(500);
+    expect(refreshes).toEqual([]);
+  });
+}
+
 test('Compare with offers only the agents that can start here, terminal agents included', async ({ page, openApp }) => {
   await world(page, { only: ['claude'], terminals: [{ id: 'opencode', name: 'OpenCode', binary: 'opencode' }] });
   await openApp('#/');

@@ -840,7 +840,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     <div ref={box} style={{ position: 'relative' }}>
       {menu !== null && <div className="menu-backdrop" aria-hidden="true" onPointerDown={() => { setMenu(null); }} />}
       {menu === 'agent' && (
-        <div data-popover className="menu agent-menu" style={{ ...menuStyle, width: 360 }} onKeyDown={menuKeys}>
+        // The menu grows and shrinks upward when More agents opens or closes, so another row
+        // slides under the pointer: the second click of a double-click there is not a new choice.
+        <div data-popover className="menu agent-menu" style={{ ...menuStyle, width: 360 }} onKeyDown={menuKeys} onClickCapture={(e) => { if (e.detail > 1) e.stopPropagation(); }}>
           <div className="label menu-head"><span className="grow">Agent</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); }}><Icon name="close" size={16} /></button></div>
           {/* Only items, groups and separators belong in a menu: the sheet's title and Close sit above it, and its notes describe the item they are about. */}
           <div role="menu" aria-label="Agent" aria-describedby={switchOff ? `${slashId}-agent-note` : undefined}>
