@@ -21,7 +21,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertEmbedsKey, assertRunBuilt, RunFailedError, startRun, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun, waitForRun } from './release-runs.mjs';
+import { assertEmbedsKey, assertRunBuilt, publishedState, RunFailedError, staleTagMessage, startRun, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const downloads = path.join(root, 'web/public/downloads');
@@ -30,24 +30,13 @@ const git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' })
 const node = (script) => execFileSync(process.execPath, [path.join(root, 'scripts/release', script), downloads, path.join(downloads, 'latest.json')], { stdio: 'inherit' });
 const log = (message) => console.log(`[prepare-windows] ${message}`);
 
-// 'yes', 'no' or 'unknown': whether `command args` finds something published, `notFound` matching its not-found error.
-function published(command, args, notFound) {
-  const result = spawnSync(command, args, { encoding: 'utf8', shell: process.platform === 'win32' && command === 'npm' });
-  if (result.status === 0) return result.stdout.trim() ? 'yes' : 'no';
-  return notFound.test(result.stderr ?? '') ? 'no' : 'unknown';
-}
-
 // A gate after the tag failed and the fix is a new commit: the old tag can move only while nothing for it is published.
 function staleTagError(version, tagCommit, commit) {
   const { name } = JSON.parse(readFileSync(path.join(root, 'npm/noyce/package.json'), 'utf8'));
-  const release = published('gh', ['release', 'view', `v${version}`, '--json', 'tagName'], /release not found/i);
-  const npm = published('npm', ['view', `${name}@${version}`, 'version'], /E404/);
-  const message = `Tag v${version} already points at ${tagCommit}, not ${commit}.`;
-  if (release === 'no' && npm === 'no') {
-    return new Error(`${message} Nothing is published for v${version} (no GitHub release, no ${name}@${version}), so move the tag: git push origin :refs/tags/v${version} && git tag -d v${version}, then run prepare again.`);
-  }
-  if (release === 'yes' || npm === 'yes') return new Error(`${message} v${version} is already published; release the fix as a new version.`);
-  return new Error(`${message} Could not check whether v${version} is published. Only if there is no GitHub release and no ${name}@${version}: git push origin :refs/tags/v${version} && git tag -d v${version}, then run prepare again.`);
+  const check = (command, args) => spawnSync(command, args, { encoding: 'utf8', shell: process.platform === 'win32' && command === 'npm' });
+  const release = publishedState(check('gh', ['release', 'view', `v${version}`, '--json', 'tagName']), /release not found/i);
+  const npm = publishedState(check('npm', ['view', `${name}@${version}`, 'version']), /E404/);
+  return new Error(staleTagMessage({ version, tagCommit, commit, name, release, npm }));
 }
 
 let packageRun = argValue('--package-run');

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { assertBuiltCommit, assertEmbedsKey, newRun, pollForRun, releaseRunState, RunFailedError, runIdFromDispatch, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
+import { assertBuiltCommit, assertEmbedsKey, newRun, pollForRun, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 const packaged = [
@@ -41,8 +41,15 @@ test('waitForReleaseRun polls until done and names the failed job', () => {
   let waits = 0;
   waitForReleaseRun(1, 5, () => waits++, () => views.shift());
   assert.equal(waits, 1);
-  const failed = { status: 'in_progress', conclusion: '', jobs: [job('web lint, typecheck and tests', 'completed', 'failure'), job('native archive (x86_64-apple-darwin)', 'in_progress', '')] };
-  assert.throws(() => waitForReleaseRun(2, 5, () => {}, () => failed), (error) => error instanceof RunFailedError && error.runId === '2' && /Run 2 did not pass: web lint, typecheck and tests \(failure\)$/.test(error.message));
+  // A failed job does not end the wait: GitHub re-runs failed jobs only once the run has finished.
+  const failing = [
+    { status: 'in_progress', conclusion: '', jobs: [job('web lint, typecheck and tests', 'completed', 'failure'), job('native archive (x86_64-apple-darwin)', 'in_progress', '')] },
+    { status: 'completed', conclusion: 'failure', jobs: [job('web lint, typecheck and tests', 'completed', 'failure'), job('native archive (x86_64-apple-darwin)', 'completed', 'failure')] },
+  ];
+  let failingWaits = 0;
+  assert.throws(() => waitForReleaseRun(2, 5, () => failingWaits++, () => failing.shift()), (error) => error instanceof RunFailedError && error.runId === '2'
+    && /Run 2 did not pass: web lint, typecheck and tests \(failure\), native archive \(x86_64-apple-darwin\) \(failure\)$/.test(error.message));
+  assert.equal(failingWaits, 1);
   assert.throws(() => waitForReleaseRun(3, 5, () => {}, () => ({ status: 'completed', conclusion: 'success', jobs: [job('rustfmt')] })), (error) => !(error instanceof RunFailedError) && /ended as success without the package jobs/.test(error.message));
   assert.throws(() => waitForReleaseRun(4, 2, () => {}, () => ({ status: 'in_progress', jobs: packaged.slice(0, 4) })), /had not finished after 2 hours; check it with: gh run view 4/);
 });
@@ -104,4 +111,34 @@ test('runIdFromDispatch reads the run gh workflow run printed', () => {
   assert.equal(runIdFromDispatch('Created workflow_dispatch event for ci.yml at main\nhttps://github.com/NoyceDev/noyce/actions/runs/7\n'), '7');
   // GitHub can still answer 204 with no run details; gh then prints nothing.
   assert.equal(runIdFromDispatch(''), '');
+});
+
+test('publishedState classifies the GitHub release and npm checks', () => {
+  const ghNotFound = /release not found/i;
+  const npmNotFound = /E404/;
+  for (const [result, notFound, expected] of [
+    [{ status: 1, stdout: '', stderr: 'release not found\n' }, ghNotFound, 'no'],
+    [{ status: 0, stdout: '{"tagName":"v2.3.2"}\n', stderr: '' }, ghNotFound, 'yes'],
+    [{ status: 1, stdout: '', stderr: 'npm error code E404\nnpm error 404 No match found for version 9.9.9\n' }, npmNotFound, 'no'],
+    // Older npm prints nothing and exits 0 for a version that does not exist.
+    [{ status: 0, stdout: '\n', stderr: '' }, npmNotFound, 'no'],
+    [{ status: 0, stdout: '2.3.2\n', stderr: '' }, npmNotFound, 'yes'],
+    [{ status: 1, stdout: '', stderr: 'error connecting to api.github.com\n' }, ghNotFound, 'unknown'],
+    [{ status: 1, stdout: '', stderr: 'npm error code ENOTFOUND\nnpm error network request failed\n' }, npmNotFound, 'unknown'],
+    // The command could not start at all (spawnSync gives status null).
+    [{ status: null, stdout: undefined, stderr: undefined }, npmNotFound, 'unknown'],
+  ]) assert.equal(publishedState(result, notFound), expected, JSON.stringify(result));
+});
+
+test('staleTagMessage gives the tag-moving command only when nothing is published', () => {
+  const base = { version: '2.3.3', tagCommit: 'a'.repeat(40), commit: 'b'.repeat(40), name: '@noycedev/cli' };
+  const move = 'git push origin :refs/tags/v2.3.3 && git tag -d v2.3.3';
+  assert.match(staleTagMessage({ ...base, release: 'no', npm: 'no' }), /Nothing is published for v2\.3\.3/);
+  assert.ok(staleTagMessage({ ...base, release: 'no', npm: 'no' }).includes(move));
+  for (const [release, npm] of [['yes', 'no'], ['no', 'yes'], ['yes', 'unknown']]) {
+    const message = staleTagMessage({ ...base, release, npm });
+    assert.match(message, /already published; release the fix as a new version/);
+    assert.ok(!message.includes(move));
+  }
+  assert.match(staleTagMessage({ ...base, release: 'unknown', npm: 'no' }), /Could not check whether v2\.3\.3 is published\. Only if/);
 });

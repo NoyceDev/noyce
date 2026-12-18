@@ -38,7 +38,9 @@
 //
 // Usage: node scripts/release/finish-cross-platform-release.mjs --package-run <id> --npm-run <id> [--android-apk <file>] [--no-publish] [--dry-run]
 //
-// Re-running after a failure: steps 1-4 start again in a fresh temporary folder. Step 5 is skipped
+// Re-running after a failure: temporary folders are removed however a run ends, and a run stopped
+// during step 5 leaves a checksums branch the next run leaves for main by itself. Steps 1-4 start
+// again in a fresh temporary folder. Step 5 is skipped
 // once its files are on main, pushes onto an open checksums PR for this version rather than opening
 // a second one, and on failure returns to main and closes its PR. Step 6 uploads every asset again
 // over the existing release (they are byte-identical on a re-run). Step 7 skips the deploy when the
@@ -82,18 +84,21 @@ function npmTarballName(name) {
 // machine. Rebuild the tarball with explicit modes, then check the result.
 function restoreExecBit(tgzPath) {
   const work = mkdtempSync(path.join(os.tmpdir(), 'noyce-npm-repack-'));
-  run(TAR, [...TAR_LOCAL, '-xzf', tgzPath], { cwd: work });
-  const files = readdirSync(path.join(work, 'package'), { recursive: true })
-    .map((rel) => `package/${String(rel).replaceAll('\\', '/')}`)
-    .filter((rel) => !statSync(path.join(work, rel)).isDirectory());
   const binary = 'package/bin/noyce';
-  if (!files.includes(binary)) throw new Error(`${path.basename(tgzPath)} has no ${binary}`);
-  const common = [...TAR_LOCAL, '--owner=0', '--group=0', '--numeric-owner'];
-  run(TAR, [...common, '--mode=755', '-cf', 'package.tar', binary], { cwd: work });
-  run(TAR, [...common, '--mode=644', '-rf', 'package.tar', ...files.filter((rel) => rel !== binary)], { cwd: work });
-  run('gzip', ['-f', '-n', 'package.tar'], { cwd: work });
-  cpSync(path.join(work, 'package.tar.gz'), tgzPath);
-  rmSync(work, { recursive: true, force: true });
+  try {
+    run(TAR, [...TAR_LOCAL, '-xzf', tgzPath], { cwd: work });
+    const files = readdirSync(path.join(work, 'package'), { recursive: true })
+      .map((rel) => `package/${String(rel).replaceAll('\\', '/')}`)
+      .filter((rel) => !statSync(path.join(work, rel)).isDirectory());
+    if (!files.includes(binary)) throw new Error(`${path.basename(tgzPath)} has no ${binary}`);
+    const common = [...TAR_LOCAL, '--owner=0', '--group=0', '--numeric-owner'];
+    run(TAR, [...common, '--mode=755', '-cf', 'package.tar', binary], { cwd: work });
+    run(TAR, [...common, '--mode=644', '-rf', 'package.tar', ...files.filter((rel) => rel !== binary)], { cwd: work });
+    run('gzip', ['-f', '-n', 'package.tar'], { cwd: work });
+    cpSync(path.join(work, 'package.tar.gz'), tgzPath);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
   const listing = run(TAR, [...TAR_LOCAL, '-tvzf', path.basename(tgzPath)], { cwd: path.dirname(tgzPath) });
   if (!/^-rwxr-xr-x\s.*package\/bin\/noyce\s*$/m.test(listing)) {
     throw new Error(`${path.basename(tgzPath)} still lacks the execute bit on ${binary}:\n${listing}`);
@@ -104,10 +109,6 @@ if (TAR === GIT_TAR) process.env.PATH = `C:/Program Files/Git/usr/bin;${process.
 
 function run(command, args, options = {}) {
   const label = `${command} ${args.join(' ')}`;
-  if (dryRun && options.mutates) {
-    log('dry-run', `would run: ${label}`);
-    return '';
-  }
   // On Windows npm and npx are .cmd scripts, which only start through a shell.
   const shell = process.platform === 'win32' && /^(npm|npx)$/.test(command);
   const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', shell, ...options });
@@ -172,6 +173,12 @@ if (!existsSync(path.join(downloads, 'latest.json'))) {
 }
 const manifest = JSON.parse(readFileSync(path.join(downloads, 'latest.json'), 'utf8'));
 assertSignedManifest(manifest, version);
+// A run stopped during step 5 can leave the checkout on its checksums branch: go back to main, so this
+// run reaches step 5 again and pushes onto that PR instead of stopping here.
+if (!dryRun && run('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim().startsWith(`chore/v${version}-checksums-`)) {
+  run('git', ['checkout', '-f', 'main']);
+  log('setup', 'was on a checksums branch from a stopped run; checked out main');
+}
 // web/public/downloads holds the release files prepare-windows-release.mjs brought down; the checksums PR commits them.
 // Step 2 rewrites the npm shim's tracked notices copy, so a re-run after a later gate failed finds it changed.
 if (run('git', ['status', '--porcelain', '--untracked-files=no', '--', '.', ':!web/public/downloads', ':!npm/noyce/THIRD_PARTY_NOTICES.html']).trim()) {
@@ -204,8 +211,11 @@ if (!dryRun) {
   waitForRun(npmRunId);
 } else {
   log('dry-run', `would reuse ci.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
+  log('done', `dry run finished for v${version}: preconditions OK, nothing changed`);
+  return;
 }
 
+// Several gigabytes of artifacts: removed however the run ends.
 const stage = mkdtempSync(path.join(os.tmpdir(), 'noyce-release-'));
 const artifacts = path.join(stage, 'artifacts');
 const final = path.join(stage, 'final');
@@ -213,7 +223,7 @@ mkdirSync(artifacts, { recursive: true });
 mkdirSync(final, { recursive: true });
 
 // --- Step 2: download and assemble npm platform packages ---
-if (!dryRun) {
+try {
   run('gh', ['run', 'download', String(packageRunId), '--dir', artifacts]);
   run('gh', ['run', 'download', String(npmRunId), '--dir', artifacts]);
 
@@ -329,7 +339,9 @@ if (!dryRun) {
   log('assemble', 'regenerated SHA256SUMS over the complete asset set');
 
   // Gates: never proceed past this point on failure. check-release-versions reads the built site.
-  run('npm', ['run', 'build'], { cwd: path.join(root, 'web') });
+  // The default dist folder: another one would rewrite the tracked web/next-env.d.ts and fail the next run's clean-tree check.
+  const { NOYCE_NEXT_DIST_DIR: _distDir, ...buildEnv } = process.env;
+  run('npm', ['run', 'build'], { cwd: path.join(root, 'web'), env: buildEnv });
   run('node', ['scripts/check-release-versions.mjs', '--artifacts']);
   run('node', ['check-release.cjs'], { cwd: path.join(root, 'npm') });
   run('node', ['smoke-release.cjs'], { cwd: path.join(root, 'npm') });
@@ -354,25 +366,25 @@ if (!dryRun) {
     try {
       run('git', ['checkout', '-B', branch]);
       run('git', ['add', ...recorded]);
-      run('git', ['commit', '-s', '-m', `${title}\n\nRecord SHA-256 checksums for all release assets, the third-party notices and the Android console bundle.`], { mutates: true });
-      run('git', ['push', '--force', 'origin', branch], { mutates: true });
+      run('git', ['commit', '-s', '-m', `${title}\n\nRecord SHA-256 checksums for all release assets, the third-party notices and the Android console bundle.`]);
+      run('git', ['push', '--force', 'origin', branch]);
       if (open) {
         log('release', `checksums PR (reused): ${open.url}`);
       } else {
         const prUrl = run('gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', title,
-          '--body', 'Record SHA-256 checksums for all release assets.'], { mutates: true }).trim();
+          '--body', 'Record SHA-256 checksums for all release assets.']).trim();
         log('release', `checksums PR: ${prUrl}`);
         prNumber = prUrl.split('/').pop();
       }
       // Never merge without a watched, green CI run of this exact commit, and merge only that commit.
       const checkedHead = run('git', ['rev-parse', 'HEAD']).trim();
       waitForBranchCi(branch, checkedHead);
-      run('gh', ['pr', 'merge', prNumber, '--squash', '--delete-branch=false', '--match-head-commit', checkedHead], { mutates: true });
+      run('gh', ['pr', 'merge', prNumber, '--squash', '--delete-branch=false', '--match-head-commit', checkedHead]);
     } catch (error) {
       // Back to main, with the PR closed, so a re-run starts from the same place instead of stopping on this branch.
       run('git', ['checkout', '-f', 'main']);
       if (prNumber) {
-        try { run('gh', ['pr', 'close', prNumber, '--delete-branch'], { mutates: true }); } catch { log('release', `could not close checksums PR #${prNumber}; close it by hand`); }
+        try { run('gh', ['pr', 'close', prNumber, '--delete-branch']); } catch { log('release', `could not close checksums PR #${prNumber}; close it by hand`); }
       }
       throw error;
     }
@@ -393,12 +405,12 @@ if (!dryRun) {
   try { run('gh', ['release', 'view', `v${version}`, '--json', 'tagName']); } catch { releaseExists = false; }
   if (releaseExists) {
     // A re-run after a partial failure: upload every asset again, replacing files that changed (checksums, manifest).
-    run('gh', ['release', 'upload', `v${version}`, '--clobber', ...readdirSync(final).map((name) => path.join(final, name))], { mutates: true });
-    run('gh', ['release', 'edit', `v${version}`, '--notes-file', notesPath], { mutates: true });
+    run('gh', ['release', 'upload', `v${version}`, '--clobber', ...readdirSync(final).map((name) => path.join(final, name))]);
+    run('gh', ['release', 'edit', `v${version}`, '--notes-file', notesPath]);
     log('release', `GitHub release v${version} updated with ${readdirSync(final).length} assets`);
   } else {
     run('gh', ['release', 'create', `v${version}`, '--title', `Noyce v${version}`, '--notes-file', notesPath,
-      '--target', tagCommit, ...readdirSync(final).map((name) => path.join(final, name))], { mutates: true });
+      '--target', tagCommit, ...readdirSync(final).map((name) => path.join(final, name))]);
     log('release', `GitHub release v${version} created with ${readdirSync(final).length} assets`);
   }
 
@@ -416,30 +428,31 @@ if (!dryRun) {
   if (await siteServes('latest.json') && await siteServes('SHA256SUMS')) {
     log('release', 'website already serves this release; skipping the deploy');
   } else {
-    run('npx', ['vercel@latest', 'deploy', '--prod', '--yes'], { cwd: root, mutates: true });
+    run('npx', ['vercel@latest', 'deploy', '--prod', '--yes'], { cwd: root });
     log('release', 'website deployed to production');
   }
   // Every README download link must resolve now that the assets and the site are live.
-  if (!dryRun) {
-    run('node', ['scripts/check-download-links.mjs']);
-    log('verify', 'README download links resolve');
-  }
+  run('node', ['scripts/check-download-links.mjs']);
+  log('verify', 'README download links resolve');
 
   // --- Step 7b: Scoop bucket and Homebrew tap ---
   // Both point at this release's assets by URL and SHA-256, so they follow the upload.
   const managers = mkdtempSync(path.join(os.tmpdir(), 'noyce-package-managers-'));
-  const scoopDir = path.join(managers, 'scoop-noyce');
-  const brewDir = path.join(managers, 'homebrew-noyce');
-  run('gh', ['repo', 'clone', 'NoyceDev/scoop-noyce', scoopDir, '--', '--depth', '1']);
-  run('gh', ['repo', 'clone', 'NoyceDev/homebrew-noyce', brewDir, '--', '--depth', '1']);
-  run('node', ['scripts/release/package-managers.mjs', path.join(downloads, `SHA256SUMS-v${version}.txt`), scoopDir, brewDir]);
-  for (const dir of [scoopDir, brewDir]) {
-    if (!run('git', ['status', '--porcelain'], { cwd: dir }).trim()) { log('release', `${path.basename(dir)} already at v${version}`); continue; }
-    run('git', ['commit', '-am', `Noyce ${version}`, '-s'], { cwd: dir, mutates: true });
-    run('git', ['push', 'origin', 'HEAD'], { cwd: dir, mutates: true });
-    log('release', `${path.basename(dir)} updated to v${version}`);
+  try {
+    const scoopDir = path.join(managers, 'scoop-noyce');
+    const brewDir = path.join(managers, 'homebrew-noyce');
+    run('gh', ['repo', 'clone', 'NoyceDev/scoop-noyce', scoopDir, '--', '--depth', '1']);
+    run('gh', ['repo', 'clone', 'NoyceDev/homebrew-noyce', brewDir, '--', '--depth', '1']);
+    run('node', ['scripts/release/package-managers.mjs', path.join(downloads, `SHA256SUMS-v${version}.txt`), scoopDir, brewDir]);
+    for (const dir of [scoopDir, brewDir]) {
+      if (!run('git', ['status', '--porcelain'], { cwd: dir }).trim()) { log('release', `${path.basename(dir)} already at v${version}`); continue; }
+      run('git', ['commit', '-am', `Noyce ${version}`, '-s'], { cwd: dir });
+      run('git', ['push', 'origin', 'HEAD'], { cwd: dir });
+      log('release', `${path.basename(dir)} updated to v${version}`);
+    }
+  } finally {
+    rmSync(managers, { recursive: true, force: true });
   }
-  rmSync(managers, { recursive: true, force: true });
 
   // --- Step 8: npm publish ---
   if (!skipPublish) {
@@ -476,8 +489,9 @@ if (!dryRun) {
     log('publish', 'skipped (--no-publish)');
   }
 }
-
-rmSync(stage, { recursive: true, force: true });
+ finally {
+  rmSync(stage, { recursive: true, force: true });
+}
 log('done', `v${version} release finished`);
 }
 

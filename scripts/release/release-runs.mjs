@@ -28,6 +28,24 @@ export function tagCommitFromLsRemote(output) {
   return (lines.find(([, name]) => name.endsWith('^{}')) ?? lines[0])?.[0] ?? '';
 }
 
+/**
+ * 'yes', 'no' or 'unknown' from a spawnSync result of `gh release view` or `npm view <name>@<version> version`:
+ * found, absent (`notFound` matches the error, or npm printed nothing), or the check itself failed.
+ */
+export function publishedState({ status, stdout, stderr }, notFound) {
+  if (status === 0) return stdout?.trim() ? 'yes' : 'no';
+  return notFound.test(stderr ?? '') ? 'no' : 'unknown';
+}
+
+/** Why prepare stops when the tag names another commit, with the way out only when nothing is published. */
+export function staleTagMessage({ version, tagCommit, commit, name, release, npm }) {
+  const stop = `Tag v${version} already points at ${tagCommit}, not ${commit}.`;
+  const move = `git push origin :refs/tags/v${version} && git tag -d v${version}, then run prepare again.`;
+  if (release === 'yes' || npm === 'yes') return `${stop} v${version} is already published; release the fix as a new version.`;
+  if (release === 'no' && npm === 'no') return `${stop} Nothing is published for v${version} (no GitHub release, no ${name}@${version}), so move the tag: ${move}`;
+  return `${stop} Could not check whether v${version} is published. Only if there is no GitHub release and no ${name}@${version}: ${move}`;
+}
+
 /** The release update public key from NOYCE_UPDATE_PUBLIC_KEY, lowercase; throws unless it is 64 hex. */
 export function updatePublicKey(value = process.env.NOYCE_UPDATE_PUBLIC_KEY) {
   if (!/^[0-9a-fA-F]{64}$/.test(value?.trim() ?? '')) throw new Error('Set NOYCE_UPDATE_PUBLIC_KEY to the 64-hex release update public key.');
@@ -99,8 +117,9 @@ export function startRun(workflow, ref, commit, fields = []) {
   try {
     // gh 2.87+ prints the new run's URL; GitHub can still answer without it, so fall back to the run list.
     run = id ? JSON.parse(gh(['run', 'view', id, '--json', 'databaseId,headSha,url'])) : pollForRun(() => newRun(before, dispatchedRuns(workflow, ref)), `${workflow} on ${ref}`);
-  } catch {
-    throw new Error(`Started ${workflow} on ${ref}, but no run appeared within a minute. Find it with: gh run list --workflow ${workflow} --branch ${ref} --event workflow_dispatch`);
+  } catch (error) {
+    if (id) throw new Error(`Started ${workflow} run ${id} on ${ref}, but could not read it (${error.message.trim()}). Check it with: gh run view ${id}`, { cause: error });
+    throw new Error(`Started ${workflow} on ${ref}, but no run appeared within a minute. Find it with: gh run list --workflow ${workflow} --branch ${ref} --event workflow_dispatch`, { cause: error });
   }
   try {
     assertBuiltCommit(run, commit);
@@ -127,17 +146,23 @@ export function assertRunBuilt(runId, commit) {
 
 /**
  * Polls a package=true ci.yml run every 30 s, for up to 2 hours, until every job but the report-only
- * ones has passed. Throws as soon as one fails. gh run view lists all of a run's jobs, past one API page.
+ * ones has passed. When one fails it keeps waiting for the run to finish, since GitHub re-runs failed
+ * jobs only in a finished run, then throws with every failed job. gh run view lists all of a run's jobs.
  */
 export function waitForReleaseRun(runId, attempts = 240, wait = sleep, view = () => JSON.parse(gh(['run', 'view', String(runId), '--json', 'status,conclusion,jobs']))) {
+  let reported = '';
   for (let attempt = 0; attempt < attempts; attempt++) {
     const run = view();
     const state = releaseRunState(run);
     if (state === 'done') return;
-    if (state === 'failed') {
-      const failed = failedJobs(run.jobs).map((job) => `${job.name} (${job.conclusion})`).join(', ');
+    const failed = failedJobs(run.jobs).map((job) => `${job.name} (${job.conclusion})`).join(', ');
+    if (state === 'failed' && run.status === 'completed') {
       if (!failed) throw new Error(`Run ${runId} ended as ${run.conclusion || run.status} without the package jobs; start it with package=true.`);
       throw new RunFailedError(runId, `Run ${runId} did not pass: ${failed}`);
+    }
+    if (state === 'failed' && failed !== reported) {
+      console.log(`Run ${runId}: ${failed} failed; waiting for the run to finish so its failed jobs can be re-run.`);
+      reported = failed;
     }
     wait(30_000);
   }
