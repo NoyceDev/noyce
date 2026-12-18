@@ -15,7 +15,7 @@
 // no tag and publishes nothing.
 //
 // Next: smoke-test the setup, sign latest.json (docs/release-signing.md), tag HEAD, then run
-// finish-cross-platform-release.mjs with the --package-run and --npm-run ids this prints.
+// finish-cross-platform-release.mjs with the --package-run and --npm-run <id>@<attempt> values this prints.
 //
 // Usage: node scripts/release/prepare-windows-release.mjs [--package-run <id> --ci-run <id> --npm-run <id>] [--dry-run]
 import { execFileSync } from 'node:child_process';
@@ -90,7 +90,7 @@ try {
     log(`${named()} build ${commit}; waiting for all three to pass (about an hour)`);
     // The files that ship, every test on the release commit, and the npm binaries: all must pass before the tag,
     // since finish runs after it. The first failed job cancels the runs still going.
-    waitForReleaseRuns(runs);
+    const attempts = waitForReleaseRuns(runs);
     passed = true;
 
     // The Windows artifacts land here; a run killed before its finally left it, so clear it now.
@@ -111,7 +111,8 @@ try {
     node('add-arm64-to-manifest.mjs');
     log(`Windows files for v${version} are in web/public/downloads with an unsigned latest.json.`);
     log(`Next: smoke-test Noyce-Setup.exe, sign latest.json (docs/release-signing.md), tag ${commit} as v${version}, then run`);
-    log(`  node scripts/release/finish-cross-platform-release.mjs --package-run ${runs['--package-run']} --npm-run ${runs['--npm-run']}`);
+    // finish refuses a run re-run since: its files would not be the ones checked here and signed.
+    log(`  node scripts/release/finish-cross-platform-release.mjs --package-run ${runs['--package-run']}@${attempts['--package-run']} --npm-run ${runs['--npm-run']}@${attempts['--npm-run']}`);
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Preparing the Windows release failed.');

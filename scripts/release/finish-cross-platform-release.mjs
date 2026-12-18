@@ -6,8 +6,8 @@
 // CI (release-build.yml, npm-release-build.yml, tested by ci.yml with package=true) and brought the Windows
 // files down, the owner has smoke-tested the setup and signed
 // web/public/downloads/latest.json, and only then tagged that commit vX.Y.Z.
-// Pass the two run ids prepare printed; this script reuses those runs, checks
-// they built the commit the tag points at, and checks the signed manifest names
+// Pass the two runs prepare printed (<id>@<attempt>); this script reuses those runs, checks
+// they built the commit the tag points at and were not re-run since, and checks the signed manifest names
 // their installers (SHA-256). It never reads or asks for the private signing key.
 //
 // What this script DOES automate (everything that needs no secret, only a
@@ -39,7 +39,7 @@
 //      can click through — it waits, same as a human running the command
 //      would, and the person must approve it in their browser.
 //
-// Usage: node scripts/release/finish-cross-platform-release.mjs --package-run <id> --npm-run <id> [--android-apk <file>] [--no-publish] [--dry-run]
+// Usage: node scripts/release/finish-cross-platform-release.mjs --package-run <id>@<attempt> --npm-run <id>@<attempt> [--android-apk <file>] [--no-publish] [--dry-run]
 //
 // Re-running after a failure: the temporary folders have fixed names per version, cleared when the step
 // that uses them starts and removed when it ends (Ctrl-C skips that, so a killed run's folders last until the next
@@ -61,16 +61,12 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { consoleBundleAt } from './android-console-bundle.mjs';
-import { ARTIFACTS, assertEmbedsKey, cmdArgs, downloadArgs, npmState, releaseState, tempDir, assertRunsBuilt, uncommittedChanges, updatePublicKey, waitForBranchCi, waitForRun } from './release-runs.mjs';
+import { ARTIFACTS, assertEmbedsKey, cmdArgs, downloadArgs, npmState, parseRunAttempt, releaseState, tempDir, assertRunsBuilt, uncommittedChanges, updatePublicKey, waitForBranchCi, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dryRun = process.argv.includes('--dry-run');
 const skipPublish = process.argv.includes('--no-publish');
-// --package-run <id> --npm-run <id>: the release-build.yml and npm-release-build.yml runs prepare-windows-release.mjs
-// started on the release commit. It also required a ci.yml run of that commit to pass; finish needs no more of it.
 const argValue = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
-const packageRunId = argValue('--package-run');
-const npmRunId = argValue('--npm-run');
 const androidApk = argValue('--android-apk');
 
 function log(step, message) {
@@ -432,9 +428,12 @@ export function assertSignedManifest(manifest, expectedVersion) {
 }
 
 async function main() {
-if (!packageRunId || !npmRunId) {
-  throw new Error('Pass --package-run <id> --npm-run <id>: the runs prepare-windows-release.mjs started on the release commit.');
-}
+// --package-run <id>@<attempt> --npm-run <id>@<attempt>: the release-build.yml and npm-release-build.yml runs, and the
+// attempt each passed on, as prepare-windows-release.mjs printed them. It also required a ci.yml run of that commit to
+// pass; finish needs no more of it.
+const packageRun = parseRunAttempt(argValue('--package-run'), '--package-run');
+const npmRun = parseRunAttempt(argValue('--npm-run'), '--npm-run');
+const [packageRunId, npmRunId] = [packageRun.id, npmRun.id];
 const key = updatePublicKey();
 version = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
@@ -493,8 +492,9 @@ assertNpmUnchanged(tagCommit, root, () => {
 log('setup', 'preconditions OK: signed manifest present, main up to date, tag exists');
 
 // --- Step 1: wait for the two build runs; they must have built the tagged commit ---
-// A ci.yml run passed as --package-run is refused: its artifacts share a run with third-party test code.
-assertRunsBuilt({ '--package-run': packageRunId, '--npm-run': npmRunId }, tagCommit);
+// A ci.yml run passed as --package-run is refused: its artifacts share a run with third-party test code. So is a run
+// re-run after prepare, whose files are not the ones it checked and the owner signed.
+assertRunsBuilt({ '--package-run': packageRunId, '--npm-run': npmRunId }, tagCommit, { '--package-run': packageRun.attempt, '--npm-run': npmRun.attempt });
 if (!dryRun) {
   log('build', `waiting on release-build.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
   waitForRun(packageRunId);

@@ -261,31 +261,48 @@ export function waitForBranchCi(branch, headSha) {
   waitForRun(run.databaseId);
 }
 
-/** Throws unless the run is a `workflow` run (a RUN_WORKFLOWS value) that built `commit`. */
-export function assertRunBuilt(runId, commit, workflow) {
-  const { headSha, workflowName } = JSON.parse(gh(['run', 'view', String(runId), '--json', 'headSha,workflowName']));
+/**
+ * Throws unless the run is a `workflow` run (a RUN_WORKFLOWS value) that built `commit` and, when `attempt` is given,
+ * is still on that attempt: a re-run replaces the files prepare checked and the owner signed.
+ */
+export function assertRunBuilt(runId, commit, workflow, attempt) {
+  const { headSha, workflowName, attempt: current } = JSON.parse(gh(['run', 'view', String(runId), '--json', 'headSha,workflowName,attempt']));
   assertBuiltCommit({ databaseId: runId, headSha, workflowName }, commit, workflow);
+  if (attempt !== undefined && String(current) !== String(attempt)) {
+    throw new Error(`${workflow} run ${runId} was re-run (attempt ${current}, not ${attempt} as prepare-windows-release.mjs passed), so its files may differ from the ones checked and signed. Prepare the release again.`);
+  }
 }
 
-/** Throws unless each run in `runs` (RUN_WORKFLOWS flag to run id) is a run of that flag's workflow that built `commit`. */
-export function assertRunsBuilt(runs, commit) {
-  for (const [flag, runId] of Object.entries(runs)) assertRunBuilt(runId, commit, RUN_WORKFLOWS[flag]);
+/**
+ * Throws unless each run in `runs` (RUN_WORKFLOWS flag to run id) is a run of that flag's workflow that built `commit`,
+ * on the attempt `attempts` gives for its flag, if any.
+ */
+export function assertRunsBuilt(runs, commit, attempts = {}) {
+  for (const [flag, runId] of Object.entries(runs)) assertRunBuilt(runId, commit, RUN_WORKFLOWS[flag], attempts[flag]);
+}
+
+/** `<id>@<attempt>` as prepare prints it for finish, split; throws on anything else. */
+export function parseRunAttempt(value, flag) {
+  const match = /^(\d+)@(\d+)$/.exec(value ?? '');
+  if (!match) throw new Error(`Pass ${flag} <id>@<attempt> as prepare-windows-release.mjs printed it.`);
+  return { id: match[1], attempt: match[2] };
 }
 
 /**
  * Polls the runs (RUN_WORKFLOWS flag to run id) together every 30 s, for up to 2 hours, until each has passed every
- * gating job (all but the report-only ones). On the first failed job it cancels every run that has not passed, so none
- * builds on for an hour, and throws a RunFailedError naming them. gh run view lists all of a run's jobs.
+ * gating job (all but the report-only ones), and returns the attempt each passed on, by flag. On the first failed job it
+ * cancels every run that has not passed, so none builds on for an hour, and throws a RunFailedError naming them.
+ * gh run view lists all of a run's jobs.
  */
 export function waitForReleaseRuns(runs, attempts = 240, wait = sleep,
-  view = (id) => JSON.parse(gh(['run', 'view', id, '--json', 'status,conclusion,jobs'])), cancel = (id) => gh(['run', 'cancel', id])) {
+  view = (id) => JSON.parse(gh(['run', 'view', id, '--json', 'status,conclusion,jobs,attempt'])), cancel = (id) => gh(['run', 'cancel', id])) {
   const named = ([flag, id]) => `${RUN_WORKFLOWS[flag]} run ${id}`;
   for (let attempt = 0; attempt < attempts; attempt++) {
     const states = Object.entries(runs).map(([flag, id]) => {
       const run = view(String(id));
       return { flag, id: String(id), run, state: releaseRunState(run, REQUIRED_JOBS[flag]) };
     });
-    if (states.every(({ state }) => state === 'done')) return;
+    if (states.every(({ state }) => state === 'done')) return Object.fromEntries(states.map(({ flag, run }) => [flag, String(run.attempt)]));
     const failed = states.filter(({ state }) => state === 'failed');
     for (const { flag, id, run } of failed) {
       // GitHub lists a skipped reusable workflow call as the calling job alone. Re-running such a run never builds them.

@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, assertRunsBuilt, RUN_WORKFLOWS, cmdArgs, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, tempDir, uncommittedChanges, updatePublicKey, waitForReleaseRuns, waitForRun, releaseState } from './release-runs.mjs';
+import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, assertRunsBuilt, RUN_WORKFLOWS, cmdArgs, parseRunAttempt, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, tempDir, uncommittedChanges, updatePublicKey, waitForReleaseRuns, waitForRun, releaseState } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 // GitHub names a job of a called workflow "<calling job> / <job>".
@@ -46,9 +46,9 @@ test('releaseRunState fails on any failed gating job or a run without the packag
 
 const runs = { '--package-run': '11', '--ci-run': '33', '--npm-run': '22' };
 const built = {
-  11: { status: 'completed', jobs: [job('native archive (x86_64-unknown-linux-gnu)'), job('desktop package (windows-latest / x64)')] },
-  33: { status: 'completed', jobs: packaged },
-  22: { status: 'completed', jobs: [job('npm binary (win32-arm64)')] },
+  11: { status: 'completed', attempt: 1, jobs: [job('native archive (x86_64-unknown-linux-gnu)'), job('desktop package (windows-latest / x64)')] },
+  33: { status: 'completed', attempt: 2, jobs: packaged },
+  22: { status: 'completed', attempt: 1, jobs: [job('npm binary (win32-arm64)')] },
 };
 // Runs 11, 33 and 22 as `views` says, each list of views read one per poll; the last view repeats.
 const viewer = (views) => (id) => (views[id].length > 1 ? views[id].shift() : views[id][0]);
@@ -62,14 +62,16 @@ test('waitForReleaseRuns says a package=false run built no packages instead of s
   assert.deepEqual(cancelled, []);
 });
 
-test('waitForReleaseRuns polls the three runs together until all pass', () => {
+test('waitForReleaseRuns polls the three runs together until all pass, and returns the attempt each passed on', () => {
   let waits = 0;
-  waitForReleaseRuns(runs, 5, () => waits++, viewer({
+  const passed = waitForReleaseRuns(runs, 5, () => waits++, viewer({
     11: [{ status: 'in_progress', jobs: [job('native archive (x86_64-unknown-linux-gnu)', 'in_progress', '')] }, built[11]],
     33: [{ status: 'in_progress', jobs: packaged.slice(0, 4) }, { status: 'in_progress', jobs: packaged.slice(0, 4) }, built[33]],
     22: [built[22]],
   }), () => assert.fail('nothing to cancel'));
   assert.equal(waits, 2);
+  // finish refuses a run on any other attempt; the ci.yml run passed on its re-run.
+  assert.deepEqual(passed, { '--package-run': '1', '--ci-run': '2', '--npm-run': '1' });
   assert.throws(() => waitForReleaseRuns(runs, 2, () => {}, viewer({ 11: [built[11]], 33: [{ status: 'in_progress', jobs: packaged.slice(0, 4) }], 22: [built[22]] })),
     /had not finished after 2 hours; check them with: gh run view 11, gh run view 33, gh run view 22/);
 });
@@ -405,7 +407,7 @@ case "$3" in
   2) name='CI' ;;
   3) name='Npm additional release targets' ;;
 esac
-echo "{\\"headSha\\":\\"${commit}\\",\\"workflowName\\":\\"$name\\"}"
+echo "{\\"headSha\\":\\"${commit}\\",\\"workflowName\\":\\"$name\\",\\"attempt\\":2}"
 `);
     chmodSync(path.join(dir, 'gh'), 0o755);
     process.env.PATH = `${dir}${path.delimiter}${PATH}`;
@@ -415,6 +417,10 @@ echo "{\\"headSha\\":\\"${commit}\\",\\"workflowName\\":\\"$name\\"}"
     // The ci.yml run given as the package run, as prepare printed it before the release build had a run of its own.
     assert.throws(() => assertRunsBuilt({ '--package-run': '2', '--npm-run': '3' }, commit), /Run 2 is a "CI" run, not release-build\.yml/);
     assert.throws(() => assertRunsBuilt({ '--package-run': '1', '--ci-run': '1', '--npm-run': '3' }, commit), /Run 1 is a "Release build" run, not ci\.yml/);
+    // finish: each run must still be on the attempt prepare checked and the owner signed.
+    assert.doesNotThrow(() => assertRunsBuilt({ '--package-run': '1', '--npm-run': '3' }, commit, { '--package-run': '2', '--npm-run': '2' }));
+    assert.throws(() => assertRunsBuilt({ '--package-run': '1', '--npm-run': '3' }, commit, { '--package-run': '2', '--npm-run': '1' }),
+      /npm-release-build\.yml run 3 was re-run \(attempt 2, not 1 as prepare-windows-release\.mjs passed\)/);
   } finally {
     process.env.PATH = PATH;
     rmSync(dir, { recursive: true, force: true });
@@ -486,6 +492,13 @@ test('every release job has a time limit', () => {
   }
 });
 
+test('parseRunAttempt takes the <id>@<attempt> prepare prints and nothing else', () => {
+  assert.deepEqual(parseRunAttempt('50307259935@2', '--package-run'), { id: '50307259935', attempt: '2' });
+  for (const value of [undefined, '50307259935', '50307259935@', 'x@1']) {
+    assert.throws(() => parseRunAttempt(value, '--npm-run'), /Pass --npm-run <id>@<attempt> as prepare-windows-release\.mjs printed it\./);
+  }
+});
+
 test('prepare starts the runs on a release branch at HEAD when main has moved on, and deletes the branch', { skip: process.platform === 'win32' }, () => {
   // Stand-in git and gh: main moved past the release commit; the three runs pass; the download then fails.
   const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
@@ -493,7 +506,7 @@ test('prepare starts the runs on a release branch at HEAD when main has moved on
   const { version } = JSON.parse(readFileSync(new URL('../../web/package.json', import.meta.url), 'utf8'));
   const jobs = { 11: ['native archive (x86_64-unknown-linux-gnu)', 'desktop package (windows-latest / x64)'], 33: packaged.map(({ name }) => name), 22: ['npm binary (win32-arm64)'] };
   try {
-    for (const [id, names] of Object.entries(jobs)) writeFileSync(path.join(dir, `view-${id}.json`), JSON.stringify({ status: 'completed', conclusion: 'success', jobs: names.map((name) => job(name)) }));
+    for (const [id, names] of Object.entries(jobs)) writeFileSync(path.join(dir, `view-${id}.json`), JSON.stringify({ status: 'completed', conclusion: 'success', attempt: 1, jobs: names.map((name) => job(name)) }));
     writeFileSync(path.join(dir, 'git'), `#!/bin/sh
 echo "git $*" >> "${dir}/calls"
 case "$*" in
