@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { MetadataRoute } from "next";
 import branding from "../branding.json";
 import { SITE_UPDATED } from "../lib/site";
@@ -26,11 +28,19 @@ const pages: Array<[string, number]> = [
   ["/changelog", 0.6], ["/docs/privacy", 0.4], ["/privacy", 0.3], ["/terms", 0.3],
 ];
 
+/** The date a page shows as last updated: the `updated` it passes to its layout, read from its source, else the site review date. */
+function updatedOn(route: string): string {
+  try {
+    const source = readFileSync(path.join(process.cwd(), "app", route, "page.tsx"), "utf8");
+    return /\bupdated="(\d{4}-\d{2}-\d{2})"/.exec(source)?.[1] ?? SITE_UPDATED;
+  } catch { return SITE_UPDATED; }
+}
+
 export default function sitemap(): MetadataRoute.Sitemap {
-  return pages.map(([path, priority]) => ({
-    url: `${branding.baseUrl}${path}`,
-    lastModified: new Date(SITE_UPDATED),
-    changeFrequency: path === "/downloads" || path === "" || path === "/changelog" ? "weekly" : "monthly",
+  return pages.map(([route, priority]) => ({
+    url: `${branding.baseUrl}${route}`,
+    lastModified: new Date(updatedOn(route)),
+    changeFrequency: route === "/downloads" || route === "" || route === "/changelog" ? "weekly" : "monthly",
     priority,
   }));
 }
