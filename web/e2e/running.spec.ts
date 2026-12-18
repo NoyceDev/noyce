@@ -108,7 +108,7 @@ for (const width of [1200, 390]) {
             ...(stopped ? [] : [{ id: 'b0e74ecf17b4', name: 'shop-api-1', image: 'ghcr.io/example/api:1.4.2', state: 'running', status: 'Up 37 minutes (healthy)', ports: ['0.0.0.0:8080->8080/tcp'], project: 'shop', age_seconds: 7200, stoppable: true, trust: 'exact' }]),
             { id: 'aa11bb22cc33', name: 'k8s_coredns_coredns', image: 'registry.k8s.io/coredns/coredns:v1.11.3', state: 'running', status: 'Up 8 days', ports: [], stoppable: false, trust: 'exact' },
           ] },
-          kubernetes: { available: true, trust: 'exact', pods: [
+          kubernetes: { available: true, trust: 'exact', context: 'kind-dev', pods: [
             { name: 'worker-5f9b7c8d9-abcde', namespace: 'shop', phase: 'Running', ready_containers: 0, total_containers: 1, restarts: 12, status_text: 'CrashLoopBackOff', age_seconds: 3600, trust: 'exact' },
           ] },
         } });
@@ -125,6 +125,7 @@ for (const width of [1200, 390]) {
     await expect(main.getByText('CrashLoopBackOff')).toBeVisible();
     await expect(main.getByText('0/1 ready')).toBeVisible();
     await expect(main.getByText('Namespace shop')).toBeVisible();
+    await expect(main.getByText(/Context kind-dev\./)).toBeVisible();
     // Only the project's container has Stop; system containers and pods have none.
     await expect(main.getByRole('button', { name: /^Stop / })).toHaveCount(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();

@@ -8,88 +8,11 @@ use crate::redact::redact_summary;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Profile-scoped SQLite preference key for optional Kubernetes monitor settings.
-pub const K8S_MONITOR_CONFIG_PREF_KEY: &str = "k8s_monitor_config";
-
 /// Maximum containers kept in a single read-only Docker snapshot.
 pub const MAX_CONTAINERS: usize = 256;
 
 /// Maximum pods kept in a single read-only Kubernetes snapshot.
 pub const MAX_PODS: usize = 256;
-
-/// Profile-scoped read-only Kubernetes inspection configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct K8sMonitorConfig {
-    /// Optional explicit path to a profile-specific `kubeconfig` file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kubeconfig: Option<String>,
-    /// Optional explicit `kubectl` context name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<String>,
-    /// Optional Kubernetes namespace (defaults to all namespaces when unset).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub namespace: Option<String>,
-}
-
-impl K8sMonitorConfig {
-    /// Returns a copy with empty or whitespace-only optional fields normalized to `None`.
-    #[must_use]
-    pub fn normalized(&self) -> Self {
-        let clean = |opt: &Option<String>| {
-            opt.as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        };
-        Self {
-            kubeconfig: clean(&self.kubeconfig),
-            context: clean(&self.context),
-            namespace: clean(&self.namespace),
-        }
-    }
-
-    /// Validates configuration fields against flag injection, control bytes, and invalid spaces.
-    ///
-    /// # Errors
-    /// Returns an explanation when `kubeconfig`, `context`, or `namespace` contains unsafe characters
-    /// or starts with `'-'`.
-    pub fn validate(&self) -> Result<(), String> {
-        let normalized = self.normalized();
-        if let Some(path) = &normalized.kubeconfig {
-            validate_no_flag_or_control("kubeconfig", path, false)?;
-        }
-        if let Some(ctx) = &normalized.context {
-            validate_no_flag_or_control("context", ctx, true)?;
-        }
-        if let Some(ns) = &normalized.namespace {
-            validate_no_flag_or_control("namespace", ns, true)?;
-        }
-        Ok(())
-    }
-}
-
-fn validate_no_flag_or_control(
-    field: &str,
-    value: &str,
-    reject_whitespace: bool,
-) -> Result<(), String> {
-    if value.starts_with('-') {
-        return Err(format!(
-            "Invalid Kubernetes {field}: cannot start with '-'."
-        ));
-    }
-    if value.chars().any(char::is_control) {
-        return Err(format!(
-            "Invalid Kubernetes {field}: control characters are not allowed."
-        ));
-    }
-    if reject_whitespace && value.chars().any(char::is_whitespace) {
-        return Err(format!(
-            "Invalid Kubernetes {field}: whitespace is not allowed."
-        ));
-    }
-    Ok(())
-}
 
 /// Read-only summary of one local Docker container.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,12 +116,12 @@ pub struct K8sPod {
     pub trust: &'static str,
 }
 
-/// Read-only snapshot of Kubernetes pods for a resolved profile context.
+/// Read-only snapshot of Kubernetes pods in kubectl's current context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct K8sSnapshot {
     /// Whether `kubectl` responded cleanly during this inspection.
     pub available: bool,
-    /// Explicit context queried, if configured.
+    /// The kubectl context read (redacted), when kubectl reported one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
     /// Observed pods capped at [`MAX_PODS`].
@@ -805,56 +728,6 @@ pub fn parse_kubectl_pods_json(raw: &str) -> Result<Vec<K8sPod>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn k8s_config_normalizes_and_rejects_flag_injection_or_control_chars() {
-        let blank = K8sMonitorConfig {
-            kubeconfig: Some("   ".into()),
-            context: Some(String::new()),
-            namespace: Some("  dev ".into()),
-        };
-        assert_eq!(
-            blank.normalized(),
-            K8sMonitorConfig {
-                kubeconfig: None,
-                context: None,
-                namespace: Some("dev".into()),
-            }
-        );
-        assert!(blank.validate().is_ok());
-
-        for bad in [
-            K8sMonitorConfig {
-                kubeconfig: Some("--kubeconfig=/etc/shadow".into()),
-                ..Default::default()
-            },
-            K8sMonitorConfig {
-                context: Some("-ctx".into()),
-                ..Default::default()
-            },
-            K8sMonitorConfig {
-                context: Some("bad ctx".into()),
-                ..Default::default()
-            },
-            K8sMonitorConfig {
-                namespace: Some("--all-namespaces".into()),
-                ..Default::default()
-            },
-            K8sMonitorConfig {
-                namespace: Some("bad ns".into()),
-                ..Default::default()
-            },
-            K8sMonitorConfig {
-                kubeconfig: Some("ok\nline".into()),
-                ..Default::default()
-            },
-        ] {
-            assert!(
-                bad.validate().is_err(),
-                "expected validation error for {bad:?}"
-            );
-        }
-    }
 
     #[test]
     fn parses_docker_ndjson_with_health_compose_ports_and_secret_redaction() {

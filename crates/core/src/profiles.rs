@@ -84,7 +84,6 @@ pub const PROFILE_ALL_PREF_SCOPES: &[&str] = &[
     "bot_slack_listening_until",
     "bot_discord_listening_until",
     "claude_token",
-    "k8s_monitor_config",
     "agent_tool_policy",
 ];
 
