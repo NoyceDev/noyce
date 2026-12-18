@@ -303,6 +303,13 @@ pub(crate) fn started_skipping_all(host: &str) -> bool {
     launched_level(host) == Some(Level::SkipAll)
 }
 
+/// Whether `host` runs below its project's Skip all permissions, as an agent Noyce started on
+/// its own does (see [`unattended_launch_env`]).
+pub(crate) fn held_back(host: &noyce_pty::SessionRecord) -> bool {
+    level_for(Path::new(&host.repo_path)) == Level::SkipAll
+        && launched_level(&host.session_id) == Some(Level::Full)
+}
+
 /// Whether the agent's "do you trust this folder" screen may be answered for the person.
 pub(crate) fn answers_folder_question(repo_path: &str) -> bool {
     level_for(Path::new(repo_path)).trusted()

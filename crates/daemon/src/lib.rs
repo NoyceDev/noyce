@@ -125,6 +125,7 @@ mod worktree_recipe;
 mod worktree_session;
 mod wsl_launch;
 
+pub use automation::arm_resume_on_reset;
 use chrono::Utc;
 use noyce_platform::noyce_home;
 use noyce_store::Database;

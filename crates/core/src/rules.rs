@@ -45,8 +45,9 @@ pub struct ResumeQueueEntry {
     pub agent: AgentId,
     /// Working directory for headless execution fallback.
     pub cwd: String,
-    /// `continue`: the person armed it, and auto-resume sends one message to continue.
-    /// `reconnect`: routing armed it on its own, so the chat is only reopened.
+    /// `message`: the person armed it, and auto-resume sends one message to continue.
+    /// Anything else (`reconnect` from routing, `continue` from before Noyce sent one): the chat
+    /// is only reopened.
     pub resume_prompt: String,
     /// Maximum permitted auto-resume iterations (stops loops, default 1).
     pub max_runs: u32,

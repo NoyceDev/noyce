@@ -112,7 +112,8 @@ impl Database {
             ON CONFLICT(session_id) DO UPDATE SET
                 agent = excluded.agent,
                 cwd = excluded.cwd,
-                resume_prompt = excluded.resume_prompt,
+                -- Routing never takes back the message the person asked for.
+                resume_prompt = CASE WHEN resume_queue.resume_prompt = 'message' THEN 'message' ELSE excluded.resume_prompt END,
                 max_runs = excluded.max_runs,
                 runs_completed = excluded.runs_completed,
                 eligible_after = excluded.eligible_after
@@ -122,10 +123,10 @@ impl Database {
                 entry.agent.as_str(),
                 entry.cwd,
                 // Never chat text: only these two markers are stored.
-                if entry.resume_prompt == "reconnect" {
-                    "reconnect"
+                if entry.resume_prompt == "message" {
+                    "message"
                 } else {
-                    "continue"
+                    "reconnect"
                 },
                 entry.max_runs,
                 entry.runs_completed,
@@ -248,16 +249,25 @@ mod tests {
         };
         db.arm_resume_queue(&entry).expect("arm");
         let stored = db.list_resume_queue().expect("list");
-        assert_eq!(stored[0].resume_prompt, "continue");
+        assert_eq!(stored[0].resume_prompt, "reconnect");
+        db.arm_resume_queue(&ResumeQueueEntry {
+            resume_prompt: "message".to_owned(),
+            ..entry.clone()
+        })
+        .expect("armed by the person");
+        let marker = || {
+            db.list_resume_queue().expect("list")[0]
+                .resume_prompt
+                .clone()
+        };
+        assert_eq!(marker(), "message");
+        // Routing arming the same chat later keeps the person's message.
         db.arm_resume_queue(&ResumeQueueEntry {
             resume_prompt: "reconnect".to_owned(),
             ..entry
         })
-        .expect("arm by routing");
-        assert_eq!(
-            db.list_resume_queue().expect("list")[0].resume_prompt,
-            "reconnect"
-        );
+        .expect("armed by routing");
+        assert_eq!(marker(), "message");
     }
 
     #[test]

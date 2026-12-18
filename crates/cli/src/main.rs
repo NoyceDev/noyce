@@ -193,9 +193,9 @@ enum Commands {
         #[arg(short, long)]
         model: String,
     },
-    /// Queue a stopped or rate-limited Claude Code or Codex session to continue when its limit
-    /// resets: Noyce reopens it and sends one message asking the agent to continue. Antigravity
-    /// sessions cannot be queued.
+    /// Queue a Claude Code or Codex session at its usage limit to continue when the limit
+    /// resets: Noyce reopens it and sends one message asking the agent to continue. Noyce needs
+    /// a recent reading at the limit. Antigravity sessions cannot be queued.
     Resume {
         /// Session ID to resume.
         session_id: String,
@@ -1920,29 +1920,11 @@ async fn cmd_resume(session_id: &str, prompt: Option<String>, db_path: &Path) ->
     );
     println!("[WAIT] Arming resume queue for session {}...", session_id);
     let db = noyce_store::Database::open(db_path)?;
-    let target = db
-        .get_session_focus_target(session_id)?
+    db.get_session_focus_target(session_id)?
         .context("No session has that ID. Run `noyce session list` to see session IDs.")?;
-    let agent = match target.agent.as_str() {
-        "claude-code" => noyce_core::AgentId::ClaudeCode,
-        "codex" => noyce_core::AgentId::Codex,
-        other => anyhow::bail!(
-            "{other} sessions cannot be resumed on a limit reset; only Claude Code and Codex sessions can. Start a new session instead."
-        ),
-    };
-    let cwd = target.repo_root.context(
-        "Session has no recorded folder to resume in (Codex chats, temporary and unassigned sessions cannot be resumed)",
-    )?;
-    let entry = noyce_core::rules::ResumeQueueEntry {
-        session_id: session_id.to_owned(),
-        agent,
-        cwd,
-        resume_prompt: prompt.unwrap_or_else(|| "continue".to_owned()),
-        max_runs: 1,
-        runs_completed: 0,
-        eligible_after: chrono::Utc::now(),
-    };
-    db.arm_resume_queue(&entry)?;
+    if let Some(refused) = noyce_daemon::arm_resume_on_reset(&db, session_id, false)? {
+        anyhow::bail!(refused);
+    }
     println!("[RUN] Session {} armed in Resume Queue", session_id);
     println!(
         "When the limit resets, Noyce reopens the session and sends one message asking the agent to continue."
