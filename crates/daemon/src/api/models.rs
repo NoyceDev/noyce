@@ -76,6 +76,9 @@ pub(super) struct ProfileFilterQuery {
     /// `wsl:<distro>` for the catalog of a WSL distro's CLIs; this computer otherwise.
     #[serde(default)]
     origin: Option<String>,
+    /// Look again instead of answering from the cache (after installing an agent).
+    #[serde(default)]
+    refresh: Option<bool>,
 }
 
 fn resolve_filter_profile(
@@ -344,6 +347,9 @@ pub(super) async fn model_catalog_handler(
         resolve_filter_profile(&guard, query.profile_id.as_deref())?
     };
     let include_disabled = query.include_disabled.unwrap_or(false);
+    if query.refresh == Some(true) {
+        crate::model_catalog::forget(query.origin.as_deref());
+    }
     let mut providers = crate::model_catalog::discover_for(query.origin.as_deref()).await;
     if !include_disabled {
         providers.retain(|p| agent_enabled_in_profile(profile.as_ref(), &p.agent));

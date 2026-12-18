@@ -57,6 +57,13 @@ pub struct ProviderCatalog {
     pub message: String,
     /// Choices reported for this CLI account.
     pub models: Vec<ModelChoice>,
+    /// Whether the CLI is installed (and starts) where the chat runs; `None` when Noyce could
+    /// not check (a WSL distro that did not answer).
+    pub installed: Option<bool>,
+    /// Whether a chat can start: installed and not known to be signed out; `None` when unknown.
+    pub can_start: Option<bool>,
+    /// The official install command for that place.
+    pub install_command: String,
 }
 
 impl ProviderCatalog {
@@ -65,8 +72,11 @@ impl ProviderCatalog {
             agent: agent.into(),
             name: name.into(),
             status: "unavailable".into(),
-            message: "CLI not found on this desktop. Install it, then refresh. An installed editor or desktop app may require a separate CLI installation.".into(),
+            message: String::new(),
             models: Vec::new(),
+            installed: None,
+            can_start: None,
+            install_command: String::new(),
         }
     }
 }
@@ -214,8 +224,8 @@ impl Host {
         }
     }
 
-    /// The CLI started with `args`: directly here, or through `wsl.exe` in the distro's home
-    /// environment (the same non-login environment a WSL chat launch uses).
+    /// The CLI started with `args`: directly here, or through `wsl.exe` in the distro by the
+    /// path the shared scan found (as a WSL chat launch does).
     fn command(
         &self,
         agent: &str,
@@ -245,31 +255,39 @@ impl Host {
         }
     }
 
-    /// Whether the CLI is installed where it would run.
-    async fn has(&self, executable: &str) -> bool {
+    /// Whether the CLI is installed (and, here, starts) where it would run; `None` when a
+    /// distro could not be checked. A stopped distro is not started for a model list.
+    async fn has(&self, executable: &'static str) -> Option<bool> {
         match self {
-            Self::Local => noyce_platform::executables::executable_available(executable),
+            Self::Local => crate::onboarding::probe_cli(executable, None, true)
+                .await
+                .map(|status| status.detected),
             Self::Wsl(distro) => {
-                let Ok(probe) = noyce_pty::wsl::probe(distro, executable) else {
-                    return false;
-                };
-                let mut command = tokio::process::Command::new(probe.executable);
-                command
-                    .args(probe.arguments)
-                    .stdin(Stdio::null())
-                    .stderr(Stdio::null())
-                    .kill_on_drop(true);
-                #[cfg(windows)]
-                command.creation_flags(0x0800_0000);
-                tokio::time::timeout(Duration::from_secs(10), command.output())
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .is_some_and(|out| {
-                        out.status.success()
-                            && noyce_pty::wsl::probe_found(&String::from_utf8_lossy(&out.stdout))
-                    })
+                let distro = distro.clone();
+                tokio::task::spawn_blocking(move || {
+                    noyce_platform::wsl::agent_clis(&distro, false)
+                        .map(|scan| scan.get(executable).is_some())
+                })
+                .await
+                .ok()
+                .flatten()
             }
+        }
+    }
+
+    /// The OS family install commands are given for.
+    fn os(&self) -> noyce_core::agent_cli::TargetOs {
+        match self {
+            Self::Local => noyce_platform::executables::current_os(),
+            Self::Wsl(_) => noyce_core::agent_cli::TargetOs::Linux,
+        }
+    }
+
+    /// Where the CLI runs, in words.
+    fn place(&self) -> String {
+        match self {
+            Self::Local => "on this computer".into(),
+            Self::Wsl(distro) => format!("in {distro}"),
         }
     }
 }
@@ -383,13 +401,30 @@ async fn claude_models(host: &Host, cwd: &std::path::Path) -> Option<Vec<ModelCh
 
 async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCatalog {
     let mut result = ProviderCatalog::new(agent, name);
-    let executable = if agent == "antigravity" { "agy" } else { agent };
-    if let Host::Wsl(distro) = host {
-        result.message =
-            format!("CLI not found in WSL ({distro}). Install it there, then refresh.");
-    }
-    if !host.has(executable).await {
+    let Some(cli) = noyce_core::agent_cli::find(agent) else {
         return result;
+    };
+    result.install_command = cli.install_command(host.os()).to_owned();
+    result.installed = host.has(cli.binary).await;
+    match result.installed {
+        Some(false) => {
+            result.can_start = Some(false);
+            result.message = format!(
+                "{name} is not installed {}. Install it with `{}`, then refresh.",
+                host.place(),
+                result.install_command
+            );
+            return result;
+        }
+        None => {
+            result.message = format!(
+                "Noyce could not check {} {}. Start it, then refresh.",
+                cli.binary,
+                host.place()
+            );
+            return result;
+        }
+        Some(true) => {}
     }
     result.status = "unknown".into();
     result.message = "This CLI version did not expose a usable account/model catalog. Open the CLI to sign in or update it, then refresh.".into();
@@ -402,6 +437,7 @@ async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCata
                 let (signed_in, _) =
                     command_output(host, "codex", &["login", "status"], cwd.path()).await?;
                 if !signed_in {
+                    result.can_start = Some(false);
                     result.message = "Codex sign-in could not be confirmed. Check codex login status on your desktop, then sign in with codex login if needed.".into();
                     return Some(());
                 }
@@ -441,6 +477,9 @@ async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCata
                 result.status = "authenticated".into();
                 result.message="Signed in to Claude Code. Models and aliases come from its native model selector.".into();
             }
+            "opencode" => {
+                result.message = "OpenCode uses the model set in its own settings. Noyce cannot check its sign-in; if it asks you to connect a provider, run opencode auth login.".into();
+            }
             _ => {
                 let mut listed = command_output(host, "agy", &["models"], cwd.path()).await;
                 // The Windows Antigravity CLI started from WSL finds its sign-in only from a
@@ -469,6 +508,11 @@ async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCata
         Some(())
     };
     let _ = tokio::time::timeout(DISCOVERY_TIMEOUT, discovery).await;
+    match result.status.as_str() {
+        "authenticated" | "configured" => result.can_start = Some(true),
+        "signed_out" => result.can_start = Some(false),
+        _ => {}
+    }
     if matches!(result.status.as_str(), "authenticated" | "configured")
         && !result.models.iter().any(|model| model.model == "@default")
     {
@@ -504,12 +548,13 @@ fn merge_provider_catalog(
 }
 
 async fn discover_uncached(host: &Host) -> Vec<ProviderCatalog> {
-    let (codex, claude, antigravity) = tokio::join!(
+    let (codex, claude, antigravity, opencode) = tokio::join!(
         discover_provider(host, "codex", "OpenAI Codex"),
         discover_provider(host, "claude", "Claude Code"),
-        discover_provider(host, "antigravity", "Antigravity")
+        discover_provider(host, "antigravity", "Antigravity"),
+        discover_provider(host, "opencode", "OpenCode")
     );
-    vec![codex, claude, antigravity]
+    vec![codex, claude, antigravity, opencode]
 }
 
 fn cached_if_fresh(key: &str) -> Option<Vec<ProviderCatalog>> {
@@ -566,6 +611,19 @@ pub async fn discover_for(origin: Option<&str>) -> Vec<ProviderCatalog> {
         },
     );
     merged
+}
+
+/// Drops the cached catalog (and, for a distro, the cached agent scan) of `origin`, so the next
+/// read looks again: the picker's Refresh after installing an agent.
+pub fn forget(origin: Option<&str>) {
+    let host = Host::parse(origin);
+    if let Host::Wsl(distro) = &host {
+        noyce_platform::wsl::forget_agent_clis(distro);
+    }
+    CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&host.key());
 }
 
 /// Warms the model catalog cache in the background at daemon startup so the first UI request
@@ -674,6 +732,9 @@ mod tests {
                 availability_source: "antigravity_cli_models".into(),
                 aliases: Vec::new(),
             }],
+            installed: Some(true),
+            can_start: Some(true),
+            install_command: String::new(),
         };
         let transient = ProviderCatalog {
             agent: "antigravity".into(),
@@ -681,6 +742,9 @@ mod tests {
             status: "unknown".into(),
             message: "timed out".into(),
             models: Vec::new(),
+            installed: None,
+            can_start: None,
+            install_command: String::new(),
         };
         assert_eq!(
             merge_provider_catalog(Some(prev.clone()), transient)
@@ -694,6 +758,9 @@ mod tests {
             status: "unavailable".into(),
             message: "not found".into(),
             models: Vec::new(),
+            installed: None,
+            can_start: None,
+            install_command: String::new(),
         };
         assert!(
             merge_provider_catalog(Some(prev), removed)
