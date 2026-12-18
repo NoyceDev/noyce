@@ -174,6 +174,17 @@ export function closeUnlessMerged(prNumber) {
   try { run('gh', ['pr', 'close', prNumber, '--delete-branch']); } catch { log('release', `could not close checksums PR #${prNumber}; close it by hand`); }
 }
 
+/**
+ * Writes the Android console bundle from the tag commit when `file` is missing, and returns whether it did. It is
+ * untracked until the checksums PR merges, so leaving a failed checksums branch for main deletes it; the signed
+ * manifest's sha256 still has to match the rebuilt bytes.
+ */
+export function ensureConsoleBundle(file, tagCommit, version, cwd = root) {
+  if (existsSync(file)) return false;
+  writeFileSync(file, consoleBundleAt(tagCommit, version, cwd));
+  return true;
+}
+
 /** Leaves the checksums branch a run stopped during step 5 left checked out. */
 export function leaveChecksumsBranch(version, cwd = root) {
   // Back on main, this run reaches step 5 again and pushes onto that PR instead of stopping at the main check.
@@ -424,12 +435,7 @@ try {
   const windowsX64 = path.join(artifacts, 'release-windows-x64');
   cpSync(windowsX64, downloads, { recursive: true });
   const consoleBundle = path.join(downloads, `noyce-android-console-v${version}.json`);
-  // Untracked until the checksums PR merges, so leaving a failed checksums branch for main deletes it;
-  // rebuild it from the tag commit. The signed manifest's sha256 still has to match.
-  if (!existsSync(consoleBundle)) {
-    writeFileSync(consoleBundle, consoleBundleAt(tagCommit, version, root));
-    log('assemble', `rebuilt ${path.basename(consoleBundle)} from ${tagCommit}`);
-  }
+  if (ensureConsoleBundle(consoleBundle, tagCommit, version)) log('assemble', `rebuilt ${path.basename(consoleBundle)} from ${tagCommit}`);
   const shipped = {
     'win32-x64': readFileSync(path.join(downloads, 'Noyce-Setup.exe')),
     'win32-arm64': readFileSync(path.join(artifacts, 'desktop-windows-11-arm-arm64', 'inno', 'arm64', 'Noyce-Setup-arm64.exe')),

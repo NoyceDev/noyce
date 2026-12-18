@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertSignedManifest, checksumsPr, closeUnlessMerged, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
+const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, ensureConsoleBundle, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
 const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
 
 test('assertSignedManifest requires this version and at least one platform', () => {
@@ -76,6 +76,15 @@ test('consoleBundleAt rebuilds the bundle prepare wrote from the tag commit', ()
     git('commit', '-q', '-am', 'later');
     assert.deepEqual(consoleBundleAt(tag, '2.3.3', repo), prepared);
     assert.notDeepEqual(consoleBundleAt('HEAD', '2.3.3', repo), prepared);
+    // Missing (a failed checksums branch was left for main): rebuilt from the tag, so the signed sha256 still matches.
+    const file = path.join(repo, 'noyce-android-console-v2.3.3.json');
+    const manifest = { platforms: { 'android-console': { sha256: createHash('sha256').update(prepared).digest('hex') } } };
+    assert.equal(ensureConsoleBundle(file, tag, '2.3.3', repo), true);
+    assert.doesNotThrow(() => assertManifestInstallers(manifest, { 'android-console': readFileSync(file) }));
+    // Present: left as prepare wrote it.
+    writeFileSync(file, 'prepared');
+    assert.equal(ensureConsoleBundle(file, tag, '2.3.3', repo), false);
+    assert.equal(readFileSync(file, 'utf8'), 'prepared');
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
