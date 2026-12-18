@@ -112,7 +112,7 @@ export const faqGroups = [
       },
       {
         "question": "Does Noyce read my agent API keys?",
-        "answer": "It does not read official agent subscription tokens for launch or model discovery. Optional Noyce account authentication uses its own separate credentials; avoid typing secrets into conversations because redaction is not perfect."
+        "answer": "It does not read official agent subscription tokens for launch or model discovery. Exact limits, when you turn them on, read the agent's own sign-in to ask the provider for your limits, and sign-in sync, when you turn it on, copies the sign-ins you pick between your machines. Optional Noyce account authentication uses its own separate credentials; avoid typing secrets into conversations because redaction is not perfect."
       },
       {
         "question": "What data leaves my machine?",

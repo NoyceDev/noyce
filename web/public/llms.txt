@@ -2,7 +2,7 @@
 
 > Noyce, the open-source Agentic Development Environment. It is open source (Apache-2.0), works with Claude Code, Codex and Antigravity, runs on your own computer, shows all three agents' chats, limits and usage in one place, runs agents in parallel Git worktrees, reviews diffs and pull requests, switches a task to another agent with a short handoff when a usage limit runs out, and lets you follow and approve agents from your phone over an end-to-end encrypted connection. It has no telemetry.
 
-Anthropic Claude Code, OpenAI Codex and Google Antigravity are first-class: Noyce launches their official command-line tools and reads their own history; it does not read their sign-in tokens and never raises their permissions. OpenCode has a log adapter and a launcher. Any other CLI on your PATH runs as a terminal agent in its own worktree, without structured chat, usage, limits, resume or handoff.
+Anthropic Claude Code, OpenAI Codex and Google Antigravity are first-class: Noyce launches their official command-line tools and reads their own history; it does not read their sign-in tokens unless you turn on exact limits or sign-in sync, and never raises their permissions. OpenCode has a log adapter and a launcher. Any other CLI on your PATH runs as a terminal agent in its own worktree, without structured chat, usage, limits, resume or handoff.
 
 ## What it does
 

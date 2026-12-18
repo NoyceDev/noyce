@@ -148,7 +148,7 @@ export default function Page() {
         <h2>Your SSH machines</h2>
         <ul>
           <li>Noyce connects to machines you add in Settings &gt; Machines with your own <code>ssh</code> command, SSH config, keys and ssh-agent. It never asks for or stores a password, and never accepts an unknown host key for you.</li>
-          <li>Agents on a machine use the sign-ins made on that machine. Noyce does not copy this computer&apos;s agent sign-ins there.</li>
+          <li>Agents on a machine use the sign-ins made on that machine, unless you turn on sign-in sync for it in Settings &gt; Machines. Then Noyce writes this computer&apos;s sign-in for each agent you picked there over SSH (and, on Windows, into each WSL distro you turn on), and takes back a sign-in renewed there only when it is for the same account. Only Codex sign-ins say which account they are for, so Claude Code and OpenCode renewals there are never taken back.</li>
           <li>When you start a chat from a repository on a machine, your GitHub, GitLab or Bitbucket sign-in from this computer is handed to git on the machine for that one clone or update, through the SSH connection. It is not put on the command line or in the repository address, and is not saved on the machine.</li>
         </ul>
       </section>
