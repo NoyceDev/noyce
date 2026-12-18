@@ -1826,6 +1826,116 @@ fn local_cwd() -> PathBuf {
     }
 }
 
+/// The project a chat in `folder` on `target` belongs to. Keyed by host and folder so every chat in
+/// that folder groups as one project. It has no local folder, so it is never offered as a place to
+/// start a local agent: its folder and machine travel in its [`Place`](noyce_core::place::Place).
+fn ssh_project(target: &SshTarget, folder: &str) -> noyce_core::Project {
+    let mut project = noyce_core::Project::from_origin(
+        Some(&format!(
+            "ssh://{}{}",
+            crate::ssh::destination(target),
+            folder
+        )),
+        "",
+        None,
+    );
+    project.repo_root = String::new();
+    project
+}
+
+/// One project row for every folder on a saved SSH machine (or VM) that has had a chat, with its
+/// machine and folder as its place, newest first. A chat whose machine was removed is left out:
+/// nothing can start there any more.
+pub(crate) fn project_rows(db: &Database) -> Vec<noyce_store::ProjectUsage> {
+    let targets = load_targets(db);
+    let archived = db.archived_projects().unwrap_or_default();
+    let mut rows: Vec<noyce_store::ProjectUsage> = Vec::new();
+    for session in load_sessions(db) {
+        let Some(target) = targets.iter().find(|t| t.id == session.target_id) else {
+            continue;
+        };
+        // A worktree chat belongs to the folder its worktree was cut from.
+        let folder = session
+            .worktree
+            .as_ref()
+            .map_or(session.folder.as_str(), |tree| tree.repo.as_str());
+        if folder.trim().is_empty() {
+            continue;
+        }
+        let project = ssh_project(target, folder);
+        let at = [&session.started_at, &session.attached_at]
+            .into_iter()
+            .filter_map(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .max()
+            .map(|at| at.to_utc().to_rfc3339());
+        if let Some(row) = rows.iter_mut().find(|row| row.id == project.id) {
+            if at > row.last_active {
+                row.last_active = at;
+                row.place = Some(place_on(target, folder));
+            }
+            if !row.agents.contains(&session.agent) {
+                row.agents.push(session.agent.clone());
+            }
+            continue;
+        }
+        rows.push(noyce_store::ProjectUsage {
+            priced_turns: 0,
+            unpriced_turns: 0,
+            archived: archived.contains(&project.id),
+            id: project.id,
+            name: project.name,
+            total_tokens: 0,
+            cost_usd: 0.0,
+            // No usage is read from a remote agent, so there is no number to stand behind.
+            cost_basis: noyce_core::TrustLevel::Unknown,
+            sessions: 0,
+            repo_root: String::new(),
+            last_active: at,
+            agents: vec![session.agent.clone()],
+            place: Some(place_on(target, folder)),
+        });
+    }
+    rows.sort_by(|a, b| b.last_active.cmp(&a.last_active));
+    rows
+}
+
+/// The project list a new chat picks its folder from: the usage report's projects, each with its
+/// place, plus every SSH machine or VM folder that has had a chat (those have no local usage, so
+/// the report alone never lists them). Shared by `GET /api/v1/projects?ssh=true` and the Remote
+/// `projects` request, so the desktop and the phone offer the same folders.
+///
+/// # Errors
+/// Returns an error when the usage report cannot be read.
+pub(crate) fn projects_with_machines(
+    db: &Database,
+    range: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<Vec<noyce_store::ProjectUsage>, noyce_store::Error> {
+    let mut rows = db.generate_project_report(range, from, to)?;
+    for ssh in project_rows(db) {
+        match rows.iter_mut().find(|row| row.id == ssh.id) {
+            Some(row) => {
+                row.place = ssh.place;
+                if ssh.last_active > row.last_active {
+                    row.last_active = ssh.last_active;
+                }
+            }
+            None => rows.push(ssh),
+        }
+    }
+    Ok(rows)
+}
+
+fn place_on(target: &SshTarget, folder: &str) -> noyce_core::place::Place {
+    noyce_core::place::Place::Ssh {
+        machine_id: target.id.clone(),
+        machine: crate::ssh::machine_name(target),
+        folder: folder.to_owned(),
+        workspace: workspace_label(target, folder),
+    }
+}
+
 /// Writes the project, the chat row and its first activity, like a CLI chat.
 #[allow(clippy::too_many_arguments)]
 fn save_chat_rows(
@@ -1839,21 +1949,8 @@ fn save_chat_rows(
     started_at: chrono::DateTime<chrono::Utc>,
     first: bool,
 ) -> Result<(), noyce_store::Error> {
-    use noyce_core::{
-        ActivityEvent, ActivityKind, AgentId, Project, Session, SessionState, Surface,
-    };
-    // Keyed by host and folder so every chat in that folder groups as one project. It has no
-    // local folder, so it is never offered as a place to start a local agent.
-    let mut project = Project::from_origin(
-        Some(&format!(
-            "ssh://{}{}",
-            crate::ssh::destination(target),
-            folder
-        )),
-        "",
-        None,
-    );
-    project.repo_root = String::new();
+    use noyce_core::{ActivityEvent, ActivityKind, AgentId, Session, SessionState, Surface};
+    let project = ssh_project(target, folder);
     let session = Session {
         id: id.to_owned(),
         agent: AgentId::GenericCli,
@@ -3029,6 +3126,166 @@ mod tests {
             ..target()
         };
         assert_eq!(workspace_label(&plain, "srv"), "ssh://devbox/srv");
+    }
+
+    /// Issue #711: every folder on a saved SSH machine or VM that had a chat is a project a new chat
+    /// can start in, listed with its machine and folder, by the endpoint and by Remote alike.
+    #[tokio::test]
+    async fn projects_list_ssh_machine_and_vm_folders_with_their_place() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt as _;
+        let mut db = Database::open_in_memory().expect("db");
+        let devbox = target();
+        let vm = SshTarget {
+            id: "vm1".into(),
+            host: "10.0.0.135".into(),
+            user: Some("ubuntu".into()),
+            port: None,
+            cwd: "~".into(),
+            name: Some("oracle-vm".into()),
+        };
+        db.conn_execute_pref(
+            "ssh_targets",
+            &serde_json::to_string(&[&devbox, &vm]).expect("targets"),
+        )
+        .expect("targets saved");
+        let chat = |id: &str, target: &str, folder: &str, at: &str| RemoteSession {
+            session_id: id.into(),
+            target_id: target.into(),
+            agent: "codex".into(),
+            folder: folder.into(),
+            tmux: None,
+            worktree: None,
+            title: "t".into(),
+            started_at: at.into(),
+            attached_at: at.into(),
+            state: "ended".into(),
+            note: None,
+            attempts: 0,
+        };
+        let mut tree = chat(
+            "ssh-3",
+            "t1",
+            "/home/dev/app/.noyce-worktrees/ssh-3",
+            "2026-12-03T10:00:00Z",
+        );
+        tree.agent = "claude-code".into();
+        tree.worktree = Some(RemoteWorktree {
+            path: "/home/dev/app/.noyce-worktrees/ssh-3".into(),
+            branch: "noyce/ssh-3".into(),
+            base_commit: "abc".into(),
+            repo: "/home/dev/app".into(),
+            base_branch: "main".into(),
+        });
+        store_sessions(
+            &db,
+            &[
+                chat("ssh-1", "t1", "/home/dev/app", "2026-12-01T10:00:00Z"),
+                chat("ssh-2", "vm1", "/home/ubuntu/Shop", "2026-12-02T10:00:00Z"),
+                tree,
+                chat("ssh-4", "gone", "/srv/old", "2026-12-04T10:00:00Z"),
+            ],
+        )
+        .expect("sessions");
+        // The chat rows a launch writes land in the very project the list names.
+        save_chat_rows(
+            &mut db,
+            &vm,
+            "ssh-2",
+            "Codex on oracle-vm",
+            &workspace_label(&vm, "/home/ubuntu/Shop"),
+            "/home/ubuntu/Shop",
+            1,
+            chrono::Utc::now(),
+            true,
+        )
+        .expect("chat rows");
+        let session_project = db
+            .list_active_sessions(10)
+            .expect("sessions")
+            .into_iter()
+            .find(|s| s.id == "ssh-2")
+            .expect("session")
+            .project_id;
+
+        let rows = project_rows(&db);
+        assert_eq!(
+            rows.len(),
+            2,
+            "a removed machine's folder is not offered: {rows:?}"
+        );
+        // Newest first; the worktree chat counts for the folder it was cut from.
+        assert_eq!(
+            rows[0].place,
+            Some(noyce_core::place::Place::Ssh {
+                machine_id: "t1".into(),
+                machine: "devbox".into(),
+                folder: "/home/dev/app".into(),
+                workspace: "ssh://dev@devbox:2222/home/dev/app".into(),
+            })
+        );
+        assert_eq!(rows[0].agents, ["codex", "claude-code"]);
+        assert_eq!(rows[0].repo_root, "", "never a local folder");
+        assert_eq!(rows[0].cost_basis, noyce_core::TrustLevel::Unknown);
+        assert_eq!(
+            rows[1].place,
+            Some(noyce_core::place::Place::Ssh {
+                machine_id: "vm1".into(),
+                machine: "oracle-vm".into(),
+                folder: "/home/ubuntu/Shop".into(),
+                workspace: "ssh://ubuntu@10.0.0.135/home/ubuntu/Shop".into(),
+            })
+        );
+        assert_eq!(rows[1].id, session_project);
+
+        let db = Arc::new(AsyncMutex::new(db));
+        let app = crate::api::build_router(crate::api::AppState {
+            db: Arc::clone(&db),
+            bearer_token: "test-token".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let get = |path: &str| {
+            Request::builder()
+                .uri(path)
+                .header("Host", "127.0.0.1:41738")
+                .header("Authorization", "Bearer test-token")
+                .body(Body::empty())
+                .expect("request")
+        };
+        let response = app
+            .clone()
+            .oneshot(get("/api/v1/projects?range=all&ssh=true"))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 100_000)
+            .await
+            .expect("body");
+        let listed: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(listed.as_array().map(Vec::len), Some(2), "{listed}");
+        assert_eq!(
+            listed[1]["place"],
+            json!({"kind": "ssh", "machine_id": "vm1", "machine": "oracle-vm", "folder": "/home/ubuntu/Shop", "workspace": "ssh://ubuntu@10.0.0.135/home/ubuntu/Shop"})
+        );
+        assert_eq!(listed[1]["name"], "shop");
+        // The usage report (Insights) stays a report of measured usage.
+        let response = app
+            .oneshot(get("/api/v1/projects?range=all"))
+            .await
+            .expect("response");
+        let body = axum::body::to_bytes(response.into_body(), 100_000)
+            .await
+            .expect("body");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).expect("json"),
+            json!([])
+        );
+        // The phone reads the same list over Remote.
+        let reply = crate::remote::dispatch(&db, json!({"type": "projects"})).await;
+        assert_eq!(reply["type"], "projects", "{reply}");
+        assert_eq!(reply["projects"], listed);
     }
 
     #[test]
