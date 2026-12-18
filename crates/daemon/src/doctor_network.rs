@@ -589,7 +589,7 @@ mod tests {
         let purpose = |name: &str| {
             list.iter()
                 .find(|d| d.name == name)
-                .map(|d| d.purpose.clone())
+                .map(|d| d.purpose.to_owned())
                 .expect("listed")
         };
         for name in ["GitHub", "GitLab", "Jira", "Linear"] {

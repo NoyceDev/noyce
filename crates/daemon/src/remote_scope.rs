@@ -500,10 +500,10 @@ fn remote_home(label: &str) -> bool {
         return true;
     };
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    match parts.as_slice() {
-        [] | ["~"] | ["root"] | ["home" | "Users"] | ["home" | "Users", _] => true,
-        _ => false,
-    }
+    matches!(
+        parts.as_slice(),
+        [] | ["~"] | ["root"] | ["home" | "Users"] | ["home" | "Users", _]
+    )
 }
 
 /// Whether `path` is a known folder (normalized, see [`known_folders`]) or inside one. A `..`

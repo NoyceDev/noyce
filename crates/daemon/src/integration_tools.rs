@@ -231,11 +231,11 @@ pub(crate) fn lapsed_allows(db: &Database, profile: &str) -> Vec<&'static str> {
         .into_iter()
         .filter(|tool| saved.get(tool.id()) == Some(&Policy::Allow))
         .filter(|tool| {
-            let chosen_for = |write: &&str| match covered.get(tool.id()) {
+            let chosen_for = |write: &str| match covered.get(tool.id()) {
                 Some(writes) => writes.iter().any(|w| w == write),
-                None => tool.first_writes().contains(write),
+                None => tool.first_writes().contains(&write),
             };
-            !tool.writes().iter().all(|write| chosen_for(&write))
+            !tool.writes().iter().all(|write| chosen_for(write))
         })
         .map(Tool::id)
         .collect()
