@@ -1167,6 +1167,98 @@ fn run_script(home: &Path, script: &str, args: &[&str], stdin: &[u8]) -> (i32, V
     (out.status.code().unwrap_or(-1), out.stdout)
 }
 
+/// A heavy user's `.claude.json` (megabytes of per-project history) is read well inside the SSH
+/// timeout with the slowest tools around: BusyBox on Alpine, mawk on Debian and Ubuntu. Both took
+/// time growing with the square of the file once it was one long line, which never answered in
+/// time and left the remote work running.
+#[cfg(unix)]
+#[test]
+fn the_profile_script_reads_a_large_claude_json_in_time() {
+    use std::os::unix::process::CommandExt as _;
+    let home = tempfile::tempdir().expect("home");
+    let bin = tempfile::tempdir().expect("bin");
+    let found = |name: &str| {
+        ["/usr/bin", "/bin", "/usr/local/bin"]
+            .iter()
+            .map(|dir| Path::new(dir).join(name))
+            .find(|path| path.is_file())
+    };
+    let link = |to: &Path, name: &str| {
+        std::os::unix::fs::symlink(to, bin.path().join(name)).expect("link");
+    };
+    let busybox = found("busybox").filter(|busybox| {
+        std::process::Command::new(busybox)
+            .args(["awk", "BEGIN{}"])
+            .status()
+            .is_ok_and(|status| status.success())
+    });
+    // With neither, the tools here were never slow: the file is still read, and checked.
+    if let Some(busybox) = busybox {
+        for tool in ["awk", "sed", "tr", "grep", "head"] {
+            link(&busybox, tool);
+        }
+    } else if let Some(mawk) = found("mawk") {
+        link(&mawk, "awk");
+    }
+    let account = "0b6c1f4e-9a7d-4c1e-8f2a-3d5e6f708192";
+    let org = "5e2d8c7b-1a3f-4e6d-9b0c-7f8e9d0a1b2c";
+    // History strings with braces, escaped quotes and backslashes, and plain ones that change
+    // nothing (BusyBox was as slow on those).
+    let projects: serde_json::Map<String, Value> = (0..2000)
+        .map(|i| {
+            let history: Vec<Value> = (0..20)
+                .map(|j| json!({"display": if j % 2 == 0 { format!("fix the {{bug}} in \"mod{i}\" \\ step {j} }}") } else { format!("plain prompt {j}") }}))
+                .collect();
+            (format!("/home/u/proj{i}"), json!({"history": history}))
+        })
+        .collect();
+    let file = json!({"projects": projects, "oauthAccount": {"accountUuid": account, "displayName": "Acme {Labs}}", "organizationName": "A {b} \\", "organizationUuid": org}});
+    let text = serde_json::to_string_pretty(&file).expect("json");
+    assert!(text.len() > 3_000_000, "{}", text.len());
+    std::fs::write(home.path().join(".claude.json"), text).expect("profile");
+    let path = std::env::join_paths(std::iter::once(bin.path().to_owned()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("PATH");
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", &profile_script("claude-code")])
+        .env("HOME", home.path())
+        .env("PATH", path)
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .stdout(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .expect("sh");
+    let started = std::time::Instant::now();
+    let budget = std::time::Duration::from_secs(5);
+    let finished = loop {
+        if child.try_wait().expect("wait").is_some() {
+            break true;
+        }
+        if started.elapsed() > budget {
+            // The whole pipeline, not only `sh`: its process group (`--`, or `-PID` reads as a
+            // signal).
+            let _ = std::process::Command::new("kill")
+                .args(["-s", "KILL", "--", &format!("-{}", child.id())])
+                .status();
+            let _ = child.wait();
+            break false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(
+        finished,
+        "reading a large .claude.json took over {budget:?}"
+    );
+    let out = child.wait_with_output().expect("output");
+    assert_eq!(out.status.code(), Some(0));
+    let profile = between_marks(&out.stdout).expect("marks");
+    assert_eq!(
+        account_of("claude-code", b"{}", Some(profile)),
+        Some(format!("{account} {org}"))
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn ssh_scripts_write_whole_files_keep_the_first_backup_and_read_between_marks() {

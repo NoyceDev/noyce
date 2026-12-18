@@ -825,7 +825,10 @@ fn remote_file(item: &str) -> &'static str {
 /// `oauthAccount` of Claude Code's `.claude.json` (in `CLAUDE_CONFIG_DIR` when set, else the home
 /// folder), as `{"oauthAccount":{"accountUuid":..,"organizationUuid":..}}`, each `null` unless
 /// shaped like an id: the rest of that file stays there. Braces inside strings (escapes dropped
-/// first) are taken out, so a name like `Acme {Labs}` does not end the object. Exit 3: no such
+/// first) are taken out, so a name like `Acme {Labs}` does not end the object. Every step takes
+/// time in step with the file, also in BusyBox and mawk (a multi-megabyte file answers well
+/// inside [`SSH_TIMEOUT`]): escapes go line by line, before the lines are joined (an escape never
+/// spans one), and each string is its own awk record, as editing fields of one long record is not. Exit 3: no such
 /// file; 4: `item` names its account in its sign-in file, or names none; 5: not readable.
 fn profile_script(item: &str) -> String {
     if item != "claude-code" {
@@ -834,7 +837,7 @@ fn profile_script(item: &str) -> String {
     r#"f=${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json
 [ -e "$f" ] || exit 3
 [ -f "$f" ] && [ -r "$f" ] || exit 5
-o=$(tr -d '\n' < "$f" | sed 's/\\.//g' | awk -F'"' -v OFS='"' '{for(i=2;i<=NF;i+=2)gsub(/[{}]/,"",$i)}1' | grep -o '"oauthAccount"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n 1)
+o=$(sed 's/\\.//g' < "$f" | tr -d '\n' | awk 'BEGIN{RS="\"";ORS="\""}NR%2==0{gsub(/[{}]/,"")}1' | grep -o '"oauthAccount"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n 1)
 v() { printf '%s' "$o" | grep -o "\"$1\"[[:space:]]*:[[:space:]]*\"[0-9A-Fa-f-]*\"" | head -n 1 | sed 's/.*:[[:space:]]*//'; }
 a=$(v accountUuid); g=$(v organizationUuid)
 printf '\036NOYCE-SIGN-IN\036{"oauthAccount":{"accountUuid":%s,"organizationUuid":%s}}\036NOYCE-END\036' "${a:-null}" "${g:-null}""#
