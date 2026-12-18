@@ -1,7 +1,7 @@
 // Noyce Progressive Web App Service Worker
 // Bump the name whenever cached assets change look (icons, marks, images): activating a new
 // worker deletes every older cache, so returning visitors and the phone app see the new ones.
-const CACHE_NAME = 'noyce-pwa-v3';
+const CACHE_NAME = 'noyce-pwa-v4';
 const PRECACHE_ASSETS = [
   '/',
   '/console',

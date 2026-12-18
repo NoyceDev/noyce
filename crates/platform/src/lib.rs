@@ -803,11 +803,44 @@ pub fn hide_input() -> EchoOff {
 
 pub use echo::EchoOff;
 
+impl EchoOff {
+    /// Whether echo is really off. False when standard input is not a terminal or console, such
+    /// as a pipe or Git Bash's mintty on Windows, where typed text still shows.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+#[cfg(test)]
+mod echo_tests {
+    #[test]
+    fn hiding_input_reports_inactive_when_stdin_is_not_a_terminal() {
+        // Run in a child with stdin from nothing, so the test never touches a real terminal.
+        if std::env::var_os("NOYCE_ECHO_TEST").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().expect("exe"))
+                .args([
+                    "echo_tests::hiding_input_reports_inactive_when_stdin_is_not_a_terminal",
+                    "--exact",
+                ])
+                .env("NOYCE_ECHO_TEST", "1")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("child");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{stdout}");
+            assert!(stdout.contains("1 passed"), "the child must run: {stdout}");
+            return;
+        }
+        assert!(!super::hide_input().is_active());
+    }
+}
+
 #[cfg(unix)]
 #[allow(unsafe_code)]
 mod echo {
     /// Restores terminal echo when dropped. See [`super::hide_input`].
-    pub struct EchoOff(Option<libc::termios>);
+    pub struct EchoOff(pub(crate) Option<libc::termios>);
 
     impl EchoOff {
         pub(crate) fn new() -> Self {
@@ -850,7 +883,7 @@ mod echo {
     const ENABLE_ECHO_INPUT: u32 = 0x4;
 
     /// Restores console echo when dropped. See [`super::hide_input`].
-    pub struct EchoOff(Option<(isize, u32)>);
+    pub struct EchoOff(pub(crate) Option<(isize, u32)>);
 
     impl EchoOff {
         pub(crate) fn new() -> Self {

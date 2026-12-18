@@ -28,7 +28,7 @@ export default function CliSignIn() {
         </header>
         {code && <CopyCommand command={code} label="code" />}
         {returned?.error && <div className="sp-auth-feedback sp-auth-error" role="alert">GitHub or your account did not finish the sign-in, or it was cancelled.</div>}
-        {code && <p className="pm-picker-note">Do not share this code. Noyce never asks for it anywhere but your own terminal.</p>}
+        {code && <p className="pm-picker-note">Do not share this code. Noyce never asks for it anywhere but your own terminal. If you did not just run noyce account login yourself, close this page and do not give this code to anyone.</p>}
       </section>
     </div>
   );

@@ -124,13 +124,14 @@ pub(super) async fn auth_signin_handler(
     let session = response
         .json::<Value>()
         .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     complete_cloud_sign_in(&session).await?;
     Ok(Json(json!({"success":true})))
 }
 
 /// Saves a Supabase session. Signing in turns nothing on by itself: Remote and the account
-/// sharing switches stay as they were until the person changes them in Settings.
+/// sharing switches stay as they were until the person changes them in Settings. A reply with
+/// no user or access token is `UNPROCESSABLE_ENTITY`, so it is not reported as unreachable.
 async fn complete_cloud_sign_in(session: &Value) -> Result<(), StatusCode> {
     if session
         .pointer("/user/id")
@@ -138,7 +139,7 @@ async fn complete_cloud_sign_in(session: &Value) -> Result<(), StatusCode> {
         .is_none()
         || session["access_token"].as_str().is_none()
     {
-        return Err(StatusCode::BAD_GATEWAY);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     crate::sync::save_cloud_session(&session_file_path(), session)
         .await
@@ -252,6 +253,9 @@ pub(super) async fn auth_callback_handler(
     callback_page(finish_pending_oauth(code).await.is_ok())
 }
 
+/// The account service answered, but not with a session this version understands.
+const UNREADABLE_SESSION: &str = "Your account answered with a session this version of Noyce cannot read. Update Noyce, then run `noyce account login` again.";
+
 /// `noyce account login`: finishes the pending out-of-band sign-in with the code the person
 /// pasted from the website page. Errors carry a sentence the CLI shows as is.
 pub(super) async fn auth_oauth_finish_handler(
@@ -269,7 +273,7 @@ pub(super) async fn auth_oauth_finish_handler(
         ),
         Err(StatusCode::GONE) => (
             StatusCode::GONE,
-            "No sign-in is waiting: it started more than 10 minutes ago, or another sign-in on this computer replaced it. Run `noyce account login` again.",
+            "No sign-in is waiting: it expired, or another sign-in on this computer replaced it. Run `noyce account login` again.",
         ),
         Err(StatusCode::UNAUTHORIZED) => (
             StatusCode::UNAUTHORIZED,
@@ -279,6 +283,9 @@ pub(super) async fn auth_oauth_finish_handler(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Signed in, but this computer could not save the session. Check that the Noyce data folder is writable, then run `noyce account login` again.",
         ),
+        Err(StatusCode::UNPROCESSABLE_ENTITY) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, UNREADABLE_SESSION)
+        }
         Err(_) => (
             StatusCode::BAD_GATEWAY,
             "Noyce could not reach your account. Check your internet connection, then run `noyce account login` again.",
@@ -322,7 +329,7 @@ async fn finish_pending_oauth(code: &str) -> Result<(), StatusCode> {
         .map_err(|_| StatusCode::BAD_GATEWAY)?
         .json::<Value>()
         .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     complete_cloud_sign_in(&session).await
 }
 
@@ -421,14 +428,21 @@ mod tests {
                 "/auth/v1/token",
                 axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
                     let verifier = body["code_verifier"].as_str().unwrap_or_default();
-                    if body["auth_code"] == "good-code" && verifier.len() == 64 {
-                        Ok(axum::Json(json!({
-                            "access_token": "synthetic",
-                            "refresh_token": "synthetic",
-                            "user": {"id": "70000000-0000-0000-0000-000000000007", "email": "cli@example.com"}
-                        })))
-                    } else {
-                        Err(StatusCode::BAD_REQUEST)
+                    let session = json!({
+                        "access_token": "synthetic",
+                        "refresh_token": "synthetic",
+                        "user": {"id": "70000000-0000-0000-0000-000000000007", "email": "cli@example.com"}
+                    });
+                    // Password sign-ins pick the account service's answer by address.
+                    match body["email"].as_str() {
+                        Some("busy@example.com") => (StatusCode::TOO_MANY_REQUESTS, axum::Json(json!({}))),
+                        Some("down@example.com") => (StatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({}))),
+                        Some("odd@example.com") => (StatusCode::OK, axum::Json(json!({"user": {}}))),
+                        Some(_) => (StatusCode::BAD_REQUEST, axum::Json(json!({}))),
+                        None if body["auth_code"] == "good-code" && verifier.len() == 64 => {
+                            (StatusCode::OK, axum::Json(session))
+                        }
+                        None => (StatusCode::BAD_REQUEST, axum::Json(json!({}))),
                     }
                 }),
             );
@@ -488,6 +502,18 @@ mod tests {
         };
         let start = json!({"provider": "github", "out_of_band": true});
         let finish = |code: &str| json!({ "code": code });
+
+        // Password sign-in: say why it failed, never "could not reach" for a refusal.
+        for (email, expected) in [
+            ("busy@example.com", StatusCode::TOO_MANY_REQUESTS),
+            ("down@example.com", StatusCode::BAD_GATEWAY),
+            ("odd@example.com", StatusCode::UNPROCESSABLE_ENTITY),
+            ("wrong@example.com", StatusCode::UNAUTHORIZED),
+        ] {
+            let body = json!({"email": email, "password": "synthetic"});
+            let (status, _) = send("POST", "/api/v1/auth/signin", body).await;
+            assert_eq!(status, expected, "{email}");
+        }
 
         // Nothing started: the person is told to start again.
         let (status, body) = send("POST", "/api/v1/auth/oauth/finish", finish("good-code")).await;

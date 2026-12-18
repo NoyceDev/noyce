@@ -2162,16 +2162,17 @@ fn returns_to_code_page(url: &str) -> bool {
     })
 }
 
-/// Asks for a password and reads it with echo off. Ctrl+C turns echo back on before exiting.
+/// Asks for a password and reads it with echo off. Ctrl+C turns echo back on before exiting,
+/// and from then on still exits 130.
 async fn read_password(prompt: &str) -> Result<String> {
-    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+    let echo = noyce_platform::hide_input();
+    if !echo.is_active() {
         eprintln!(
-            "This is not a terminal, so the password will show as you type. In Git Bash on Windows, run `winpty noyce account login --email ADDRESS`, or sign in with GitHub using `noyce account login`."
+            "Echo cannot be turned off here, so the password will show as you type. In Git Bash on Windows, run `winpty noyce account login --email ADDRESS`, or sign in with GitHub using `noyce account login`."
         );
     }
     print!("{prompt}");
     std::io::Write::flush(&mut std::io::stdout())?;
-    let echo = noyce_platform::hide_input();
     let read = tokio::task::spawn_blocking(|| {
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).map(|_| line)
@@ -2186,6 +2187,12 @@ async fn read_password(prompt: &str) -> Result<String> {
     };
     drop(echo);
     println!();
+    // The handler above stays installed and would swallow Ctrl+C for the rest of the run.
+    tokio::spawn(async {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            std::process::exit(130);
+        }
+    });
     Ok(line??.trim_end_matches(['\r', '\n']).to_owned())
 }
 
@@ -2215,7 +2222,14 @@ async fn cmd_account(action: AccountAction) -> Result<()> {
             return Ok(());
         }
         AccountAction::Login { email: Some(email) } => {
+            // Check the daemon accepts this CLI first, so a later 401 can only mean the password.
+            let reply = request(reqwest::Method::GET, "/api/v1/auth/session").send();
+            daemon_reply(reply.await.context(HOST_UNREACHABLE)?).await?;
             let password = read_password(&format!("Password for {email}: ")).await?;
+            anyhow::ensure!(
+                !password.is_empty(),
+                "No password entered. Run `noyce account login --email {email}` again."
+            );
             let response = request(reqwest::Method::POST, "/api/v1/auth/signin")
                 .json(&serde_json::json!({"email": email, "password": password}))
                 .send()
@@ -2233,6 +2247,9 @@ async fn cmd_account(action: AccountAction) -> Result<()> {
                 }
                 reqwest::StatusCode::INTERNAL_SERVER_ERROR => anyhow::bail!(
                     "Signed in, but this computer could not save the session. Check that the Noyce data folder is writable, then retry."
+                ),
+                reqwest::StatusCode::UNPROCESSABLE_ENTITY => anyhow::bail!(
+                    "Your account answered with a session this version of Noyce cannot read. Update Noyce, then retry."
                 ),
                 reqwest::StatusCode::BAD_GATEWAY | reqwest::StatusCode::SERVICE_UNAVAILABLE => {
                     anyhow::bail!(
