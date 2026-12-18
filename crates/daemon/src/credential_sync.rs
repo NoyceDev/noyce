@@ -789,7 +789,7 @@ impl Machine for Ssh {
 
 /// `wsl.exe` arguments that run `script` with `args` in `distro`, in a login `sh` as over SSH.
 /// `None` for an unsafe distro name.
-fn wsl_args(distro: &str, script: &str, args: &[&str]) -> Option<Vec<String>> {
+pub(crate) fn wsl_args(distro: &str, script: &str, args: &[&str]) -> Option<Vec<String>> {
     if !noyce_pty::wsl::valid_distro(distro) {
         return None;
     }
@@ -802,7 +802,7 @@ fn wsl_args(distro: &str, script: &str, args: &[&str]) -> Option<Vec<String>> {
 
 /// `wsl.exe` with `args`, no window, and none of this computer's variables passed in (`WSLENV`),
 /// so the distro's own `CODEX_HOME` and the like decide where its sign-ins are.
-fn wsl_exe(args: &[String]) -> std::process::Command {
+pub(crate) fn wsl_exe(args: &[String]) -> std::process::Command {
     let mut command = std::process::Command::new("wsl.exe");
     command.args(args).env_remove("WSLENV");
     #[cfg(windows)]

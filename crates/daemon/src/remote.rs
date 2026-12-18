@@ -1366,14 +1366,30 @@ pub(crate) async fn dispatch_with_origin(
     response
 }
 
-/// Refuses a Remote request about a chat that is not shared (see `remote_scope::remote_refusal`).
+/// Refuses a Remote request about a chat that is not shared, or that names a folder outside the
+/// known projects (see `remote_scope::remote_refusal`). A folder on an SSH machine or in WSL is
+/// then also checked by its real path there (`remote_scope::machine_link_refusal`).
 async fn remote_scope_refusal(db: &Arc<Mutex<Database>>, request: &Value) -> Option<Value> {
-    let request = request.clone();
-    crate::reads::read(db, move |guard| {
-        crate::remote_scope::remote_refusal(guard, &request)
+    let asked = request.clone();
+    let checked = crate::reads::read(db, move |guard| {
+        crate::remote_scope::remote_refusal(guard, &asked)
+            .ok_or_else(|| crate::remote_scope::machine_folders(guard, &asked))
     })
-    .await
-    .unwrap_or_else(|| Some(json!({"type":"error","message":"Could not check which chats are shared with Remote. Try again."})))
+    .await;
+    match checked {
+        None => Some(
+            json!({"type":"error","message":"Could not check which chats are shared with Remote. Try again."}),
+        ),
+        Some(Ok(refusal)) => Some(refusal),
+        Some(Err(folders)) if folders.is_empty() => None,
+        Some(Err(folders)) => {
+            let kind = request
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            crate::remote_scope::machine_link_refusal(kind, folders).await
+        }
+    }
 }
 
 async fn dispatch_request(
