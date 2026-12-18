@@ -370,9 +370,14 @@ pub(crate) fn known_folders(db: &Database) -> Vec<String> {
     }
     for session in crate::ssh_remote::load_sessions(db) {
         if let Some(target) = targets.iter().find(|t| t.id == session.target_id) {
-            known.push(crate::project_trust::normalize(
-                &crate::ssh_remote::workspace_label(target, &session.folder),
-            ));
+            // A worktree chat's repository too: it is the project the chat is listed under and
+            // the folder whose trust covers it.
+            let repo = session.worktree.as_ref().map(|tree| tree.repo.as_str());
+            for folder in std::iter::once(session.folder.as_str()).chain(repo) {
+                known.push(crate::project_trust::normalize(
+                    &crate::ssh_remote::workspace_label(target, folder),
+                ));
+            }
         }
     }
     known
