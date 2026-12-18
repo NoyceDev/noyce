@@ -24,12 +24,21 @@ const AGENTS: [string, string][] = [['all', 'All agents'], ['claude-code', 'Clau
 const STATES: [string, string][] = [['all', 'Any status'], ['running', 'Running'], ['waiting', 'Needs you']];
 
 // One project's chats. `owner` is the project they belong to, when the project list has it.
-type Group = { key: string; project: string; owner?: Project; chats: Chat[]; latest: number; where?: string };
+// `where` tells it from a same-named project ("build-vm", "~/oss"); `at` says it in a sentence ("on build-vm", "in ~/oss").
+type Group = { key: string; project: string; owner?: Project; chats: Chat[]; latest: number; where?: string; at?: string };
 
 /** Where a project's folder lives, to tell apart projects that share a name. */
 function placeName(p?: Project): string {
   if (!p) return '';
   return p.place?.kind === 'ssh' ? p.place.machine : p.place?.kind === 'wsl' ? p.place.distro : 'this computer';
+}
+
+/** The folder a project sits in, a home folder shortened to ~ (also in WSL), to tell apart
+ * same-named projects in one place. */
+function parentFolder(p?: Project): string {
+  const folder = p?.folder.replace(/[\\/]+$/, '') ?? '';
+  const parent = folder.slice(0, Math.max(0, folder.lastIndexOf('/'), folder.lastIndexOf('\\')));
+  return parent.replace(/^(?:[A-Za-z]:|\\\\[^\\]+\\[^\\]+)?[\\/](?:Users|home)[\\/][^\\/]+/i, '~');
 }
 
 
@@ -124,11 +133,22 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
     const isTemp = (g: Group) => isHiddenProject(g.project);
     const isArchived = (g: Group) => Boolean(g.owner?.archived);
     const shown = all.filter((g) => (showTemp || !isTemp(g)) && (showArchived || !isArchived(g)));
-    // A name two shown projects share gets where each lives: "noyce · this computer", "noyce · build-vm".
+    // A name two shown projects share gets where each lives: "noyce · this computer", "noyce · build-vm";
+    // two in one place get the folder each sits in: "api · ~/oss", "api · ~/work".
     const named = new Map<string, number>();
-    for (const g of shown) named.set(g.project, (named.get(g.project) ?? 0) + 1);
+    const placed = new Map<string, number>();
+    for (const g of shown) {
+      named.set(g.project, (named.get(g.project) ?? 0) + 1);
+      const key = `${g.project}\n${placeName(g.owner)}`;
+      placed.set(key, (placed.get(key) ?? 0) + 1);
+    }
     return {
-      groups: shown.map((g) => ({ ...g, where: (named.get(g.project) ?? 0) > 1 ? placeName(g.owner) : '' })),
+      groups: shown.map((g) => {
+        if ((named.get(g.project) ?? 0) < 2) return g;
+        const byFolder = (placed.get(`${g.project}\n${placeName(g.owner)}`) ?? 0) > 1;
+        const where = byFolder ? parentFolder(g.owner) : placeName(g.owner);
+        return { ...g, where, at: where && `${byFolder ? 'in' : 'on'} ${where}` };
+      }),
       hiddenTemp: showTemp ? 0 : all.filter(isTemp).length,
       hiddenArchived: showArchived ? 0 : all.filter((g) => !isTemp(g) && isArchived(g)).length,
     };
@@ -185,7 +205,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
           const isOpen = open[g.key] ?? (filtering || i < 3);
           const list = expanded[g.key] ? g.chats : g.chats.slice(0, PER_PROJECT);
           const owner = g.owner;
-          const name = g.where ? `${g.project} on ${g.where}` : g.project;
+          const name = g.at ? `${g.project} ${g.at}` : g.project;
           return (
             <div key={g.key}>
               <div className="folder-row">
@@ -257,7 +277,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
       <button type="button" className="nav-row" title={collapsed ? "Settings" : undefined} aria-label="Settings" style={{ height: 40 }} onClick={onSettings}><Icon name="settings" size={18} /><span className="nav-label">Settings</span></button>
       {confirm && (
         <Confirm
-          title={`Delete ${confirm.chats.length} ${confirm.chats.length === 1 ? 'chat' : 'chats'} in ${confirm.project}${confirm.where ? ` on ${confirm.where}` : ''}?`}
+          title={`Delete ${confirm.chats.length} ${confirm.chats.length === 1 ? 'chat' : 'chats'} in ${confirm.project}${confirm.at ? ` ${confirm.at}` : ''}?`}
           body={deleteEverywhere
             ? `Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', any running agent is stopped first,' : ''} and the agents' local history files on this computer are deleted. Your usage totals, repository files and worktrees stay in place.`
             : `Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', and any agent still running is stopped first' : ''}. Your usage totals stay the same. The agents keep their own history, and your repository files and worktrees stay in place.`}

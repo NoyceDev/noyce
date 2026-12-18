@@ -85,6 +85,39 @@ test('the setting keeps its place while it loads, then reads again soon after a 
   await expect.poll(count).toBe(3);
 });
 
+// The reads 2 s and 6 s after a change (and the 20 s poll) clear only their own error: a later
+// change's error stays until the next change (#719).
+test('a background read after a failed change keeps the change\'s error', async ({ page }) => {
+  const { answer, fail, count } = await open(page);
+  await expect.poll(count).toBe(1);
+  await answer(0, false);
+  const toggle = page.getByRole('switch', { name: 'Keep agent sign-ins the same on my machines' });
+  await toggle.click();
+  await expect.poll(count).toBe(2);
+  await answer(1, true);
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  // A second change fails before the first change's follow-up read comes due.
+  await toggle.click();
+  await expect.poll(count).toBe(3);
+  await fail(2, 'Your account did not answer.');
+  await expect(page.getByRole('alert')).toHaveText('Your account did not answer.');
+  await page.clock.runFor(2_000);
+  await expect.poll(count).toBe(4);
+  await answer(3, true);
+  await page.clock.runFor(500);
+  await expect(page.getByRole('alert')).toHaveText('Your account did not answer.');
+  // A failed read does not replace it either; the next change clears it.
+  await page.clock.runFor(4_000);
+  await expect.poll(count).toBe(5);
+  await fail(4, 'Noyce did not answer.');
+  await page.clock.runFor(500);
+  await expect(page.getByRole('alert')).toHaveText('Your account did not answer.');
+  await toggle.click();
+  await expect.poll(count).toBe(6);
+  await answer(5, false);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
 test('a desktop from before sign-in sync is told in words and not asked again', async ({ page }) => {
   const { fail, count } = await open(page);
   await expect.poll(count).toBe(1);

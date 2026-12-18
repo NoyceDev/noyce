@@ -1,6 +1,7 @@
 // Issue #709: the new chat screen opens on the message box. The last folder and agent are already
 // picked, so a returning person types and sends; every other choice is one click away.
 import path from 'node:path';
+import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page, Route } from '@playwright/test';
 import { expect, test } from './fixtures';
 
@@ -226,8 +227,55 @@ test('the agent menu names the agents not installed here, with their install com
   await more.click();
   await expect(more).toHaveAttribute('aria-expanded', 'true');
   await expect(menu.getByText('npm install -g @openai/codex')).toBeVisible();
-  await expect(menu.getByRole('button', { name: /^Copy the .*Codex install command$/ })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: /^Copy the .*Codex install command$/ })).toBeVisible();
 });
+
+for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+  test(`every install command, its Copy and Refresh are in full view and reached with the arrow keys at ${width} px (#719)`, async ({ page, openApp }) => {
+    await page.setViewportSize({ width, height });
+    await world(page, { only: ['claude'] });
+    await openApp('#/');
+    await expect(page.locator('.home .composer .bar .model-btn').first()).toContainText('Claude Code');
+    await page.locator('.home .composer .bar > button[aria-haspopup="menu"]').first().click();
+    const menu = page.getByRole('menu', { name: 'Agent' });
+    const more = menu.getByRole('menuitem', { name: /^More agents: install / });
+    await more.click();
+    const copies = menu.getByRole('menuitem', { name: /^Copy the .* install command$/ });
+    await expect(copies.first()).toBeVisible();
+    const refresh = menu.getByRole('menuitem', { name: 'Refresh' });
+    // Down from More agents reaches each Copy, then Refresh, then Limits.
+    await more.focus();
+    const reached: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press('ArrowDown');
+      reached.push(await page.evaluate(() => document.activeElement?.getAttribute('aria-label') || document.activeElement?.textContent?.trim() || ''));
+    }
+    const names = await copies.evaluateAll((all) => all.map((b) => b.getAttribute('aria-label') ?? ''));
+    expect(names.length).toBeGreaterThan(0);
+    expect(reached.slice(0, names.length + 1)).toEqual([...names, 'Refresh']);
+    // Nothing in the panel is cut off: each command sits on one line with its Copy, inside the
+    // popup (on a phone, the sheet), which scrolls.
+    const m = await box(page.locator('.menu.agent-menu'));
+    expect(m.y).toBeGreaterThanOrEqual(0);
+    expect(m.y + m.height).toBeLessThanOrEqual(height);
+    for (const line of await menu.locator('.install-line').all()) {
+      await line.scrollIntoViewIfNeeded();
+      const [c, b] = [await box(line.locator('code')), await box(line.getByRole('menuitem'))];
+      expect(b.x + b.width).toBeLessThanOrEqual(m.x + m.width);
+      expect(b.x).toBeGreaterThanOrEqual(c.x + c.width - 1);
+      expect(b.y).toBeLessThan(c.y + c.height);
+      expect(b.y + b.height).toBeGreaterThan(c.y);
+    }
+    await refresh.scrollIntoViewIfNeeded();
+    const r = await box(refresh);
+    expect(r.y).toBeGreaterThanOrEqual(m.y);
+    expect(r.y + r.height).toBeLessThanOrEqual(m.y + m.height);
+    // Only menu items, groups and separators sit in the menu (axe: aria-required-children).
+    await page.waitForTimeout(300);
+    const axe = await new AxeBuilder({ page }).include('.agent-menu').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+    expect(axe.violations).toEqual([]);
+  });
+}
 
 test('Compare with offers only the agents that can start here, terminal agents included', async ({ page, openApp }) => {
   await world(page, { only: ['claude'], terminals: [{ id: 'opencode', name: 'OpenCode', binary: 'opencode' }] });
@@ -278,7 +326,7 @@ test('in a short window the Folder menu opens past the panel up to the title bar
   await folderChip(page).click();
   const menu = page.getByRole('menu', { name: 'Folder' });
   await expect(menu).toBeVisible();
-  const [m, panel, bar, composer] = await Promise.all([box(menu), box(page.locator('main.home')), box(page.locator('.titlebar')), box(page.locator('.home .composer'))]);
+  const [m, panel, bar, composer] = await Promise.all([box(page.locator('.menu.folder-menu-pop')), box(page.locator('main.home')), box(page.locator('.titlebar')), box(page.locator('.home .composer'))]);
   // Not cut at the top of the panel around the box, and never over the title bar's window controls.
   expect(m.y).toBeLessThan(panel.y);
   expect(m.y).toBeGreaterThanOrEqual(bar.y + bar.height);

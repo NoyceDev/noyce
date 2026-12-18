@@ -209,6 +209,8 @@ test('a new chat asked for in a project on a machine that cannot take one stays 
   await expect(page.locator('.home .notice[role="status"]')).toContainText('New chats cannot start on devbox now. Offline at the last Test.');
   await send(page);
   await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled();
+  // The disabled Send says why, for a screen reader too.
+  await expect(page.getByRole('button', { name: 'Send' })).toHaveAccessibleDescription(/^New chats cannot start on devbox now\. Offline at the last Test\./);
   await page.waitForTimeout(500);
   expect(seen.sshLaunches).toEqual([]);
   expect(seen.launches).toEqual([]);
@@ -222,6 +224,7 @@ test('an old link to a folder in a distro that is not registered keeps it and sa
   await expect(folderChip(page)).toContainText('shop');
   await expect(page.locator('.home .notice[role="status"]')).toContainText('New chats cannot start in WSL: Ubuntu-22.04: that distribution is not installed on this computer, or WSL is off.');
   await send(page);
+  await expect(page.getByRole('button', { name: 'Send' })).toHaveAccessibleDescription(/^New chats cannot start in WSL: Ubuntu-22.04/);
   await page.waitForTimeout(500);
   expect(seen.launches).toEqual([]);
 });
@@ -255,13 +258,15 @@ for (const [width, height] of [[1280, 720], [1440, 900], [375, 740]] as const) {
     await folderChip(page).click();
     const menu = page.getByRole('menu', { name: 'Folder' });
     await expect(menu.getByRole('menuitemradio', { name: 'gpu-box' })).toHaveCount(1);
-    const box = await menu.boundingBox();
+    // The popup (on a phone, the sheet) holds the menu under its title and scrolls.
+    const pop = page.locator('.menu.folder-menu-pop');
+    const box = await pop.boundingBox();
     if (!box) throw new Error('no menu');
     expect(box.y).toBeGreaterThanOrEqual(0);
     expect(box.y + box.height).toBeLessThanOrEqual(height);
     // Every row can be reached: the menu scrolls inside, from its header to the last machine.
     const radio = (name: string | RegExp) => menu.getByRole('menuitemradio', { name });
-    for (const row of [menu.locator('.menu-head'), radio('site-1'), radio('site-8'), menu.getByRole('menuitem', { name: 'Browse folders...' }),
+    for (const row of [pop.locator('.menu-head'), radio('site-1'), radio('site-8'), menu.getByRole('menuitem', { name: 'Browse folders...' }),
       menu.getByRole('menuitem', { name: 'Start from a repository...' }), radio('This computer'), radio(/gpu-box/)]) {
       await row.scrollIntoViewIfNeeded();
       const b = await row.boundingBox();
