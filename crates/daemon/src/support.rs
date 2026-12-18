@@ -395,8 +395,29 @@ pub(crate) fn keep_tail(text: &str, limit: usize) -> String {
     )
 }
 
-/// The newest log text from the Noyce logs folder, redacted. Empty files and other file types are
-/// skipped. Returns the text and how many files it came from.
+/// Most bytes read from the end of one log file: enough to fill the budget after noise is dropped.
+const LOG_READ_BYTES: u64 = 4 * LOG_TAIL_BYTES as u64;
+
+/// A Chromium log line (`[pid:tid:MMDD/HHMMSS.mmm:ERROR:file(line)] ...`), such as the GPU and
+/// disk cache errors an extra desktop-app start wrote into older daemon logs.
+fn is_chromium_line(line: &str) -> bool {
+    line.starts_with('[')
+        && line
+            .get(..64)
+            .unwrap_or(line)
+            .split(']')
+            .next()
+            .is_some_and(|head| {
+                [":ERROR:", ":WARNING:", ":INFO:", ":VERBOSE"]
+                    .iter()
+                    .any(|level| head.contains(level))
+            })
+}
+
+/// The newest log text from the Noyce logs folder, redacted: the daemon's own logs first, then the
+/// other files, newest first. Chromium noise is left out and counted. Only the end of each file is
+/// read. Empty files and other file types are skipped. Returns the text and how many files it
+/// came from.
 #[must_use]
 pub(crate) fn collect_logs(logs_dir: &Path, keep_email: Option<&str>) -> (String, usize) {
     let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(logs_dir)
@@ -410,21 +431,54 @@ pub(crate) fn collect_logs(logs_dir: &Path, keep_email: Option<&str>) -> (String
         })
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
-    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let is_daemon = |path: &Path| {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("daemon"))
+    };
+    files.sort_by_key(|(modified, path)| (!is_daemon(path), std::cmp::Reverse(*modified)));
     let mut budget = LOG_TAIL_BYTES;
     let mut sections = Vec::new();
     for (_, path) in files {
         if budget == 0 {
             break;
         }
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(size) = std::fs::metadata(&path).map(|meta| meta.len()) else {
             continue;
         };
-        if bytes.is_empty() {
+        let start = size.saturating_sub(LOG_READ_BYTES);
+        let Ok(chunk) = noyce_platform::read_from_offset_limited(&path, start, LOG_READ_BYTES)
+        else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&chunk.bytes);
+        // A read that starts mid-file starts mid-line: drop that partial line.
+        let text = if start > 0 {
+            text.split_once('\n').map_or("", |(_, rest)| rest)
+        } else {
+            &text
+        };
+        let mut noise = 0usize;
+        let kept: String = text
+            .split_inclusive('\n')
+            .filter(|line| {
+                let chromium = is_chromium_line(line);
+                noise += usize::from(chromium);
+                !chromium
+            })
+            .collect();
+        if kept.trim().is_empty() && noise == 0 {
             continue;
         }
-        let text = String::from_utf8_lossy(&bytes);
-        let tail = keep_tail(&text, budget);
+        let mut tail = keep_tail(&kept, budget);
+        if start > 0 && tail.len() == kept.len() {
+            tail = format!(
+                "[Older lines were left out to keep this under {} KB.]\n{tail}",
+                LOG_TAIL_BYTES / 1024
+            );
+        }
+        if noise > 0 {
+            tail = format!("[{noise} lines of Chromium cache messages were left out.]\n{tail}");
+        }
         budget = budget.saturating_sub(tail.len());
         let name = path
             .file_name()
