@@ -216,11 +216,11 @@ fn hook_does_not_wait_when_the_daemon_says_nobody_can_answer() {
     assert!(elapsed < Duration::from_secs(3));
 }
 
-/// An edit names the file it writes by its real path where the hook runs (links followed, in
-/// WSL too), so the daemon can tell whether it stays inside the project.
+/// An edit names the file it writes as Claude Code gives it: the hook reads nothing from disk
+/// before its 50 ms connect budget (invariant 3), and the daemon reads the real path itself.
 #[cfg(unix)]
 #[test]
-fn an_edit_names_its_file_by_its_real_path() {
+fn an_edit_names_its_file_as_given() {
     let home = tempfile::tempdir().expect("home");
     let real = home.path().canonicalize().expect("real");
     std::fs::create_dir_all(real.join("outside")).expect("outside");
@@ -236,7 +236,7 @@ fn an_edit_names_its_file_by_its_real_path() {
     let (_, ok, _) = run_hook(home.path(), &edit.to_string());
     assert!(ok);
     let seen = daemon.join().expect("daemon");
-    let expected = serde_json::json!([real.join("outside").join("new.txt")]).to_string();
+    let expected = serde_json::json!([real.join("link").join("new.txt")]).to_string();
     assert!(
         seen[0].contains(&format!("\"paths\":{expected}")),
         "{}",

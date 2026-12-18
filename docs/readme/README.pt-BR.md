@@ -40,13 +40,15 @@ Noyce, the open-source Agentic Development Environment (ambiente de desenvolvime
 
 | Plataforma | Obter o Noyce |
 | :--- | :--- |
+| **macOS, Linux** (sem avisos) | `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, depois `noyce console` abre o Noyce no navegador |
+| **Qualquer plataforma** (sem avisos) | `npm install -g @noycedev/cli`, depois `noyce console` |
 | **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`, depois `noyce console` |
 | **Scoop** (app de desktop do Windows) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`, depois `scoop install noyce` |
 | **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM, compilado nativamente para ARM64); instalação por usuário, sem pedir permissão de administrador, e se atualiza sozinho |
-| **macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), na [versão mais recente](https://noyce.dev/downloads) |
-| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, na [versão mais recente](https://noyce.dev/downloads) |
+| **App de desktop para macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), na [versão mais recente](https://noyce.dev/downloads) |
+| **App de desktop para Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, na [versão mais recente](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 ou superior; permita instalações pelo navegador quando solicitado) |
-| **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, ou os arquivos da CLI e o `SHA256SUMS` na página de versões |
+| **Arquivos da CLI** | Os arquivos da CLI e o `SHA256SUMS` na página de versões |
 
 Cada arquivo aparece com a sua soma SHA-256 em [noyce.dev/downloads](https://noyce.dev/downloads).
 

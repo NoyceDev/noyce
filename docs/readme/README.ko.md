@@ -40,13 +40,15 @@ Noyce, the open-source Agentic Development Environment(오픈 소스 에이전�
 
 | 플랫폼 | Noyce 받기 |
 | :--- | :--- |
+| **macOS, Linux** (경고 없음) | `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, 그다음 `noyce console`로 브라우저에서 Noyce를 엽니다 |
+| **모든 플랫폼** (경고 없음) | `npm install -g @noycedev/cli`, 그다음 `noyce console` |
 | **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`, 그다음 `noyce console` |
 | **Scoop** (Windows 데스크톱 앱) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`, 그다음 `scoop install noyce` |
 | **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM, ARM64용 네이티브 빌드). 사용자 단위 설치, 관리자 권한 불필요, 자동 업데이트 |
-| **macOS** | `Noyce-<version>-arm64.dmg` (Apple 실리콘), `Noyce-<version>-x64.dmg` (Intel), 받는 곳: [최신 릴리스](https://noyce.dev/downloads) |
-| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 받는 곳: [최신 릴리스](https://noyce.dev/downloads) |
+| **macOS 데스크톱 앱** | `Noyce-<version>-arm64.dmg` (Apple 실리콘), `Noyce-<version>-x64.dmg` (Intel), 받는 곳: [최신 릴리스](https://noyce.dev/downloads) |
+| **Linux 데스크톱 앱** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 받는 곳: [최신 릴리스](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 이상, 브라우저가 물어보면 설치를 허용하세요) |
-| **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, 또는 릴리스 페이지의 CLI 압축 파일과 `SHA256SUMS` |
+| **CLI 압축 파일** | 릴리스 페이지의 CLI 압축 파일과 `SHA256SUMS` |
 
 모든 파일과 SHA-256 체크섬은 다음 페이지에 나열되어 있습니다: [noyce.dev/downloads](https://noyce.dev/downloads).
 

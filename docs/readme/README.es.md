@@ -40,13 +40,15 @@ Noyce, the open-source Agentic Development Environment (entorno de desarrollo co
 
 | Plataforma | Obtener Noyce |
 | :--- | :--- |
+| **macOS, Linux** (sin avisos) | `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, luego `noyce console` abre Noyce en tu navegador |
+| **Cualquier plataforma** (sin avisos) | `npm install -g @noycedev/cli`, luego `noyce console` |
 | **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`, luego `noyce console` |
 | **Scoop** (app de escritorio de Windows) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`, luego `scoop install noyce` |
 | **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM, compilado de forma nativa para ARM64); instalación por usuario, sin pedir permisos de administrador, se actualiza sola |
-| **macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), desde la [última versión](https://noyce.dev/downloads) |
-| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, desde la [última versión](https://noyce.dev/downloads) |
+| **App de escritorio para macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), desde la [última versión](https://noyce.dev/downloads) |
+| **App de escritorio para Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, desde la [última versión](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 o posterior; permite las instalaciones desde tu navegador cuando te lo pida) |
-| **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, o los archivos de la CLI y `SHA256SUMS` en la página de versiones |
+| **Archivos de la CLI** | Los archivos de la CLI y `SHA256SUMS` en la página de versiones |
 
 Cada archivo aparece con su suma SHA-256 en [noyce.dev/downloads](https://noyce.dev/downloads).
 

@@ -40,13 +40,15 @@ Noyce, the open-source Agentic Development Environment(オープンソースの�
 
 | プラットフォーム | Noyce を入手 |
 | :--- | :--- |
+| **macOS, Linux** (警告なし) | `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`、続けて `noyce console` でブラウザーに Noyce が開きます |
+| **すべてのプラットフォーム** (警告なし) | `npm install -g @noycedev/cli`、続けて `noyce console` |
 | **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`、続けて `noyce console` |
 | **Scoop** (Windows デスクトップアプリ) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`、続けて `scoop install noyce` |
 | **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM、ARM64 向けのネイティブビルド)。ユーザー単位のインストールで管理者権限は不要、更新は自動 |
-| **macOS** | `Noyce-<version>-arm64.dmg` (Apple シリコン), `Noyce-<version>-x64.dmg` (Intel), 入手先: [最新リリース](https://noyce.dev/downloads) |
-| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 入手先: [最新リリース](https://noyce.dev/downloads) |
+| **macOS デスクトップアプリ** | `Noyce-<version>-arm64.dmg` (Apple シリコン), `Noyce-<version>-x64.dmg` (Intel), 入手先: [最新リリース](https://noyce.dev/downloads) |
+| **Linux デスクトップアプリ** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 入手先: [最新リリース](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 以降。ブラウザーで求められたらインストールを許可してください) |
-| **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, またはリリースページの CLI アーカイブと `SHA256SUMS` |
+| **CLI アーカイブ** | リリースページの CLI アーカイブと `SHA256SUMS` |
 
 各ファイルの SHA-256 チェックサムは次のページに掲載しています: [noyce.dev/downloads](https://noyce.dev/downloads).
 

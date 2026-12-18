@@ -35,7 +35,7 @@ pub struct AcpPermissionRequest {
     pub allow_option_id: Option<String>,
     /// Option id to select when denied.
     pub deny_option_id: Option<String>,
-    /// The files the tool call names (`toolCall.locations`), for an edit.
+    /// The files the tool call names (`toolCall.locations` and its diffs' `path`), for an edit.
     pub paths: Vec<String>,
 }
 
@@ -94,12 +94,12 @@ pub fn parse_permission_request(msg: &Value) -> Option<AcpPermissionRequest> {
         summary: redact_summary(&tool, title),
         allow_option_id: allow_once,
         deny_option_id: reject_once.or(reject_any),
-        paths: tool_call
-            .get("locations")
-            .and_then(Value::as_array)
-            .into_iter()
+        // Diff items name the file they write too (`content[].path`).
+        paths: ["locations", "content"]
+            .iter()
+            .filter_map(|key| tool_call.get(*key).and_then(Value::as_array))
             .flatten()
-            .filter_map(|location| location.get("path").and_then(Value::as_str))
+            .filter_map(|item| item.get("path").and_then(Value::as_str))
             .map(str::to_owned)
             .collect(),
     })
@@ -304,6 +304,24 @@ mod tests {
         });
         let req = parse_permission_request(&raw).expect("acp request");
         assert_eq!(req.paths, ["/p/src/a.rs", "/p/b.rs"]);
+    }
+
+    /// Antigravity's diff items name the file they write too, so one outside the project is
+    /// checked even when `locations` does not list it.
+    #[test]
+    fn an_edit_names_the_files_its_diffs_write() {
+        let raw = json!({
+            "jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
+            "params": { "toolCall": { "kind": "edit", "title": "Edit",
+                "locations": [{ "path": "/p/src/a.rs" }],
+                "content": [
+                    { "type": "diff", "path": "/home/me/.bashrc", "oldText": "", "newText": "x" },
+                    { "type": "content", "content": { "type": "text", "text": "note" } }
+                ] },
+                "options": [{ "optionId": "ok", "kind": "allow_once" }] }
+        });
+        let req = parse_permission_request(&raw).expect("acp request");
+        assert_eq!(req.paths, ["/p/src/a.rs", "/home/me/.bashrc"]);
     }
 
     #[test]

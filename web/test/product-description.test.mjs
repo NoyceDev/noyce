@@ -36,9 +36,9 @@ test('packages, store manifests and installers repeat the description word for w
   for (const file of files) assert.ok(read(file).includes(branding.description), `${file} does not contain "${branding.description}"`);
 });
 
-test('the Homebrew formula desc is the description without its leading name', () => {
-  // Homebrew's audit rejects a desc that starts with the formula name, so only "Noyce, " is dropped.
-  const desc = branding.description.replace(`${branding.productName}, the`, 'The');
+test('the Homebrew formula desc is the description without its leading name and article', () => {
+  // Homebrew's audit rejects a desc that starts with the formula name or an article, so only "Noyce, the " is dropped.
+  const desc = branding.description.replace(`${branding.productName}, the o`, 'O');
   assert.ok(read('scripts/release/package-managers.mjs').includes(`\n  desc "${desc}"\n`), `the Homebrew desc is not "${desc}"`);
 });
 
