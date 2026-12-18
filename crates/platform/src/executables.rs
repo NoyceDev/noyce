@@ -2,6 +2,18 @@
 
 use std::path::Path;
 
+/// Settings for every git Noyce runs in a project: no file-system monitor daemon and no
+/// background gc or maintenance, which would outlive the command and keep the folder in use (a
+/// worktree could then not be removed on Windows).
+pub const GIT_NO_BACKGROUND: [&str; 6] = [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "gc.autoDetach=false",
+    "-c",
+    "maintenance.autoDetach=false",
+];
+
 /// Builds a shell-free command line for the distro that owns a WSL repository.
 ///
 /// # Errors
@@ -42,6 +54,9 @@ pub fn wsl_workspace_argv(
         ]);
     }
     argv.push(program.into());
+    if program == "git" {
+        argv.extend(GIT_NO_BACKGROUND.map(String::from));
+    }
     for arg in args {
         let translated = if program == "git" && args.contains(&"worktree") {
             if let Some((target, path)) = noyce_core::wsl::unc_to_linux(arg) {
@@ -101,6 +116,9 @@ pub fn workspace_command(
         }
     }
     let mut command = std::process::Command::new(program);
+    if program == "git" {
+        command.args(GIT_NO_BACKGROUND);
+    }
     command.args(args).current_dir(dir);
     #[cfg(windows)]
     {
@@ -676,6 +694,29 @@ Add-Type -Name NoyceConsoleProbe -Namespace Tests -MemberDefinition '[System.Run
                 .iter()
                 .any(|arg| arg == "sh" || arg.contains("safe.directory"))
         );
+    }
+
+    /// No git Noyce runs in a project starts a daemon that would keep the folder in use.
+    #[test]
+    fn git_in_a_project_never_starts_background_daemons() {
+        let dir = tempfile::tempdir().expect("dir");
+        let command = workspace_command("git", dir.path(), &["status"]).expect("git");
+        let args: Vec<_> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[..6], GIT_NO_BACKGROUND);
+        assert_eq!(args[6..], ["status"]);
+        let (_, argv) = wsl_workspace_argv(
+            "git",
+            Path::new(r"\\wsl$\Ubuntu\repo"),
+            &["--no-pager", "status"],
+        )
+        .expect("valid")
+        .expect("WSL");
+        let git = argv.iter().position(|arg| arg == "git").expect("git");
+        assert_eq!(argv[git + 1..git + 7], GIT_NO_BACKGROUND);
+        assert!(argv.iter().any(|arg| arg == "GIT_OPTIONAL_LOCKS=0"));
     }
 
     #[test]

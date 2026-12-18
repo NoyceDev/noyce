@@ -590,6 +590,7 @@ fn git(args: &[&str], cwd: Option<&Path>, scratch: &Path) -> Result<String> {
     let stderr = fs::File::create(&err_path).map_err(io_failure("run git"))?;
     let mut command = Process::new("git");
     command
+        .args(noyce_platform::executables::GIT_NO_BACKGROUND)
         .args([
             "-c",
             "protocol.ext.allow=never",

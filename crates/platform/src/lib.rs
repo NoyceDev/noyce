@@ -210,7 +210,10 @@ pub fn handoff_files(repo: &Path) -> Result<Vec<String>, Error> {
         &["ls-files", "--others", "--exclude-standard", "-z"][..],
     ] {
         let mut command = std::process::Command::new("git");
-        command.args(args).current_dir(repo);
+        command
+            .args(executables::GIT_NO_BACKGROUND)
+            .args(args)
+            .current_dir(repo);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt as _;
