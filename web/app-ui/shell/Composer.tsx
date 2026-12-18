@@ -341,14 +341,19 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     if (found) onAgent(found, null);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when what is installed or the pick changes
   }, [catalogAgents, agent]);
+  // The step after an install, in the same words in the setup card and under More agents.
+  const installHow = target?.ssh
+    ? `Run an install command on ${target.label}, then press Test for that machine in Settings, Machines.`
+    : `Run an install command in ${target?.distro ? `a ${target.label} terminal` : 'a terminal'}, then refresh.`;
   const installNote = (role?: 'menuitem') => noAgentFound && (
     <>
       <p className="faint">{target?.ssh
-        ? `No agent CLI found on ${target.label}. Install Claude Code, Codex, Antigravity or OpenCode there, then press Test for that machine in Settings, Machines.`
-        : `No agent CLI found ${placeWords}. Install Claude Code, Codex, Antigravity or OpenCode${target?.distro ? ' there' : ''}, then refresh.`}</p>
+        ? `No agent CLI found on ${target.label}. Install Claude Code, Codex, Antigravity or OpenCode there.`
+        : `No agent CLI found ${placeWords}. Install Claude Code, Codex, Antigravity or OpenCode${target?.distro ? ' there' : ''}.`}</p>
       {!target?.ssh && Object.values(catalogAgents || {}).filter((a) => a.install).map((a) => (
         <p key={a.name} className="faint install-line"><span className="install-name">{a.name}</span><code>{a.install}</code><CopyButton role={role} text={a.install} label={`Copy the ${a.name} install command`} /></p>
       ))}
+      <p className="faint">{installHow}</p>
     </>
   );
   // A chat records the full ID (`claude-opus-5-5`); the catalog may list it under an alias (`opus`).
@@ -941,9 +946,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                   {missingAgents.filter((a) => a.install).map((a) => (
                     <p key={a.name} className="faint menu-text install-line"><span className="install-name">{a.name}</span><code>{a.install}</code><CopyButton role="menuitem" text={a.install} label={`Copy the ${a.name} install command`} /></p>
                   ))}
-                  <p id={`${slashId}-install-how`} className="faint menu-text">{target?.ssh
-                    ? `Run it on ${target.label}, then press Test for that machine in Settings, Machines.`
-                    : `Run it in ${target?.distro ? `a ${target.label} terminal` : 'a terminal'}, then refresh.`}</p>
+                  <p id={`${slashId}-install-how`} className="faint menu-text">{installHow}</p>
                   {!target?.ssh && <button type="button" role="menuitem" className="menu-item" aria-describedby={`${slashId}-install-how`} onClick={() => setAgentsRevision((n) => n + 1)}><span className="grow">Refresh</span></button>}
                 </div>
               )}
