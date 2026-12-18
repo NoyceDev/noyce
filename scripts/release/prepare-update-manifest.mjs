@@ -7,7 +7,7 @@
 // itself after verifying them, which today is the Windows x64 setup. Never add a macOS or Linux
 // archive here: a desktop would download a file it cannot install.
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { consoleBundle } from './android-console-bundle.mjs';
 
@@ -38,6 +38,9 @@ try {
   const consoleSha256 = createHash('sha256').update(consoleBytes).digest('hex');
   const consoleOutput = path.join(assetsDirectory, consoleFileName);
   const consoleTemp = `${consoleOutput}.prepared-part`;
+  const temporary = `${output}.prepared-part`;
+  // Only ever partial writes: a killed run leaves them, and the exclusive writes below would stop on them.
+  for (const part of [consoleTemp, temporary]) rmSync(part, { force: true });
   writeFileSync(consoleTemp, consoleBytes, { flag: 'wx' });
   renameSync(consoleTemp, consoleOutput);
 
@@ -57,7 +60,6 @@ try {
       },
     },
   };
-  const temporary = `${output}.prepared-part`;
   writeFileSync(temporary, JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
   renameSync(temporary, output);
   console.log(`Prepared unsigned v${version} manifest: Windows x64 updates in the app; macOS, Linux and npm installs are told v${version} is available. Sign and review before publication.`);
