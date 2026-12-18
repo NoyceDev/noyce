@@ -7,6 +7,8 @@ import {
 } from './browser-tabs.mjs';
 import { Icon } from './Icon';
 import { useViewportMenu } from './use-viewport-menu';
+import { usePopoverFocus } from './popover-focus';
+import { onMenuKey } from './roving';
 import { createPortal } from 'react-dom';
 import { SlowNotice, useSlowLoading } from './Skeleton';
 import { AnnotateBar, AnnotateButton, AnnotateTray, useAnnotate, type AnnotateBridge, type AnnotateState } from './AnnotateTray';
@@ -580,6 +582,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
   const [failedUrl, setFailedUrl] = useState('');
   const [menu, setMenu] = useState(false);
   const menuRef = useViewportMenu<HTMLDivElement>(menu);
+  usePopoverFocus(menu, () => menuRef.current);
   const [findOpen, setFindOpen] = useState(false);
   const [findText, setFindText] = useState('');
   const [focused, setFocused] = useState(false);
@@ -912,7 +915,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       <div className="browser-tools">
         <button type="button" className="icon-btn browser-tools-btn" aria-haspopup="menu" aria-expanded={menu} aria-label="Browser tools" title="Browser tools" onClick={() => setMenu(!menu)}>
           <Icon name="more" size={15} />{tools.activeDownloads > 0 && <span className="browser-badge" aria-label={`${tools.activeDownloads} downloading`}>{tools.activeDownloads}</span>}</button>
-        {menu && <div ref={menuRef} className="menu browser-menu" role="menu" aria-label="Browser tools" onKeyDown={(event) => { if (event.key === 'Escape') setMenu(false); }}>
+        {menu && <div ref={menuRef} className="menu browser-menu" role="menu" aria-label="Browser tools" onKeyDown={(event) => { if (event.key === 'Escape') setMenu(false); else onMenuKey(event); }}>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.find} title={desktopOnly('Find in page')} onClick={run(openFind)}><span className="grow">Find in page</span><span className="sub small">Ctrl+F</span></button>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.zoom} title={desktopOnly('Zoom')} onClick={run(() => zoom('in'))}><span className="grow">Zoom in</span><span className="sub small">Ctrl +</span></button>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.zoom} onClick={run(() => zoom('out'))}><span className="grow">Zoom out</span><span className="sub small">Ctrl -</span></button>

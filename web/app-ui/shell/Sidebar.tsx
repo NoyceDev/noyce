@@ -1,7 +1,7 @@
 // Projects as folders with their chats nested, newest first. Scratch, temp and per-agent
 // folders stay hidden until asked for.
 import { BrandIcon } from '../ui/BrandIcon';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { type Chat, type Project, isHiddenProject } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { ChatActions } from '../ui/ChatActions';
@@ -13,6 +13,8 @@ import { Icon } from '../ui/Icon';
 import { openProjectTrust } from '../ui/ProjectTrust';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { usePref } from '../ui/prefs';
+import { usePopoverFocus } from '../ui/popover-focus';
+import { onMenuKey } from '../ui/roving';
 import { badgeLabel, badgeTitle, type ConflictEntry } from '../ui/conflicts';
 import { chatMachine, chatMachineLine, isRemoteChat } from '../data/machines';
 import { useMachines } from '../data/use-machines';
@@ -160,9 +162,12 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
     window.addEventListener('pointerdown', close); window.addEventListener('keydown', close);
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, [filterOpen]);
+  const nav = useRef<HTMLElement>(null);
+  usePopoverFocus(filterOpen, () => nav.current?.querySelector<HTMLElement>('.filter-menu'));
+  usePopoverFocus(menuFor, () => nav.current?.querySelector<HTMLElement>('.folder-menu[role="menu"]'));
 
   return (
-    <nav className="sidebar" style={{ width }} aria-label="Projects and chats">
+    <nav ref={nav} className="sidebar" style={{ width }} aria-label="Projects and chats">
       <button type="button" className="nav-row" title={collapsed ? "New chat" : undefined} aria-label="New chat" aria-current={view === 'home' ? 'page' : undefined} onClick={() => onNavigate('home')}>
         <Icon name="plus" size={18} /><span className="nav-label">New chat</span>
       </button>
@@ -183,7 +188,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
         </button>
         {filterOpen && (
           <div className="menu filter-menu" role="dialog" aria-label="Filter and sort chats">
-            <input className="filter-search" type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} autoFocus />
+            <input className="filter-search" type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} />
             <div className="label">Agent</div>
             <div className="filter-pills">{AGENTS.map(([v, l]) => <button key={v} type="button" className="pill-btn" aria-pressed={agentFilter === v} onClick={() => setAgentFilter(v)}>{l}</button>)}</div>
             <div className="label">Status</div>
@@ -220,7 +225,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
                   </span>
                 )}
                 {menuFor === g.key && owner && (
-                  <div className="menu folder-menu" role="menu" style={{ right: 4, top: 34, minWidth: 220 }}>
+                  <div className="menu folder-menu" role="menu" aria-label={`More for ${name}`} style={{ right: 4, top: 34, minWidth: 220 }} onKeyDown={onMenuKey}>
                     <button type="button" role="menuitem" className="menu-item" onClick={() => { setMenuFor(null); openProjectTrust(trustFolder(owner), owner.name); }}>
                       <Icon name="shield" size={15} /><span className="grow">Project trust...</span>
                     </button>

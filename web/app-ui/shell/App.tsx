@@ -60,6 +60,7 @@ import { Switch } from '../screens/Settings';
 import type { RemoteToggleState } from '../data/source';
 import { remoteToggleError } from '../ui/remote-toggle';
 import { usePref } from '../ui/prefs';
+import { usePopoverFocus } from '../ui/popover-focus';
 
 function DesktopRemotePill({
   source,
@@ -92,6 +93,7 @@ function DesktopRemotePill({
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open]);
+  usePopoverFocus(open, () => wrapRef.current?.querySelector<HTMLElement>('.desktop-remote-popover'));
 
   const update = async (patch: { enabled?: boolean; auto_on_lock?: boolean }) => {
     if (!source.setRemoteToggle || busy) return;
