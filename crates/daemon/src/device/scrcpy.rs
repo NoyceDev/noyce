@@ -354,35 +354,34 @@ async fn start_server(serial: &str) -> Result<Arc<ActiveStream>, String> {
 
     let classpath = format!("CLASSPATH={device_jar}");
     let scid_arg = format!("scid={scid}");
-    let spawned =
-        tokio::process::Command::from(noyce_platform::executables::background_command(&adb_path))
-            .args([
-                "-s",
-                serial,
-                "shell",
-                &classpath,
-                "app_process",
-                "/",
-                "com.genymobile.scrcpy.Server",
-                SCRCPY_SERVER_VERSION,
-                &scid_arg,
-                "log_level=info",
-                "video=true",
-                "audio=false",
-                "control=true",
-                "tunnel_forward=true",
-                "send_frame_meta=true",
-                "send_codec_meta=true",
-                "send_device_meta=true",
-                "max_size=1280",
-                "video_bit_rate=4000000",
-                "max_fps=30",
-            ])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn();
+    let spawned = super::android::adb_command(&adb_path)
+        .args([
+            "-s",
+            serial,
+            "shell",
+            &classpath,
+            "app_process",
+            "/",
+            "com.genymobile.scrcpy.Server",
+            SCRCPY_SERVER_VERSION,
+            &scid_arg,
+            "log_level=info",
+            "video=true",
+            "audio=false",
+            "control=true",
+            "tunnel_forward=true",
+            "send_frame_meta=true",
+            "send_codec_meta=true",
+            "send_device_meta=true",
+            "max_size=1280",
+            "video_bit_rate=4000000",
+            "max_fps=30",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn();
     let child = match spawned {
         Ok(c) => c,
         Err(e) => {

@@ -508,6 +508,29 @@ fn claude_cli() -> Option<std::path::PathBuf> {
     standard_cli("claude")
 }
 
+/// Working folder for a helper that may leave a long-lived process behind, such as `adb` and its
+/// server: the folder of the program itself, which that process keeps in use anyway, else the
+/// system temp folder. Never the folder Noyce was started from, which it would keep from being
+/// deleted on Windows.
+#[must_use]
+pub fn program_dir(program: &Path) -> std::path::PathBuf {
+    let found = if program
+        .parent()
+        .is_some_and(|dir| !dir.as_os_str().is_empty())
+    {
+        Some(program.to_path_buf())
+    } else {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .find_map(|dir| find_executable_in(&dir, &program.to_string_lossy()))
+        })
+    };
+    found
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
 /// Finds `name` as an executable in `directory` (with Windows launcher extensions).
 pub(crate) fn find_executable(directory: &Path, name: &str) -> Option<std::path::PathBuf> {
     find_executable_in(directory, name)
@@ -606,6 +629,16 @@ fn terminal_executable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn helpers_run_from_their_own_folder_never_the_callers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(super::program_dir(&dir.path().join("adb")), dir.path());
+        assert_eq!(
+            super::program_dir(std::path::Path::new("noyce-missing-helper")),
+            std::env::temp_dir()
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn background_helpers_have_no_console_window() {
