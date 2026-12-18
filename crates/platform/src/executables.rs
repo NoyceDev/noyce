@@ -180,6 +180,17 @@ pub const CLAUDE_PARENT_ENV_VARS: &[&str] = &[
 #[must_use]
 pub fn background_agent_command(name: &str) -> std::process::Command {
     let (program, args) = agent_command(name);
+    // A test binary that found no fake agent starts one that cannot exist, so the bare name
+    // never reaches the agent installed on this computer through PATH.
+    let program = if noyce_core::env::in_test_binary() && locate_agent(name).is_none() {
+        noyce_core::env::home_dir()
+            .join("no-agents-in-tests")
+            .join(&program)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        program
+    };
     let mut command = background_command(program);
     command.args(args);
     if let Some(path) = agent_child_path(name) {
@@ -246,14 +257,19 @@ fn program_name(name: &str) -> &str {
 #[must_use]
 pub fn locate_agent(name: &str) -> Option<std::path::PathBuf> {
     let program = program_name(name);
-    if let Some(found) = on_path_at(program) {
-        return Some(found);
+    if noyce_core::agent_cli::find(program).is_none() {
+        return on_path_at(program);
     }
-    noyce_core::agent_cli::find(program)?;
-    install_dirs_for(program)
-        .iter()
-        .find_map(|directory| find_executable_in(directory, program))
-        .or_else(|| nvm_default_bin().and_then(|dir| find_executable_in(&dir, program)))
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .chain(install_dirs_for(program))
+        .chain(std::iter::once_with(nvm_default_bin).flatten())
+        // A test binary finds only fake agents in folders it made, never the agents installed on
+        // this computer, which would read and write the person's own agent folders.
+        .filter_map(noyce_core::env::user_path)
+        .find_map(|directory| find_executable_in(&directory, program))
         .or_else(|| claude_desktop_bundle(program))
 }
 
@@ -1138,6 +1154,66 @@ Add-Type -Name NoyceConsoleProbe -Namespace Tests -MemberDefinition '[System.Run
             .env("PATH", empty_path.path())
             .status()
             .expect("isolated test");
+        assert!(status.success());
+    }
+
+    /// A test binary never finds or starts an agent installed on this computer: one on PATH
+    /// outside the temp folder is ignored, and one in a temp folder (a test's fake) is found.
+    #[test]
+    fn a_test_binary_sees_only_fake_agents_in_temp_folders() {
+        const CHILD: &str = "NOYCE_TEST_ONLY_FAKE_AGENTS";
+        let file = if cfg!(windows) {
+            "claude.cmd"
+        } else {
+            "claude"
+        };
+        if let Some(fake) = std::env::var_os(CHILD) {
+            let fake = std::path::PathBuf::from(fake);
+            assert_eq!(locate_agent("claude"), Some(fake.join(file)));
+            assert!(locate_agent("codex").is_none());
+            let codex = background_agent_command("codex");
+            let program = std::path::Path::new(codex.get_program());
+            assert!(
+                program.is_absolute() && !program.exists(),
+                "{}",
+                program.display()
+            );
+            return;
+        }
+        let write = |dir: &Path| {
+            std::fs::create_dir_all(dir).expect("dir");
+            for name in [file, if cfg!(windows) { "codex.cmd" } else { "codex" }] {
+                let path = dir.join(name);
+                std::fs::write(&path, "fixture").expect("cli");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                        .expect("mode");
+                }
+            }
+        };
+        // "Installed": outside the temp folder, first on PATH, with both agents.
+        let installed = noyce_core::env::home_dir().join("installed-agents");
+        write(&installed);
+        let fake = tempfile::tempdir().expect("fake");
+        write(fake.path());
+        std::fs::remove_file(
+            fake.path()
+                .join(if cfg!(windows) { "codex.cmd" } else { "codex" }),
+        )
+        .expect("only claude is faked");
+        let path = std::env::join_paths([installed.as_path(), fake.path()]).expect("path");
+        let status = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                "executables::tests::a_test_binary_sees_only_fake_agents_in_temp_folders",
+            ])
+            .env(CHILD, fake.path())
+            .env("PATH", path)
+            .status()
+            .expect("isolated test");
+        let _ = std::fs::remove_dir_all(&installed);
         assert!(status.success());
     }
 
