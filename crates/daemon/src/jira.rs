@@ -118,6 +118,17 @@ pub struct JiraTransition {
     pub to_status: Option<String>,
 }
 
+/// An issue type a project accepts for a new issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JiraIssueType {
+    /// Issue type ID.
+    pub id: String,
+    /// Issue type name, such as `Task` or `Bug`.
+    pub name: String,
+    /// Whether it is a sub-task type, which needs a parent issue.
+    pub subtask: bool,
+}
+
 /// Jira issue linked to a Noyce session or conversation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JiraSessionLink {
@@ -976,6 +987,107 @@ impl JiraClient {
         }
         Ok(())
     }
+}
+
+impl JiraClient {
+    /// Sends one request with this client's credential and reads its JSON answer.
+    async fn send_json(&self, request: reqwest::RequestBuilder) -> Result<Value, JiraError> {
+        let resp = request
+            .bitbucket_auth(&self.email, &self.api_token)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|err| JiraError::transport(&err))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(Self::map_http_error(status, &text, false));
+        }
+        serde_json::from_str(&text)
+            .map_err(|_| JiraError::site_unreachable("invalid JSON from Jira"))
+    }
+
+    /// The issue types `project_key` accepts for a new issue, via
+    /// `GET /rest/api/3/issue/createmeta/{project}/issuetypes`.
+    pub async fn create_issue_types(
+        &self,
+        project_key: &str,
+    ) -> Result<Vec<JiraIssueType>, JiraError> {
+        let key = sanitize_project_key(project_key)?;
+        let url = format!(
+            "{}/rest/api/3/issue/createmeta/{key}/issuetypes?maxResults=100",
+            self.site_url
+        );
+        let value = self.send_json(self.http.get(&url)).await?;
+        // Jira Cloud answers `issueTypes`; some sites still answer `values`.
+        let list = value
+            .get("issueTypes")
+            .or_else(|| value.get("values"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(list
+            .iter()
+            .filter_map(|item| {
+                Some(JiraIssueType {
+                    id: item.get("id").and_then(Value::as_str)?.to_owned(),
+                    name: item.get("name").and_then(Value::as_str)?.to_owned(),
+                    subtask: item.get("subtask").and_then(Value::as_bool) == Some(true),
+                })
+            })
+            .collect())
+    }
+
+    /// Creates an issue via `POST /rest/api/3/issue` and returns its key and browser link.
+    /// `description` is plain text, sent as ADF; empty leaves it out.
+    pub async fn create_issue(
+        &self,
+        project_key: &str,
+        issue_type_id: &str,
+        summary: &str,
+        description: &str,
+    ) -> Result<(String, String), JiraError> {
+        let key = sanitize_project_key(project_key)?;
+        let summary = summary.trim();
+        if summary.is_empty() {
+            return Err(JiraError::invalid_request("summary cannot be empty"));
+        }
+        let mut fields = json!({
+            "project": { "key": key },
+            "issuetype": { "id": issue_type_id },
+            "summary": summary,
+        });
+        if !description.trim().is_empty() {
+            fields["description"] = build_adf_comment(description.trim())["body"].clone();
+        }
+        let url = format!("{}/rest/api/3/issue", self.site_url);
+        let value = self
+            .send_json(self.http.post(&url).json(&json!({ "fields": fields })))
+            .await?;
+        let created = value
+            .get("key")
+            .and_then(Value::as_str)
+            .ok_or_else(|| JiraError::site_unreachable("Jira did not return the new issue's key"))?
+            .to_owned();
+        let url = format!("{}/browse/{created}", self.browse_url.trim_end_matches('/'));
+        Ok((created, url))
+    }
+}
+
+/// A project key such as `ENG`, upper-cased.
+fn sanitize_project_key(raw: &str) -> Result<String, JiraError> {
+    let trimmed = raw.trim();
+    let ok = trimmed.len() <= 64
+        && trimmed.starts_with(|c: char| c.is_ascii_alphabetic())
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !ok {
+        return Err(JiraError::invalid_request(
+            "project key must start with a letter and contain only letters, digits and underscores (for example, ENG)",
+        ));
+    }
+    Ok(trimmed.to_ascii_uppercase())
 }
 
 fn sanitize_issue_key(raw: &str) -> Result<String, JiraError> {

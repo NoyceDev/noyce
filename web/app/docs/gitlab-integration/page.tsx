@@ -108,7 +108,7 @@ export default function Page() {
       <section id="sign-in">
         <h2>Sign in with GitLab</h2>
         <p>For GitLab.com, select Sign in with GitLab in Settings, GitLab and approve in your browser. Your repositories then show in the Repository picker when you start a chat. For self-hosted GitLab, or if you prefer, use a personal access token as below.</p>
-        <p>Agents in Noyce chats can also use a typed GitLab tool through this sign-in: list and read merge requests, and comment. Each write asks you first, unless you change Agent tools on the same Settings page. See <Link href="/docs/mcp-tools">Noyce tools for agents</Link>.</p>
+        <p>Agents in Noyce chats can also use a typed GitLab tool through this sign-in: list and read merge requests, comment, create issues, and close or reopen them. Each write asks you first, unless you change Agent tools on the same Settings page. See <Link href="/docs/mcp-tools">Noyce tools for agents</Link>.</p>
       </section>
 
       <section>

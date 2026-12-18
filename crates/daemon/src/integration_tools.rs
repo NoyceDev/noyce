@@ -44,6 +44,8 @@ const MAX_BODY_CHARS: usize = 4_000;
 const MAX_TITLE_CHARS: usize = 300;
 /// Most comments returned with one issue or pull request.
 const MAX_COMMENTS: usize = 10;
+/// Most labels one new issue may carry.
+const MAX_LABELS: usize = 20;
 /// Most items one list returns.
 const MAX_LIMIT: u32 = 50;
 const DEFAULT_LIMIT: u32 = 20;
@@ -135,9 +137,11 @@ impl Tool {
     /// Actions that change something in the service; each one asks first.
     pub(crate) const fn writes(self) -> &'static [&'static str] {
         match self {
-            Self::Github => &["comment", "create_issue"],
-            Self::Gitlab | Self::Bitbucket | Self::Linear => &["comment"],
-            Self::Jira => &["comment", "transition"],
+            Self::Github | Self::Gitlab | Self::Linear => {
+                &["comment", "create_issue", "set_issue_state"]
+            }
+            Self::Bitbucket => &["comment"],
+            Self::Jira => &["comment", "transition", "create_issue"],
             Self::Slack | Self::Discord => &["post_message"],
         }
     }
@@ -281,12 +285,12 @@ pub(crate) fn definitions() -> Vec<Value> {
         schema(
             Tool::Github,
             &format!(
-                "Read and update GitHub as the account this chat's profile signed in with in Noyce. Reads: list_issues, get_issue, list_pull_requests, get_pull_request. Writes: comment (on an issue or pull request) and create_issue. {ASKS} {DATA}"
+                "Read and update GitHub as the account this chat's profile signed in with in Noyce. Reads: list_issues, get_issue, list_pull_requests, get_pull_request. Writes: comment (on an issue or pull request), create_issue, and set_issue_state (close or reopen an issue or pull request). {ASKS} {DATA}"
             ),
             json!({
                 "repo": { "type": "string", "description": "owner/name, for example acme/app." },
                 "number": { "type": "integer", "minimum": 1, "description": "Issue or pull request number." },
-                "state": { "type": "string", "enum": ["open", "closed", "all"], "description": "For list actions, default open." },
+                "state": { "type": "string", "enum": ["open", "closed", "all"], "description": "For list actions: which ones, default open. For set_issue_state: open (reopen) or closed." },
                 "limit": limit,
                 "title": { "type": "string", "description": "For create_issue." },
                 "body": { "type": "string", "description": "For comment and create_issue: Markdown text." }
@@ -296,14 +300,15 @@ pub(crate) fn definitions() -> Vec<Value> {
         schema(
             Tool::Gitlab,
             &format!(
-                "Read and comment on GitLab merge requests as the account this chat's profile uses in Noyce (gitlab.com sign-in or a saved token, including self-hosted). Reads: list_merge_requests, get_merge_request. Write: comment. {ASKS} {DATA}"
+                "Read and comment on GitLab merge requests, and create, close or reopen GitLab issues, as the account this chat's profile uses in Noyce (gitlab.com sign-in or a saved token, including self-hosted). Reads: list_merge_requests, get_merge_request. Writes: comment (on a merge request), create_issue, set_issue_state (close or reopen an issue). {ASKS} {DATA}"
             ),
             json!({
                 "project": { "type": "string", "description": "Project path such as group/app, or its numeric ID." },
-                "iid": { "type": "integer", "minimum": 1, "description": "Merge request number (IID) in the project." },
-                "state": { "type": "string", "enum": ["opened", "merged", "closed", "all"], "description": "For list_merge_requests, default opened." },
+                "iid": { "type": "integer", "minimum": 1, "description": "Number (IID) in the project: of the merge request for get_merge_request and comment, of the issue for set_issue_state." },
+                "state": { "type": "string", "enum": ["opened", "merged", "closed", "all"], "description": "For list_merge_requests: which ones, default opened. For set_issue_state: opened (reopen) or closed." },
                 "limit": limit,
-                "body": { "type": "string", "description": "For comment: Markdown text." }
+                "title": { "type": "string", "description": "For create_issue." },
+                "body": { "type": "string", "description": "For comment and create_issue: Markdown text." }
             }),
             &["project"],
         ),
@@ -324,26 +329,35 @@ pub(crate) fn definitions() -> Vec<Value> {
         schema(
             Tool::Jira,
             &format!(
-                "Search and update Jira issues as the account this chat's profile uses in Noyce. Reads: search (JQL, up to 25 results), get_issue. Writes: comment, transition (by transition name or ID). {ASKS} {DATA}"
+                "Search and update Jira issues as the account this chat's profile uses in Noyce. Reads: search (JQL, up to 25 results), get_issue. Writes: comment, transition (by transition name or ID), create_issue. {ASKS} {DATA}"
             ),
             json!({
                 "jql": { "type": "string", "description": "For search, for example: assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC" },
                 "key": { "type": "string", "description": "Issue key such as ENG-42." },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 25, "description": "For search, default 10." },
-                "body": { "type": "string", "description": "For comment: plain text." },
-                "transition": { "type": "string", "description": "For transition: the transition's name (such as Done) or ID." }
+                "body": { "type": "string", "description": "For comment: plain text. For create_issue: the description, plain text." },
+                "transition": { "type": "string", "description": "For transition: the transition's name (such as Done) or ID." },
+                "project": { "type": "string", "description": "For create_issue: the project key, such as ENG." },
+                "summary": { "type": "string", "description": "For create_issue: the issue's summary (title)." },
+                "issue_type": { "type": "string", "description": "For create_issue: the issue type's name (such as Bug) or ID, default Task." }
             }),
             &[],
         ),
         schema(
             Tool::Linear,
             &format!(
-                "Read and comment on Linear issues as the account this chat's profile uses in Noyce. Reads: list_my_issues (open issues assigned to that account), get_issue. Write: comment. {ASKS} {DATA}"
+                "Read, comment on, move and create Linear issues as the account this chat's profile uses in Noyce. Reads: list_my_issues (open issues assigned to that account), get_issue. Writes: comment, set_issue_state (move an issue to a workflow state of its team, by name such as Done or by ID), create_issue. {ASKS} {DATA}"
             ),
             json!({
                 "id": { "type": "string", "description": "Issue identifier such as ENG-12." },
                 "limit": limit,
-                "body": { "type": "string", "description": "For comment: Markdown text." }
+                "body": { "type": "string", "description": "For comment: Markdown text. For create_issue: the description, Markdown." },
+                "state": { "type": "string", "description": "For set_issue_state: the workflow state's name (such as In Progress or Done) or ID." },
+                "team": { "type": "string", "description": "For create_issue: the team's key (such as ENG), name or ID." },
+                "title": { "type": "string", "description": "For create_issue." },
+                "assignee": { "type": "string", "description": "For create_issue: me, or the person's email or name." },
+                "priority": { "type": "string", "enum": ["none", "urgent", "high", "medium", "low"], "description": "For create_issue, default none." },
+                "labels": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_LABELS, "description": "For create_issue: names of labels the team or workspace already has." }
             }),
             &[],
         ),
@@ -721,6 +735,47 @@ fn check_text(field: &str, text: &str, max: usize) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Optional long text an agent wants to write, such as an issue body: may be empty.
+fn check_optional_text(field: &str, text: &str) -> Result<(), Fail> {
+    let count = text.chars().count();
+    if count > MAX_WRITE_CHARS {
+        return Err(Fail::Msg(format!(
+            "{field} is {count} characters long; keep it to {MAX_WRITE_CHARS} or fewer."
+        )));
+    }
+    Ok(())
+}
+
+/// The names a choice could have been, for an error: `a, b, c`, or `none`.
+fn choices<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.into_iter().filter(|n| !n.is_empty()).collect();
+    if names.is_empty() {
+        return "none".to_owned();
+    }
+    let shown: Vec<&str> = names.iter().copied().take(30).collect();
+    let more = names.len() - shown.len();
+    if more > 0 {
+        format!("{} and {more} more", shown.join(", "))
+    } else {
+        shown.join(", ")
+    }
+}
+
+/// What an approval shows for a new issue: the fields that are set, then the body.
+fn new_issue_text(fields: &[(&str, &str)], body: &str) -> String {
+    let mut out = fields
+        .iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, value)| format!("{name}: {value}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !body.trim().is_empty() {
+        out.push_str("\n\n");
+        out.push_str(body);
+    }
+    out
+}
+
 /// `owner/name` with the characters the forges allow.
 fn check_repo(repo: &str, example: &str) -> Result<String, Fail> {
     let repo = repo.trim().trim_matches('/');
@@ -862,6 +917,11 @@ enum GithubCall {
         repo: String,
         title: String,
         body: Option<String>,
+    },
+    SetIssueState {
+        repo: String,
+        number: u64,
+        state: String,
     },
 }
 
@@ -1111,16 +1171,10 @@ async fn github(ctx: &Ctx<'_>, args: &Value) -> Out {
             let repo = check_repo(&repo, "owner/name")?;
             check_text("title", &title, 256)?;
             let body = body.unwrap_or_default();
-            if body.chars().count() > MAX_WRITE_CHARS {
-                check_text("body", &body, MAX_WRITE_CHARS)?;
-            }
+            check_optional_text("body", &body)?;
             let account = gh.account().await;
             let target = format!("{repo} (new issue)");
-            let text = if body.trim().is_empty() {
-                format!("Title: {title}")
-            } else {
-                format!("Title: {title}\n\n{body}")
-            };
+            let text = new_issue_text(&[("Title", &title)], &body);
             let outcome = ctx
                 .approve(&Write {
                     action: "create_issue",
@@ -1140,6 +1194,49 @@ async fn github(ctx: &Ctx<'_>, args: &Value) -> Out {
                 json!({ "repo": repo, "number": created["number"], "url": created["html_url"], "as": account }),
             ))
         }
+        GithubCall::SetIssueState {
+            repo,
+            number,
+            state,
+        } => {
+            let repo = check_repo(&repo, "owner/name")?;
+            let (state, text) = open_or_closed(&state, "open")?;
+            let account = gh.account().await;
+            let target = format!("{repo}#{number}");
+            let outcome = ctx
+                .approve(&Write {
+                    action: "set_issue_state",
+                    account: &account,
+                    target: &target,
+                    text,
+                })
+                .await?;
+            let updated = send(
+                Tool::Github,
+                gh.request(
+                    reqwest::Method::PATCH,
+                    &format!("/repos/{repo}/issues/{number}"),
+                )
+                .json(&json!({ "state": state })),
+            )
+            .await?;
+            Ok(wrote(
+                outcome,
+                json!({ "target": target, "state": updated["state"], "url": updated["html_url"], "as": account }),
+            ))
+        }
+    }
+}
+
+/// `open_word` (how the service names an open issue) or `closed`, from what an agent passed,
+/// with the line its approval shows.
+fn open_or_closed<'a>(state: &str, open_word: &'a str) -> Result<(&'a str, &'static str), Fail> {
+    match state.trim().to_ascii_lowercase().as_str() {
+        "open" | "opened" | "reopen" => Ok((open_word, "Reopen")),
+        "closed" | "close" => Ok(("closed", "Close")),
+        other => Err(Fail::Msg(format!(
+            "state '{other}' is not {open_word} or closed. Pass closed to close it, or {open_word} to reopen it."
+        ))),
     }
 }
 
@@ -1162,6 +1259,16 @@ enum GitlabCall {
         project: String,
         iid: u64,
         body: String,
+    },
+    CreateIssue {
+        project: String,
+        title: String,
+        body: Option<String>,
+    },
+    SetIssueState {
+        project: String,
+        iid: u64,
+        state: String,
     },
 }
 
@@ -1361,6 +1468,72 @@ async fn gitlab(ctx: &Ctx<'_>, args: &Value) -> Out {
             Ok(wrote(
                 outcome,
                 json!({ "target": target, "note_id": posted["id"], "as": gl.account }),
+            ))
+        }
+        GitlabCall::CreateIssue {
+            project,
+            title,
+            body,
+        } => {
+            let project = check_project(&project)?;
+            check_text("title", &title, 255)?;
+            let body = body.unwrap_or_default();
+            check_optional_text("body", &body)?;
+            let target = format!("{project} (new issue)");
+            let text = new_issue_text(&[("Title", &title)], &body);
+            let outcome = ctx
+                .approve(&Write {
+                    action: "create_issue",
+                    account: &gl.account,
+                    target: &target,
+                    text: &text,
+                })
+                .await?;
+            let encoded = crate::forge::encode_project_path(&project);
+            let created = send(
+                Tool::Gitlab,
+                gl.request(
+                    reqwest::Method::POST,
+                    &format!("/projects/{encoded}/issues"),
+                )
+                .json(&json!({ "title": title, "description": body })),
+            )
+            .await?;
+            Ok(wrote(
+                outcome,
+                json!({ "project": project, "iid": created["iid"], "url": created["web_url"], "as": gl.account }),
+            ))
+        }
+        GitlabCall::SetIssueState {
+            project,
+            iid,
+            state,
+        } => {
+            let project = check_project(&project)?;
+            let (state, text) = open_or_closed(&state, "opened")?;
+            let event = if state == "closed" { "close" } else { "reopen" };
+            let target = format!("{project}#{iid}");
+            let outcome = ctx
+                .approve(&Write {
+                    action: "set_issue_state",
+                    account: &gl.account,
+                    target: &target,
+                    text,
+                })
+                .await?;
+            let encoded = crate::forge::encode_project_path(&project);
+            let updated = send(
+                Tool::Gitlab,
+                gl.request(
+                    reqwest::Method::PUT,
+                    &format!("/projects/{encoded}/issues/{iid}"),
+                )
+                .json(&json!({ "state_event": event })),
+            )
+            .await?;
+            Ok(wrote(
+                outcome,
+                json!({ "target": target, "state": updated["state"], "url": updated["web_url"], "as": gl.account }),
             ))
         }
     }
@@ -1573,10 +1746,27 @@ async fn bitbucket(ctx: &Ctx<'_>, args: &Value) -> Out {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum JiraCall {
-    Search { jql: String, limit: Option<u32> },
-    GetIssue { key: String },
-    Comment { key: String, body: String },
-    Transition { key: String, transition: String },
+    Search {
+        jql: String,
+        limit: Option<u32>,
+    },
+    GetIssue {
+        key: String,
+    },
+    Comment {
+        key: String,
+        body: String,
+    },
+    Transition {
+        key: String,
+        transition: String,
+    },
+    CreateIssue {
+        project: String,
+        summary: String,
+        body: Option<String>,
+        issue_type: Option<String>,
+    },
 }
 
 async fn jira_client(ctx: &Ctx<'_>) -> Result<(crate::jira::JiraClient, String), Fail> {
@@ -1722,6 +1912,61 @@ async fn jira(ctx: &Ctx<'_>, args: &Value) -> Out {
                 json!({ "key": target, "transition": chosen.name, "to_status": chosen.to_status, "as": account }),
             ))
         }
+        JiraCall::CreateIssue {
+            project,
+            summary,
+            body,
+            issue_type,
+        } => {
+            check_text("summary", &summary, 255)?;
+            let body = body.unwrap_or_default();
+            check_optional_text("body", &body)?;
+            let project = project.trim().to_ascii_uppercase();
+            let types = match client.create_issue_types(&project).await {
+                Ok(types) => types,
+                Err(error) if error.code == "jira_not_found" => {
+                    return Err(Fail::Msg(format!(
+                        "Jira has no project {project} that {account} can create issues in. Check the project key (such as ENG) in Jira."
+                    )));
+                }
+                Err(error) => return Err(failed(error)),
+            };
+            let usable: Vec<&crate::jira::JiraIssueType> =
+                types.iter().filter(|t| !t.subtask).collect();
+            let wanted = issue_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or("Task");
+            let Some(chosen) = usable
+                .iter()
+                .find(|t| t.id == wanted)
+                .or_else(|| usable.iter().find(|t| t.name.eq_ignore_ascii_case(wanted)))
+            else {
+                return Err(Fail::Msg(format!(
+                    "Jira project {project} has no issue type '{wanted}' for a new issue. Pass issue_type as one of: {}.",
+                    choices(usable.iter().map(|t| t.name.as_str()))
+                )));
+            };
+            let target = format!("{project} (new issue)");
+            let text = new_issue_text(&[("Type", &chosen.name), ("Summary", &summary)], &body);
+            let outcome = ctx
+                .approve(&Write {
+                    action: "create_issue",
+                    account: &account,
+                    target: &target,
+                    text: &text,
+                })
+                .await?;
+            let (key, url) = client
+                .create_issue(&project, &chosen.id, &summary, &body)
+                .await
+                .map_err(failed)?;
+            Ok(wrote(
+                outcome,
+                json!({ "key": key, "type": chosen.name, "url": url, "as": account }),
+            ))
+        }
     }
 }
 
@@ -1731,9 +1976,28 @@ async fn jira(ctx: &Ctx<'_>, args: &Value) -> Out {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum LinearCall {
-    ListMyIssues { limit: Option<u32> },
-    GetIssue { id: String },
-    Comment { id: String, body: String },
+    ListMyIssues {
+        limit: Option<u32>,
+    },
+    GetIssue {
+        id: String,
+    },
+    Comment {
+        id: String,
+        body: String,
+    },
+    SetIssueState {
+        id: String,
+        state: String,
+    },
+    CreateIssue {
+        team: String,
+        title: String,
+        body: Option<String>,
+        assignee: Option<String>,
+        labels: Option<Vec<String>>,
+        priority: Option<String>,
+    },
 }
 
 struct Linear {
@@ -1808,6 +2072,74 @@ fn check_linear_id(id: &str) -> Result<String, Fail> {
         Err(Fail::Msg(format!(
             "id '{id}' is not a Linear issue identifier such as ENG-12."
         )))
+    }
+}
+
+/// Linear's number for a priority name, and the name Linear shows.
+fn linear_priority(priority: Option<&str>) -> Result<Option<(u8, &'static str)>, Fail> {
+    let Some(priority) = priority.map(str::trim).filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    match priority.to_ascii_lowercase().as_str() {
+        "none" => Ok(Some((0, "No priority"))),
+        "urgent" => Ok(Some((1, "Urgent"))),
+        "high" => Ok(Some((2, "High"))),
+        "medium" => Ok(Some((3, "Medium"))),
+        "low" => Ok(Some((4, "Low"))),
+        _ => Err(Fail::Msg(format!(
+            "priority '{}' is not one of none, urgent, high, medium or low.",
+            clip(priority, 40)
+        ))),
+    }
+}
+
+/// The node in `nodes` whose `id` is `wanted`, else the one whose `name` (or `key`, for teams)
+/// matches it in any case.
+fn linear_pick<'a>(nodes: &'a [Value], wanted: &str) -> Option<&'a Value> {
+    nodes.iter().find(|n| s(&n["id"]) == wanted).or_else(|| {
+        nodes.iter().find(|n| {
+            s(&n["key"]).eq_ignore_ascii_case(wanted) || s(&n["name"]).eq_ignore_ascii_case(wanted)
+        })
+    })
+}
+
+fn linear_nodes(value: &Value) -> Vec<Value> {
+    value["nodes"].as_array().cloned().unwrap_or_default()
+}
+
+/// The Linear user an agent named for a new issue: `me`, an email or a name.
+async fn linear_assignee(ln: &Linear, wanted: &str) -> Result<(String, String), Fail> {
+    if wanted.eq_ignore_ascii_case("me") {
+        let data = ln.query("query { viewer { id name } }", json!({})).await?;
+        let id = s(&data["viewer"]["id"]).to_owned();
+        if id.is_empty() {
+            return Err(Fail::Msg(
+                "Linear did not say which account this is. Try again later.".to_owned(),
+            ));
+        }
+        return Ok((id, s(&data["viewer"]["name"]).to_owned()));
+    }
+    if wanted.chars().count() > 200 {
+        return Err(Fail::Msg(
+            "assignee is not a Linear user's email or name.".to_owned(),
+        ));
+    }
+    let data = ln
+        .query(
+            "query($q: String!) { users(first: 5, filter: { or: [{ email: { eqIgnoreCase: $q } }, { name: { eqIgnoreCase: $q } }, { displayName: { eqIgnoreCase: $q } }] }) { nodes { id name email } } }",
+            json!({ "q": wanted }),
+        )
+        .await?;
+    let found = linear_nodes(&data["users"]);
+    match found.as_slice() {
+        [one] => Ok((s(&one["id"]).to_owned(), s(&one["name"]).to_owned())),
+        [] => Err(Fail::Msg(format!(
+            "Linear has no user '{wanted}' that this account can see. Pass their email, their name, or me."
+        ))),
+        many => Err(Fail::Msg(format!(
+            "'{wanted}' matches more than one Linear user ({}). Pass their email instead.",
+            choices(many.iter().map(|u| s(&u["name"])))
+        ))),
     }
 }
 
@@ -1911,6 +2243,185 @@ async fn linear(ctx: &Ctx<'_>, args: &Value) -> Out {
             Ok(wrote(
                 outcome,
                 json!({ "id": target, "url": posted["commentCreate"]["comment"]["url"], "as": ln.account }),
+            ))
+        }
+        LinearCall::SetIssueState { id, state } => {
+            let id = check_linear_id(&id)?;
+            let wanted = state.trim();
+            if wanted.is_empty() || wanted.chars().count() > 100 {
+                return Err(Fail::Msg(
+                    "Missing state. Pass the workflow state's name (such as In Progress or Done) or its ID."
+                        .to_owned(),
+                ));
+            }
+            let data = ln
+                .query(
+                    "query($id: String!) { issue(id: $id) { id identifier title state { name } team { key states(first: 100) { nodes { id name } } } } }",
+                    json!({ "id": id }),
+                )
+                .await?;
+            let issue = &data["issue"];
+            let Some(uuid) = issue["id"].as_str().map(str::to_owned) else {
+                return Err(Fail::Msg(format!(
+                    "Linear could not find {id}. Check the identifier and that the account can see it."
+                )));
+            };
+            let target = issue["identifier"].as_str().unwrap_or(&id).to_owned();
+            let states = linear_nodes(&issue["team"]["states"]);
+            let Some(chosen) = linear_pick(&states, wanted) else {
+                return Err(Fail::Msg(format!(
+                    "{target}'s team ({}) has no workflow state '{wanted}'. Pass state as one of: {}.",
+                    s(&issue["team"]["key"]),
+                    choices(states.iter().map(|st| s(&st["name"])))
+                )));
+            };
+            let (from, to) = (s(&issue["state"]["name"]), s(&chosen["name"]));
+            let text = format!(
+                "Move from {from} to {to}: {}",
+                clip(s(&issue["title"]), MAX_TITLE_CHARS)
+            );
+            let outcome = ctx
+                .approve(&Write {
+                    action: "set_issue_state",
+                    account: &ln.account,
+                    target: &target,
+                    text: &text,
+                })
+                .await?;
+            let moved = ln
+                .query(
+                    "mutation($id: String!, $state: String!) { issueUpdate(id: $id, input: { stateId: $state }) { success issue { identifier url state { name } } } }",
+                    json!({ "id": uuid, "state": s(&chosen["id"]) }),
+                )
+                .await?;
+            if moved["issueUpdate"]["success"] != json!(true) {
+                return Err(Fail::Msg(format!(
+                    "Linear did not move {target}. Try again later."
+                )));
+            }
+            Ok(wrote(
+                outcome,
+                json!({ "id": target, "from": from, "state": moved["issueUpdate"]["issue"]["state"]["name"], "url": moved["issueUpdate"]["issue"]["url"], "as": ln.account }),
+            ))
+        }
+        LinearCall::CreateIssue {
+            team,
+            title,
+            body,
+            assignee,
+            labels,
+            priority,
+        } => {
+            check_text("title", &title, 255)?;
+            let body = body.unwrap_or_default();
+            check_optional_text("body", &body)?;
+            let labels: Vec<String> = labels
+                .unwrap_or_default()
+                .iter()
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect();
+            if labels.len() > MAX_LABELS {
+                return Err(Fail::Msg(format!("Pass {MAX_LABELS} labels or fewer.")));
+            }
+            let priority = linear_priority(priority.as_deref())?;
+            let wanted_team = team.trim();
+            if wanted_team.is_empty() || wanted_team.chars().count() > 100 {
+                return Err(Fail::Msg(
+                    "Missing team. Pass the team's key (such as ENG), name or ID.".to_owned(),
+                ));
+            }
+            let data = ln
+                .query(
+                    "query { teams(first: 250) { nodes { id key name } } }",
+                    json!({}),
+                )
+                .await?;
+            let teams = linear_nodes(&data["teams"]);
+            let Some(team) = linear_pick(&teams, wanted_team) else {
+                return Err(Fail::Msg(format!(
+                    "Linear has no team '{wanted_team}' that this account can see. Pass team as one of: {}.",
+                    choices(teams.iter().map(|t| s(&t["key"])))
+                )));
+            };
+            let (team_id, team_key) = (s(&team["id"]).to_owned(), s(&team["key"]).to_owned());
+            let assignee = match assignee.as_deref().map(str::trim) {
+                Some(wanted) if !wanted.is_empty() => Some(linear_assignee(&ln, wanted).await?),
+                _ => None,
+            };
+            let mut label_ids = Vec::new();
+            if !labels.is_empty() {
+                let data = ln
+                    .query(
+                        "query($team: ID!) { issueLabels(first: 250, filter: { or: [{ team: { id: { eq: $team } } }, { team: { null: true } }] }) { nodes { id name } } }",
+                        json!({ "team": team_id }),
+                    )
+                    .await?;
+                let known = linear_nodes(&data["issueLabels"]);
+                for label in &labels {
+                    let Some(found) = known
+                        .iter()
+                        .find(|l| s(&l["name"]).eq_ignore_ascii_case(label))
+                    else {
+                        return Err(Fail::Msg(format!(
+                            "Linear has no label '{label}' for team {team_key}. Pass labels from: {}.",
+                            choices(known.iter().map(|l| s(&l["name"])))
+                        )));
+                    };
+                    let id = s(&found["id"]).to_owned();
+                    if !label_ids.contains(&id) {
+                        label_ids.push(id);
+                    }
+                }
+            }
+            let target = format!("team {team_key} (new issue)");
+            let text = new_issue_text(
+                &[
+                    ("Title", &title),
+                    (
+                        "Assignee",
+                        assignee.as_ref().map_or("", |(_, name)| name.as_str()),
+                    ),
+                    ("Labels", &labels.join(", ")),
+                    ("Priority", priority.map_or("", |(_, name)| name)),
+                ],
+                &body,
+            );
+            let outcome = ctx
+                .approve(&Write {
+                    action: "create_issue",
+                    account: &ln.account,
+                    target: &target,
+                    text: &text,
+                })
+                .await?;
+            let mut input = json!({ "teamId": team_id, "title": title });
+            if !body.trim().is_empty() {
+                input["description"] = json!(body);
+            }
+            if let Some((id, _)) = &assignee {
+                input["assigneeId"] = json!(id);
+            }
+            if !label_ids.is_empty() {
+                input["labelIds"] = json!(label_ids);
+            }
+            if let Some((number, _)) = priority {
+                input["priority"] = json!(number);
+            }
+            let created = ln
+                .query(
+                    "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { identifier url } } }",
+                    json!({ "input": input }),
+                )
+                .await?;
+            if created["issueCreate"]["success"] != json!(true) {
+                return Err(Fail::Msg(
+                    "Linear did not create the issue. Try again later.".to_owned(),
+                ));
+            }
+            Ok(wrote(
+                outcome,
+                json!({ "id": created["issueCreate"]["issue"]["identifier"], "url": created["issueCreate"]["issue"]["url"], "team": team_key, "as": ln.account }),
             ))
         }
     }
