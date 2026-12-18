@@ -272,15 +272,19 @@ pub fn attachment_access_args(agent: &str, repo: &Path, dir: &Path) -> Vec<Strin
 /// task). The value is `edits` or `commands`; see [`unattended_args`].
 pub const UNATTENDED_ENV: &str = "NOYCE_UNATTENDED_ACCESS";
 
-/// Agent arguments for a run nobody is watching, so it never stops at a permission prompt.
+/// Agent arguments for a run nobody is watching, so it rarely stops at a permission prompt.
 /// The run works in its own worktree, which is also the agent's working folder.
 ///
 /// - `edits`: Claude Code may edit files inside the folder and is refused everything else
 ///   without a prompt (`dontAsk`); Codex runs in its `workspace-write` sandbox (commands can
 ///   write only inside the folder, no network) and never asks; Antigravity accepts edits.
 /// - `commands`: as `edits`, and Claude Code may also run commands, Codex's sandbox gets
-///   network access, and Antigravity approves every tool.
+///   network access, and Antigravity runs commands in its terminal sandbox without asking
+///   (`AGY_SANDBOXED_COMMANDS`). Antigravity has no refuse-instead-of-ask option, so a
+///   command that needs to leave its sandbox still asks.
 ///
+/// Never an agent's bypass flag (`--dangerously-skip-permissions` and the like): only an
+/// attended `skip_all` project passes one ([`project_trust_args`]).
 /// Any other value, or another agent, adds nothing.
 #[must_use]
 pub fn unattended_args(agent: &str, access: &str) -> Vec<String> {
@@ -318,11 +322,28 @@ pub fn unattended_args(agent: &str, access: &str) -> Vec<String> {
             "sandbox_workspace_write.network_access=true",
         ],
         ("agy" | "antigravity", false) => &["--mode", "accept-edits"],
-        ("agy" | "antigravity", true) => &["--dangerously-skip-permissions"],
+        ("agy" | "antigravity", true) => AGY_SANDBOXED_COMMANDS,
         _ => &[],
     };
     args.iter().map(|arg| (*arg).to_owned()).collect()
 }
+
+/// Antigravity's scoped "edits and commands" options, the counterpart of Codex's
+/// `workspace-write` sandbox (checked against agy 1.6.0 and antigravity.google/docs): accept
+/// file edits in the workspace (`--mode accept-edits`), run terminal commands in the OS
+/// sandbox (`--sandbox`: writes only in the workspace and temp folders, no network), and let
+/// sandboxed commands run without asking while a command that needs to leave the sandbox asks
+/// (`toolPermission` `proceed-in-sandbox`, set for this session only with `--settings`). Where
+/// the sandbox cannot run (Windows before 11 24H2, Linux without unprivileged user namespaces)
+/// agy asks before every command. Not `--mode auto`, whose reviewer approves some commands
+/// outside the sandbox and some writes outside the workspace.
+const AGY_SANDBOXED_COMMANDS: &[&str] = &[
+    "--mode",
+    "accept-edits",
+    "--sandbox",
+    "--settings",
+    r#"{"toolPermission":"proceed-in-sandbox"}"#,
+];
 
 fn with_unattended_access(
     mut launch: LaunchCommand,
@@ -352,17 +373,19 @@ pub fn set_project_trust_resolver(resolver: ProjectTrustResolver) {
 }
 
 /// Agent arguments for a chat someone watches in a trusted project (Project trust).
-/// Checked against the CLIs' own help (claude 2.1.240, codex 0.172, agy 1.5.24):
+/// Checked against the CLIs' own help (claude 2.1.240, codex 0.172, agy 1.6.0):
 ///
 /// - `edits`: Claude Code accepts file edits in its folder (`acceptEdits`) and still asks
 ///   before commands; Codex works in its `workspace-write` sandbox and asks only to go past
 ///   it (`on-request`; it has no edits-only mode, so sandboxed commands run without asking);
 ///   Antigravity accepts edits (`--mode accept-edits`).
 /// - `full`: as `edits`, and Claude Code may run any command (`Bash`), Codex's sandboxed
-///   commands may use the network, and Antigravity approves every tool.
+///   commands may use the network, and Antigravity runs commands in its terminal sandbox
+///   without asking and asks before any that need to leave it (`AGY_SANDBOXED_COMMANDS`).
 /// - `skip_all` (or `yolo`): explicit user-confirmed mode that skips all permission prompts and
-///   sandboxing (`--dangerously-skip-permissions` for Claude,
-///   `--dangerously-bypass-approvals-and-sandbox` for Codex, `--yolo` for Antigravity).
+///   sandboxing (`--dangerously-skip-permissions` for Claude and Antigravity, whose agy 1.6
+///   no longer accepts `--yolo`; `--dangerously-bypass-approvals-and-sandbox` for Codex).
+///   No lower level ever passes these.
 ///
 /// `ask`, any other value, or an agent without a permission system Noyce can set (OpenCode,
 /// whose default already allows everything, and any other CLI) adds nothing.
@@ -372,7 +395,7 @@ pub fn project_trust_args(agent: &str, level: &str) -> Vec<String> {
         let args: &[&str] = match agent {
             "claude" | "claude-code" => &["--dangerously-skip-permissions"],
             "codex" => &["--dangerously-bypass-approvals-and-sandbox"],
-            "agy" | "antigravity" => &["--yolo"],
+            "agy" | "antigravity" => &["--dangerously-skip-permissions"],
             // OpenCode already runs without per-tool approval prompts by default; generic CLIs
             // have no uniform skip-all flag.
             _ => &[],
@@ -5973,6 +5996,7 @@ mod tests {
         assert!(commands("codex").contains(&"sandbox_workspace_write.network_access=true".into()));
         assert!(!commands("codex").iter().any(|arg| arg.contains("danger")));
         assert_eq!(edits("antigravity"), ["--mode", "accept-edits"]);
+        assert_eq!(commands("agy"), AGY_SANDBOXED_COMMANDS);
         assert!(unattended_args("claude", "anything").is_empty());
         assert!(unattended_args("opencode", "edits").is_empty());
         // Only a run that asks for it gets them; an ordinary chat launch is unchanged.
@@ -6032,7 +6056,17 @@ mod tests {
             }
         }
         assert_eq!(edits("antigravity"), ["--mode", "accept-edits"]);
-        assert_eq!(full("agy"), ["--dangerously-skip-permissions"]);
+        assert_eq!(
+            full("agy"),
+            [
+                "--mode",
+                "accept-edits",
+                "--sandbox",
+                "--settings",
+                r#"{"toolPermission":"proceed-in-sandbox"}"#
+            ]
+        );
+        assert_eq!(full("antigravity"), full("agy"));
         for agent in ["opencode", "generic-cli:aider", "terminal"] {
             assert!(edits(agent).is_empty() && full(agent).is_empty(), "{agent}");
         }
@@ -6067,8 +6101,15 @@ mod tests {
                 project_trust_args("codex", level),
                 ["--dangerously-bypass-approvals-and-sandbox"]
             );
-            assert_eq!(project_trust_args("agy", level), ["--yolo"]);
-            assert_eq!(project_trust_args("antigravity", level), ["--yolo"]);
+            // agy 1.6 rejects `--yolo` ("flags provided but not defined").
+            assert_eq!(
+                project_trust_args("agy", level),
+                ["--dangerously-skip-permissions"]
+            );
+            assert_eq!(
+                project_trust_args("antigravity", level),
+                ["--dangerously-skip-permissions"]
+            );
             assert!(project_trust_args("opencode", level).is_empty());
             assert!(project_trust_args("generic-cli:aider", level).is_empty());
         }
@@ -6086,6 +6127,82 @@ mod tests {
                 .iter()
                 .any(|a| a == "--dangerously-skip-permissions")
         );
+    }
+
+    /// Whether `arg` is, or carries, a flag or setting that skips an agent's permission
+    /// prompts or sandbox.
+    fn escalates(arg: &str) -> bool {
+        let arg = arg.to_ascii_lowercase();
+        [
+            "dangerously",
+            "yolo",
+            "bypass",
+            "danger-full-access",
+            "always-proceed",
+            "approve-all",
+            "allow-all",
+        ]
+        .iter()
+        .any(|flag| arg.contains(flag))
+    }
+
+    #[test]
+    fn no_level_below_skip_all_escalates_for_any_agent_or_launch_path() {
+        let agents = [
+            "claude",
+            "claude-code",
+            "codex",
+            "agy",
+            "antigravity",
+            "opencode",
+            "generic-cli:aider",
+            "terminal",
+        ];
+        let levels = ["ask", "edits", "full", "commands", "", "other"];
+        let accesses = ["edits", "commands", "full", "skip_all", "yolo", ""];
+        for agent in agents {
+            let base = LaunchCommand {
+                executable: agent.to_owned(),
+                arguments: Vec::new(),
+            };
+            let mut launches = Vec::new();
+            // Attended chats at every level below Skip all.
+            for level in levels {
+                launches.push(with_project_trust(base.clone(), agent, None, Some(level)));
+            }
+            // Unattended runs, whatever the project's level, Skip all included.
+            for access in accesses {
+                for level in levels.iter().chain(&["skip_all", "yolo"]) {
+                    launches.push(with_unattended_access(
+                        with_project_trust(base.clone(), agent, Some(access), Some(level)),
+                        agent,
+                        Some(access),
+                    ));
+                }
+                assert!(unattended_args(agent, access).iter().all(|a| !escalates(a)));
+            }
+            // The same launches inside WSL.
+            let wsl: Vec<_> = launches
+                .iter()
+                .map(|launch| wsl::wrap_resolved("Ubuntu", "/home/a/proj", launch, &[], None))
+                .collect::<Result<_, _>>()
+                .unwrap();
+            for launch in launches.iter().chain(&wsl) {
+                assert!(
+                    !launch.arguments.iter().any(|arg| escalates(arg)),
+                    "{agent}: {:?}",
+                    launch.arguments
+                );
+            }
+        }
+        // The check itself catches every agent's bypass flag.
+        for agent in ["claude", "codex", "agy"] {
+            assert!(
+                project_trust_args(agent, "skip_all")
+                    .iter()
+                    .any(|a| escalates(a))
+            );
+        }
     }
 
     #[test]

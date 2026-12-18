@@ -671,6 +671,60 @@ mod tests {
     }
 
     #[test]
+    fn no_level_below_skip_all_passes_a_bypass_flag_here_or_over_ssh() {
+        let _turn = SHARED.blocking_lock();
+        *cache().write().unwrap() = vec![
+            entry("/p/ask", Level::Ask),
+            entry("/p/edits", Level::Edits),
+            entry("/p/full", Level::Full),
+            entry("/p/skip", Level::SkipAll),
+        ];
+        let escalates = |args: &[String]| {
+            args.iter().any(|arg| {
+                let arg = arg.to_ascii_lowercase();
+                [
+                    "dangerously",
+                    "yolo",
+                    "bypass",
+                    "danger-full-access",
+                    "always-proceed",
+                    "approve-all",
+                    "allow-all",
+                ]
+                .iter()
+                .any(|flag| arg.contains(flag))
+            })
+        };
+        let agents = [
+            "claude",
+            "claude-code",
+            "codex",
+            "agy",
+            "antigravity",
+            "opencode",
+            "generic-cli:aider",
+        ];
+        for agent in agents {
+            for folder in ["/p/ask", "/p/edits/src", "/p/full", "/elsewhere"] {
+                assert!(!escalates(&args_for(agent, folder)), "{agent} {folder}");
+                for unattended in [false, true] {
+                    let words = crate::ssh_remote::trust_words(agent, folder, unattended);
+                    assert!(!escalates(&words), "{agent} {folder} {unattended}");
+                }
+            }
+            // Unattended runs never get Skip all, here or on an SSH host.
+            assert!(!escalates(&crate::ssh_remote::trust_words(
+                agent, "/p/skip", true
+            )));
+        }
+        // Only the confirmed Skip all level passes them, to an attended chat.
+        for agent in ["claude", "codex", "antigravity"] {
+            assert!(escalates(&args_for(agent, "/p/skip")), "{agent}");
+        }
+        cache().write().unwrap().clear();
+    }
+
+    #[test]
     fn approvals_and_the_folder_screen_follow_the_level() {
         let _turn = SHARED.blocking_lock();
         let entries = [
@@ -765,7 +819,10 @@ mod tests {
             args_for("codex", &sub.to_string_lossy()),
             ["--dangerously-bypass-approvals-and-sandbox"]
         );
-        assert_eq!(args_for("antigravity", &sub.to_string_lossy()), ["--yolo"]);
+        assert_eq!(
+            args_for("antigravity", &sub.to_string_lossy()),
+            ["--dangerously-skip-permissions"]
+        );
         cache().write().unwrap().clear();
     }
 
