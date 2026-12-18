@@ -77,6 +77,7 @@ CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: r
 ## 5. Rust standards
 
 - **Edition 2024**, MSRV is set in the root `Cargo.toml` (`rust-version`). Lints are configured once in `[workspace.lints]`, and every crate has `[lints] workspace = true`.
+- **Toolchain:** `rust-toolchain.toml` pins one exact Rust release, so local builds, every CI run and the release build use the same compiler. Bumping it is a deliberate change of its own, with clippy and tests passing on the new release.
 - **Errors:** library crates use `thiserror` enums, one `Error` per crate. `anyhow` is allowed **only** in `crates/cli` and in tests. Never `unwrap()`/`expect()` in non-test code (clippy denies it). Add context when converting errors.
 - **No panics on bad input.** Adapters must tolerate malformed, truncated, unknown-field and unknown-type lines: skip them, count them, move on. One bad line must never kill ingestion.
 - **`unsafe`** is denied workspace-wide. It's allowed only in `crates/platform`, under a module-level `#[allow(unsafe_code)]`, with a `// SAFETY:` comment on every block.

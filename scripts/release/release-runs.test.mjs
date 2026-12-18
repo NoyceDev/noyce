@@ -486,3 +486,10 @@ test('every release job has a time limit', () => {
     }
   }
 });
+
+test('the Rust toolchain is pinned to one release, and no workflow installs targets or components for another', () => {
+  // A floating "stable" lets the shipped build and the ci.yml run that tested it use different compilers.
+  assert.match(readFileSync(new URL('../../rust-toolchain.toml', import.meta.url), 'utf8'), /^channel = "\d+\.\d+\.\d+"$/m);
+  // dtolnay/rust-toolchain installs its own toolchain, which rust-toolchain.toml overrides: what it adds goes unused.
+  for (const file of readdirSync(workflows)) assert.doesNotMatch(readWorkflow(file), /dtolnay\/rust-toolchain@[^\n]*\n\s+with:/, file);
+});
