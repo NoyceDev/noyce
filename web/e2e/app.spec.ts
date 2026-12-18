@@ -1476,78 +1476,83 @@ test('an approval waiting in another chat shows on every screen and can be answe
   expect(decided).toContain('ap1');
 });
 
-test('Home dropdown and checkbox work at phone width', async ({ page, openApp }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await openApp();
-  await page.getByRole('button', { name: /^Options/ }).click();
-  await page.getByRole('dialog', { name: 'Options' }).evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
-  const compare = page.getByRole('combobox', { name: 'Compare with another agent' });
-  const isolate = page.getByRole('checkbox', { name: 'Isolate in worktree' });
-  await isolate.focus();
-  const checked = await isolate.isChecked();
-  await isolate.press('Space');
-  expect(await isolate.isChecked()).toBe(!checked);
-  await expect(isolate).toHaveCSS('appearance', 'none');
-  expect((await compare.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+test.describe('with two agents installed', () => {
+  // Compare with offers the other agents installed where the chat runs; CI has no agent CLIs.
+  test.use({ alsoInstalled: ['codex'] });
 
-  await compare.click();
-  const list = page.getByRole('listbox', { name: 'Compare with another agent' });
-  const option = list.getByRole('option').nth(1);
-  const bounds = (await list.boundingBox())!;
-  expect(bounds.x).toBeGreaterThanOrEqual(0);
-  expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
-  expect(bounds.y).toBeGreaterThanOrEqual(0);
-  expect(bounds.y + bounds.height).toBeLessThanOrEqual(844);
-  expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  const agent = await option.innerText();
-  await option.click();
-  await expect(compare).toHaveText(agent);
-  await expect(list).toBeHidden();
-  await expect(isolate).toBeHidden();
+  test('Home dropdown and checkbox work at phone width', async ({ page, openApp }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openApp();
+    await page.getByRole('button', { name: /^Options/ }).click();
+    await page.getByRole('dialog', { name: 'Options' }).evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    const compare = page.getByRole('combobox', { name: 'Compare with another agent' });
+    const isolate = page.getByRole('checkbox', { name: 'Isolate in worktree' });
+    await isolate.focus();
+    const checked = await isolate.isChecked();
+    await isolate.press('Space');
+    expect(await isolate.isChecked()).toBe(!checked);
+    await expect(isolate).toHaveCSS('appearance', 'none');
+    expect((await compare.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 
-  await compare.press('Space');
-  await compare.press('Home');
-  await compare.press('Enter');
-  await expect(compare).toHaveText('Off');
-  expect(await isolate.isChecked()).toBe(!checked);
-});
+    await compare.click();
+    const list = page.getByRole('listbox', { name: 'Compare with another agent' });
+    const option = list.getByRole('option').nth(1);
+    const bounds = (await list.boundingBox())!;
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+    expect(bounds.y).toBeGreaterThanOrEqual(0);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(844);
+    expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    const agent = await option.innerText();
+    await option.click();
+    await expect(compare).toHaveText(agent);
+    await expect(list).toBeHidden();
+    await expect(isolate).toBeHidden();
 
-test('compare starts two agents on one request in separate worktrees and lets you keep one', async ({ page, openApp }) => {
-  const launches: Record<string, unknown>[] = [];
-  const prompts: string[] = [];
-  await page.route('**/api/v1/sessions/launch', (route) => {
-    const body = route.request().postDataJSON();
-    launches.push(body);
-    return route.fulfill({ json: { session_id: `cmp-${launches.length}` } });
+    await compare.press('Space');
+    await compare.press('Home');
+    await compare.press('Enter');
+    await expect(compare).toHaveText('Off');
+    expect(await isolate.isChecked()).toBe(!checked);
   });
-  await page.route(/\/api\/v1\/sessions\/cmp-\d\/prompt$/, (route) => { prompts.push(route.request().url()); return route.fulfill({ json: { ok: true } }); });
-  await page.route(/\/api\/v1\/sessions\/cmp-\d\/chat/, (route) => route.fulfill({ json: [{ event_id: 'a', role: 'assistant', content: 'Done with my approach', tool_name: null, status: null, created_at: new Date().toISOString() }] }));
-  await page.route(/\/api\/v1\/sessions\/cmp-\d\/changes$/, (route) => route.fulfill({ json: { diff: 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n' } }));
-  const commands: string[] = [];
-  await page.route('**/api/v1/command', (route) => {
-    const body = route.request().postDataJSON();
-    if (!String(body?.type).startsWith('worktree_')) return route.continue();
-    commands.push(`${body.type}:${body.session_id}`);
-    return route.fulfill({ json: { type: 'worktree_action_ack', session_id: body.session_id, message: 'ok' } });
+
+  test('compare starts two agents on one request in separate worktrees and lets you keep one', async ({ page, openApp }) => {
+    const launches: Record<string, unknown>[] = [];
+    const prompts: string[] = [];
+    await page.route('**/api/v1/sessions/launch', (route) => {
+      const body = route.request().postDataJSON();
+      launches.push(body);
+      return route.fulfill({ json: { session_id: `cmp-${launches.length}` } });
+    });
+    await page.route(/\/api\/v1\/sessions\/cmp-\d\/prompt$/, (route) => { prompts.push(route.request().url()); return route.fulfill({ json: { ok: true } }); });
+    await page.route(/\/api\/v1\/sessions\/cmp-\d\/chat/, (route) => route.fulfill({ json: [{ event_id: 'a', role: 'assistant', content: 'Done with my approach', tool_name: null, status: null, created_at: new Date().toISOString() }] }));
+    await page.route(/\/api\/v1\/sessions\/cmp-\d\/changes$/, (route) => route.fulfill({ json: { diff: 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n' } }));
+    const commands: string[] = [];
+    await page.route('**/api/v1/command', (route) => {
+      const body = route.request().postDataJSON();
+      if (!String(body?.type).startsWith('worktree_')) return route.continue();
+      commands.push(`${body.type}:${body.session_id}`);
+      return route.fulfill({ json: { type: 'worktree_action_ack', session_id: body.session_id, message: 'ok' } });
+    });
+    await openApp();
+    await page.getByRole('button', { name: /^Options/ }).click();
+    await page.getByRole('combobox', { name: 'Compare with another agent' }).click();
+    await page.getByRole('option').nth(1).click();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: /^Options: Compare with / })).toBeVisible();
+    await page.getByRole('textbox', { name: 'Message' }).fill('add a retry');
+    await page.getByRole('button', { name: 'Send' }).click();
+    await acceptFirstProjectTrust(page);
+    await expect(page.getByRole('heading', { name: 'Compare' })).toBeVisible();
+    expect(launches).toHaveLength(2);
+    expect(launches.every((l) => l.worktree === true)).toBe(true);
+    expect(launches[0].agent).not.toBe(launches[1].agent);
+    await expect(page.locator('.compare-col')).toHaveCount(2);
+    await expect(page.locator('.compare-col').first()).toContainText('Done with my approach');
+    await page.locator('.compare-col').first().getByRole('button', { name: 'Keep this one' }).click();
+    await page.getByRole('button', { name: 'Keep and merge' }).click();
+    await expect.poll(() => commands).toEqual(['worktree_merge:cmp-1', 'worktree_discard:cmp-2']);
   });
-  await openApp();
-  await page.getByRole('button', { name: /^Options/ }).click();
-  await page.getByRole('combobox', { name: 'Compare with another agent' }).click();
-  await page.getByRole('option').nth(1).click();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: /^Options: Compare with / })).toBeVisible();
-  await page.getByRole('textbox', { name: 'Message' }).fill('add a retry');
-  await page.getByRole('button', { name: 'Send' }).click();
-  await acceptFirstProjectTrust(page);
-  await expect(page.getByRole('heading', { name: 'Compare' })).toBeVisible();
-  expect(launches).toHaveLength(2);
-  expect(launches.every((l) => l.worktree === true)).toBe(true);
-  expect(launches[0].agent).not.toBe(launches[1].agent);
-  await expect(page.locator('.compare-col')).toHaveCount(2);
-  await expect(page.locator('.compare-col').first()).toContainText('Done with my approach');
-  await page.locator('.compare-col').first().getByRole('button', { name: 'Keep this one' }).click();
-  await page.getByRole('button', { name: 'Keep and merge' }).click();
-  await expect.poll(() => commands).toEqual(['worktree_merge:cmp-1', 'worktree_discard:cmp-2']);
 });
 
 test('on a phone, usage comes before limits and the period control stays in view', async ({ page, openApp }) => {
