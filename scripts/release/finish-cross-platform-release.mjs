@@ -149,6 +149,29 @@ export function publishRelease(version, files, notesPath, tagCommit) {
   return exists;
 }
 
+/** The body of CHANGELOG.md's `## <version>` section, its `###` subsections included; '' when there is none. */
+export function releaseNotes(changelog, version) {
+  const lines = changelog.split(/\r?\n/);
+  const start = lines.findIndex((line) => line === `## ${version}` || line.startsWith(`## ${version} `));
+  if (start < 0) return '';
+  const end = lines.findIndex((line, i) => i > start && line.startsWith('## '));
+  return lines.slice(start + 1, end < 0 ? undefined : end).join('\n').trim();
+}
+
+/**
+ * What is wrong with web/node_modules for building the site, or '' when it matches web/package-lock.json
+ * (npm ci records what it installed in node_modules/.package-lock.json).
+ */
+export function staleWebInstall(webDir) {
+  const installedLock = path.join(webDir, 'node_modules', '.package-lock.json');
+  if (!existsSync(installedLock)) return 'web/node_modules is missing';
+  const installed = JSON.parse(readFileSync(installedLock, 'utf8')).packages ?? {};
+  const stale = Object.entries(JSON.parse(readFileSync(path.join(webDir, 'package-lock.json'), 'utf8')).packages ?? {})
+    .filter(([name, wanted]) => name && !wanted.optional && installed[name]?.version !== wanted.version)
+    .map(([name]) => name.replace(/^node_modules\//, ''));
+  return stale.length ? `web/node_modules does not match web/package-lock.json (${stale.slice(0, 3).join(', ')}${stale.length > 3 ? ', ...' : ''})` : '';
+}
+
 /** `sha256sum` output for every file in `dir` but those named in `skip`, sorted by name. */
 export function sha256Lines(dir, skip) {
   return readdirSync(dir)
@@ -228,16 +251,21 @@ const manifest = JSON.parse(readFileSync(path.join(downloads, 'latest.json'), 'u
 assertSignedManifest(manifest, version);
 assertManifestSignatures(manifest, key);
 // A run stopped during step 5 can leave the checkout on its checksums branch: go back to main, so this
-// run reaches step 5 again and pushes onto that PR instead of stopping here.
+// run reaches step 5 again and pushes onto that PR instead of stopping here. Stopped after the merge, the
+// pull brings in the merged checksums, and step 5 finds them on main.
 if (!dryRun && run('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim().startsWith(`chore/v${version}-checksums-`)) {
   run('git', ['checkout', '-f', 'main']);
-  log('setup', 'was on a checksums branch from a stopped run; checked out main');
+  run('git', ['pull', '--ff-only', 'origin', 'main']);
+  log('setup', 'was on a checksums branch from a stopped run; checked out and pulled main');
 }
 // The release files prepare-windows-release.mjs brought down are ignored or skipped by uncommittedChanges; the checksums PR commits them.
 // Step 2 rewrites the npm shim's tracked notices copy, so a re-run after a later gate failed finds it changed.
 if (uncommittedChanges(root)) {
   throw new Error('Working tree has uncommitted tracked changes. Commit or stash before running this.');
 }
+// Step 4 builds the site, after the tag; a missing or old install would stop the release there.
+const install = staleWebInstall(path.join(root, 'web'));
+if (install) throw new Error(`${install}. Run: cd web && npm ci`);
 if (run('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim() !== 'main') {
   throw new Error('Must run from main (the version bump must already be merged).');
 }
@@ -406,8 +434,17 @@ try {
   const recorded = ['web/public/downloads/SHA256SUMS', `web/public/downloads/SHA256SUMS-v${version}.txt`,
     'web/public/downloads/THIRD_PARTY_NOTICES.html', `web/public/downloads/noyce-android-console-v${version}.json`,
     'npm/noyce/THIRD_PARTY_NOTICES.html'];
+  // Merged checksums branches, locally and on origin; a re-run finds none left.
+  const deleteChecksumsBranches = () => {
+    const pattern = `chore/v${version}-checksums-*`;
+    for (const branch of run('git', ['branch', '--list', '--format=%(refname:short)', pattern]).split('\n').filter(Boolean)) run('git', ['branch', '-D', branch]);
+    for (const line of run('git', ['ls-remote', '--heads', 'origin', `refs/heads/${pattern}`]).split('\n').filter(Boolean)) {
+      run('git', ['push', 'origin', '--delete', line.split('\t')[1].replace('refs/heads/', '')]);
+    }
+  };
   if (!run('git', ['status', '--porcelain', '--', ...recorded]).trim()) {
     log('release', 'checksums, notices and console bundle already on main (re-run)');
+    deleteChecksumsBranches();
   } else {
     const title = `chore(release): v${version} checksums`;
     // A run that was stopped mid-way can leave its PR open: push onto that branch instead of opening a second one.
@@ -443,17 +480,15 @@ try {
     }
     run('git', ['checkout', 'main']);
     run('git', ['pull', '--ff-only', 'origin', 'main']);
-    log('release', 'checksums PR merged');
+    deleteChecksumsBranches();
+    log('release', 'checksums PR merged and its branch deleted');
   }
 
   // --- Step 6: GitHub release ---
   // --target is the commit the tag points to (tagCommit, above): an annotated tag's own object id makes the
   // GitHub releases API fail with HTTP 500 (seen on 1.3.4, 1.3.5 and 1.3.6).
-  const changelogSection = execFileSync(process.platform === 'win32' ? 'powershell' : 'sed', process.platform === 'win32'
-    ? ['-NoProfile', '-Command', `(Get-Content CHANGELOG.md -Raw) -replace '(?s).*?## ${version}[^\\n]*\\n(.*?)\\n## .*', '$1'`]
-    : ['-n', `/## ${version}/,/## /p`], { cwd: root, encoding: 'utf8' }).trim();
   const notesPath = path.join(stage, 'notes.md');
-  writeFileSync(notesPath, changelogSection || `Noyce v${version}`);
+  writeFileSync(notesPath, releaseNotes(readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8'), version) || `Noyce v${version}`);
   const updated = publishRelease(version, readdirSync(final).map((name) => path.join(final, name)), notesPath, tagCommit);
   log('release', `GitHub release v${version} ${updated ? 'updated' : 'created'} with ${readdirSync(final).length} assets`);
 

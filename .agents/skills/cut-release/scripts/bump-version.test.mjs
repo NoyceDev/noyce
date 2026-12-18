@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('../../../../', import.meta.url));
 test('version bump synchronizes desktop lock metadata and workspace lock packages', () => {
   const fixture = mkdtempSync(path.join(tmpdir(), 'noyce-version-test-'));
   try {
-    for (const rel of ['.agents/skills/cut-release/scripts/bump-version.mjs', 'Cargo.toml', 'Cargo.lock', 'apps/desktop/package.json', 'apps/desktop/package-lock.json', 'npm/noyce/package.json', 'npm/platform', 'web/package.json']) {
+    for (const rel of ['.agents/skills/cut-release/scripts/bump-version.mjs', 'Cargo.toml', 'Cargo.lock', 'apps/desktop/package.json', 'apps/desktop/package-lock.json', 'npm/noyce/package.json', 'npm/platform', 'web/package.json', 'web/platform-versions.json']) {
       mkdirSync(path.dirname(path.join(fixture, rel)), { recursive: true });
       cpSync(path.join(root, rel), path.join(fixture, rel), { recursive: true });
     }
@@ -23,6 +23,10 @@ test('version bump synchronizes desktop lock metadata and workspace lock package
     const packages = [...cargo.matchAll(/name = "(noyce(?:-[^"]+)?)"\nversion = "([^"]+)"/g)];
     assert.ok(packages.length >= 8);
     for (const [, name, version] of packages) assert.equal(version, '1.0.0', name);
+    // check-release-versions.mjs requires install.sh to serve the unix version, so every platform moves together.
+    const { _comment, ...platforms } = JSON.parse(readFileSync(path.join(fixture, 'web/platform-versions.json'), 'utf8'));
+    assert.ok(_comment && Object.keys(platforms).length >= 2);
+    for (const [platform, version] of Object.entries(platforms)) assert.equal(version, '1.0.0', platform);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

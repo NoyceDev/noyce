@@ -155,6 +155,15 @@ if (unixInstaller) {
   results.push({ file: "scripts/install.sh + public mirror", detail: `Verified archive version -> v${newVersion}` });
 }
 
+// Every platform ships in each release, so none keeps serving an older one.
+const platformVersions = read("web/platform-versions.json");
+if (platformVersions) {
+  const versions = JSON.parse(platformVersions);
+  for (const key of Object.keys(versions)) if (key !== "_comment") versions[key] = newVersion;
+  write("web/platform-versions.json", JSON.stringify(versions, null, 2) + "\n");
+  results.push({ file: "web/platform-versions.json", detail: `every platform -> v${newVersion}` });
+}
+
 // Keep the public landing badge and npm lock root metadata synchronized.
 let landing = read("web/app/page.tsx");
 if (landing) write("web/app/page.tsx", landing.replace(/Noyce v[0-9.]+ Production Release/g, `Noyce v${newVersion} Production Release`));

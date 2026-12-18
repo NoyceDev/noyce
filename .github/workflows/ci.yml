@@ -59,6 +59,7 @@ jobs:
             web:
               - 'web/**/!(SHA256SUMS*|THIRD_PARTY_NOTICES.html|noyce-android-console-v*.json)'
               - 'scripts/**'
+              - '.agents/skills/cut-release/scripts/**'
               - '.github/workflows/ci.yml'
               - '.github/workflows/npm-release-build.yml'
             e2e:
@@ -280,16 +281,15 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - name: Release script tests
-        run: node --test ../scripts/release/*.test.mjs
+        run: node --test ../scripts/release/*.test.mjs ../.agents/skills/cut-release/scripts/*.test.mjs
       - name: Release scripts use no undefined names
         # crypto is left out on purpose: the Web Crypto global has no createHash.
         run: web/node_modules/.bin/eslint --no-config-lookup --max-warnings 0 --rule '{"no-undef":"error"}' --global process,console,Buffer,URL,fetch scripts/release/
         working-directory: .
       - name: Build the website
         run: npm run build
-      # finish-cross-platform-release.mjs runs this again with --artifacts after the tag; prepare waits for it before.
+      # Catches version drift before merge; finish-cross-platform-release.mjs runs it again with --artifacts after the tag.
       - name: Release version consistency
-        if: inputs.package
         run: node ../scripts/check-release-versions.mjs
       - name: Install Chromium
         run: npx playwright install --with-deps chromium

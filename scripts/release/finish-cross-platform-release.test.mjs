@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertSignedManifest, publishRelease, sha256Lines } = await import('./finish-cross-platform-release.mjs');
+const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertSignedManifest, publishRelease, releaseNotes, sha256Lines, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
 const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
 
 test('assertSignedManifest requires this version and at least one platform', () => {
@@ -187,5 +187,36 @@ exit 0
     process.env.PATH = PATH;
     delete process.env.KEEP_DRAFT;
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('releaseNotes takes the whole version section from the real CHANGELOG, subsections included', () => {
+  const changelog = readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8');
+  const lines = changelog.split('\n');
+  const start = lines.findIndex((line) => line.startsWith('## 2.3.2 '));
+  const end = lines.findIndex((line) => line.startsWith('## 2.3.1 '));
+  const notes = releaseNotes(changelog, '2.3.2');
+  assert.equal(notes, lines.slice(start + 1, end).join('\n').trim());
+  assert.match(notes, /^### New$/m);
+  assert.match(notes, /^### Fixes$/m);
+  assert.doesNotMatch(notes, /^## /m);
+  assert.equal(releaseNotes(changelog.replaceAll('\n', '\r\n'), '2.3.2'), notes);
+  assert.equal(releaseNotes(changelog, '2.3'), '');
+});
+
+test('staleWebInstall names a missing or old web/node_modules', () => {
+  const web = mkdtempSync(path.join(tmpdir(), 'noyce-web-'));
+  try {
+    const lock = (packages) => JSON.stringify({ packages: { '': { version: '2.3.3' }, ...packages } });
+    writeFileSync(path.join(web, 'package-lock.json'), lock({ 'node_modules/next': { version: '15.5.29' }, 'node_modules/@next/swc-win32-x64-msvc': { version: '15.5.29', optional: true } }));
+    assert.equal(staleWebInstall(web), 'web/node_modules is missing');
+    mkdirSync(path.join(web, 'node_modules'));
+    // Optional packages for another platform are not installed, and that is fine.
+    writeFileSync(path.join(web, 'node_modules', '.package-lock.json'), lock({ 'node_modules/next': { version: '15.5.29' } }));
+    assert.equal(staleWebInstall(web), '');
+    writeFileSync(path.join(web, 'node_modules', '.package-lock.json'), lock({ 'node_modules/next': { version: '15.5.28' } }));
+    assert.equal(staleWebInstall(web), 'web/node_modules does not match web/package-lock.json (next)');
+  } finally {
+    rmSync(web, { recursive: true, force: true });
   }
 });
