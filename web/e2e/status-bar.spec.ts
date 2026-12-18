@@ -44,6 +44,25 @@ test('every account with limits gets a footer chip, with dashes for missing numb
   await expect(chip(/^Antigravity/)).toHaveClass(/\bstale\b/);
 });
 
+test('a cost with no known price is never shown as zero, and a partly priced one says so', async ({ page, openApp }) => {
+  let timeline = { total_tokens: 1200, total_cost_usd: 0, priced_turns: 0, unpriced_turns: 3, cost_basis: 'unknown', providers: [] as unknown[] };
+  await page.route(/\/api\/v1\/report\?range=/, (route) => route.fulfill({ json: { timeline, roi_by_provider: [] } }));
+  await openApp();
+  await expect(page.getByTestId('today-cost')).toHaveAttribute('title', 'Today: Cost not known, 1.2K tokens');
+
+  timeline = { total_tokens: 1200, total_cost_usd: 1.2, priced_turns: 2, unpriced_turns: 1, cost_basis: 'unknown', providers: [
+    { provider: 'Claude Code', total_cost_usd: 1.2, priced_turns: 2, unpriced_turns: 0 },
+    { provider: 'Codex', total_cost_usd: 0, priced_turns: 0, unpriced_turns: 1 },
+  ] };
+  await openApp('#/insights');
+  await page.reload();
+  await expect(page.getByTestId('today-cost')).toHaveAttribute('title', 'Today: ~$1.20 + unpriced, 1.2K tokens');
+  await expect(page.locator('.summary')).toContainText('worth ~$1.20 at API prices, not counting usage with no known price');
+  const agents = page.getByRole('region', { name: 'By agent' });
+  await expect(agents.getByRole('row', { name: /Claude Code/ })).toContainText('~$1.20');
+  await expect(agents.getByRole('row', { name: /Codex/ })).toContainText('Cost not known');
+});
+
 test('the footer shows what the computer is playing, controls it, and can be turned off', async ({ page, openApp }) => {
   const sent: Record<string, unknown>[] = [];
   let playing = true;
@@ -130,3 +149,9 @@ for (const count of [1, 3, 8]) {
     });
   }
 }
+
+test('the hosts list says Runs on is in the folder chip above the message box (#709)', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('contentinfo', { name: 'Status' }).locator('.status-host-btn').click();
+  await expect(page.getByRole('dialog', { name: 'Where agents can run' })).toContainText('Choose one under Runs on in the folder chip above the message box.');
+});

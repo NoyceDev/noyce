@@ -109,7 +109,7 @@ export default function Page() {
 
       <section id="sign-in">
         <h2>Sign in with Bitbucket</h2>
-        <p>In Settings, Bitbucket, select Sign in with Bitbucket and approve in your browser. Bitbucket connects your account, so every workspace you can see is available, and its repositories show in the Repository picker when you start a chat. The steps below are for connecting with an API token instead.</p>
+        <p>In Settings, Bitbucket, select Sign in with Bitbucket and approve in your browser. Bitbucket connects your account, so every workspace you can see is available, and its repositories show in the repository picker (Start from a repository... in the folder chip on the new chat screen). The steps below are for connecting with an API token instead.</p>
         <p>Agents in Noyce chats can also use a typed Bitbucket tool through this sign-in: list and read pull requests, and comment. Each write asks you first, unless you change Agent tools on the same Settings page. See <Link href="/docs/mcp-tools">Noyce tools for agents</Link>.</p>
       </section>
 

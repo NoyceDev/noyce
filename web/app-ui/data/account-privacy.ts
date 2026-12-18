@@ -30,7 +30,7 @@ export async function exportAccountData(now = new Date()): Promise<string> {
   if (error || !data.user) throw new Error('your sign-in has ended; sign in again');
   const user = data.user;
   const id = user.id;
-  const [desktops, devices, sessions, usage, push, deliveries] = await Promise.all([
+  const [desktops, devices, sessions, usage, push, deliveries, syncHosts, syncItems] = await Promise.all([
     rows('spawnt_desktops', id, '*', ['id']),
     rows('spawnt_device_requests', id, '*', ['desktop_id', 'id']),
     rows('gnomcode_session_meta', id, '*', ['session_id']),
@@ -38,6 +38,9 @@ export async function exportAccountData(now = new Date()): Promise<string> {
     // The browser's push encryption keys are left out: they only matter to the push service.
     rows('gnomcode_push_subscription', id, 'endpoint,updated_at', ['endpoint']),
     rows('gnomcode_push_delivery', id, 'event_id,created_at', ['event_id']),
+    rows('noyce_credential_hosts', id, '*', ['id']),
+    // Envelopes are ciphertext only your hosts can open.
+    rows('noyce_credential_items', id, '*', ['item']),
   ]);
   return JSON.stringify({
     format: 'noyce-account-export',
@@ -55,6 +58,7 @@ export async function exportAccountData(now = new Date()): Promise<string> {
     paired_devices: devices,
     usage_history_backup: { sessions, usage_records: usage },
     notifications: { push_addresses: push, recent_deliveries: deliveries },
+    sign_in_sync: { hosts: syncHosts, encrypted_sign_ins: syncItems },
   }, null, 2);
 }
 

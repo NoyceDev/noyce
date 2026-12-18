@@ -391,7 +391,7 @@ fn live_items(
                 "spend_warn",
                 format!("“{}” passed your ${:.2} stop limit", hit.title, hit.limit),
                 format!(
-                    "It has cost ${:.2}. Noyce is not running this chat, so it cannot end its turns.",
+                    "It has cost ~${:.2}. Noyce is not running this chat, so it cannot end its turns.",
                     hit.cost
                 ),
                 "Stop it where it runs, or raise the limit in Insights.",
@@ -401,7 +401,7 @@ fn live_items(
                 "spend_stop",
                 format!("“{}” reached your ${:.2} limit", hit.title, hit.limit),
                 format!(
-                    "It has cost ${:.2}. Noyce ends its turns until you choose.",
+                    "It has cost ~${:.2}. Noyce ends its turns until you choose.",
                     hit.cost
                 ),
                 "Open the chat and choose Resume to let it go on, or raise the limit in Insights.",
@@ -410,7 +410,7 @@ fn live_items(
             (
                 "spend_warn",
                 format!("“{}” passed your ${:.2} warning", hit.title, hit.limit),
-                format!("It has cost ${:.2} so far and keeps going.", hit.cost),
+                format!("It has cost ~${:.2} so far and keeps going.", hit.cost),
                 "Open the chat to check on it, or change your limits in Insights.",
             )
         };

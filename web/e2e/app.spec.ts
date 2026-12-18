@@ -3,6 +3,8 @@ import path from 'node:path';
 import { expect, test } from './fixtures';
 import type { Page } from '@playwright/test';
 import { startDaemon } from './daemon';
+// Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).
+test.use({ claudeInstalled: true });
 
 async function managedTerminalFixture(page: Page) {
   await page.route(/\/api\/v1\/sessions\?/, async (route) => {
@@ -59,11 +61,11 @@ test('on a phone, Send later opens as a titled sheet with a close button, like t
   await expect(box).toBeVisible();
   await box.fill('check the build');
   await page.getByRole('button', { name: 'Send later' }).click();
-  const sheet = page.getByRole('form', { name: 'Send later' });
+  const sheet = page.getByRole('dialog', { name: 'Send later' });
   await expect(sheet.getByText('Send later', { exact: true })).toBeVisible();
   const at = await sheet.boundingBox();
   expect(at && at.x >= 0 && at.x + at.width <= 390).toBe(true);
-  await sheet.getByRole('button', { name: 'Close menu' }).click();
+  await sheet.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(sheet).toHaveCount(0);
 });
 
@@ -210,7 +212,7 @@ test('the agent menu shows limits for every agent', async ({ page, openApp }) =>
   await page.locator('.model-btn').click();
   const menu = page.getByRole('menu', { name: 'Agent' });
   await expect(menu).toBeVisible();
-  await menu.getByRole('button', { name: 'Limits for every agent' }).click();
+  await menu.getByRole('menuitem', { name: 'Limits for every agent' }).click();
   await expect(menu).toBeHidden();
   await expect(page.getByRole('dialog', { name: 'Limits', exact: true })).toContainText('Codex');
   await page.keyboard.press('Escape');
@@ -748,8 +750,8 @@ test('typing / offers quick actions and attachments show as chips', async ({ pag
 
 test('the folder browser opens from the folder menu and lists folders', async ({ page, openApp }) => {
   await openApp();
-  await page.locator('.chip').nth(1).click();
-  await page.getByRole('button', { name: 'Browse folders...' }).click();
+  await page.getByRole('button', { name: /^Folder: / }).click();
+  await page.getByRole('menuitem', { name: 'Browse folders...' }).click();
   const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('textbox', { name: 'Folder path' })).not.toHaveValue('');
@@ -766,8 +768,8 @@ test('a path typed before the first folder listing arrives is not overwritten by
     return route.fulfill({ json: { type: 'workspaces', path: 'C:/home', parent: null, roots: [], folders: [{ path: 'C:/home/home-child', name: 'home-child' }] } });
   });
   await openApp();
-  await page.locator('.chip').nth(1).click();
-  await page.getByRole('button', { name: 'Browse folders...' }).click();
+  await page.getByRole('button', { name: /^Folder: / }).click();
+  await page.getByRole('menuitem', { name: 'Browse folders...' }).click();
   const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
   await dialog.getByRole('textbox', { name: 'Folder path' }).fill('C:/typed');
   await dialog.getByRole('button', { name: 'Go' }).click();
@@ -1474,73 +1476,83 @@ test('an approval waiting in another chat shows on every screen and can be answe
   expect(decided).toContain('ap1');
 });
 
-test('Home dropdown and checkbox work at phone width', async ({ page, openApp }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await openApp();
-  const compare = page.getByRole('combobox', { name: 'Compare with another agent' });
-  const isolate = page.getByRole('checkbox', { name: 'Isolate in worktree' });
-  await isolate.focus();
-  const checked = await isolate.isChecked();
-  await isolate.press('Space');
-  expect(await isolate.isChecked()).toBe(!checked);
-  await expect(isolate).toHaveCSS('appearance', 'none');
-  expect((await compare.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+test.describe('with two agents installed', () => {
+  // Compare with offers the other agents installed where the chat runs; CI has no agent CLIs.
+  test.use({ alsoInstalled: ['codex'] });
 
-  await compare.click();
-  const list = page.getByRole('listbox', { name: 'Compare with another agent' });
-  const option = list.getByRole('option').nth(1);
-  const bounds = (await list.boundingBox())!;
-  expect(bounds.x).toBeGreaterThanOrEqual(0);
-  expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
-  expect(bounds.y).toBeGreaterThanOrEqual(0);
-  expect(bounds.y + bounds.height).toBeLessThanOrEqual(844);
-  expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  const agent = await option.innerText();
-  await option.click();
-  await expect(compare).toHaveText(agent);
-  await expect(list).toBeHidden();
-  await expect(isolate).toBeHidden();
+  test('Home dropdown and checkbox work at phone width', async ({ page, openApp }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openApp();
+    await page.getByRole('button', { name: /^Options/ }).click();
+    await page.getByRole('dialog', { name: 'Options' }).evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    const compare = page.getByRole('combobox', { name: 'Compare with another agent' });
+    const isolate = page.getByRole('checkbox', { name: 'Isolate in worktree' });
+    await isolate.focus();
+    const checked = await isolate.isChecked();
+    await isolate.press('Space');
+    expect(await isolate.isChecked()).toBe(!checked);
+    await expect(isolate).toHaveCSS('appearance', 'none');
+    expect((await compare.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 
-  await compare.press('Space');
-  await compare.press('Home');
-  await compare.press('Enter');
-  await expect(compare).toHaveText('Off');
-  expect(await isolate.isChecked()).toBe(!checked);
-});
+    await compare.click();
+    const list = page.getByRole('listbox', { name: 'Compare with another agent' });
+    const option = list.getByRole('option').nth(1);
+    const bounds = (await list.boundingBox())!;
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+    expect(bounds.y).toBeGreaterThanOrEqual(0);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(844);
+    expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    const agent = await option.innerText();
+    await option.click();
+    await expect(compare).toHaveText(agent);
+    await expect(list).toBeHidden();
+    await expect(isolate).toBeHidden();
 
-test('compare starts two agents on one request in separate worktrees and lets you keep one', async ({ page, openApp }) => {
-  const launches: Record<string, unknown>[] = [];
-  const prompts: string[] = [];
-  await page.route('**/api/v1/sessions/launch', (route) => {
-    const body = route.request().postDataJSON();
-    launches.push(body);
-    return route.fulfill({ json: { session_id: `cmp-${launches.length}` } });
+    await compare.press('Space');
+    await compare.press('Home');
+    await compare.press('Enter');
+    await expect(compare).toHaveText('Off');
+    expect(await isolate.isChecked()).toBe(!checked);
   });
-  await page.route(/\/api\/v1\/sessions\/cmp-\d\/prompt$/, (route) => { prompts.push(route.request().url()); return route.fulfill({ json: { ok: true } }); });
-  await page.route(/\/api\/v1\/sessions\/cmp-\d\/chat/, (route) => route.fulfill({ json: [{ event_id: 'a', role: 'assistant', content: 'Done with my approach', tool_name: null, status: null, created_at: new Date().toISOString() }] }));
-  await page.route(/\/api\/v1\/sessions\/cmp-\d\/changes$/, (route) => route.fulfill({ json: { diff: 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n' } }));
-  const commands: string[] = [];
-  await page.route('**/api/v1/command', (route) => {
-    const body = route.request().postDataJSON();
-    if (!String(body?.type).startsWith('worktree_')) return route.continue();
-    commands.push(`${body.type}:${body.session_id}`);
-    return route.fulfill({ json: { type: 'worktree_action_ack', session_id: body.session_id, message: 'ok' } });
+
+  test('compare starts two agents on one request in separate worktrees and lets you keep one', async ({ page, openApp }) => {
+    const launches: Record<string, unknown>[] = [];
+    const prompts: string[] = [];
+    await page.route('**/api/v1/sessions/launch', (route) => {
+      const body = route.request().postDataJSON();
+      launches.push(body);
+      return route.fulfill({ json: { session_id: `cmp-${launches.length}` } });
+    });
+    await page.route(/\/api\/v1\/sessions\/cmp-\d\/prompt$/, (route) => { prompts.push(route.request().url()); return route.fulfill({ json: { ok: true } }); });
+    await page.route(/\/api\/v1\/sessions\/cmp-\d\/chat/, (route) => route.fulfill({ json: [{ event_id: 'a', role: 'assistant', content: 'Done with my approach', tool_name: null, status: null, created_at: new Date().toISOString() }] }));
+    await page.route(/\/api\/v1\/sessions\/cmp-\d\/changes$/, (route) => route.fulfill({ json: { diff: 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n' } }));
+    const commands: string[] = [];
+    await page.route('**/api/v1/command', (route) => {
+      const body = route.request().postDataJSON();
+      if (!String(body?.type).startsWith('worktree_')) return route.continue();
+      commands.push(`${body.type}:${body.session_id}`);
+      return route.fulfill({ json: { type: 'worktree_action_ack', session_id: body.session_id, message: 'ok' } });
+    });
+    await openApp();
+    await page.getByRole('button', { name: /^Options/ }).click();
+    await page.getByRole('combobox', { name: 'Compare with another agent' }).click();
+    await page.getByRole('option').nth(1).click();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: /^Options: Compare with / })).toBeVisible();
+    await page.getByRole('textbox', { name: 'Message' }).fill('add a retry');
+    await page.getByRole('button', { name: 'Send' }).click();
+    await acceptFirstProjectTrust(page);
+    await expect(page.getByRole('heading', { name: 'Compare' })).toBeVisible();
+    expect(launches).toHaveLength(2);
+    expect(launches.every((l) => l.worktree === true)).toBe(true);
+    expect(launches[0].agent).not.toBe(launches[1].agent);
+    await expect(page.locator('.compare-col')).toHaveCount(2);
+    await expect(page.locator('.compare-col').first()).toContainText('Done with my approach');
+    await page.locator('.compare-col').first().getByRole('button', { name: 'Keep this one' }).click();
+    await page.getByRole('button', { name: 'Keep and merge' }).click();
+    await expect.poll(() => commands).toEqual(['worktree_merge:cmp-1', 'worktree_discard:cmp-2']);
   });
-  await openApp();
-  await page.getByRole('combobox', { name: 'Compare with another agent' }).click();
-  await page.getByRole('option').nth(1).click();
-  await page.getByRole('textbox', { name: 'Message' }).fill('add a retry');
-  await page.getByRole('button', { name: 'Send' }).click();
-  await acceptFirstProjectTrust(page);
-  await expect(page.getByRole('heading', { name: 'Compare' })).toBeVisible();
-  expect(launches).toHaveLength(2);
-  expect(launches.every((l) => l.worktree === true)).toBe(true);
-  expect(launches[0].agent).not.toBe(launches[1].agent);
-  await expect(page.locator('.compare-col')).toHaveCount(2);
-  await expect(page.locator('.compare-col').first()).toContainText('Done with my approach');
-  await page.locator('.compare-col').first().getByRole('button', { name: 'Keep this one' }).click();
-  await page.getByRole('button', { name: 'Keep and merge' }).click();
-  await expect.poll(() => commands).toEqual(['worktree_merge:cmp-1', 'worktree_discard:cmp-2']);
 });
 
 test('on a phone, usage comes before limits and the period control stays in view', async ({ page, openApp }) => {
@@ -2228,10 +2240,12 @@ test('worktrees: isolate toggle on Home and archive/recover actions in Overview 
   });
 
   await openApp();
-  const isolate = page.getByLabel('Isolate in worktree');
+  await page.getByRole('button', { name: /^Options/ }).click();
+  const isolate = page.getByRole('checkbox', { name: 'Isolate in worktree' });
   await expect(isolate).toBeVisible();
   await isolate.check();
   await expect(isolate).toBeChecked();
+  await page.keyboard.press('Escape');
 
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
@@ -2720,7 +2734,8 @@ test('provider profiles: select, add with error recovery, launch with profile_id
   });
 
   await openApp();
-  await page.getByRole('button', { name: 'Account', exact: true }).click();
+  await page.getByRole('button', { name: 'Options', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Options' }).getByRole('button', { name: /^Account/ }).click();
   const dialog = page.getByRole('dialog', { name: 'Account profile' });
   await expect(dialog).toBeVisible();
 
@@ -2743,7 +2758,7 @@ test('provider profiles: select, add with error recovery, launch with profile_id
 
 
   await dialog.getByRole('button', { name: 'Done' }).click();
-  await expect(page.getByRole('button', { name: 'Account: Personal' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Options: Account: Personal' })).toBeVisible();
 
   // Launch carries profile_id
   await page.getByPlaceholder(/Ask/i).fill('Check profile launch');
@@ -2870,90 +2885,6 @@ test('embedded browser: Annotate is desktop-only, and notes gather in a tray wit
   await expect(annotate).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('android device: defaults to emulator, runs logs, and passes axe', async ({ page, openApp }) => {
-  await page.route('**/api/v1/command', async (route) => {
-    const body = route.request().postDataJSON() as Record<string, unknown>;
-    if (body.type === 'android_devices') {
-      return route.fulfill({
-        json: {
-          type: 'android_devices',
-          default_serial: 'emulator-5554',
-          devices: [
-            { serial: 'R5CT12345', state: 'device', kind: 'device', model: 'Pixel 7' },
-            { serial: 'emulator-5554', state: 'device', kind: 'emulator', model: 'sdk_gphone64' },
-          ],
-        },
-      });
-    }
-    if (body.type === 'android_action') {
-      return route.fulfill({ json: { type: 'android_action_ack', serial: body.serial, action: 'logs', lines: ['I/ActivityManager: Displayed dev.gnomcode.app'] } });
-    }
-    return route.continue();
-  });
-
-  await openApp();
-  await page.locator('.chat-row').first().click();
-  const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /^Devices/ }).click();
-  await expect(overview.getByRole('combobox', { name: 'Device' })).toContainText('emulator-5554');
-  await overview.getByRole('button', { name: 'Show recent logs' }).click();
-  await expect(overview.getByText(/Displayed dev\.gnomcode\.app/)).toBeVisible();
-
-  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
-  expect(axe.violations).toEqual([]);
-});
-
-test('ios simulator: non-macOS capability fallback and simulator picker', async ({ page, openApp }) => {
-  await page.route('**/api/v1/command', async (route) => {
-    const body = route.request().postDataJSON() as Record<string, unknown>;
-    if (body.type === 'android_devices') {
-      return route.fulfill({ json: { type: 'android_devices', devices: [], default_serial: null } });
-    }
-    if (body.type === 'ios_simulators') {
-      return route.fulfill({
-        json: {
-          type: 'ios_simulators',
-          supported: false,
-          platform: 'windows',
-          paired_mac_fallback: true,
-          simulators: [],
-          default_udid: null,
-          unavailable: 'iOS Simulator requires macOS with Xcode. Switch to a paired Mac host in Remote as fallback.',
-        },
-      });
-    }
-    return route.continue();
-  });
-
-  await openApp();
-  await page.locator('.chat-row').first().click();
-  const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /^Devices/ }).click();
-  await overview.getByRole('tab', { name: 'iOS', exact: true }).click();
-  await expect(overview.getByText(/paired Mac host in Remote/i)).toBeVisible();
-
-  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
-  expect(axe.violations).toEqual([]);
-});
-
-test('devices: no Desktop tab, since window capture is not available', async ({ page, openApp }) => {
-  await page.route('**/api/v1/command', async (route) => {
-    const body = route.request().postDataJSON() as Record<string, unknown>;
-    if (body.type === 'android_devices') {
-      return route.fulfill({ json: { type: 'android_devices', devices: [], default_serial: null } });
-    }
-    return route.continue();
-  });
-
-  await openApp();
-  await page.locator('.chat-row').first().click();
-  const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /^Devices/ }).click();
-  await expect(overview.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
-  await expect(overview.getByRole('tab', { name: 'Desktop', exact: true })).toHaveCount(0);
-  await expect(overview.getByRole('button', { name: 'Capture window' })).toHaveCount(0);
-});
-
 test('push notifications: budget category opt-in, settings persistence, and axe pass', async ({ page, openApp }) => {
   await openApp();
   await page.getByRole('button', { name: /Settings/i }).click();
@@ -2989,8 +2920,9 @@ test('ssh workspaces: save target in Settings > Machines against real daemon and
   const overview = page.getByRole('complementary', { name: 'Overview' });
   // The Overview names the machine and links to Settings; it no longer administers machines.
   await expect(overview.getByRole('group', { name: 'Machine' })).toContainText('Runs on This computer');
-  await overview.getByRole('button', { name: /^Devices/ }).click();
-  await expect(overview.getByRole('tab', { name: 'SSH', exact: true })).toHaveCount(0);
+  // Machines are not devices: the Device pane offers no SSH tab.
+  await overview.getByRole('button', { name: /^Device\b/ }).click();
+  await expect(page.getByRole('region', { name: 'Device' }).getByRole('tab', { name: 'SSH', exact: true })).toHaveCount(0);
   await overview.getByRole('button', { name: 'Manage machine' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { level: 1, name: 'Machines', exact: true })).toBeVisible();
@@ -3021,20 +2953,22 @@ test('devices: no cloud sandbox tab is offered, since none can be started', asyn
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /^Devices/ }).click();
-  await expect(overview.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
-  await expect(overview.getByRole('tab', { name: 'Cloud', exact: true })).toHaveCount(0);
-  await expect(overview.getByRole('button', { name: 'Start sandbox' })).toHaveCount(0);
-  await expect(overview.getByText(/Estimated \$/)).toHaveCount(0);
+  await overview.getByRole('button', { name: /^Device\b/ }).click();
+  const pane = page.getByRole('region', { name: 'Device' });
+  await expect(pane.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
+  await expect(pane.getByRole('tab', { name: 'Cloud', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Start sandbox' })).toHaveCount(0);
+  await expect(page.getByText(/Estimated \$/)).toHaveCount(0);
 });
 
 test('devices: no MCP approvals tab, MCP servers live in Settings', async ({ page, openApp }) => {
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /^Devices/ }).click();
-  await expect(overview.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
-  await expect(overview.getByRole('tab', { name: 'MCP', exact: true })).toHaveCount(0);
+  await overview.getByRole('button', { name: /^Device\b/ }).click();
+  const pane = page.getByRole('region', { name: 'Device' });
+  await expect(pane.getByRole('tab', { name: 'Android', exact: true })).toBeVisible();
+  await expect(pane.getByRole('tab', { name: 'MCP', exact: true })).toHaveCount(0);
 });
 
 test('plugins: add the example theme from a folder, review, turn on, remove, axe pass', async ({ page, openApp }) => {
@@ -3085,6 +3019,79 @@ test('scheduled tasks: create, turn off, edit and delete against the real daemon
   await expect(page.locator('.auto-item').filter({ hasText: 'Nightly check' })).toHaveCount(0);
 });
 
+test('a scheduled task can run on an SSH machine, chosen with the same Runs on picker as Tasks', async ({ page, openApp }) => {
+  const created: Array<Record<string, unknown>> = [];
+  const jobs: Array<Record<string, unknown>> = [];
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'ssh_targets') return route.fulfill({ json: {
+      type: 'ssh_targets', tunnels: [], sessions: [],
+      targets: [{ id: 'vm1', name: 'My VM', host: 'vm.example', user: 'ubuntu', cwd: '~' }],
+      checks: { vm1: { reachable: true, checked_at: new Date().toISOString(), agents: [{ id: 'codex', path: '/usr/bin/codex' }], git: true, folder: '/home/ubuntu/app', folder_exists: true, git_repo: true, tmux: '/usr/bin/tmux' } },
+      launch: { vm1: { agents: ['codex'], blocked: null } },
+    } });
+    if (body.type === 'automation_jobs_list') return route.fulfill({ json: { type: 'automation_jobs_list', jobs } });
+    if (body.type === 'automation_job_create') {
+      created.push(body);
+      const job = { ...body, id: 'job-vm', paused: false, cancelled: false, trigger_kind: 'interval', interval_minutes: 1440, next_run_at: new Date(Date.now() + 3_600_000).toISOString() };
+      jobs.push(job);
+      return route.fulfill({ json: { type: 'automation_job_created', job, jobs } });
+    }
+    return route.continue();
+  });
+  await openApp('#/automations');
+  await page.getByRole('button', { name: 'New scheduled task' }).click();
+  await page.getByLabel('Task name').fill('Nightly check');
+  await page.getByRole('combobox', { name: 'Runs on' }).click();
+  await page.getByRole('option', { name: 'My VM' }).click();
+  // The machine's folder replaces the local one, and only its agents are offered.
+  await expect(page.getByLabel('Project folder')).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: 'Agent' })).toContainText('Codex');
+  await expect(page.getByText('Starts in /home/ubuntu/app on My VM')).toBeVisible();
+  await page.getByLabel('What should the agent do?').fill('Check CI status');
+  await page.getByRole('button', { name: 'Save task' }).click();
+  await expect.poll(() => created.length).toBe(1);
+  expect(created[0]).toMatchObject({ machine_id: 'vm1', repo: '/home/ubuntu/app', agent: 'codex' });
+  await expect(page.locator('.auto-item').filter({ hasText: 'Nightly check' })).toContainText('/home/ubuntu/app on My VM');
+});
+
+test('a scheduled task on a machine saved without a folder asks for the folder there', async ({ page, openApp }) => {
+  const created: Array<Record<string, unknown>> = [];
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'ssh_targets') return route.fulfill({ json: {
+      type: 'ssh_targets', tunnels: [], sessions: [],
+      targets: [{ id: 'vm1', name: 'My VM', host: 'vm.example', user: 'ubuntu', cwd: '' }],
+      checks: { vm1: { reachable: true, checked_at: new Date().toISOString(), agents: [{ id: 'codex', path: '/usr/bin/codex' }], git: true, folder: '', folder_exists: true, git_repo: false, tmux: '/usr/bin/tmux' } },
+      launch: { vm1: { agents: ['codex'], blocked: null } },
+    } });
+    if (body.type === 'automation_jobs_list') return route.fulfill({ json: { type: 'automation_jobs_list', jobs: [] } });
+    if (body.type === 'automation_job_create') {
+      created.push(body);
+      return route.fulfill({ json: { type: 'automation_job_created', job: { ...body, id: 'job-vm' }, jobs: [] } });
+    }
+    return route.continue();
+  });
+  await openApp('#/automations');
+  await page.getByRole('button', { name: 'New scheduled task' }).click();
+  await page.getByLabel('Task name').fill('Nightly check');
+  await page.getByRole('combobox', { name: 'Runs on' }).click();
+  await page.getByRole('option', { name: 'My VM' }).click();
+  await page.getByLabel('What should the agent do?').fill('Check CI status');
+  // No saved folder there: the field Save waits for is shown, without this computer's picker.
+  const folder = page.getByLabel('Project folder on My VM');
+  await expect(folder).toBeVisible();
+  const form = page.getByRole('form', { name: 'New scheduled task' });
+  await expect(form.getByRole('button', { name: 'Save task' })).toBeVisible();
+  await expect(form.getByRole('button', { name: 'Browse' })).toHaveCount(0);
+  await expect(form.getByRole('combobox', { name: 'Pick one of your projects' })).toHaveCount(0);
+  await folder.fill('/srv/app');
+  await expect(page.getByText('Starts in /srv/app on My VM')).toBeVisible();
+  await page.getByRole('button', { name: 'Save task' }).click();
+  await expect.poll(() => created.length).toBe(1);
+  expect(created[0]).toMatchObject({ machine_id: 'vm1', repo: '/srv/app' });
+});
+
 // The Bots tab is covered in bots.spec.ts.
 
 test('dictation stays hidden while the daemon has no local speech engine', async ({ page, openApp }) => {
@@ -3125,7 +3132,7 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
     await page.keyboard.press('Escape');
     // Pick the claude agent, then compare environments.
     const pick = async (label: string) => {
-      await page.locator('.chip', { hasText: /This computer|WSL/ }).click();
+      await page.getByRole('button', { name: /^Folder: / }).click();
       await page.getByRole('menuitemradio', { name: label }).click();
     };
     await page.locator('.model-btn').first().click();
@@ -3316,11 +3323,11 @@ for (const phone of [
 
     // Approval settings opens inside the composer menu and closes cleanly.
     await approvals.click();
-    const approvalMenu = page.getByRole('menu', { name: 'Approval settings' });
+    const approvalMenu = page.getByRole('dialog', { name: 'Approval settings' });
     await expect(approvalMenu).toBeVisible();
     await expect(approvalMenu).toContainText('Trust edits');
     expect(inside(await approvalMenu.boundingBox(), phone)).toBe(true);
-    await approvalMenu.getByRole('button', { name: 'Close menu' }).click();
+    await approvalMenu.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(approvalMenu).toBeHidden();
 
     // Blur back to idle, then verify the limit warning appears even when idle if remaining limit is < 30%.

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as source from '../app-ui/data/source.ts';
+import * as format from '../app-ui/ui/format.ts';
 
 // The same report rows must give the same Insights projects on the desktop and in Remote.
 const rows = [
@@ -13,10 +14,38 @@ const rows = [
 
 test('project totals add same-name folders and hide scratch folders', () => {
   assert.deepEqual(source.projectTotals(rows), [
-    { name: 'daemon', chats: 5, tokens: 500, costUsd: 4 },
-    { name: 'web', chats: 1, tokens: 50, costUsd: 0.5 },
-    { name: 'noprice', chats: 1, tokens: 5, costUsd: 0 },
+    { name: 'daemon', chats: 5, tokens: 500, costUsd: 4, basis: 'estimated' },
+    { name: 'web', chats: 1, tokens: 50, costUsd: 0.5, basis: 'estimated' },
+    // An older desktop sends no priced or unpriced counts, so its zero is not known.
+    { name: 'noprice', chats: 1, tokens: 5, costUsd: null, basis: 'unknown' },
   ]);
+});
+
+test('a cost with no known price is never a zero, and a partly priced one says so', () => {
+  assert.deepEqual(source.reportCost(0, 0, 3), { costUsd: null, basis: 'unknown' });
+  assert.deepEqual(source.reportCost(1.2, 2, 1), { costUsd: 1.2, basis: 'unknown' });
+  assert.deepEqual(source.reportCost(1.2, 3, 0), { costUsd: 1.2, basis: 'estimated' });
+  // No usage at all is a real zero.
+  assert.deepEqual(source.reportCost(0, 0, 0), { costUsd: 0, basis: 'estimated' });
+  // Exact only when the daemon says every call was priced exactly.
+  assert.deepEqual(source.reportCost(1.2, 3, 0, 'exact'), { costUsd: 1.2, basis: 'exact' });
+  assert.deepEqual(source.reportCost(1.2, 3, 0, 'estimated'), { costUsd: 1.2, basis: 'estimated' });
+  assert.deepEqual(source.reportCost(1.2, 2, 1, 'exact'), { costUsd: 1.2, basis: 'unknown' });
+  // An older desktop sends no counts: a cost it reports is an estimate, a zero is not known.
+  assert.deepEqual(source.reportCost(1.2), { costUsd: 1.2, basis: 'estimated' });
+  assert.deepEqual(source.reportCost(0), { costUsd: null, basis: 'unknown' });
+  assert.deepEqual(source.reportCost(undefined), { costUsd: null, basis: 'unknown' });
+  assert.deepEqual(source.projectTotals([
+    { name: 'a', sessions: 1, total_tokens: 1, cost_usd: 0, priced_turns: 0, unpriced_turns: 2 },
+    { name: 'b', sessions: 1, total_tokens: 1, cost_usd: 0.5, priced_turns: 1, unpriced_turns: 0 },
+    { name: 'b', sessions: 1, total_tokens: 1, cost_usd: 0, priced_turns: 0, unpriced_turns: 1 },
+  ]), [
+    { name: 'b', chats: 2, tokens: 2, costUsd: 0.5, basis: 'unknown' },
+    { name: 'a', chats: 1, tokens: 1, costUsd: null, basis: 'unknown' },
+  ]);
+  assert.equal(format.costTotal(null, 'unknown'), 'Cost not known');
+  assert.equal(format.costTotal(1.2, 'unknown'), '~$1.20 + unpriced');
+  assert.equal(format.costTotal(1.2, 'estimated'), '~$1.20');
 });
 
 test('project totals keep only the twelve costliest projects', () => {

@@ -74,6 +74,9 @@ pub struct ProviderStatus {
     pub account: Option<String>,
     /// `true` when every required step is done.
     pub ready: bool,
+    /// Whether a chat can start: installed and not known to be signed out. `None` when Noyce
+    /// cannot tell (a distro it could not check, or a sign-in it cannot read).
+    pub can_start: Option<bool>,
     /// Ordered checklist.
     pub steps: Vec<Step>,
 }
@@ -117,16 +120,14 @@ fn name(provider: &str) -> &'static str {
     }
 }
 
-/// Official install command for `provider` on `os` (a distro always uses Linux).
+/// Official install command for `provider` on `os` (a distro always uses Linux), from the one
+/// table every surface reads (`noyce_core::agent_cli`).
 #[must_use]
-pub fn install_command(provider: &str, os: &str) -> String {
-    match (provider, os) {
-        ("claude", "windows") => "irm https://claude.ai/install.ps1 | iex".into(),
-        ("claude", _) => "curl -fsSL https://claude.ai/install.sh | bash".into(),
-        ("codex", _) => "npm install -g @openai/codex".into(),
-        ("opencode", _) => "npm install -g opencode-ai".into(),
-        _ => "Download Antigravity from https://antigravity.google/download".into(),
-    }
+pub fn install_command(provider: &str, os: &str) -> Option<String> {
+    noyce_core::agent_cli::find(provider).map(|cli| {
+        cli.install_command(noyce_core::agent_cli::TargetOs::parse(os))
+            .to_owned()
+    })
 }
 
 fn login_command(provider: &str) -> &'static str {
@@ -168,22 +169,27 @@ fn installed_step(inputs: &Inputs<'_>, os: &str) -> Step {
         Some(cli) if cli.detected => Step {
             state: StepState::Done,
             trust: Trust::Exact,
-            note: cli
-                .version
-                .clone()
-                .unwrap_or_else(|| "Found; version not reported".into()),
+            note: cli.version.clone().unwrap_or_else(|| {
+                match (
+                    inputs.distro,
+                    cli.binary.as_deref().and_then(|b| b.rsplit_once('/')),
+                ) {
+                    (Some(_), Some((folder, _))) => format!("Found in {folder}"),
+                    _ => "Found; version not reported".into(),
+                }
+            }),
             ..base
         },
         Some(_) => Step {
             state: StepState::Todo,
             trust: Trust::Exact,
             note: missing,
-            command: Some(install_command(inputs.provider, os)),
+            command: install_command(inputs.provider, os),
             ..base
         },
         None => Step {
             note: "Not checked".into(),
-            command: Some(install_command(inputs.provider, os)),
+            command: install_command(inputs.provider, os),
             ..base
         },
     }
@@ -191,22 +197,27 @@ fn installed_step(inputs: &Inputs<'_>, os: &str) -> Step {
 
 /// Claude account email from `.claude.json` (a non-secret field), if recorded.
 fn claude_account(inputs: &Inputs<'_>) -> Option<String> {
-    claude_account_at(&inputs.claude_dir, &inputs.home)
+    // A distro's own `CLAUDE_CONFIG_DIR` is not this process's.
+    let config_dir = inputs
+        .distro
+        .is_none()
+        .then(|| noyce_core::env::user_dir("CLAUDE_CONFIG_DIR"))
+        .flatten();
+    claude_account_at(config_dir.as_deref(), &inputs.home)
 }
 
-/// Claude account email recorded under `claude_dir` or `home`, if any. Never reads a credential.
+/// Claude account email recorded in the `.claude.json` Claude Code uses: in `config_dir`
+/// (`CLAUDE_CONFIG_DIR`) when set, else in `home`. Never reads a credential.
 pub(crate) fn claude_account_at(
-    claude_dir: &std::path::Path,
+    config_dir: Option<&std::path::Path>,
     home: &std::path::Path,
 ) -> Option<String> {
-    let candidates = [claude_dir.join(".claude.json"), home.join(".claude.json")];
-    candidates.iter().find_map(|path| {
-        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        value
-            .pointer("/oauthAccount/emailAddress")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    })
+    let path = noyce_core::integration::claude_user_config_path(config_dir, home);
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    value
+        .pointer("/oauthAccount/emailAddress")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
 }
 
 fn signed_in_step(inputs: &Inputs<'_>, account: Option<&str>) -> Step {
@@ -352,7 +363,7 @@ fn limits_step(inputs: &Inputs<'_>) -> Step {
         },
         (true, false) => Step {
             state: StepState::Waiting,
-            note: "Enabled; waiting for the first reading (polled every 5 minutes)".into(),
+            note: "Enabled; waiting for the first reading (polled every minute)".into(),
             ..base
         },
         (false, false) => Step {
@@ -435,6 +446,13 @@ pub fn evaluate(inputs: &Inputs<'_>) -> ProviderStatus {
     let ready = steps
         .iter()
         .all(|s| s.optional || s.state == StepState::Done);
+    let state_of = |id: &str| steps.iter().find(|s| s.id == id).map(|s| s.state);
+    let can_start = match (state_of("installed"), state_of("signed_in")) {
+        (Some(StepState::Todo), _)
+        | (Some(StepState::Done), Some(StepState::Todo | StepState::Waiting)) => Some(false),
+        (Some(StepState::Done), Some(StepState::Done)) => Some(true),
+        _ => None,
+    };
     ProviderStatus {
         provider,
         name: name(provider),
@@ -442,14 +460,13 @@ pub fn evaluate(inputs: &Inputs<'_>) -> ProviderStatus {
         version: inputs.cli.as_ref().and_then(|c| c.version.clone()),
         account,
         ready,
+        can_start,
         steps,
     }
 }
 
 fn env_dir(var: &str, fallback: PathBuf) -> PathBuf {
-    std::env::var_os(var)
-        .filter(|v| !v.is_empty())
-        .map_or(fallback, PathBuf::from)
+    noyce_core::env::user_dir(var).unwrap_or(fallback)
 }
 
 fn current_os() -> &'static str {
@@ -476,7 +493,7 @@ static CLI_CACHE: std::sync::Mutex<Vec<(String, std::time::Instant, AgentCliStat
     std::sync::Mutex::new(Vec::new());
 const CLI_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(6);
 
-async fn probe_cli(
+pub(crate) async fn probe_cli(
     exe: &'static str,
     distro: Option<&str>,
     reachable: bool,
@@ -492,24 +509,18 @@ async fn probe_cli(
         None => crate::doctor::probe_one_cli(exe).await,
         Some(_) if !reachable => return None,
         Some(distro) => {
-            let probe = noyce_pty::wsl::probe(distro, exe).ok()?;
-            let mut command = tokio::process::Command::new(&probe.executable);
-            command
-                .args(&probe.arguments)
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true);
-            // The daemon has no console: without this flag Windows flashes a console window for wsl.exe.
-            #[cfg(windows)]
-            command.creation_flags(0x0800_0000);
-            let out = tokio::time::timeout(std::time::Duration::from_secs(4), command.output())
-                .await
-                .ok()?
-                .ok()?;
-            let found = noyce_pty::wsl::probe_found(&String::from_utf8_lossy(&out.stdout));
+            // The shared scan: the login shell's PATH, then the install folders and nvm.
+            let owned = distro.to_owned();
+            let scan =
+                tokio::task::spawn_blocking(move || noyce_platform::wsl::agent_clis(&owned, false))
+                    .await
+                    .ok()
+                    .flatten()?;
+            let found = scan.get(exe).map(str::to_owned);
             AgentCliStatus {
                 agent: exe.to_owned(),
-                detected: found,
-                binary: None,
+                detected: found.is_some(),
+                binary: found,
                 version: None,
                 error: None,
             }
@@ -553,6 +564,134 @@ pub fn carried_over(user_home: &std::path::Path, noyce_home: &std::path::Path) -
     let worktrees = std::fs::read_dir(noyce_home.join(noyce_platform::home_migration::WORKTREES))
         .is_ok_and(|mut entries| entries.next().is_some());
     legacy || worktrees
+}
+
+/// Whether any agent can start a chat anywhere chats run: this computer, every WSL distro that
+/// holds a project, and every saved SSH machine as its last Test found it. Terminal agents on
+/// this computer or in a running distro count. `Some(false)` only when every place was read and
+/// nothing can; `None` (unknown) when nothing surely can but a place could not be read: a distro
+/// that is stopped or whose scan failed, a machine never tested or not reached at its last Test,
+/// or an installed agent whose sign-in cannot be read.
+pub async fn agent_usable(
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
+) -> Option<bool> {
+    let terminal = tokio::task::spawn_blocking(|| {
+        noyce_pty::discover_generic_clis()
+            .iter()
+            .any(|cli| cli.installed)
+    })
+    .await
+    .unwrap_or(false);
+    if terminal {
+        return Some(true);
+    }
+    let (distros, machines) = {
+        let guard = db.lock().await;
+        let mut distros: Vec<String> = Vec::new();
+        for project in guard.list_projects().unwrap_or_default() {
+            if let Some(distro) = noyce_core::wsl::distro_of(&project.repo_root)
+                && !distros.iter().any(|d| d.eq_ignore_ascii_case(distro))
+            {
+                distros.push(distro.to_owned());
+            }
+        }
+        let machines = machines_answer(
+            &crate::ssh::load_targets(&guard),
+            &crate::ssh_remote::load_checks(&guard),
+        );
+        (distros, machines)
+    };
+    if machines == Some(true) {
+        return Some(true);
+    }
+    let in_distros = distros.clone();
+    let answers = tokio::task::spawn_blocking(move || {
+        let registered = noyce_platform::wsl::registered_distros();
+        let running = noyce_platform::wsl::running_distros_recent();
+        let has =
+            |list: &[String], distro: &str| list.iter().any(|d| d.eq_ignore_ascii_case(distro));
+        in_distros
+            .iter()
+            .map(|distro| {
+                distro_terminal(has(&registered, distro), has(&running, distro), || {
+                    noyce_platform::wsl::agent_clis(distro, false)
+                })
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_else(|_| vec![None]);
+    if answers.contains(&Some(true)) {
+        return Some(true);
+    }
+    let mut unknown = machines.is_none() || answers.contains(&None);
+    for place in std::iter::once(None).chain(distros.iter().map(|d| Some(d.as_str()))) {
+        for provider in PROVIDERS {
+            let Some(status) = status(db, provider, place).await else {
+                continue;
+            };
+            match status.can_start {
+                Some(true) => return Some(true),
+                // Installed, but the sign-in cannot be read (OpenCode): cannot say no.
+                None if status
+                    .steps
+                    .first()
+                    .is_some_and(|s| s.state == StepState::Done) =>
+                {
+                    unknown = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    (!unknown).then_some(false)
+}
+
+/// What a WSL distro holding a project says about terminal agents: `Some(true)` when one is
+/// installed, `Some(false)` when its scan found none or the distro is no longer registered, and
+/// `None` when it cannot be read now (stopped, which is never started for this, or its scan
+/// failed), so "no agent" cannot be said.
+fn distro_terminal(
+    registered: bool,
+    running: bool,
+    scan: impl FnOnce() -> Option<std::sync::Arc<noyce_core::agent_cli::CliScan>>,
+) -> Option<bool> {
+    if !registered {
+        return Some(false);
+    }
+    if !running {
+        return None;
+    }
+    let scan = scan()?;
+    Some(
+        noyce_pty::discover_generic_clis_in(&scan)
+            .iter()
+            .any(|cli| cli.installed),
+    )
+}
+
+/// What the saved SSH machines say, from each one's last Test: `Some(true)` when an agent there
+/// is signed in, `None` when a machine was never tested, was not reached at its last Test, or an
+/// agent's sign-in could not be read, else `Some(false)`.
+fn machines_answer(
+    targets: &[crate::ssh::SshTarget],
+    checks: &std::collections::BTreeMap<String, crate::ssh_remote::TargetCheck>,
+) -> Option<bool> {
+    let mut unknown = false;
+    for target in targets {
+        let Some(check) = checks.get(&target.id).filter(|check| check.reachable) else {
+            unknown = true;
+            continue;
+        };
+        for agent in &check.agents {
+            match agent.signed_in.as_deref() {
+                Some("yes") => return Some(true),
+                None | Some("timeout") => unknown = true,
+                _ => {}
+            }
+        }
+    }
+    (!unknown).then_some(false)
 }
 
 /// Live status for `provider`, optionally inside a running WSL distro.
@@ -679,6 +818,36 @@ mod tests {
         assert_eq!(state(&s, "first_data"), StepState::Waiting);
     }
 
+    /// Claude Code keeps `.claude.json` in `CLAUDE_CONFIG_DIR` when set, else in the home folder.
+    #[test]
+    fn claude_account_is_read_from_the_claude_json_claude_code_uses() {
+        let dir = tempfile::tempdir().unwrap();
+        let email = |path: PathBuf, email: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                path,
+                format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#),
+            )
+            .unwrap();
+        };
+        email(dir.path().join(".claude.json"), "home@example.com");
+        email(
+            dir.path().join(".claude").join(".claude.json"),
+            "stray@example.com",
+        );
+        let work = dir.path().join(".claude-work");
+        assert_eq!(
+            claude_account_at(None, dir.path()).as_deref(),
+            Some("home@example.com")
+        );
+        assert_eq!(claude_account_at(Some(&work), dir.path()), None);
+        email(work.join(".claude.json"), "work@example.com");
+        assert_eq!(
+            claude_account_at(Some(&work), dir.path()).as_deref(),
+            Some("work@example.com")
+        );
+    }
+
     #[test]
     fn claude_fully_set_up_is_ready_and_shows_account_not_token() {
         let dir = tempfile::tempdir().unwrap();
@@ -773,6 +942,125 @@ mod tests {
         assert_eq!(step.state, StepState::Done);
         assert_eq!(step.trust, Trust::Estimated);
         assert!(s.steps.iter().all(|x| x.id != "limits"));
+    }
+
+    /// A place Noyce cannot read right now (a stopped distro, a failed scan) never counts as
+    /// "no agent", so setup is not pushed at WSL users after every reboot.
+    #[test]
+    fn a_distro_that_cannot_be_read_is_unknown_not_no() {
+        let scan = |found: &[(&str, &str)]| {
+            Some(std::sync::Arc::new(noyce_core::agent_cli::CliScan {
+                found: found
+                    .iter()
+                    .map(|(n, p)| ((*n).to_owned(), (*p).to_owned()))
+                    .collect(),
+                path: None,
+                userns: None,
+            }))
+        };
+        assert_eq!(distro_terminal(true, false, || unreachable!()), None);
+        assert_eq!(distro_terminal(true, true, || None), None);
+        assert_eq!(
+            distro_terminal(false, false, || unreachable!()),
+            Some(false)
+        );
+        assert_eq!(distro_terminal(true, true, || scan(&[])), Some(false));
+        assert_eq!(
+            distro_terminal(true, true, || scan(&[(
+                "aider",
+                "/home/a/.local/bin/aider"
+            )])),
+            Some(true)
+        );
+    }
+
+    /// A saved SSH machine that was never tested, or was not reached at its last Test, is
+    /// unknown; one tested with no signed-in agent is no.
+    #[test]
+    fn an_untested_or_unreached_machine_is_unknown_not_no() {
+        let target = |id: &str| crate::ssh::SshTarget {
+            id: id.into(),
+            host: "dev.example".into(),
+            user: None,
+            port: None,
+            cwd: "~".into(),
+            name: None,
+        };
+        let check = |reachable: bool, signed_in: Option<&str>| crate::ssh_remote::TargetCheck {
+            reachable,
+            agents: vec![crate::ssh_remote::FoundAgent {
+                id: "claude".into(),
+                path: "/usr/local/bin/claude".into(),
+                signed_in: signed_in.map(str::to_owned),
+            }],
+            ..Default::default()
+        };
+        let checks = |list: &[(&str, crate::ssh_remote::TargetCheck)]| {
+            list.iter()
+                .map(|(id, c)| ((*id).to_owned(), c.clone()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert_eq!(machines_answer(&[], &checks(&[])), Some(false));
+        assert_eq!(machines_answer(&[target("a")], &checks(&[])), None);
+        assert_eq!(
+            machines_answer(&[target("a")], &checks(&[("a", check(false, None))])),
+            None
+        );
+        assert_eq!(
+            machines_answer(&[target("a")], &checks(&[("a", check(true, Some("no")))])),
+            Some(false)
+        );
+        assert_eq!(
+            machines_answer(
+                &[target("a"), target("b")],
+                &checks(&[
+                    ("a", check(true, Some("no"))),
+                    ("b", check(true, Some("yes")))
+                ])
+            ),
+            Some(true)
+        );
+    }
+
+    /// End to end with nothing installed on this computer: a saved machine never tested makes the
+    /// answer unknown, so `decideGate` does not force setup open.
+    #[tokio::test]
+    async fn agent_usable_is_unknown_while_a_saved_machine_is_untested() {
+        const CHILD: &str = "NOYCE_AGENT_USABLE_SSH_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "onboarding::tests::agent_usable_is_unknown_while_a_saved_machine_is_untested",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("PATH", home.path())
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env("NOYCE_HOME", home.path().join(".noyce"))
+                .env("CLAUDE_CONFIG_DIR", home.path().join(".claude"))
+                .env("CODEX_HOME", home.path().join(".codex"))
+                .env("GEMINI_HOME", home.path().join(".gemini"))
+                .env("NOYCE_DISABLE_WSL", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let db = std::sync::Arc::new(tokio::sync::Mutex::new(
+            noyce_store::Database::open_in_memory().unwrap(),
+        ));
+        assert_eq!(agent_usable(&db).await, Some(false));
+        db.lock()
+            .await
+            .conn_execute_pref(
+                "ssh_targets",
+                r#"[{"id":"vm","host":"127.0.0.1","port":1,"cwd":"/srv/app"}]"#,
+            )
+            .unwrap();
+        assert_eq!(agent_usable(&db).await, None);
     }
 
     #[test]

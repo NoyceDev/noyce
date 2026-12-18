@@ -85,11 +85,17 @@ export interface Chat {
   canContinueHere?: boolean;
   /** Where an outside chat runs, e.g. "Claude desktop app". */
   surface?: string;
+  /** The chat's one lasting id, the same whichever id it is listed under (from Rust). */
+  conversationId?: string;
+  /** False for chats that cannot change agent or model (OpenCode). */
+  canSwitchModel?: boolean;
   /** The id Noyce gave the chat when it started it, before the agent's own history existed. */
   hostedId?: string;
   /** Other ids this chat answers to (hosts, native sessions); a phone holding an older id still finds it. */
   aliasIds?: string[];
   project: string;
+  /** The project's id; older desktops send none. Two projects may share a name. */
+  projectId?: string;
   workspace?: string;
   state: ChatState;
   lastAt: string;
@@ -181,7 +187,8 @@ export interface ProviderLimits {
 
 export interface Today {
   tokens: number;
-  costUsd: number;
+  /** Null when none of today's usage has a known price. */
+  costUsd: number | null;
   basis: Trust;
 }
 
@@ -319,6 +326,11 @@ export interface ProviderModels {
   /** Why the provider lists what it lists (sign-in, install, catalog state), in plain words. */
   message?: string;
   models?: { model: string; display_name: string; reasoning_effort?: ReasoningEffort; aliases?: string[] }[];
+  name?: string;
+  /** Whether the CLI is installed where the chat runs; null or absent when Noyce could not check. */
+  installed?: boolean | null;
+  /** The official install command for that place. */
+  install_command?: string;
 }
 
 export interface Model {
@@ -351,8 +363,40 @@ export function catalogNotes(providers: ProviderModels[] = []): Record<string, s
   return notes;
 }
 
-/** Models plus the reason an agent lists none, for where a chat runs. */
-export type ModelCatalog = { models: Model[]; notes: Record<string, string> };
+/** Whether an agent's CLI is where a chat runs, keyed like `Model.agent`. */
+export type CatalogAgent = { name: string; installed: boolean | null; install: string; message: string };
+
+export function catalogAgents(providers: ProviderModels[] = []): Record<string, CatalogAgent> {
+  const agents: Record<string, CatalogAgent> = {};
+  for (const p of providers) {
+    agents[p.agent === 'claude' ? 'claude-code' : p.agent] = { name: p.name || p.agent, installed: typeof p.installed === 'boolean' ? p.installed : null, install: p.install_command || '', message: p.message || '' };
+  }
+  return agents;
+}
+
+/**
+ * The catalog's reply in the console's terms. `agentFound` is the desktop's answer to whether any
+ * agent can start where the chat runs (Rust: model_catalog::agent_found); an older desktop sends
+ * none, which counts as not known, so "no agent" is never said on a guess.
+ */
+export function modelCatalogOf(providers: ProviderModels[] = [], agentFound?: unknown): ModelCatalog {
+  const agents = catalogAgents(providers);
+  // A list that names an installed agent has found one, whatever else the reply says.
+  const found = Object.values(agents).some((a) => a.installed === true) || (typeof agentFound === 'boolean' ? agentFound : null);
+  return { models: catalogModels(providers), notes: catalogNotes(providers), agents, agentFound: found };
+}
+
+/**
+ * How the agent picker shows an agent: a CLI surely missing where the chat runs is left out, but
+ * an existing chat keeps its own agent, shown disabled with the reason. Unknown is shown.
+ */
+export function pickerRow(installed: boolean | null | undefined, own: boolean, existingChat: boolean): 'show' | 'disabled' | 'hidden' {
+  if (installed !== false) return 'show';
+  return own && existingChat ? 'disabled' : 'hidden';
+}
+
+/** Models plus the reason an agent lists none, and which CLIs are there, for where a chat runs. */
+export type ModelCatalog = { models: Model[]; notes: Record<string, string>; agents?: Record<string, CatalogAgent>; agentFound?: boolean | null };
 
 export interface Change {
   file: string;
@@ -408,20 +452,23 @@ export interface Project {
   name: string;
   folder: string;
   archived: boolean;
+  /** Where the folder lives (this computer, a WSL distro or an SSH machine), as the desktop says. */
+  place?: Place;
 }
 
 export type Range = 'today' | '7d' | '30d' | 'all';
 
+/** Cost totals are null when none of their usage has a known price; an `unknown` basis means some of it has none. */
 export interface Insights {
   tokens: number;
-  costUsd: number;
+  costUsd: number | null;
   basis: Trust;
   cacheSavedUsd: number;
   days: { date: string; tokens: number; level: number }[];
   activeDays: number;
   streak: number;
-  agents: { name: string; costUsd: number; basis: Trust; planUsd: number; multiplier: number | null }[];
-  projects: { name: string; chats: number; tokens: number; costUsd: number }[];
+  agents: { name: string; costUsd: number | null; basis: Trust; planUsd: number; multiplier: number | null }[];
+  projects: { name: string; chats: number; tokens: number; costUsd: number | null; basis: Trust }[];
 }
 
 /** The desktop's settings API. Local on the desktop; relayed over encrypted Remote elsewhere. */
@@ -435,6 +482,7 @@ export interface DesktopApi {
 }
 
 import type { HostCapabilities, PairedHost } from './host-selection';
+import type { Place } from './new-chat-place';
 export type { HostCapabilities, PairedHost };
 
 /** How the account source reaches the desktop; absent for the local source. */
@@ -476,6 +524,11 @@ export class CommandError extends Error {
 /** The structured reply behind a failed command, when the desktop sent one. */
 export function commandReply(cause: unknown): Reply | null {
   return cause instanceof CommandError ? cause.reply : null;
+}
+
+/** True when the desktop refused because the agent is mid-turn (code `busy`), which the turn's end settles. */
+export function isBusyRefusal(cause: unknown): boolean {
+  return (commandReply(cause)?.code ?? (cause as { code?: unknown } | null)?.code) === 'busy';
 }
 
 export interface MessageSearchFilters {
@@ -541,7 +594,8 @@ export interface Source {
   /** Models the CLIs report where a chat runs: `wsl:<distro>` for a WSL distro, this computer otherwise. */
   models(origin?: string): Promise<Model[]>;
   /** The same, with each empty provider's explanation. */
-  modelCatalog?(origin?: string): Promise<ModelCatalog>;
+  /** `refresh` checks again for CLIs installed since the last look. */
+  modelCatalog?(origin?: string, refresh?: boolean): Promise<ModelCatalog>;
   changes(chatId: string): Promise<Change[]>;
   proofList?(chatId: string): Promise<ProofListResponse>;
   proofAdd?(chatId: string, input: AddProofInput): Promise<{ item: ProofAttachment; summary: ProofSummary }>;
@@ -614,21 +668,38 @@ export function isHiddenProject(name: string): boolean {
   return NOT_A_PROJECT.test(name);
 }
 
-export interface ProjectReportRow { name: string; sessions: number; total_tokens?: number | null; cost_usd?: number | null }
+export interface ProjectReportRow { name: string; sessions: number; total_tokens?: number | null; cost_usd?: number | null; priced_turns?: number; unpriced_turns?: number }
+
+/** A cost total as the daemon counted it: null when none of its usage has a known price, so it is never shown as zero.
+ * Exact only when the daemon says every call was priced exactly (`basis`). A desktop too old to send the counts
+ * gives no way to tell a real zero from usage with no price, so a zero from it is not known either. */
+export function reportCost(usd: number | null | undefined, priced?: number, unpriced?: number, basis?: string): { costUsd: number | null; basis: Trust } {
+  if (priced == null && unpriced == null) return usd ? { costUsd: usd, basis: 'estimated' } : { costUsd: null, basis: 'unknown' };
+  const missing = unpriced ?? 0;
+  if (missing > 0) return { costUsd: (priced ?? 0) === 0 ? null : usd ?? 0, basis: 'unknown' };
+  return { costUsd: usd ?? 0, basis: basis === 'exact' ? 'exact' : 'estimated' };
+}
 
 /** Insights project list from report rows. Desktop and Remote both use it so they cannot disagree:
  * folders sharing a name are added up, scratch folders hidden, the twelve costliest kept. */
-export function projectTotals(rows: ProjectReportRow[]): { name: string; chats: number; tokens: number; costUsd: number }[] {
-  const byName = new Map<string, { name: string; chats: number; tokens: number; costUsd: number }>();
+export function projectTotals(rows: ProjectReportRow[]): Insights['projects'] {
+  const byName = new Map<string, { name: string; chats: number; tokens: number; usd: number; priced: number; unpriced: number; counted: boolean }>();
   for (const row of rows) {
     if (isHiddenProject(row.name)) continue;
-    const p = byName.get(row.name) || { name: row.name, chats: 0, tokens: 0, costUsd: 0 };
+    const p = byName.get(row.name) || { name: row.name, chats: 0, tokens: 0, usd: 0, priced: 0, unpriced: 0, counted: false };
     p.chats += row.sessions;
     p.tokens += row.total_tokens || 0;
-    p.costUsd += row.cost_usd || 0;
+    p.usd += row.cost_usd || 0;
+    p.priced += row.priced_turns || 0;
+    p.unpriced += row.unpriced_turns || 0;
+    // Desktops before the counts send none: their zero cannot be told from usage with no price.
+    p.counted ||= row.priced_turns != null || row.unpriced_turns != null;
     byName.set(row.name, p);
   }
-  return [...byName.values()].sort((a, b) => b.costUsd - a.costUsd).slice(0, 12);
+  return [...byName.values()]
+    .sort((a, b) => b.usd - a.usd)
+    .slice(0, 12)
+    .map(({ name, chats, tokens, usd, priced, unpriced, counted }) => ({ name, chats, tokens, ...(counted ? reportCost(usd, priced, unpriced) : reportCost(usd)) }));
 }
 
 /** Why Stop had nothing to stop. An agent waiting on a question in its terminal is not working, and

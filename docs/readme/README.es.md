@@ -21,7 +21,7 @@
 
 ## Qué es Noyce
 
-Noyce, the open-source Agentic Development Environment (entorno de desarrollo con agentes de código abierto), es una aplicación de escritorio que ejecuta los agentes de programación con IA que ya usas: Claude Code, Codex, Antigravity, OpenCode y cualquier otro agente de línea de comandos. Cada agente tiene su propio worktree de Git, su rama y su terminal. Revisas los diffs, abres la pull request y sigues desde el teléfono. Funciona en tu propio equipo, y los agentes también pueden ejecutarse en tus propias máquinas por SSH. No necesita cuenta para empezar y no tiene telemetría. El agente y su proveedor hacen la programación; Noyce nunca guarda ni sustituye tu inicio de sesión del proveedor.
+Noyce, the open-source Agentic Development Environment (entorno de desarrollo con agentes de código abierto), es una aplicación de escritorio que ejecuta los agentes de programación con IA que ya usas: Claude Code, Codex, Antigravity, OpenCode y cualquier otro agente de línea de comandos. Cada agente tiene su propio worktree de Git, su rama y su terminal. Revisas los diffs, abres la pull request y sigues desde el teléfono. Funciona en tu propio equipo, y los agentes también pueden ejecutarse en tus propias máquinas por SSH. No necesita cuenta para empezar y no tiene telemetría. El agente y su proveedor hacen la programación con tu propio inicio de sesión del proveedor; Noyce solo lo guarda o lo sustituye si guardas un token de Claude de larga duración o activas la sincronización de inicios de sesión.
 
 **Estado:** Noyce es nuevo y cambia rápido. Si algo falla, [abre un issue](https://github.com/NoyceDev/noyce/issues/new/choose) o cuéntanos en [Discord](https://discord.gg/PbGx9hz766).
 
@@ -36,15 +36,23 @@ Noyce, the open-source Agentic Development Environment (entorno de desarrollo co
 
 ## Descarga
 
+Última verificación: 2026-12-18 (main después de v2.3.2)
+
 | Plataforma | Obtener Noyce |
 | :--- | :--- |
-| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (ARM64) (instalación por usuario, sin pedir permisos de administrador) |
-| **macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), desde la [última versión](https://noyce.dev/downloads) |
-| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, desde la [última versión](https://noyce.dev/downloads) |
+| **macOS, Linux** (sin avisos) | `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, luego `noyce console` abre Noyce en tu navegador |
+| **Cualquier plataforma** (sin avisos) | `npm install -g @noycedev/cli`, luego `noyce console` |
+| **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`, luego `noyce console` |
+| **Scoop** (app de escritorio de Windows) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`, luego `scoop install noyce` |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM, compilado de forma nativa para ARM64); instalación por usuario, sin pedir permisos de administrador, se actualiza sola |
+| **App de escritorio para macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), desde la [última versión](https://noyce.dev/downloads) |
+| **App de escritorio para Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, desde la [última versión](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 o posterior; permite las instalaciones desde tu navegador cuando te lo pida) |
-| **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, o los archivos de la CLI y `SHA256SUMS` en la página de versiones |
+| **Archivos de la CLI** | Los archivos de la CLI y `SHA256SUMS` en la página de versiones |
 
 Cada archivo aparece con su suma SHA-256 en [noyce.dev/downloads](https://noyce.dev/downloads).
+
+La firma de código de Windows la proporciona [SignPath.io](https://signpath.io), con un certificado de la [SignPath Foundation](https://signpath.org) (se aplicará en las próximas versiones).
 
 <details>
 <summary>Instalación silenciosa, sumas de comprobación y WSL</summary>
@@ -53,11 +61,11 @@ Cada archivo aparece con su suma SHA-256 en [noyce.dev/downloads](https://noyce.
 # Windows (PowerShell)
 irm https://noyce.dev/downloads/install.ps1 | iex
 
-# Instalación silenciosa
+# Instalación silenciosa (Noyce-Setup-arm64.exe en Windows on ARM admite las mismas opciones)
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Los instaladores de Windows no tienen firma Authenticode, así que SmartScreen puede mostrar un aviso. Las apps de macOS no están notarizadas, así que Gatekeeper puede pedirte confirmación. Windows x64 es la única plataforma cuya app de escritorio instala las actualizaciones por sí sola. En Windows, Noyce lee las distribuciones WSL en ejecución y lanza los agentes dentro de ellas. Tus datos permanecen en `~/.noyce` al actualizar o reinstalar. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Los instaladores de Windows aún no tienen firma Authenticode, así que SmartScreen puede mostrar un aviso; la firma con SignPath llegará en las próximas versiones. Las apps de macOS no están notarizadas, así que Gatekeeper puede pedirte confirmación. Windows (x64 y ARM64) es la única plataforma cuya app de escritorio instala las actualizaciones por sí sola. La app de escritorio para Windows on ARM (Noyce-Setup-arm64.exe) está compilada de forma nativa para ARM64, así que funciona sin emulación x64. En Windows, Noyce lee las distribuciones WSL en ejecución y lanza los agentes dentro de ellas. Tus datos permanecen en `~/.noyce` al actualizar o reinstalar. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 
@@ -276,7 +284,7 @@ Ejecuta un prompt según un horario o cuando pasa algo en GitHub, y revisa qué 
 
 <h3>Bots</h3>
 
-Añade un bot que reciba peticiones de Slack, GitHub o Linear. Las personas que indiques se ejecutan al instante; el resto de peticiones espera tu aprobación.
+Añade un bot que reciba peticiones de Slack, Discord, GitHub o Linear. Las personas que indiques se ejecutan al instante; el resto de peticiones espera tu aprobación.
 
 <a href="https://noyce.dev/docs">Más información</a>
 
@@ -377,13 +385,29 @@ En el primer uso, Noyce comprueba cada CLI de agente y muestra el comando que ar
 - **Chat lateral.** Selecciona texto de una respuesta y haz una pregunta en un chat lateral sin molestar al principal.
 - **Feed de actividad.** Un solo feed de lo que hicieron los agentes en todos los worktrees, con lo que te necesita arriba.
 - **Panel de navegador y Annotate.** En la app de escritorio, fija notas en una página y envíalas al agente con una captura y el código del elemento.
-- **Hosts remotos.** Registra un host sin interfaz con `noyce host`, o añade máquinas SSH en Settings > Machines.
+- **Hosts remotos.** Inicia sesión en un host sin interfaz con `noyce account login` y regístralo con `noyce host`, o añade máquinas SSH en Settings > Machines.
 - **La CLI `noyce`.** Automatiza worktrees, sesiones, workers, programaciones y el navegador.
-- **Herramientas de integración.** Inicia sesión en GitHub, GitLab, Bitbucket, Jira y Linear. Los agentes usan herramientas tipadas para ellos, y cada escritura te pide permiso antes, salvo que la permitas en Agent tools. En Linear, los agentes pueden listar, leer y comentar issues.
+- **Tarjetas de preguntas y modo plan.** Responde una pregunta de Claude Code o Codex en una tarjeta, en el escritorio o en tu teléfono. Aparece un interruptor Plan mode en los agentes que lo tienen.
+- **Todos los comandos de barra.** Escribe `/` para ver los comandos propios del agente. Los que necesitan la pantalla del propio agente se abren en su terminal, con un botón Open in terminal.
+- **Esfuerzo de razonamiento y compactar.** Elige el esfuerzo de razonamiento de Claude Code en cada chat y compacta un contexto largo con un botón.
+- **Traspaso de chats largos.** Elige un resumen gratuito de Noyce o un resumen con IA cuando un chat largo pasa a otro agente, y edítalo antes de enviarlo.
+- **Agentes en el panel de navegador.** Los agentes pueden hacer clic, escribir y desplazarse en el panel de navegador de su propio chat mientras miras, con un botón Stop. Pueden rellenar un campo de contraseña, pero Noyce solo muestra su longitud y nunca devuelve el valor, y no pueden escribir en campos de tarjeta, banco o códigos de un solo uso.
+- **Running.** Mira las tareas en segundo plano, los procesos y los puertos que el agente de cada chat dejó en marcha, además de los contenedores de Docker y los pods de Kubernetes en este equipo y en tus máquinas SSH. Stop también cierra las terminales en segundo plano que inició Codex.
+- **Herramientas de integración.** Inicia sesión en GitHub, GitLab, Bitbucket, Jira y Linear. Los agentes usan herramientas tipadas para ellos, y cada escritura te pide permiso antes, salvo que la permitas en Agent tools. En Linear, los agentes pueden listar, leer, crear y comentar issues, y cambiar su estado.
 - **Los agentes ordenan paneles.** Los agentes pueden ver, abrir, dividir y cambiar de tamaño los paneles del espacio de trabajo de su propio chat.
 - **Copiar y pegar en la terminal.** Ctrl+C copia la selección y, si no hay, interrumpe; Ctrl+V o Shift+Insert pegan, y el clic derecho copia o pega.
 - **Versiones de los modelos de Claude.** El menú de modelos nombra los modelos de Claude por la versión con la que se ejecutaron tus chats, como Opus 5.5.
 - **Petrol & Copper.** Un tema oscuro verde casi negro y un tema claro cálido con acentos cobre. Las insignias muestran un icono, con las palabras en un tooltip.
+- **Hábitos de los agentes.** Pide a todos los agentes que revisen sus límites antes de un trabajo largo y que adjunten pruebas antes de una pull request, en general o por proyecto.
+- **Límites exactos para cada proveedor.** Un interruptor para cada uno, Claude, Codex y Antigravity, en Settings > Agents > Exact limits.
+- **Selector de shell.** Abre una terminal del espacio de trabajo en PowerShell, Símbolo del sistema, Git Bash, una distro de WSL o cualquier shell de `/etc/shells`.
+- **Bot de Discord.** Recibe peticiones de Discord con comandos `/noyce` y botones Approve y Deny. Cuando dos equipos comparten el token de un bot, solo uno responde. Mencionar el rol del bot también funciona, y los mensajes que no respondió se registran con el motivo.
+- **Valor predeterminado para todos los bots.** Fija un agente, un modelo y un esfuerzo de razonamiento para todos los bots que siguen en Default.
+- **Inicios de sesión por entorno.** Este equipo y cada distro de WSL guardan su propio inicio de sesión de Claude (salvo que actives la sincronización de inicios de sesión para esa distro) y su propio token de larga duración. Los bots y las programaciones comprueban que el agente haya iniciado sesión antes de empezar y, si no, dicen cómo arreglarlo.
+- **Sincronización de inicios de sesión.** Desactivada hasta que la actives en Settings > Machines. Mantiene iguales los inicios de sesión de Claude Code, Codex y OpenCode que elijas en tus máquinas SSH, tus distros de WSL y los otros equipos con Noyce que apruebes escribiendo su código de 20 dígitos. Entre equipos viajan cifrados de extremo a extremo a través de tu cuenta. Un inicio de sesión de Codex o Claude Code renovado en una máquina SSH o en WSL solo vuelve si es de la misma cuenta; las renovaciones de OpenCode allí nunca se traen de vuelta. Una renovación en este equipo siempre llega allí.
+- **Aprobaciones de herramientas MCP para Codex.** En los chats de Codex en modo protocolo, la petición de Codex de ejecutar una herramienta MCP aparece como una tarjeta de aprobación en el escritorio y en el teléfono.
+- **Chats sin conexión en el teléfono.** El teléfono guarda una copia cifrada de tus 30 chats más recientes, que puedes leer con el escritorio apagado.
+- **Reproductor multimedia.** Mira lo que se está reproduciendo y contrólalo desde la barra de estado.
 
 </details>
 
@@ -407,10 +431,10 @@ Las aprobaciones dependen de lo que exponga el proveedor. Observar un agente no 
 
 | Plataforma | Distribución | Verificado en |
 | :--- | :--- | :--- |
-| **Windows x64** | Instalador, zip, npm | CI, incluidas la instalación, la reinstalación y la desinstalación |
-| **Windows arm64** | zip de la CLI, npm | Compilación en CI y comprobaciones de importación |
-| **macOS** (Apple silicon, Intel) | dmg, zip, CLI, npm | Compilación en CI y prueba de humo del paquete |
-| **Linux x64** | deb, zip, CLI, npm | Compilación en CI y prueba de humo del paquete |
+| **Windows x64** | `Noyce-Setup.exe`, zip, npm, Scoop | CI, incluidas la instalación, la reinstalación y la desinstalación |
+| **Windows arm64** | `Noyce-Setup-arm64.exe`, zip portátil, zip de la CLI, npm, Scoop | CI en un equipo Windows on ARM, incluidas la instalación, la reinstalación y la desinstalación |
+| **macOS** (Apple silicon, Intel) | `Noyce-<version>-arm64.dmg`, `Noyce-<version>-x64.dmg`, zip, CLI, npm | Compilación en CI y prueba de humo del paquete |
+| **Linux x64** | `noyce-desktop_<version>_amd64.deb`, zip, CLI, npm | Compilación en CI y prueba de humo del paquete |
 | **Linux arm64** | CLI, npm | Compilación nativa en CI |
 | **Android 8+** | APK | Se empareja con la app de escritorio |
 
@@ -419,7 +443,7 @@ Las aprobaciones dependen de lo que exponga el proveedor. Observar un agente no 
 - **Solo loopback.** Los servidores locales escuchan en `127.0.0.1` y exigen un token bearer además de comprobar `Host` y `Origin`.
 - **Sin telemetría.** Sin analíticas y sin envíos automáticos. `noyce doctor --network` lista cada endpoint saliente: la comprobación de actualizaciones, la renovación opcional de límites del proveedor y el relé cifrado opcional.
 - **Historial censurado.** Los resúmenes de actividad se censuran antes de guardarse. La censura reduce la exposición, pero no garantiza confidencialidad. Los registros propios de los agentes son de solo lectura.
-- **No eleva permisos por su cuenta.** Noyce solo pasa `--dangerously-skip-permissions`, `--yolo` u opciones similares en un proyecto que pongas en Skip all permissions, y nunca en reanudaciones automáticas ni en tareas programadas.
+- **No eleva permisos por su cuenta.** Noyce solo pasa `--dangerously-skip-permissions` (Claude Code, Antigravity) o `--dangerously-bypass-approvals-and-sandbox` (Codex) en un proyecto que pongas en Skip all permissions, y nunca en reanudaciones automáticas, tareas programadas ni ejecuciones de bots.
 - **Etiquetas de confianza.** Cada cifra de tokens, coste y límite indica si es exacta, estimada o desconocida.
 - **Remoto cifrado.** El acceso desde el teléfono y el navegador pasa por un relé cifrado de extremo a extremo. Todavía no ha tenido una revisión de seguridad independiente.
 
@@ -471,7 +495,7 @@ Cada agente tiene su propio worktree, rama y terminal, y obtienes revisión de d
 <details>
 <summary><b>Windows o macOS me muestra una advertencia al instalar.</b></summary>
 
-El instalador de Windows no tiene firma Authenticode y la app de macOS no está notarizada. Cada versión publica sumas SHA-256 para que puedas verificar los archivos.
+Los instaladores de Windows aún no tienen firma Authenticode (la firma con SignPath llegará en las próximas versiones) y la app de macOS no está notarizada. Cada versión publica sumas SHA-256 para que puedas verificar los archivos.
 
 </details>
 

@@ -59,7 +59,7 @@ test('a refused push removal keeps the subscription so the switch can try again'
  assert.equal(unsubscribed,true);
 });
 
-test('AccountSource signs out after removing the push address, even when removal fails',async()=>{
+test('AccountSource signs out after removing the push address, even when removal fails, and clears drafts',async()=>{
  const steps=[];
  const supabase={auth:{getSession:async()=>({data:{session:SESSION}}),signOut:async()=>{steps.push('signOut');return {error:null};}}};
  const modules={
@@ -68,10 +68,11 @@ test('AccountSource signs out after removing the push address, even when removal
   '../../lib/remote-device':{forgetDevice:async()=>{steps.push('forgetDevice');throw new Error('storage blocked');}},
   '../../lib/widget-bridge':{publishWidgetSnapshot(){}},
   './remote':{RemoteLink:class{desktopId='';start(){}reconnect(){steps.push('reconnect');}}},
+  '../ui/drafts':{drafts:{clearAll(){steps.push('clearDrafts');}}},
  };
  const context={exports:{},require:(name)=>modules[name]||{},console,setTimeout,clearTimeout};
  vm.runInNewContext(compile('../app-ui/data/account.ts'),context);
  const source=new context.exports.AccountSource();
  await source.account.signOut();
- assert.deepEqual(steps,['removePush','forgetDevice','signOut','reconnect']);
+ assert.deepEqual(steps,['removePush','forgetDevice','clearDrafts','signOut','reconnect']);
 });

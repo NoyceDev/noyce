@@ -8,7 +8,7 @@ export type UpdateStatus = {
   auto_update_enabled: boolean;
   last_checked_at?: string | null;
   last_error?: string | null;
-  /** `in_app` (Windows desktop), `download` (macOS and Linux desktop) or `npm`. */
+  /** `in_app` (Windows desktop), `download` (macOS and Linux desktop, standalone CLI), or the package manager: `npm`, `homebrew`, `aur`. */
   method?: string;
   update_url?: string | null;
   update_command?: string | null;
@@ -22,6 +22,9 @@ export type UpdateAction =
 
 export const DOWNLOADS_PAGE = 'https://noyce.dev/downloads';
 export const NPM_UPDATE = 'npm install -g @noycedev/cli@latest';
+
+/** Package managers whose copies update with a command (`update_command` from the daemon). */
+const MANAGERS: Record<string, string> = { npm: 'npm', homebrew: 'Homebrew', aur: 'your AUR helper' };
 
 const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
@@ -38,8 +41,9 @@ export function describeUpdate(u: UpdateStatus, canRestart: boolean): { text: st
     return { text: `Noyce ${next} is available. Downloading it in the background; you can keep working.`, error: false, action: { kind: 'check' } };
   }
   if (u.state === 'available' && next) {
-    if (method === 'npm') {
-      return { text: `Noyce ${next} is available. Run this command in a terminal to update, then restart Noyce:`, error: false, action: { kind: 'command', command: u.update_command || NPM_UPDATE } };
+    if (MANAGERS[method]) {
+      const command = u.update_command || (method === 'npm' ? NPM_UPDATE : '');
+      if (command) return { text: `Noyce ${next} is available. Run this command in a terminal to update, then restart Noyce:`, error: false, action: { kind: 'command', command } };
     }
     if (method === 'download') {
       return { text: `Noyce ${next} is available. Noyce cannot install updates on this system by itself: download the new version and install it over this one. Your chats and settings stay.`, error: false, action: { kind: 'link', href: u.update_url || DOWNLOADS_PAGE } };
@@ -61,7 +65,7 @@ export function describeUpdate(u: UpdateStatus, canRestart: boolean): { text: st
 
 /** Title and description for the automatic-updates switch, which differ by how this copy updates. */
 export function autoUpdateCopy(method: string | undefined): { title: string; desc: string } {
-  if (method === 'npm') return { title: 'Check for updates automatically', desc: 'Checks every 6 hours and tells you when a new version is out. You update it with npm.' };
+  if (method && MANAGERS[method]) return { title: 'Check for updates automatically', desc: `Checks every 6 hours and tells you when a new version is out. You update it with ${MANAGERS[method]}.` };
   if (method === 'download') return { title: 'Check for updates automatically', desc: 'Checks every 6 hours and tells you when a new version is out, with a link to download it.' };
   return { title: 'Update automatically', desc: 'Checks every 6 hours and downloads new versions in the background. They install when you restart Noyce.' };
 }

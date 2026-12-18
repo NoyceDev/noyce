@@ -3,6 +3,7 @@
 //! Agents, the embedded browser and commands you run yourself use their own connections and are
 //! not listed. Keep this list in step with the privacy page (`web/app/privacy/page.tsx`).
 
+use crate::connections::Provider;
 use noyce_store::Database;
 use serde::Serialize;
 use std::path::Path;
@@ -92,17 +93,19 @@ pub struct Setup {
     pub desktop_summary: bool,
     /// Back up usage history is on.
     pub usage_backup: bool,
+    /// Sign-in sync is on, or still withdrawing this computer's key after it was turned off.
+    pub sign_in_sync: bool,
     /// Exact Claude limits are enabled.
     pub claude_limits: bool,
     /// Exact Codex limits are enabled.
     pub codex_limits: bool,
-    /// A GitLab token is saved.
+    /// A GitLab sign-in or token is saved.
     pub gitlab: bool,
-    /// A Bitbucket token is saved.
+    /// A Bitbucket sign-in or token is saved.
     pub bitbucket: bool,
-    /// A Jira token is saved.
+    /// A Jira sign-in or token is saved.
     pub jira: bool,
-    /// `LINEAR_API_KEY` is set.
+    /// A Linear sign-in is saved or `LINEAR_API_KEY` is set.
     pub linear: bool,
     /// Slack is set up.
     pub slack: bool,
@@ -110,6 +113,9 @@ pub struct Setup {
     pub discord: bool,
     /// Spotify OAuth credentials are saved.
     pub spotify: bool,
+    /// A GitHub, GitLab, Linear, Jira or Bitbucket sign-in through Noyce's sign-in service is
+    /// saved, so the service renews it.
+    pub sign_in_service: bool,
 }
 
 /// Reads what is turned on from Noyce's data folder and database. Never reads token values.
@@ -142,12 +148,15 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
         remote: (signed_in && account_access) || home.join("remote-device.json").exists(),
         desktop_summary: signed_in && toggles.account_sync_enabled,
         usage_backup: signed_in && toggles.usage_history_sync_enabled,
+        sign_in_sync: signed_in && crate::credential_sync::enabled_in(home),
         claude_limits: crate::vendor_limits::enabled_in(&home.join("vendor-limits.json"), "claude"),
         codex_limits: crate::vendor_limits::enabled_in(&home.join("vendor-limits.json"), "codex"),
-        gitlab: home.join("gitlab-forge.json").exists(),
-        bitbucket: home.join("bitbucket-forge.json").exists(),
-        jira: home.join("jira-credentials.json").exists(),
-        linear: std::env::var_os("LINEAR_API_KEY").is_some_and(|key| !key.is_empty()),
+        gitlab: home.join("gitlab-forge.json").exists() || signed_in_to(db, Provider::Gitlab),
+        bitbucket: home.join("bitbucket-forge.json").exists()
+            || signed_in_to(db, Provider::Bitbucket),
+        jira: home.join("jira-credentials.json").exists() || signed_in_to(db, Provider::Jira),
+        linear: std::env::var_os("LINEAR_API_KEY").is_some_and(|key| !key.is_empty())
+            || signed_in_to(db, Provider::Linear),
         slack: db.is_some_and(|db| {
             crate::bots::all_profile_ids(db).into_iter().any(|pid| {
                 db.get_profile_pref(&pid, "slack_settings")
@@ -170,6 +179,9 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
                 })
             })
         }),
+        sign_in_service: Provider::ALL
+            .into_iter()
+            .any(|provider| signed_in_to(db, provider)),
         spotify: home.join("spotify-credentials.json").exists()
             || home
                 .join("secrets")
@@ -184,6 +196,16 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
                     .unwrap_or(false)
             }),
     }
+}
+
+/// Whether any profile signed in to `provider` in Noyce (the connection record Settings lists;
+/// the token itself is never read).
+fn signed_in_to(db: Option<&Database>, provider: Provider) -> bool {
+    db.is_some_and(|db| {
+        crate::bots::all_profile_ids(db)
+            .iter()
+            .any(|profile| crate::connections::connection(db, profile, provider).is_some())
+    })
 }
 
 fn host(url: &str) -> String {
@@ -247,6 +269,12 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             Use::from(setup.usage_backup),
         ),
         entry(
+            "Sign-in sync",
+            &[&supabase],
+            "The agent sign-ins you chose, sealed on this computer for the hosts you approved, every two minutes. Your account stores only ciphertext it cannot open. After you turn it off, on until this computer's key is withdrawn from your account.",
+            Use::from(setup.sign_in_sync),
+        ),
+        entry(
             "Remote relay",
             &[&host(&endpoints.relay)],
             "End-to-end encrypted traffic with your phone or browser.",
@@ -261,13 +289,13 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "Exact Claude limits",
             &["api.anthropic.com"],
-            "Your Claude Code sign-in token, every five minutes, to read your usage limits.",
+            "Your Claude Code sign-in token, every minute, to read your usage limits.",
             Use::from(setup.claude_limits),
         ),
         entry(
             "Exact Codex limits",
             &["chatgpt.com"],
-            "Your Codex sign-in token, every five minutes, to read your usage limits.",
+            "Your Codex sign-in token, every minute, to read your usage limits.",
             Use::from(setup.codex_limits),
         ),
         entry(
@@ -289,15 +317,25 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             Use::OnRequest,
         ),
         entry(
+            "Sign-in service",
+            &[&website],
+            "Only when you press Sign in with GitHub, GitLab, Linear, Jira or Bitbucket in Settings, then to renew that sign-in before it expires and to revoke it when you sign out. Opening Settings does not contact it.",
+            if setup.sign_in_service {
+                Use::On
+            } else {
+                Use::OnRequest
+            },
+        ),
+        entry(
             "GitHub",
             &["github.com", "api.github.com"],
-            "Pull requests and tasks through your sign-in or gh, and listing and cloning repositories when you start a chat from one.",
+            "Pull requests and tasks through your sign-in or gh, listing and cloning repositories when you start a chat from one, and the comments and new, closed or reopened issues your agents' GitHub tool makes (each one asks first unless you allow it).",
             Use::OnRequest,
         ),
         entry(
             "GitLab",
             &["gitlab.com or your GitLab host"],
-            "Merge requests and pipelines, and listing and cloning repositories for a new chat, with your sign-in or saved token.",
+            "Merge requests and pipelines, listing and cloning repositories for a new chat, and the comments and new, closed or reopened issues your agents' GitLab tool makes (each one asks first unless you allow it), with your sign-in or saved token.",
             Use::from(setup.gitlab),
         ),
         entry(
@@ -314,14 +352,14 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         ),
         entry(
             "Jira",
-            &["your-site.atlassian.net"],
-            "Linked issues, comments and status changes, with the token you saved.",
+            &["your-site.atlassian.net", "api.atlassian.com"],
+            "Linked issues, and the comments, status changes and new issues you or your agents' Jira tool make (each one asks first unless you allow it), with your Jira sign-in or saved token.",
             Use::from(setup.jira),
         ),
         entry(
             "Linear",
             &["api.linear.app"],
-            "Reads issues with the key in LINEAR_API_KEY.",
+            "Reads issues, and the comments, state changes and new issues your agents' Linear tool makes (each one asks first unless you allow it), with your Linear sign-in, a saved API key or LINEAR_API_KEY.",
             Use::from(setup.linear),
         ),
         entry(
@@ -351,7 +389,21 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "SSH hosts",
             &["hosts you add"],
-            "Workspaces and port forwards, through your own ssh command.",
+            "Chats, workspaces, port forwards and repository clones, scheduled tasks you run there, the containers the Running page lists, and sign-in sync copies for the machines you turn it on for, through your own ssh command.",
+            Use::OnRequest,
+        ),
+        entry(
+            "Kubernetes cluster",
+            &["kubectl's current context (can be a remote cluster)"],
+            "Lists pods with kubectl in its current context every 10 seconds while the Running page is open (on this computer or a phone over Remote), and on each SSH machine chats ran on with that machine's kubectl. Read only.",
+            Use::OnRequest,
+        ),
+        entry(
+            "Container engines",
+            &[
+                "your Docker or Podman engine (DOCKER_HOST, a Docker context or a Podman connection)",
+            ],
+            "Lists running containers with docker, or Podman, every 10 seconds while the Running page is open, and stops one when you press Stop and confirm. An engine on another computer, set through DOCKER_HOST, a Docker context or a Podman connection, is contacted then.",
             Use::OnRequest,
         ),
     ]
@@ -411,6 +463,7 @@ mod tests {
             "gitlab.com or your GitLab host",
             "api.bitbucket.org",
             "your-site.atlassian.net",
+            "api.atlassian.com",
             "api.linear.app",
             "slack.com",
             "hooks.slack.com",
@@ -437,6 +490,16 @@ mod tests {
             assert_eq!(state(&off, name), Use::Off, "{name}");
         }
         assert_eq!(state(&off, "Price list"), Use::OnRequest);
+        // Contacted only when you connect an account, then to renew that sign-in.
+        assert_eq!(state(&off, "Sign-in service"), Use::OnRequest);
+        let connected = Setup {
+            sign_in_service: true,
+            ..Setup::default()
+        };
+        assert_eq!(
+            state(&destinations(&endpoints(), &connected), "Sign-in service"),
+            Use::On
+        );
         let on = destinations(
             &endpoints(),
             &Setup {
@@ -464,6 +527,7 @@ mod tests {
             assert_eq!(state(&on, name), Use::On, "{name}");
         }
         assert_eq!(state(&on, "Usage history backup"), Use::Off);
+        assert_eq!(state(&on, "Sign-in sync"), Use::Off);
     }
 
     #[test]
@@ -504,6 +568,11 @@ mod tests {
         std::fs::write(home.path().join("vendor-limits.json"), r#"{"claude":true}"#)
             .expect("limits");
         std::fs::write(home.path().join("bitbucket-forge.json"), "{}").expect("bitbucket");
+        std::fs::write(
+            home.path().join("credential-sync.json"),
+            r#"{"enabled":true}"#,
+        )
+        .expect("sign-in sync");
         db.set_feature_toggles(&noyce_core::FeatureToggles {
             usage_history_sync_enabled: true,
             ..noyce_core::FeatureToggles::default()
@@ -512,14 +581,115 @@ mod tests {
         db.set_auto_update_enabled(false).expect("updates off");
         let setup = read_setup(home.path(), Some(&db));
         assert!(setup.signed_in && setup.remote && setup.usage_backup);
-        assert!(setup.claude_limits && setup.bitbucket);
+        assert!(setup.claude_limits && setup.bitbucket && setup.sign_in_sync);
         assert!(!setup.desktop_summary && !setup.update_check && !setup.gitlab && !setup.spotify);
 
+        // Turned off but still withdrawing this computer's key from the account: still on.
+        std::fs::write(
+            home.path().join("credential-sync.json"),
+            r#"{"enabled":false,"published":true}"#,
+        )
+        .expect("withdrawing");
+        assert!(read_setup(home.path(), Some(&db)).sign_in_sync);
+        std::fs::write(
+            home.path().join("credential-sync.json"),
+            r#"{"enabled":false,"published":false}"#,
+        )
+        .expect("off");
+        assert!(!read_setup(home.path(), Some(&db)).sign_in_sync);
         std::fs::write(home.path().join("spotify-credentials.json"), "{}").expect("spotify");
         let setup_with_spotify = read_setup(home.path(), Some(&db));
         assert!(setup_with_spotify.spotify);
         let dests = destinations(&endpoints(), &setup_with_spotify);
         assert_eq!(state(&dests, "Spotify"), Use::On);
+    }
+
+    /// A sign-in made in Settings (no token file, no LINEAR_API_KEY) turns its row on, and the
+    /// tracker rows say agents may write there.
+    #[test]
+    fn a_tracker_sign_in_turns_its_row_on() {
+        let home = tempfile::tempdir().expect("home");
+        let db = Database::open_in_memory().expect("db");
+        let before = read_setup(home.path(), Some(&db));
+        assert!(!before.gitlab && !before.bitbucket && !before.jira);
+        // A profile of its own: the test secret store is shared between tests.
+        let profile = "doctor-network-signin";
+        let mut record = noyce_core::profiles::Profile::default_personal("2026-12-18T00:00:00Z");
+        record.id = profile.to_owned();
+        record.is_default = false;
+        db.save_profile(&record).expect("profile");
+        for provider in [
+            Provider::Gitlab,
+            Provider::Bitbucket,
+            Provider::Jira,
+            Provider::Linear,
+        ] {
+            crate::connections::connect_for_test(
+                &db,
+                profile,
+                provider,
+                &format!("doctor-{}-token", provider.id()),
+                "ada",
+                None,
+            );
+        }
+        let setup = read_setup(home.path(), Some(&db));
+        assert!(setup.gitlab && setup.bitbucket && setup.jira && setup.linear);
+        let list = destinations(&endpoints(), &setup);
+        for name in ["GitLab", "Bitbucket", "Jira", "Linear"] {
+            assert_eq!(state(&list, name), Use::On, "{name}");
+        }
+        let purpose = |name: &str| {
+            list.iter()
+                .find(|d| d.name == name)
+                .map(|d| d.purpose.to_owned())
+                .expect("listed")
+        };
+        for name in ["GitHub", "GitLab", "Jira", "Linear"] {
+            assert!(purpose(name).contains("new"), "{name}: new issues");
+        }
+        assert!(purpose("SSH hosts").contains("scheduled tasks"));
+        assert!(purpose("SSH hosts").contains("sign-in sync"));
+        for provider in [
+            Provider::Gitlab,
+            Provider::Bitbucket,
+            Provider::Jira,
+            Provider::Linear,
+        ] {
+            let _ = crate::profiles::delete_profile_secret_with(
+                crate::profiles::integration_secrets(),
+                profile,
+                provider.secret_key(),
+            );
+        }
+    }
+
+    /// The Running page's kubectl and container engine reads can reach a remote cluster or
+    /// engine, so they are listed with what is contacted and when.
+    #[test]
+    fn running_page_clusters_and_container_engines_are_listed() {
+        let list = destinations(&endpoints(), &Setup::default());
+        let row = |name: &str| {
+            list.iter()
+                .find(|d| d.name == name)
+                .expect("the row is listed")
+        };
+        let kubernetes = row("Kubernetes cluster");
+        assert_eq!(kubernetes.state, Use::OnRequest);
+        for words in [
+            "kubectl",
+            "current context",
+            "10 seconds",
+            "Running page",
+            "SSH",
+        ] {
+            assert!(kubernetes.purpose.contains(words), "{words}");
+        }
+        let engines = row("Container engines");
+        assert_eq!(engines.state, Use::OnRequest);
+        for words in ["DOCKER_HOST", "Podman", "Running page", "Stop"] {
+            assert!(engines.purpose.contains(words), "{words}");
+        }
     }
 
     #[test]

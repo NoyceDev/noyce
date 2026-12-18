@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, rmSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,6 +16,7 @@ test('manifest uses package version, actual installer hash, Windows x64, and and
     mkdirSync(path.join(fixture, 'web/app-ui'), { recursive: true });
     mkdirSync(path.join(fixture, 'crates/daemon/src'), { recursive: true });
     cpSync(path.join(root, script), path.join(fixture, script));
+    cpSync(path.join(root, 'scripts/release/android-console-bundle.mjs'), path.join(fixture, 'scripts/release/android-console-bundle.mjs'));
     writeFileSync(path.join(fixture, 'web/package.json'), '{"version":"1.0.0"}');
     writeFileSync(
       path.join(fixture, 'web/branding.json'),
@@ -29,9 +30,12 @@ test('manifest uses package version, actual installer hash, Windows x64, and and
     writeFileSync(path.join(fixture, 'SHA256SUMS-v1.0.0.txt'), `${sha}  Noyce-Setup.exe\n`);
     const output = path.join(fixture, 'latest.json');
     const run = () => spawnSync(process.execPath, [path.join(fixture, script), fixture, output], { encoding: 'utf8' });
+    // A killed earlier run left its partial writes behind.
+    for (const part of [`${output}.prepared-part`, path.join(fixture, 'noyce-android-console-v1.0.0.json.prepared-part')]) writeFileSync(part, 'partial');
     const first = run();
     assert.equal(first.status, 0, first.stderr);
     assert.match(first.stdout, /macOS, Linux and npm installs are told v1\.0\.0 is available/);
+    assert.equal(existsSync(`${output}.prepared-part`), false);
     const manifest = JSON.parse(readFileSync(output, 'utf8'));
     assert.equal(manifest.version, '1.0.0');
     assert.equal(manifest.remote_relay_url, 'wss://relay.example/relay');

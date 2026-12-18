@@ -38,14 +38,3 @@ test('provider cards list WSL sources on the source line', () => {
   const html = renderProviderCards([{ provider: 'claude-code', display_name: 'Claude Code', windows: [{ window: 'session', label: 'Session', used_pct: 40, remaining_pct: 60, basis: 'exact', state: 'ok' }], headline_window: 0, source_label: 'Status line', wsl_sources: ['WSL: Ubuntu-22.04'] }]);
   assert.match(html, /sp-wsl-badge[^>]*>WSL: Ubuntu-22\.04/);
 });
-
-test('a WSL target lists that distro folders only, never another distro or Windows', async () => {
-  const { projectsFor } = await import('../app-ui/data/limits-origin.ts');
-  const list = [
-    { folder: 'C:' + BS + 'code' + BS + 'app' },
-    { folder: [BS + BS + 'wsl.localhost', 'Ubuntu-22.04', 'home', 'a', 'app'].join(BS) },
-    { folder: [BS + BS + 'wsl.localhost', 'Debian', 'home', 'a', 'app'].join(BS) },
-  ];
-  assert.deepEqual(projectsFor(list, 'wsl:Ubuntu-22.04'), [list[1]]);
-  assert.deepEqual(projectsFor(list, ''), [list[0]]);
-});

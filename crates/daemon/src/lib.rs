@@ -34,6 +34,9 @@ mod commit_writer;
 mod conflicts;
 pub(crate) mod connections;
 mod continue_here;
+mod credential_sync;
+/// This machine's sign-in sync code for `noyce sign-in-code` (see `credential_sync`).
+pub use credential_sync::own_code_text as sign_in_sync_code;
 mod desktop_control;
 mod device;
 
@@ -125,6 +128,7 @@ mod worktree_recipe;
 mod worktree_session;
 mod wsl_launch;
 
+pub use automation::arm_resume_on_reset;
 use chrono::Utc;
 use noyce_platform::noyce_home;
 use noyce_store::Database;
@@ -574,6 +578,20 @@ pub(crate) struct PreparedSwitch {
     pub(crate) after_turn: bool,
 }
 
+impl PreparedSwitch {
+    /// What a new agent `host` starts with for this switch: inside
+    /// [`project_trust::unwatched`] it never gets Skip all.
+    fn launch_env(&self, host: &str) -> Vec<(String, String)> {
+        let mut env = self.env_overrides.clone();
+        env.extend(project_trust::unwatched_env(
+            host,
+            self.agent,
+            Path::new(&self.repo),
+        ));
+        env
+    }
+}
+
 /// Serializes the work that starts, switches, stops or sends to chats. [`ControlLock::lock`]
 /// holds every chat at once, for sweeps and settings that touch many chats.
 /// [`ControlLock::for_conversation`] holds one chat only, so a slow start or model switch in one
@@ -886,7 +904,8 @@ pub(crate) async fn ensure_conversation_running(
                 Some(native.to_owned()),
                 target.agent,
                 target.repo_root.ok_or(HandoffError::MissingSession)?,
-                guard.get_session_model(native),
+                // A model picked while the chat was idle, before the agent exited, is kept.
+                guard.shown_model(id, Some(native))?,
             )
         } else {
             let launch = guard
@@ -916,16 +935,22 @@ pub(crate) async fn ensure_conversation_running(
     getrandom::fill(&mut random).map_err(|error| HandoffError::Launch(error.to_string()))?;
     let host = format!("resume-{}", u64::from_be_bytes(random));
     noyce_pty::set_attachment_folder_key(&host, &db.lock().await.conversation_id(id)?);
-    let (bound_profile_id, env_overrides) = bound_profile;
+    let (bound_profile_id, mut env_overrides) = bound_profile;
+    env_overrides.extend(project_trust::unwatched_env(
+        &host,
+        &agent,
+        Path::new(&repo),
+    ));
     let record = if let Some(native) = native.as_deref() {
         let raw = native
             .strip_prefix(&format!("{agent}:"))
             .ok_or(HandoffError::UnsupportedTarget)?;
-        noyce_pty::resume_session_with_env(
+        noyce_pty::resume_session_with_model_and_env(
             &host,
             &agent,
             Path::new(&repo),
             raw,
+            model.as_deref(),
             effort,
             &env_overrides,
         )
@@ -1544,59 +1569,48 @@ fn prepare_switch_with_host_state(
 }
 
 pub(crate) async fn execute_switch(
-    PreparedSwitch {
-        agent,
-        repo,
-        model,
-        native,
-        resume_native,
-        env_overrides,
-        conversation,
-        after_turn: _,
-    }: PreparedSwitch,
+    mut prepared: PreparedSwitch,
 ) -> Result<noyce_pty::SessionRecord, HandoffError> {
-    if let Some(mut record) = native {
-        noyce_pty::switch_model(&record, &model)
+    if let Some(mut record) = prepared.native.take() {
+        let model = prepared.model.as_str();
+        noyce_pty::switch_model(&record, model)
             .await
             .map_err(|error| match error {
                 noyce_pty::Error::NotReady => HandoffError::NotReady,
                 other => HandoffError::Launch(other.to_string()),
             })?;
-        record.model = Some(model);
+        record.model = Some(prepared.model);
         let _ = noyce_pty::save_session_record(&record);
         return Ok(record);
     }
+    let model = prepared.model.as_str();
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|e| HandoffError::Launch(e.to_string()))?;
     let rand_id = u64::from_be_bytes(random);
-    if let Some(raw_native) = resume_native {
+    let repo = Path::new(&prepared.repo);
+    let model = (model != "@default").then_some(model);
+    if let Some(raw_native) = &prepared.resume_native {
         let new_id = format!("resume-{rand_id}");
-        noyce_pty::set_attachment_folder_key(&new_id, &conversation);
+        noyce_pty::set_attachment_folder_key(&new_id, &prepared.conversation);
+        let env = prepared.launch_env(&new_id);
         return noyce_pty::resume_session_with_model_and_env(
             &new_id,
-            agent,
-            Path::new(&repo),
-            &raw_native,
-            (model != "@default").then_some(model.as_str()),
+            prepared.agent,
+            repo,
+            raw_native,
+            model,
             None,
-            &env_overrides,
+            &env,
         )
         .await
         .map_err(|e| HandoffError::Launch(e.to_string()));
     }
     let new_id = format!("switch-{rand_id}");
-    noyce_pty::set_attachment_folder_key(&new_id, &conversation);
-    let record = noyce_pty::launch_session_with_env(
-        &new_id,
-        agent,
-        Path::new(&repo),
-        (model != "@default").then_some(model.as_str()),
-        None,
-        &env_overrides,
-    )
-    .await
-    .map_err(|e| HandoffError::Launch(e.to_string()))?;
-    Ok(record)
+    noyce_pty::set_attachment_folder_key(&new_id, &prepared.conversation);
+    let env = prepared.launch_env(&new_id);
+    noyce_pty::launch_session_with_env(&new_id, prepared.agent, repo, model, None, &env)
+        .await
+        .map_err(|e| HandoffError::Launch(e.to_string()))
 }
 
 /// Prepare a handoff using the source session's repository and recent chat.

@@ -39,7 +39,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Machines"}</h2>
-        <p>{"Add a machine you reach over SSH and test it. Each machine's card shows its status, its agents (Ready, Sign-in required or Not installed, with the command to fix it and Run in terminal), a Terminal button for a full shell there, and the agents, worktrees and port forwards Noyce started on it. See Agents on a remote machine over SSH, and its first-time SSH guide."}</p>
+        <p>{"Add a machine you reach over SSH and test it. Each machine's card shows its status, its agents (Ready, Sign-in required or Not installed, with the command to fix it and Run in terminal), a Terminal button for a full shell there, and the agents, worktrees and port forwards Noyce started on it. Sign-in sync, below the machines, keeps the agent sign-ins you pick the same on your SSH machines, your WSL distros and the computers and VMs you approve; on the website and phone it is under Account, for the computer you are connected to. See Agents on a remote machine over SSH, and its first-time SSH guide."}</p>
       </section>
       <section>
         <h2>{"Agent habits"}</h2>
@@ -50,7 +50,7 @@ export default function Page() {
         <p>{"Claude Code refreshes its sign-in every few hours, and each refresh token works only once. When several Claude processes that share one sign-in refresh together, the others are logged out, and Noyce often runs many at once: chats, workers, plans, scheduled tasks, bots, side chats and compare runs. A token from claude setup-token lasts about a year and never refreshes, so processes that use it cannot log the others out."}</p>
         <ul>
           <li>{"Get one: run claude setup-token in a terminal, sign in in the browser, and paste the token it prints into the Token field. Choose Save. It needs a Claude Pro, Max, Team or Enterprise plan."}</li>
-          <li>{"Where it is kept: only in your system\u2019s secure storage (Windows data protection, the macOS Keychain or the Linux Secret Service). It never goes into Noyce\u2019s settings database, logs, exports, sync or the phone, and Settings shows only its last four characters."}</li>
+          <li>{"Where it is kept: only in your system\u2019s secure storage (Windows data protection, the macOS Keychain or the Linux Secret Service; on Linux without a Secret Service, such as a server or WSL, an owner-only file in the Noyce data folder). It never goes into Noyce\u2019s settings database, logs, exports, sync or the phone, and Settings shows only its last four characters."}</li>
           <li>{"Who uses it: every Claude Code process Noyce starts, including chats in Noyce\u2019s terminals, as the CLAUDE_CODE_OAUTH_TOKEN variable of that process only. Codex, Antigravity, OpenCode, terminal agents and the terminals Noyce opens for you never get it. A Claude profile with its own config folder or API key keeps its own account. Claude in a WSL folder never gets this computer\u2019s token; it uses that distro\u2019s own sign-in or the distro\u2019s own token (below). Your shell, ~/.claude and the Keychain are not changed."}</li>
           <li>{"Bots, scheduled tasks and automations: the token also keeps these running when your normal Claude sign-in lapses (\u201cLogin expired\u201d). It can start runs but cannot show exact limits."}</li>
           <li>{"WSL distros: on Windows, each running distro where Claude has been used gets its own Long-lived Claude token section, because each distro keeps its own sign-in. Get its token with wsl -d <distro> claude setup-token, which the section shows with a copy button. That token is kept in its own secure storage entry, is given only to Claude runs in that distro, and is never used on this computer. This computer\u2019s token is never sent into a distro."}</li>
@@ -119,7 +119,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Diagnostics and About"}</h2>
-        <p>{"Diagnostics runs the same checks as noyce doctor, problems first, each marked OK, Needs attention or Problem with its To fix line, plus Check again and Handoff evals. About shows the version and where updates stand: Check now, Restart to update on Windows, Open downloads page on macOS and Linux, or the npm command to copy for an npm install. The switch below is Update automatically on Windows and Check for updates automatically elsewhere."}</p>
+        <p>{"Diagnostics runs the same checks as noyce doctor, problems first, each marked OK, Needs attention or Problem with its To fix line, plus Check again and Handoff evals. About shows the version and where updates stand: Check now, Restart to update on Windows, Open downloads page on macOS and Linux, or the update command to copy for an npm or Homebrew install. The switch below is Update automatically on Windows and Check for updates automatically elsewhere."}</p>
       </section>
       <section>
         <h2>{"Report a problem"}</h2>

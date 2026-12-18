@@ -120,7 +120,7 @@ pub fn signed_out(id: &str) -> String {
         || "Signed out, so limits cannot refresh.".to_owned(),
         |source| {
             format!(
-                "{} is signed out, so limits cannot refresh. {}; limits update within five minutes. {}",
+                "{} is signed out, so limits cannot refresh. {}; limits update within a minute. {}",
                 source.name, source.login, source.fallback
             )
         },
@@ -302,7 +302,7 @@ impl Refresher {
         dir: &Path,
         now_ms: i64,
         now: std::time::Instant,
-        command: impl FnOnce() -> std::process::Command,
+        command: impl FnOnce() -> std::process::Command + Send + 'static,
         timeout: Duration,
     ) -> bool {
         let Some(expires_ms) = claude_oauth_in(dir).ok().map(|oauth| {
@@ -328,9 +328,9 @@ impl Refresher {
             return false;
         }
         self.last_attempt = Some(now);
-        let command = command();
+        // Building a WSL command may scan the distro (`wsl.exe`), so it is built off the workers.
         let refreshed =
-            match tokio::task::spawn_blocking(move || run_hidden(command, timeout)).await {
+            match tokio::task::spawn_blocking(move || run_hidden(command(), timeout)).await {
                 Ok(Ok(())) => true,
                 Ok(Err(reason)) => {
                     tracing::warn!("Claude sign-in refresh failed: {reason}");
@@ -371,12 +371,8 @@ fn run_hidden(mut command: std::process::Command, timeout: Duration) -> Result<(
 }
 
 pub(crate) fn claude_config_dir() -> PathBuf {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map_or_else(
-            || noyce_platform::user_home_dir().join(".claude"),
-            PathBuf::from,
-        )
+    noyce_core::env::user_dir("CLAUDE_CONFIG_DIR")
+        .unwrap_or_else(|| noyce_platform::user_home_dir().join(".claude"))
 }
 
 /// Host Claude failure from a poll that still stored WSL readings; reported by `record_outcome`.
@@ -692,8 +688,17 @@ async fn fetch_claude_detailed(client: &reqwest::Client) -> Result<PollOutcome, 
     let now_ms = chrono::Utc::now().timestamp_millis();
     let mut wsl = Vec::new();
     let mut origin_failures = Vec::new();
-    for (origin, dir) in wsl_claude_dirs() {
-        match fetch_claude_with(client, claude_access_token_in(&dir, now_ms)).await {
+    // reg.exe, wsl.exe and WSL file reads: off the async workers, which answer /health.
+    let dirs = tokio::task::spawn_blocking(move || {
+        wsl_claude_dirs()
+            .into_iter()
+            .map(|(origin, dir)| (origin, claude_access_token_in(&dir, now_ms)))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    for (origin, token) in dirs {
+        match fetch_claude_with(client, token).await {
             Ok(rows) => wsl.extend(rows.into_iter().map(|mut q| {
                 q.origin.clone_from(&origin);
                 q
@@ -821,12 +826,8 @@ async fn fetch_claude_with(
 }
 
 fn codex_home() -> PathBuf {
-    std::env::var_os("CODEX_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map_or_else(
-            || noyce_platform::user_home_dir().join(".codex"),
-            PathBuf::from,
-        )
+    noyce_core::env::user_dir("CODEX_HOME")
+        .unwrap_or_else(|| noyce_platform::user_home_dir().join(".codex"))
 }
 
 /// `(access token, account id)` from Codex's own ChatGPT sign-in. Noyce never refreshes it:
@@ -922,12 +923,8 @@ async fn fetch_codex(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, Str
 
 /// Asks a running Antigravity language server (loopback only) for per-model quota.
 async fn fetch_antigravity() -> Result<Vec<QuotaSnapshot>, String> {
-    let gemini = std::env::var_os("GEMINI_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map_or_else(
-            || noyce_platform::user_home_dir().join(".gemini"),
-            PathBuf::from,
-        );
+    let gemini = noyce_core::env::user_dir("GEMINI_HOME")
+        .unwrap_or_else(|| noyce_platform::user_home_dir().join(".gemini"));
     let mut hubs: Vec<_> = ["antigravity", "antigravity-cli"]
         .into_iter()
         .flat_map(|name| {
@@ -1047,7 +1044,7 @@ pub async fn check(provider: &str) -> Result<Vec<QuotaSnapshot>, String> {
         .map_err(|failure| failure.message)
 }
 
-/// Polls opted-in providers every five minutes and stores their quota rows. Each pass first
+/// Polls opted-in providers every minute and stores their quota rows. Each pass first
 /// keeps the Claude sign-in fresh when Noyce depends on it (see [`keepalive_due`]).
 pub fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -1092,9 +1089,17 @@ fn claude_targets() -> Vec<(String, PathBuf)> {
 fn auth_status_command(origin: &str) -> std::process::Command {
     let mut command = match origin.strip_prefix("wsl:") {
         Some(distro) => {
+            // The distro's Claude by the path the shared scan found (`~/.local/bin`, nvm, ...).
+            let inner = noyce_pty::LaunchCommand {
+                executable: "claude".into(),
+                arguments: vec!["auth".into(), "status".into()],
+            };
             let mut command = std::process::Command::new("wsl.exe");
-            // A login shell, so a per-user install (`~/.local/bin`) is on PATH.
-            command.args(["-d", distro, "--exec", "sh", "-lc", "claude auth status"]);
+            match noyce_pty::wsl::wrap_with_env(distro, "/", &inner, &[]) {
+                Ok(wrapped) => command.args(wrapped.arguments),
+                // An unusable distro name: wsl.exe refuses it, so the check reads as unknown.
+                Err(_) => command.args(["-d", distro, "--exec", "claude", "auth", "status"]),
+            };
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt as _;
@@ -1361,10 +1366,13 @@ mod tests {
         std::fs::read_to_string(dir.join("marker.txt")).map_or(0, |text| text.lines().count())
     }
 
-    fn command(path: &std::path::Path) -> std::process::Command {
-        let mut command = std::process::Command::new(path);
-        command.args(["auth", "status"]);
-        command
+    fn command(path: &std::path::Path) -> impl FnOnce() -> std::process::Command + Send + 'static {
+        let path = path.to_owned();
+        move || {
+            let mut command = std::process::Command::new(path);
+            command.args(["auth", "status"]);
+            command
+        }
     }
 
     const NOW_MS: i64 = 1_000_000_000_000;
@@ -1381,7 +1389,7 @@ mod tests {
                 dir.path(),
                 NOW_MS,
                 std::time::Instant::now(),
-                || command(&cli),
+                command(&cli),
                 Duration::from_secs(20),
             )
             .await;
@@ -1404,7 +1412,7 @@ mod tests {
                     dir.path(),
                     NOW_MS,
                     now,
-                    || command(&cli),
+                    command(&cli),
                     Duration::from_secs(20)
                 )
                 .await
@@ -1417,7 +1425,7 @@ mod tests {
                     dir.path(),
                     NOW_MS,
                     now,
-                    || command(&cli),
+                    command(&cli),
                     Duration::from_secs(20)
                 )
                 .await
@@ -1438,7 +1446,7 @@ mod tests {
                     dir.path(),
                     NOW_MS,
                     at,
-                    || command(&cli),
+                    command(&cli),
                     Duration::from_secs(20),
                 )
                 .await
@@ -1462,7 +1470,7 @@ mod tests {
                 dir.path(),
                 NOW_MS,
                 now,
-                || command(&cli),
+                command(&cli),
                 Duration::from_millis(500),
             )
             .await;
@@ -1474,7 +1482,7 @@ mod tests {
                     dir.path(),
                     NOW_MS,
                     now,
-                    || command(&cli),
+                    command(&cli),
                     Duration::from_millis(500)
                 )
                 .await
@@ -1493,7 +1501,7 @@ mod tests {
                     dir.path(),
                     NOW_MS,
                     now,
-                    || command(&missing),
+                    command(&missing),
                     Duration::from_secs(5)
                 )
                 .await
@@ -1505,7 +1513,7 @@ mod tests {
                     dir.path(),
                     NOW_MS,
                     now,
-                    || command(&missing),
+                    command(&missing),
                     Duration::from_secs(5)
                 )
                 .await

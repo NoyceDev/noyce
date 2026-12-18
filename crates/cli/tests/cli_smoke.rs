@@ -1,12 +1,12 @@
 //! CLI smoke tests.
 
-use std::process::Command;
+mod common;
 
 #[test]
 fn noyce_binary_shows_product_version() {
     {
-        let binary = env!("CARGO_BIN_EXE_noyce");
-        let output = Command::new(binary)
+        let home = tempfile::tempdir().expect("home");
+        let output = common::noyce(home.path())
             .arg("--version")
             .output()
             .expect("version");
@@ -22,13 +22,9 @@ fn noyce_binary_shows_product_version() {
 fn noyce_cli_runs_offline_with_custom_home() {
     let root = tempfile::tempdir().expect("root");
     {
-        let binary = env!("CARGO_BIN_EXE_noyce");
-        let output = Command::new(binary)
+        let output = common::noyce(root.path())
             .arg("doctor")
             .env("NOYCE_HOME", root.path())
-            .env("HOME", root.path())
-            .env("USERPROFILE", root.path())
-            .env("APPDATA", root.path())
             .env("CLAUDE_CONFIG_DIR", root.path())
             .env("CODEX_HOME", root.path())
             .env("GEMINI_HOME", root.path())
@@ -46,12 +42,9 @@ fn noyce_cli_runs_offline_with_custom_home() {
 #[test]
 fn doctor_network_discloses_opt_in_remote_and_pricing_without_connecting() {
     let root = tempfile::tempdir().expect("root");
-    let output = Command::new(env!("CARGO_BIN_EXE_noyce"))
+    let output = common::noyce(root.path())
         .args(["doctor", "--network"])
         .env("NOYCE_HOME", root.path())
-        .env("HOME", root.path())
-        .env("USERPROFILE", root.path())
-        .env("APPDATA", root.path())
         .env("CLAUDE_CONFIG_DIR", root.path())
         .env("CODEX_HOME", root.path())
         .env("GEMINI_HOME", root.path())
@@ -92,12 +85,9 @@ fn doctor_json_reports_all_checks_and_exits_nonzero_on_fail_without_leaking_toke
     )
     .expect("creds");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_noyce"))
+    let output = common::noyce(root.path())
         .args(["doctor", "--json"])
         .env("NOYCE_HOME", root.path())
-        .env("HOME", root.path())
-        .env("USERPROFILE", root.path())
-        .env("APPDATA", root.path())
         .env("CLAUDE_CONFIG_DIR", root.path())
         .env("CODEX_HOME", root.path())
         .env("GEMINI_HOME", root.path())
@@ -133,12 +123,9 @@ fn doctor_json_reports_all_checks_and_exits_nonzero_on_fail_without_leaking_toke
         .to_string(),
     )
     .expect("creds");
-    let output = Command::new(env!("CARGO_BIN_EXE_noyce"))
+    let output = common::noyce(root.path())
         .args(["doctor", "--json"])
         .env("NOYCE_HOME", root.path())
-        .env("HOME", root.path())
-        .env("USERPROFILE", root.path())
-        .env("APPDATA", root.path())
         .env("CLAUDE_CONFIG_DIR", root.path())
         .env("CODEX_HOME", root.path())
         .env("GEMINI_HOME", root.path())
@@ -162,7 +149,7 @@ fn statusline_records_only_limits_and_never_fails() {
     use std::io::Write as _;
     let home = tempfile::tempdir().expect("home");
     let run = |input: &str| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_noyce"))
+        let mut child = common::noyce(home.path())
             .arg("statusline")
             .env("NOYCE_HOME", home.path())
             .stdin(std::process::Stdio::piped())
@@ -199,7 +186,7 @@ fn integrate_keeps_a_custom_status_line_and_removes_only_its_own() {
     let config = tempfile::tempdir().expect("config");
     let settings = config.path().join("settings.json");
     let integrate = |remove: bool| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_noyce"));
+        let mut command = common::noyce(config.path());
         command
             .args(["integrate", "claude"])
             .env("CLAUDE_CONFIG_DIR", config.path());
@@ -234,7 +221,7 @@ fn doctor_headless_and_profile_bundle_export_import_smoke() {
     let dst_db = root.path().join("dst.db");
     let bundle = root.path().join("default.noyce-profile");
 
-    let doctor = Command::new(env!("CARGO_BIN_EXE_noyce"))
+    let doctor = common::noyce(root.path())
         .args(["doctor", "--headless", "--json"])
         .env("NOYCE_HOME", root.path())
         .env("NOYCE_HEADLESS", "1")
@@ -247,7 +234,7 @@ fn doctor_headless_and_profile_bundle_export_import_smoke() {
     assert!(checks.iter().any(|c| c["id"] == "secret_store"));
     assert!(checks.iter().any(|c| c["id"] == "system_memory"));
 
-    let exported = Command::new(env!("CARGO_BIN_EXE_noyce"))
+    let exported = common::noyce(root.path())
         .args([
             "--db",
             &src_db.to_string_lossy(),
@@ -271,7 +258,7 @@ fn doctor_headless_and_profile_bundle_export_import_smoke() {
     );
     assert!(bundle.is_file());
 
-    let imported = Command::new(env!("CARGO_BIN_EXE_noyce"))
+    let imported = common::noyce(root.path())
         .args([
             "--db",
             &dst_db.to_string_lossy(),
@@ -300,7 +287,7 @@ fn integrate_tags_a_wsl_distro_and_keeps_the_first_backup() {
     let settings = config.path().join("settings.json");
     std::fs::write(&settings, r#"{"model":"mine"}"#).expect("original");
     let integrate = |origin: Option<&str>| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_noyce"));
+        let mut command = common::noyce(config.path());
         command
             .args(["integrate", "claude"])
             .env("CLAUDE_CONFIG_DIR", config.path())

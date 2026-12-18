@@ -434,66 +434,10 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
         if request["enabled"].as_bool() == Some(false) {
             store(db, move |db| db.disarm_resume_queue(&id)).await?;
         } else {
-            let armed = store(db, move |db| {
-                let native = db
-                    .conversation_target(&id)?
-                    .and_then(|(_, native, _)| native)
-                    .unwrap_or(id.clone());
-                let target = db
-                    .get_session_focus_target(&native)?
-                    .ok_or_else(|| noyce_store::Error::Migration("Missing conversation".into()))?;
-                let agent = match target.agent.as_str() {
-                    "codex" => noyce_core::AgentId::Codex,
-                    "claude-code" => noyce_core::AgentId::ClaudeCode,
-                    _ => return Err(noyce_store::Error::Migration("Unsupported agent".into())),
-                };
-                // Never guess a folder: without the session's own, there is nothing safe to resume in.
-                let Some(cwd) = target
-                    .repo_root
-                    .clone()
-                    .filter(|cwd| !cwd.trim().is_empty())
-                else {
-                    return Ok(false);
-                };
-                // The session's own account: a WSL distro can be signed in to another one.
-                let quotas = noyce_core::quota::prefer_origin(
-                    &db.get_latest_quota_snapshots()?,
-                    &noyce_core::wsl::origin_of(&cwd),
-                );
-                let now = chrono::Utc::now();
-                let limited: Vec<_> = quotas
-                    .iter()
-                    .filter(|q| {
-                        provider(&q.provider) == provider(&target.agent)
-                            && q.used_pct >= 100.0
-                            && q.used_pct.is_finite()
-                            && q.basis != noyce_core::TrustLevel::Unknown
-                            && q.observed_at <= now
-                            && now - q.observed_at <= chrono::Duration::minutes(5)
-                    })
-                    .collect();
-                if limited.is_empty() {
-                    return Ok(false);
-                }
-                let eligible = limited
-                    .iter()
-                    .filter_map(|q| q.resets_at)
-                    .max()
-                    .unwrap_or(now);
-                db.arm_resume_queue(&noyce_core::rules::ResumeQueueEntry {
-                    session_id: id,
-                    agent,
-                    cwd,
-                    resume_prompt: "continue".into(),
-                    max_runs: 1,
-                    runs_completed: 0,
-                    eligible_after: eligible,
-                })?;
-                Ok(true)
-            })
-            .await?;
-            if !armed {
-                return Err("No fresh known exhausted quota is available. Refresh Limits after the agent reports its limit, then retry.".into());
+            let by_routing = request["by"] == "routing";
+            let refused = store(db, move |db| arm_resume_on_reset(db, &id, by_routing)).await?;
+            if let Some(refused) = refused {
+                return Err(refused.into());
             }
         }
         return Ok(json!({"type":"resume_on_reset_ack","session_id":conversation}));
@@ -878,13 +822,53 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>, previous: &mut Observations)
     resume_due(db).await;
     crate::attachments::prune_if_due().await;
     crate::retention::prune_if_due(db).await;
-    if let Ok(messages) = store(db, Database::claim_automation_notices).await {
-        for message in messages {
-            tokio::task::spawn_blocking(move || {
-                let _ = noyce_platform::send_desktop_notification("Noyce", &message);
-            });
-        }
+    // A running desktop app collects notices itself (`claim_desktop_notices`); the system's own
+    // helper shows them only when none has asked recently. Without a helper (Windows) they wait
+    // for a desktop app until they expire.
+    if !desktop_collects_notices(chrono::Utc::now().timestamp())
+        && noyce_platform::has_notification_helper()
+        && let Ok(messages) = store(db, Database::claim_automation_notices).await
+    {
+        tokio::task::spawn_blocking(move || {
+            for message in messages {
+                let _ = noyce_platform::send_desktop_notification(NOTICE_TITLE, &message);
+            }
+        });
     }
+}
+
+/// Title of every desktop notification.
+pub(crate) const NOTICE_TITLE: &str = "Noyce";
+/// How long after its last request a desktop app still counts as collecting notices. It asks
+/// every 5 seconds.
+const DESKTOP_CLAIM_FRESH_SECS: i64 = 15;
+/// When (Unix seconds) a desktop app last collected notices.
+static LAST_DESKTOP_CLAIM: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn desktop_claimed_recently(last: i64, now: i64) -> bool {
+    last > 0 && now.saturating_sub(last) <= DESKTOP_CLAIM_FRESH_SECS
+}
+
+fn desktop_collects_notices(now: i64) -> bool {
+    desktop_claimed_recently(
+        LAST_DESKTOP_CLAIM.load(std::sync::atomic::Ordering::Relaxed),
+        now,
+    )
+}
+
+/// Hands pending notices to the desktop app, which shows them itself, and remembers that a
+/// desktop app is collecting so the system helper stays quiet.
+///
+/// # Errors
+/// Returns a message when local storage cannot be read.
+pub(crate) async fn claim_desktop_notices(
+    db: &Arc<Mutex<Database>>,
+) -> Result<Vec<String>, String> {
+    LAST_DESKTOP_CLAIM.store(
+        chrono::Utc::now().timestamp(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    store(db, Database::claim_automation_notices).await
 }
 
 /// Ends sessions whose Noyce host process exited (SPEC 3.7). Fails open: a listing error, an
@@ -896,7 +880,10 @@ async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
     }
     // After a reboot every host is lost at once: restart a few per sweep, explain the rest.
     // Plain terminals have no conversation to resume; their exit reason is still recorded.
-    let lost = noyce_pty::take_lost_sessions()
+    // Session records are files and process checks: off the async workers, which answer /health.
+    let lost = tokio::task::spawn_blocking(noyce_pty::take_lost_sessions)
+        .await
+        .unwrap_or_default()
         .into_iter()
         .filter(|lost| lost.agent != "terminal");
     let headless = crate::byovm::is_headless_mode();
@@ -907,7 +894,8 @@ async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
             auto_resume_lost(db, &lost.session_id, index < AUTO_RESUME_PER_SWEEP).await;
         }
     }
-    let Ok(records) = noyce_pty::try_list_active_sessions() else {
+    let Ok(Ok(records)) = tokio::task::spawn_blocking(noyce_pty::try_list_active_sessions).await
+    else {
         return;
     };
     let live = records
@@ -1030,8 +1018,10 @@ async fn record_interrupted_headless_host(
 }
 
 /// Restarts the conversation whose host vanished (app or daemon restart, host crash) through the
-/// same path as Resume, so no permission flag is ever added. Only the conversation's latest host
-/// is restarted; a deliberate stop, Ctrl+C or the agent's own exit never reaches here.
+/// same path as Resume. Nobody asked for it, so it runs [`crate::project_trust::unwatched`]: a
+/// Skip all chat comes back at Trust fully, without the skip flag, and Project trust lists it
+/// for a Restart by hand. The agent of a scheduled task or bot run comes back with that run's
+/// own access instead. Only the conversation's latest host is restarted; a deliberate stop, Ctrl+C or the agent's own exit never reaches here.
 /// `NOYCE_AUTO_RESUME=0` turns it off. The outcome is recorded so the chat can say what
 /// happened.
 async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) {
@@ -1053,11 +1043,15 @@ async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) 
         let latest = db
             .conversation_target(&conversation)?
             .map(|(host, _, _)| host);
-        Ok((latest.is_none() || latest.as_deref() == Some(lost.as_str())).then_some(conversation))
+        let run_env = crate::automation_runs::env_for_host(db, &lost);
+        Ok(
+            (latest.is_none() || latest.as_deref() == Some(lost.as_str()))
+                .then_some((conversation, run_env)),
+        )
     })
     .await;
-    let conversation = match conversation {
-        Ok(Some(conversation)) => conversation,
+    let (conversation, run_env) = match conversation {
+        Ok(Some(found)) => found,
         // A newer host already runs this chat: nothing to restart or explain.
         Ok(None) => return,
         Err(error) => {
@@ -1082,7 +1076,12 @@ async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) 
         // Counted before trying, so a restart that fails also waits out the cooldown.
         note_auto_resume(&log, &conversation, now);
         let _control = crate::CONVERSATION_CONTROL.lock().await;
-        match crate::ensure_conversation_running(db, &conversation).await {
+        let restart = crate::ensure_conversation_running(db, &conversation);
+        let restarted = match run_env {
+            Some(env) => crate::project_trust::unwatched_run(env, restart).await,
+            None => crate::project_trust::unwatched(restart).await,
+        };
+        match restarted {
             Ok(_) => info.resumed = true,
             Err(error) => {
                 info.resume_error = Some(format!(
@@ -1187,7 +1186,13 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
         };
         // A hibernated chat has no terminal to accept the message, so it would wait forever
         // (and Send now had nothing to interrupt). Wake it; delivery follows once it is ready.
-        match crate::hibernation::wake_for_queue_locked(db, &conversation).await {
+        match crate::project_trust::unwatched_chat(
+            db,
+            &conversation,
+            crate::hibernation::wake_for_queue_locked(db, &conversation),
+        )
+        .await
+        {
             Ok(true) => continue,
             Ok(false) => {}
             Err(reason) => {
@@ -1258,8 +1263,12 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
             notice(db, &notice_key, &conversation, SECRET_GONE).await;
             continue;
         };
-        let result =
-            crate::deliver_conversation_prompt_locked(db, &conversation, &text, false).await;
+        let result = crate::project_trust::unwatched_chat(
+            db,
+            &conversation,
+            crate::deliver_conversation_prompt_locked(db, &conversation, &text, false),
+        )
+        .await;
         if matches!(
             result,
             Err(crate::HandoffError::Busy
@@ -1297,6 +1306,82 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
     }
 }
 
+/// Arms chat `id` to resume when its limit resets, the way the console and `noyce resume` do:
+/// only a Claude Code or Codex chat with its own folder and a fresh reading at its limit, eligible
+/// from that limit's reset. `by_routing` arms it to be reopened only, with no message. Returns
+/// the reason when the chat cannot be armed, an unknown chat included.
+///
+/// # Errors
+/// Returns [`noyce_store::Error`] when the store fails.
+pub fn arm_resume_on_reset(
+    db: &Database,
+    id: &str,
+    by_routing: bool,
+) -> Result<Option<&'static str>, noyce_store::Error> {
+    let native = db
+        .conversation_target(id)?
+        .and_then(|(_, native, _)| native)
+        .unwrap_or_else(|| id.to_owned());
+    let Some(target) = db.get_session_focus_target(&native)? else {
+        return Ok(Some(NO_CHAT));
+    };
+    let agent = match target.agent.as_str() {
+        "codex" => noyce_core::AgentId::Codex,
+        "claude-code" => noyce_core::AgentId::ClaudeCode,
+        _ => return Ok(Some(NOT_QUEUED)),
+    };
+    // Never guess a folder: without the session's own, there is nothing safe to resume in.
+    let Some(cwd) = target
+        .repo_root
+        .clone()
+        .filter(|cwd| !cwd.trim().is_empty())
+    else {
+        return Ok(Some(NO_FOLDER));
+    };
+    // The session's own account: a WSL distro can be signed in to another one.
+    let quotas = noyce_core::quota::prefer_origin(
+        &db.get_latest_quota_snapshots()?,
+        &noyce_core::wsl::origin_of(&cwd),
+    );
+    let now = chrono::Utc::now();
+    let limited: Vec<_> = quotas
+        .iter()
+        .filter(|q| {
+            provider(&q.provider) == provider(&target.agent)
+                && q.used_pct >= 100.0
+                && q.used_pct.is_finite()
+                && q.basis != noyce_core::TrustLevel::Unknown
+                && q.observed_at <= now
+                && now - q.observed_at <= chrono::Duration::minutes(5)
+        })
+        .collect();
+    if limited.is_empty() {
+        return Ok(Some(NO_FRESH_LIMIT));
+    }
+    let eligible = limited
+        .iter()
+        .filter_map(|q| q.resets_at)
+        .max()
+        .unwrap_or(now);
+    db.arm_resume_queue(&noyce_core::rules::ResumeQueueEntry {
+        session_id: id.to_owned(),
+        agent,
+        cwd,
+        // Routing arms a chat on its own: that one is only reopened, never written to.
+        resume_prompt: if by_routing { "reconnect" } else { "message" }.into(),
+        max_runs: 1,
+        runs_completed: 0,
+        eligible_after: eligible,
+    })?;
+    Ok(None)
+}
+
+/// Said when auto-resume is asked for a chat it cannot queue (Antigravity, other CLIs).
+const NOT_QUEUED: &str = "Auto-resume works only for Claude Code and Codex chats. For this chat, send a message yourself after the limit resets.";
+const NO_FRESH_LIMIT: &str = "No fresh known exhausted quota is available. Refresh Limits after the agent reports its limit, then retry.";
+const NO_CHAT: &str = "That chat is no longer in Noyce. Open it from the sidebar and try again.";
+const NO_FOLDER: &str = "Noyce does not know which folder this chat works in, so it cannot reopen it there. Send a message yourself after the limit resets.";
+
 /// Said when a queued message held a secret and Noyce restarted before sending it: the store
 /// keeps only the copy with the secret removed, which is not what was written.
 const SECRET_GONE: &str = "A queued message was not sent: it contained a secret, and Noyce restarted before sending it, so only a copy with the secret removed is left. Write it again in the chat.";
@@ -1329,7 +1414,7 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
         {
             continue;
         }
-        let Ok(_control) = crate::CONVERSATION_CONTROL.try_lock() else {
+        let Ok(control) = crate::CONVERSATION_CONTROL.try_lock() else {
             continue;
         };
         let expected = entry.clone();
@@ -1373,7 +1458,30 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
         {
             continue;
         }
-        let result = crate::ensure_conversation_running(db, &entry.session_id).await;
+        let mut result = crate::project_trust::unwatched_chat(
+            db,
+            &entry.session_id,
+            crate::ensure_conversation_running(db, &entry.session_id),
+        )
+        .await;
+        // A chat still open at Skip all permissions restarts below it before Noyce writes to it
+        // (invariant 7). One that only needs reconnecting gets no message, so it keeps running.
+        if let Ok(record) = &result
+            && entry.resume_prompt == "message"
+            && crate::project_trust::started_skipping_all(&record.session_id)
+        {
+            result = match noyce_pty::stop_session(&record.session_id).await {
+                Ok(()) => {
+                    crate::project_trust::unwatched_chat(
+                        db,
+                        &entry.session_id,
+                        crate::ensure_conversation_running(db, &entry.session_id),
+                    )
+                    .await
+                }
+                Err(error) => Err(crate::HandoffError::Launch(error.to_string())),
+            };
+        }
         if result.is_ok() {
             let id = entry.session_id.clone();
             let _ = store(db, move |db| {
@@ -1398,8 +1506,108 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
             })
             .await;
         }
-        notice(db,&format!("reset:{}:{}",entry.session_id,entry.eligible_after.timestamp()),&entry.session_id,if result.is_ok(){"Quota reset confirmed. Conversation reconnected and ready for your next message."}else{"Quota reset confirmed, but reconnection failed. Check the agent login on your laptop."}).await;
+        // Sending takes the chat's own lock, the way a message from the console does.
+        drop(control);
+        let key = format!(
+            "reset:{}:{}",
+            entry.session_id,
+            entry.eligible_after.timestamp()
+        );
+        let held_back = match &result {
+            Ok(record) => crate::project_trust::held_back(&*db.lock().await, record),
+            Err(_) => false,
+        };
+        let text = match result {
+            Err(_) => {
+                "Quota reset confirmed, but the chat could not be reopened, so nothing was sent. Check the agent login on your laptop, then send a message to continue."
+            }
+            Ok(_) if entry.resume_prompt != "message" => {
+                "Quota reset confirmed. Conversation reconnected and ready for your next message."
+            }
+            Ok(_) => {
+                // Waiting for a reopened chat's prompt must not hold up this loop.
+                let db = db.clone();
+                tokio::spawn(async move {
+                    let (text, held_back) = match send_continue(&db, &entry.session_id).await {
+                        Ok(true) => (
+                            "Quota reset confirmed. Noyce asked the agent to continue where it stopped.",
+                            held_back,
+                        ),
+                        // Restarted at Skip all meanwhile: no longer held back.
+                        Ok(false) => (
+                            "Quota reset confirmed, but the chat now runs with Skip all permissions, so Noyce did not write to it. Send a message to continue; Noyce will not try again.",
+                            false,
+                        ),
+                        Err(_) => (
+                            "Quota reset confirmed and the chat reopened, but it was not ready for a message, so nothing was sent. Send a message to continue; Noyce will not try again.",
+                            held_back,
+                        ),
+                    };
+                    notice(
+                        &db,
+                        &key,
+                        &entry.session_id,
+                        &with_held_back(text, held_back),
+                    )
+                    .await;
+                });
+                continue;
+            }
+        };
+        notice(
+            db,
+            &key,
+            &entry.session_id,
+            &with_held_back(text, held_back),
+        )
+        .await;
     }
+}
+
+/// Adds, when an agent Noyce started on its own is held below the project's level
+/// (see [`crate::project_trust::held_back`]), how the person gets that level back.
+fn with_held_back(text: &str, held_back: bool) -> String {
+    if held_back {
+        format!("{text} {HELD_BACK}")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Said when Noyce started an agent on its own below its project's level (invariant 7).
+const HELD_BACK: &str = "Noyce started it below the project's trust level, without the skip flag, because nobody was watching. Restart it from Project trust to use the project's level.";
+
+/// The one message auto-resume sends after a reset.
+const CONTINUE_AFTER_RESET: &str =
+    "The usage limit has reset. Continue the task from where you stopped.";
+
+/// Sends [`CONTINUE_AFTER_RESET`] the way the console sends a chat message: a chat that was just
+/// reopened gets a few seconds to show its prompt, and one that is working or waiting for an
+/// approval gets nothing. A chat that stopped meanwhile is reopened the auto-resume way. A chat
+/// now running at Skip all (the person restarted it from Project trust meanwhile) is not written
+/// to: `Ok(false)`.
+async fn send_continue(db: &Arc<Mutex<Database>>, id: &str) -> Result<bool, crate::HandoffError> {
+    let mut sent = Err(crate::HandoffError::NotReady);
+    for attempt in 0..=20 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        let _control = crate::CONVERSATION_CONTROL.for_conversation(db, id).await;
+        // Nobody is watching: whatever starts the chat here never gets Skip all.
+        sent = crate::project_trust::unwatched_chat(db, id, async {
+            let record = crate::ensure_conversation_running(db, id).await?;
+            if crate::project_trust::started_skipping_all(&record.session_id) {
+                return Ok(false);
+            }
+            crate::deliver_conversation_prompt_locked(db, id, CONTINUE_AFTER_RESET, false).await?;
+            Ok(true)
+        })
+        .await;
+        if !matches!(sent, Err(crate::HandoffError::NotReady)) {
+            break;
+        }
+    }
+    sent
 }
 
 fn automatic_switch_allowed(
@@ -1524,7 +1732,9 @@ async fn early_handoff_still_ready(db: &Arc<Mutex<Database>>, id: &str, event: &
 }
 
 async fn route_limited(db: &Arc<Mutex<Database>>) {
-    let hosted = noyce_pty::list_active_sessions();
+    let hosted = tokio::task::spawn_blocking(noyce_pty::list_active_sessions)
+        .await
+        .unwrap_or_default();
     route_limited_with(db, &hosted).await;
 }
 
@@ -1857,20 +2067,35 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
             if early && !early_handoff_still_ready(db, &id, &event).await {
                 continue;
             }
-            let result = async {
+            let result = crate::project_trust::unwatched_chat(db, &id, async {
                 let prepared =
                     crate::prepare_model_change(db, &id, &choice.model, Some(&choice.agent))
                         .await?;
                 let record = crate::execute_switch(prepared).await?;
                 crate::remote::persist_model_change(db, &id, &record).await?;
                 Ok::<_, crate::HandoffError>(record)
-            }
+            })
             .await;
-            notice(db,&format!("route-outcome:{event}"),&id,if result.is_ok(){"Automatic switch accepted by the terminal. Send your next message to continue; the previous task was not replayed."}else{"Automatic switch failed. Check the target agent installation and login on your laptop."}).await;
+            let held_back = match &result {
+                Ok(record) => crate::project_trust::held_back(&*db.lock().await, record),
+                Err(_) => false,
+            };
+            let text = if result.is_ok() {
+                "Automatic switch accepted by the terminal. Send your next message to continue; the previous task was not replayed."
+            } else {
+                "Automatic switch failed. Check the target agent installation and login on your laptop."
+            };
+            notice(
+                db,
+                &format!("route-outcome:{event}"),
+                &id,
+                &with_held_back(text, held_back),
+            )
+            .await;
         } else if !early {
             let result = command(
                 db,
-                json!({"type":"resume_on_reset","session_id":id,"enabled":true}),
+                json!({"type":"resume_on_reset","session_id":id,"enabled":true,"by":"routing"}),
             )
             .await;
             if result["type"] == "error" {
@@ -1882,6 +2107,14 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_desktop_that_collected_recently_keeps_the_system_helper_quiet() {
+        assert!(!super::desktop_claimed_recently(0, 1_000));
+        assert!(super::desktop_claimed_recently(1_000, 1_000));
+        assert!(super::desktop_claimed_recently(985, 1_000));
+        assert!(!super::desktop_claimed_recently(984, 1_000));
+    }
+
     #[test]
     fn preemptive_handoff_requires_fresh_unreset_quota_at_five_percent() {
         let now = chrono::Utc::now();
@@ -2526,12 +2759,12 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn scheduler_waits_for_idle_delivers_once_and_reconnects_after_reset() {
+    async fn scheduler_waits_for_idle_delivers_once_and_continues_once_after_reset() {
         const CHILD: &str = "NOYCE_SCHEDULER_TEST";
         if std::env::var_os(CHILD).is_none() {
             let root = tempfile::tempdir().expect("root");
             let status=std::process::Command::new(std::env::current_exe().expect("test binary"))
-                .args(["--exact","automation::tests::scheduler_waits_for_idle_delivers_once_and_reconnects_after_reset","--nocapture"])
+                .args(["--exact","automation::tests::scheduler_waits_for_idle_delivers_once_and_continues_once_after_reset","--nocapture"])
                 .env(CHILD,"1").env("NOYCE_HOME",root.path()).status().expect("isolated test");
             assert!(status.success());
             return;
@@ -2803,20 +3036,74 @@ mod tests {
                 .expect("cancelled by host identity")
                 .is_empty()
         );
-        assert_eq!(
+        let set_quota = |used: f64| {
+            let db = db.clone();
+            let mut quota = quota.clone();
+            let checkpoint = checkpoint.clone();
+            async move {
+                quota.used_pct = used;
+                quota.observed_at = chrono::Utc::now();
+                db.lock()
+                    .await
+                    .commit_batch(&[], &[], &[], &[], &[quota], &checkpoint)
+                    .expect("quota");
+            }
+        };
+        let set_state = |state: SessionState| {
+            let db = db.clone();
+            let mut session = session.clone();
+            let checkpoint = checkpoint.clone();
+            async move {
+                session.state = state;
+                db.lock()
+                    .await
+                    .commit_batch(&[], &[session], &[], &[], &[], &checkpoint)
+                    .expect("state");
+            }
+        };
+        let arm = || {
             command(
                 &db,
-                json!({"type":"resume_on_reset","session_id":session.id,"enabled":true})
+                json!({"type":"resume_on_reset","session_id":session.id,"enabled":true}),
             )
-            .await["type"],
-            "resume_on_reset_ack"
+        };
+        let sent = || async { inputs.lock().await.concat() };
+        // A chat nobody armed gets nothing when the limit resets.
+        set_quota(10.0).await;
+        resume_due(&db).await;
+        assert_eq!(
+            sent().await,
+            delivered,
+            "a chat that was not armed gets no message"
         );
-        quota.used_pct = 10.0;
-        quota.observed_at = chrono::Utc::now();
-        db.lock()
-            .await
-            .commit_batch(&[], &[], &[], &[], &[quota], &checkpoint)
-            .expect("reset");
+
+        set_quota(100.0).await;
+        assert_eq!(arm().await["type"], "resume_on_reset_ack");
+        set_quota(10.0).await;
+        // Working or waiting for an approval: no message, and the chat stays armed.
+        for state in [SessionState::AwaitingApproval, SessionState::Thinking] {
+            set_state(state).await;
+            resume_due(&db).await;
+            assert_eq!(db.lock().await.list_resume_queue().expect("queue").len(), 1);
+            assert_eq!(sent().await, delivered, "no message while {state:?}");
+        }
+        // In a Skip all permissions project the chat reopens at the unattended level, with no
+        // skip or bypass flag, and still gets its one message.
+        let folder = repo.path().to_string_lossy().into_owned();
+        let trust = crate::project_trust::remote_command(
+            &db,
+            &json!({"type":"set_project_trust","folder":folder,"level":"skip_all"}),
+        )
+        .await;
+        assert_eq!(trust["level"], "skip_all", "{trust}");
+        assert_eq!(
+            crate::project_trust::unwatched(async {
+                crate::project_trust::unwatched_env("probe-host", "codex", repo.path())
+            })
+            .await,
+            vec![(noyce_pty::PROJECT_TRUST_ENV.to_owned(), "full".to_owned())]
+        );
+        set_state(SessionState::Error).await;
         resume_due(&db).await;
         assert!(
             db.lock()
@@ -2831,13 +3118,218 @@ mod tests {
                 .quota_reset_ready(&session.id, session.last_event_at)
                 .expect("ready")
         );
-        assert_eq!(
-            inputs.lock().await.concat(),
-            delivered,
-            "reconnecting never submits a task"
+        let mut once = delivered.clone();
+        once.extend_from_slice(
+            format!("\x1b[200~{CONTINUE_AFTER_RESET}\x1b[201~\x1b[F\r").as_bytes(),
         );
+        let latest = || async {
+            db.lock().await.automation_notices().expect("notices")[0]
+                .message
+                .clone()
+        };
+        // The message goes out beside the loop, which does not wait for the chat's prompt.
+        for _ in 0..100 {
+            if latest().await.contains("asked the agent to continue") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(sent().await, once, "one continue message after the reset");
+        assert!(latest().await.contains("asked the agent to continue"));
+        assert!(!latest().await.contains(HELD_BACK));
+        // The arming was used up before the message went out: a restart or a crash finds
+        // nothing to send again.
+        set_quota(10.0).await;
+        resume_due(&db).await;
+        assert_eq!(sent().await, once, "never a second message");
+        // A chat routing armed on its own, for another reset, is only reopened.
+        let mut routed = quota.clone();
+        routed.resets_at = quota.resets_at.map(|at| at - chrono::Duration::minutes(1));
+        for used in [100.0, 10.0] {
+            routed.used_pct = used;
+            routed.observed_at = chrono::Utc::now();
+            db.lock()
+                .await
+                .commit_batch(&[], &[], &[], &[], &[routed.clone()], &checkpoint)
+                .expect("routed limit");
+            if used == 100.0 {
+                let by_routing = json!({"type":"resume_on_reset","session_id":session.id,"enabled":true,"by":"routing"});
+                assert_eq!(
+                    command(&db, by_routing).await["type"],
+                    "resume_on_reset_ack"
+                );
+                // This host started at Trust fully in the Skip all project: the notice says
+                // how to get Skip all back.
+                std::fs::write(
+                    noyce_pty::sessions_dir().join("test-host.trust"),
+                    "full\nunwatched",
+                )
+                .expect("launched held back");
+            }
+        }
+        resume_due(&db).await;
+        assert!(
+            db.lock()
+                .await
+                .list_resume_queue()
+                .expect("queue")
+                .is_empty()
+        );
+        assert_eq!(sent().await, once, "a chat routing armed gets no message");
+        assert!(latest().await.contains("reconnected"));
+        assert!(latest().await.contains(HELD_BACK));
+        // Reconnecting writes nothing, so a chat still open at Skip all is left running.
+        let mut reconnect = quota.clone();
+        reconnect.resets_at = quota.resets_at.map(|at| at - chrono::Duration::minutes(2));
+        for used in [100.0, 10.0] {
+            reconnect.used_pct = used;
+            reconnect.observed_at = chrono::Utc::now();
+            db.lock()
+                .await
+                .commit_batch(&[], &[], &[], &[], &[reconnect.clone()], &checkpoint)
+                .expect("reconnect limit");
+            if used == 100.0 {
+                let by_routing = json!({"type":"resume_on_reset","session_id":session.id,"enabled":true,"by":"routing"});
+                assert_eq!(
+                    command(&db, by_routing).await["type"],
+                    "resume_on_reset_ack"
+                );
+                std::fs::write(
+                    noyce_pty::sessions_dir().join("test-host.trust"),
+                    "skip_all",
+                )
+                .expect("launched at skip all");
+            }
+        }
+        resume_due(&db).await;
+        assert!(latest().await.contains("reconnected"), "{}", latest().await);
+        assert!(!latest().await.contains(HELD_BACK));
+        assert_eq!(sent().await, once, "reconnecting sends nothing");
+
+        // A chat still open at Skip all permissions is never written to: it must restart at
+        // the unattended level first, and this host cannot be restarted.
+        let mut later = quota.clone();
+        later.resets_at = Some(chrono::Utc::now());
+        for used in [100.0, 10.0] {
+            later.used_pct = used;
+            later.observed_at = chrono::Utc::now();
+            db.lock()
+                .await
+                .commit_batch(&[], &[], &[], &[], &[later.clone()], &checkpoint)
+                .expect("next limit");
+            if used == 100.0 {
+                assert_eq!(arm().await["type"], "resume_on_reset_ack");
+                std::fs::write(
+                    noyce_pty::sessions_dir().join("test-host.trust"),
+                    "skip_all",
+                )
+                .expect("launched at skip all");
+            }
+        }
+        resume_due(&db).await;
+        assert!(latest().await.contains("could not be reopened"));
+        assert!(
+            db.lock()
+                .await
+                .list_resume_queue()
+                .expect("queue")
+                .is_empty()
+        );
+        assert_eq!(sent().await, once, "a Skip all host gets no message");
         server.abort();
     }
+    /// `noyce resume` and the console arm the same way: only a chat at a fresh limit reading,
+    /// and routing never takes back the message the person asked for.
+    #[test]
+    fn a_chat_is_armed_only_at_a_fresh_limit_and_routing_keeps_the_persons_message() {
+        use noyce_core::{
+            AgentId, Project, QuotaSnapshot, QuotaWindow, Session, SessionState, Surface,
+            TrustLevel,
+        };
+        let now = chrono::Utc::now();
+        let project = Project::from_origin(None, "/work/app", None);
+        let session = Session {
+            id: "codex:armed".into(),
+            agent: AgentId::Codex,
+            surface: Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: SessionState::Error,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let checkpoint = noyce_store::SourceCheckpoint {
+            file_path: "fixture".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fixture".into(),
+            last_ingested_at: now,
+        };
+        let mut db = Database::open_in_memory().expect("db");
+        db.commit_batch(
+            &[project],
+            std::slice::from_ref(&session),
+            &[],
+            &[],
+            &[],
+            &checkpoint,
+        )
+        .expect("session");
+        assert_eq!(
+            arm_resume_on_reset(&db, "codex:unknown", false).expect("unknown chat"),
+            Some(NO_CHAT)
+        );
+        let loose = Project::from_origin(None, "", None);
+        let unplaced = Session {
+            id: "codex:unplaced".into(),
+            project_id: loose.id.clone(),
+            ..session.clone()
+        };
+        db.commit_batch(&[loose], &[unplaced], &[], &[], &[], &checkpoint)
+            .expect("chat with no folder");
+        assert_eq!(
+            arm_resume_on_reset(&db, "codex:unplaced", false).expect("no folder"),
+            Some(NO_FOLDER)
+        );
+        db.record_session_cwd("codex:armed", "/work/app")
+            .expect("folder");
+        // No reading at the limit: nothing to wait for, so nothing is armed.
+        assert_eq!(
+            arm_resume_on_reset(&db, "codex:armed", false).expect("arm"),
+            Some(NO_FRESH_LIMIT)
+        );
+        assert!(db.list_resume_queue().expect("queue").is_empty());
+        let resets = now + chrono::Duration::hours(1);
+        let quota = QuotaSnapshot {
+            provider: "codex".into(),
+            limit_id: "codex".into(),
+            window: QuotaWindow::FiveHour,
+            used_pct: 100.0,
+            resets_at: Some(resets),
+            plan: None,
+            basis: TrustLevel::Exact,
+            observed_at: now,
+            origin: String::new(),
+        };
+        db.commit_batch(&[], &[], &[], &[], &[quota], &checkpoint)
+            .expect("limited");
+        assert_eq!(
+            arm_resume_on_reset(&db, "codex:armed", false).expect("arm"),
+            None
+        );
+        let queued = || db.list_resume_queue().expect("queue");
+        assert_eq!(queued()[0].resume_prompt, "message");
+        assert_eq!(queued()[0].eligible_after, resets);
+        assert_eq!(
+            arm_resume_on_reset(&db, "codex:armed", true).expect("routing"),
+            None
+        );
+        assert_eq!(queued()[0].resume_prompt, "message");
+    }
+
     #[tokio::test]
     async fn acknowledged_schedule_is_stored_and_duplicate_key_is_not_replaced() {
         let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));

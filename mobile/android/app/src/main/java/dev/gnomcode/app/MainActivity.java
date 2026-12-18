@@ -5,6 +5,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.WebView;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -82,6 +83,21 @@ public class MainActivity extends BridgeActivity {
             return WindowInsetsCompat.CONSUMED;
         });
         ViewCompat.requestApplyInsets(web);
+    }
+
+    /**
+     * Capacitor destroys its WebView only when the window detaches. A relaunch for a configuration
+     * change the manifest does not list (font size, a new wallpaper's colors) keeps the window for the
+     * new activity, so this activity's page would keep running out of sight: a second console that
+     * holds the Remote link and asks the desktop to approve it as another phone. End it here.
+     */
+    @Override
+    public void onDestroy() {
+        WebView web = bridge == null ? null : bridge.getWebView();
+        super.onDestroy();
+        if (web == null) return;
+        if (web.getParent() instanceof ViewGroup) ((ViewGroup) web.getParent()).removeView(web);
+        web.destroy();
     }
 
     @Override

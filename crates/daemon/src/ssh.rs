@@ -138,6 +138,44 @@ fn valid_user(user: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// The host, user, port and folder an `ssh_target_save` asks for, trimmed (not yet checked).
+fn target_fields(request: &Value) -> (&str, Option<&str>, Option<u16>, &str) {
+    let text = |field| request.get(field).and_then(Value::as_str).map(str::trim);
+    let port = request
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|p| *p >= 1);
+    (
+        text("host").unwrap_or(""),
+        text("user").filter(|u| !u.is_empty()),
+        port,
+        text("cwd").unwrap_or(""),
+    )
+}
+
+/// The saved machine an `ssh_target_save` changes, by id; `None` adds a new one.
+fn saved_id(request: &Value) -> Option<&str> {
+    request
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+}
+
+/// The machine an `ssh_target_save` would save (a new one has an empty id), or `None` when the
+/// request is not valid and the save would refuse it anyway.
+pub(crate) fn requested_target(request: &Value) -> Option<SshTarget> {
+    let (host, user, port, cwd) = target_fields(request);
+    (valid_host(host) && user.is_none_or(valid_user) && valid_cwd(cwd)).then(|| SshTarget {
+        id: saved_id(request).unwrap_or_default().to_owned(),
+        host: host.to_owned(),
+        user: user.map(ToOwned::to_owned),
+        port,
+        cwd: cwd.to_owned(),
+        name: None,
+    })
+}
+
 fn valid_cwd(cwd: &str) -> bool {
     !cwd.is_empty() && cwd.len() <= 512 && !cwd.chars().any(char::is_control)
 }
@@ -339,46 +377,36 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
             crate::ssh_remote::remote_command(db, request).await
         }
         Some("ssh_targets") => {
-            let (targets, checks, sessions) = {
+            let (targets, found, sessions) = {
                 let guard = db.lock().await;
                 (
                     load_targets(&guard),
-                    crate::ssh_remote::load_checks(&guard)
-                        .iter()
-                        .map(|(id, check)| (id.clone(), crate::ssh_remote::check_view(check)))
-                        .collect::<std::collections::BTreeMap<_, _>>(),
+                    crate::ssh_remote::load_checks(&guard),
                     crate::ssh_remote::session_summaries(&guard),
                 )
             };
+            let checks = found
+                .iter()
+                .map(|(id, check)| (id.clone(), crate::ssh_remote::check_view(check)))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            // Whether a new chat may start on each target: decided here, shown by the console.
+            let launch = targets
+                .iter()
+                .map(|t| {
+                    let view = crate::ssh_remote::launch_view(found.get(&t.id));
+                    (t.id.clone(), view)
+                })
+                .collect::<std::collections::BTreeMap<_, _>>();
             let tunnels = registry()
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .views();
             // Opening the app lists targets: remote agents left running reconnect from here.
             crate::ssh_remote::resume_watchers(db).await;
-            json!({"type": "ssh_targets", "targets": targets, "tunnels": tunnels, "checks": checks, "sessions": sessions})
+            json!({"type": "ssh_targets", "targets": targets, "tunnels": tunnels, "checks": checks, "launch": launch, "sessions": sessions})
         }
         Some("ssh_target_save") => {
-            let host = request
-                .get("host")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            let user = request
-                .get("user")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|u| !u.is_empty());
-            let port = request
-                .get("port")
-                .and_then(Value::as_u64)
-                .and_then(|p| u16::try_from(p).ok())
-                .filter(|p| *p >= 1);
-            let cwd = request
-                .get("cwd")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
+            let (host, user, port, cwd) = target_fields(request);
             if !valid_host(host) {
                 return json!({"type": "error", "message": "Invalid SSH host name."});
             }
@@ -390,18 +418,14 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
             if !valid_cwd(cwd) {
                 return json!({"type": "error", "message": "Enter a valid remote workspace directory."});
             }
-            let id = request
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty() && s.len() <= 64)
-                .map_or_else(
-                    || {
-                        let mut bytes = [0_u8; 8];
-                        let _ = getrandom::fill(&mut bytes);
-                        format!("ssh-{}", crate::remote_trust::hex(&bytes))
-                    },
-                    ToOwned::to_owned,
-                );
+            let id = saved_id(request).map_or_else(
+                || {
+                    let mut bytes = [0_u8; 8];
+                    let _ = getrandom::fill(&mut bytes);
+                    format!("ssh-{}", crate::remote_trust::hex(&bytes))
+                },
+                ToOwned::to_owned,
+            );
             // `name` absent keeps the saved name; empty clears it.
             let name = request.get("name").map(|v| {
                 v.as_str()
@@ -607,6 +631,23 @@ pub(crate) fn hide_window(command: &mut Command) {
     let _ = command;
 }
 
+/// Shared by tests in other modules.
+#[cfg(all(test, unix))]
+pub(crate) mod test_ssh {
+    /// A PATH whose `ssh` runs the remote command on this computer instead (`sh -c` with the last
+    /// argument), so tests reach a "machine" without a network: `dir` first, then the system folders.
+    pub(crate) fn local_ssh_path(dir: &std::path::Path) -> std::io::Result<String> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let ssh = dir.join("ssh");
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\nfor a; do last=$a; done\nexec /bin/sh -c \"$last\"\n",
+        )?;
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755))?;
+        Ok(format!("{}:/usr/bin:/bin", dir.display()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -728,6 +769,13 @@ mod tests {
         let listed = remote_command(&db, &json!({"type": "ssh_targets"})).await;
         assert_eq!(listed["targets"].as_array().expect("arr").len(), 1);
         assert_eq!(listed["sessions"], json!([]));
+        // Whether a new chat may start there is the daemon's answer, for untested targets too.
+        assert_eq!(listed["launch"]["t1"]["agents"], json!([]));
+        assert!(
+            listed["launch"]["t1"]["blocked"]
+                .as_str()
+                .is_some_and(|why| why.starts_with("Not tested yet"))
+        );
     }
 
     #[tokio::test]

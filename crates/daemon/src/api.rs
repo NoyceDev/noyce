@@ -162,7 +162,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/callback", get(auth_callback_handler))
         .route("/api/v1/auth/signin", post(auth_signin_handler))
         .route("/api/v1/auth/oauth/start", post(auth_oauth_start_handler))
+        .route("/api/v1/auth/oauth/finish", post(auth_oauth_finish_handler))
         .route("/health", get(health_handler))
+        .route(
+            "/api/v1/notifications/claim",
+            post(notifications_claim_handler),
+        )
         .route("/api/v1/doctor", get(doctor_handler))
         .route(
             "/api/v1/support/diagnostics",
@@ -926,6 +931,46 @@ mod tests {
 
         let res = app.oneshot(req).await.expect("response");
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn the_desktop_collects_each_notice_once() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        db.automation_notice("n-1", "chat-1", "Turn finished")
+            .expect("notice");
+        let app = build_router(AppState {
+            db: Arc::new(Mutex::new(db)),
+            bearer_token: "secret-test-token".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let claim = |token: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/notifications/claim")
+                .header("Host", "127.0.0.1:41738")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("request")
+        };
+        let denied = app.clone().oneshot(claim("wrong")).await.expect("response");
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let res = app
+                .clone()
+                .oneshot(claim("secret-test-token"))
+                .await
+                .expect("response");
+            assert_eq!(res.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(res.into_body(), 1 << 16)
+                .await
+                .expect("body");
+            let reply: Value = serde_json::from_slice(&body).expect("json");
+            assert_eq!(reply["title"], "Noyce");
+            seen.push(reply["messages"].clone());
+        }
+        assert_eq!(seen, [json!(["Turn finished"]), json!([])]);
     }
 
     #[tokio::test]

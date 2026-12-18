@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   branchNameForIssue,
   initialPromptForIssue,
-  buildJiraSearchParams,
+  jiraSearchRequest,
   isValidJiraSiteUrl,
   formatJiraError,
   isValidJiraProjectKey,
@@ -29,19 +29,14 @@ test('initialPromptForIssue combines key, summary, and optional description', ()
   );
 });
 
-test('buildJiraSearchParams prefers explicit JQL and otherwise encodes simple filter', () => {
-  assert.equal(
-    buildJiraSearchParams({ jql: 'project = ENG ORDER BY updated DESC', q: 'ignored', mine: false }),
-    'jql=project+%3D+ENG+ORDER+BY+updated+DESC',
+test('jiraSearchRequest prefers explicit JQL and otherwise sends the simple filter', () => {
+  assert.deepEqual(
+    jiraSearchRequest({ jql: ' project = ENG ORDER BY updated DESC ', q: 'ignored', mine: false }),
+    { type: 'jira_issues', jql: 'project = ENG ORDER BY updated DESC' },
   );
-  assert.equal(
-    buildJiraSearchParams({ q: 'timeout', mine: true }),
-    'mine=true&q=timeout',
-  );
-  assert.equal(
-    buildJiraSearchParams({ mine: false }),
-    'mine=false',
-  );
+  assert.deepEqual(jiraSearchRequest({ q: ' timeout ', mine: true }), { type: 'jira_issues', mine: true, q: 'timeout' });
+  assert.deepEqual(jiraSearchRequest({ mine: false }), { type: 'jira_issues', mine: false });
+  assert.deepEqual(jiraSearchRequest({}), { type: 'jira_issues', mine: true });
 });
 
 test('isValidJiraSiteUrl accepts https and local mock URLs only', () => {
@@ -79,6 +74,8 @@ test('error codes decide when the settings shortcut shows', () => {
   const err = Object.assign(new Error('x'), { code: 'jira_not_configured' });
   assert.equal(jiraErrorCode(err), 'jira_not_configured');
   assert.equal(jiraErrorCode(new Error('x')), '');
+  // A refused command (from the computer or a phone) carries the code in its reply.
+  assert.equal(jiraErrorCode(Object.assign(new Error('x'), { reply: { type: 'error', code: 'jira_bad_token' } })), 'jira_bad_token');
   assert.equal(jiraErrorNeedsSettings('jira_bad_token'), true);
   assert.equal(jiraErrorNeedsSettings('jira_not_found'), false);
 });

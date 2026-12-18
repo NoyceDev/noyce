@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
 import { readdirSync } from 'node:fs';
-const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('playwright');
+const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('@playwright/test');
 const base = process.argv[2] || 'http://127.0.0.1:43915';
 // Every folder under web/app/docs is a public page, so a new page is checked without being listed here.
 const guides = readdirSync(new URL('../web/app/docs', import.meta.url), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name);

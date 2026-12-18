@@ -110,7 +110,7 @@ export default function Page() {
       <section id="sign-in">
         <h2>Sign in with Jira</h2>
         <p>In Settings, Jira, select Sign in with Jira. Atlassian opens in your browser and asks which site to use on its own page; pick the one with your projects. No API token is needed. The steps below are for connecting with an API token instead.</p>
-        <p>Agents in Noyce chats can also use a typed Jira tool through this sign-in: search and read issues, comment, and move an issue with a transition. Each write asks you first, unless you change Agent tools on the same Settings page. See <Link href="/docs/mcp-tools">Noyce tools for agents</Link>.</p>
+        <p>Agents in Noyce chats can also use a typed Jira tool through this sign-in: search and read issues, comment, move an issue with a transition, and create issues. Each write asks you first, unless you change Agent tools on the same Settings page. See <Link href="/docs/mcp-tools">Noyce tools for agents</Link>.</p>
       </section>
 
       <section>

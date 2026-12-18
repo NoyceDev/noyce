@@ -8,12 +8,13 @@ import { dotState } from '../data/activity';
 import { addPaneChoices, chatPaneChoices } from './addPaneChoices';
 import { beginPaneSwap, registerChatScroll, takePaneSwap, takeSwapScroll } from './paneSwap';
 import { applySwitchedChatPane, switchedSessionId } from './switchSession';
+import { chatMatches, conversationKey } from '../data/snapshot-chats';
 import { highlightLines, isCode } from '../ui/highlight';
 import MarkdownIt from 'markdown-it';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { limitsForOrigin, originOfWorkspace } from '../data/limits-origin';
-import { CHAT_PAGE, type QuestionAnswer, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source, type HandoffPrepare } from '../data/source';
+import { CHAT_PAGE, isBusyRefusal, type QuestionAnswer, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source, type HandoffPrepare } from '../data/source';
 import { HandoffSummaryDialog } from '../ui/HandoffSummaryDialog';
 import { ago, agentName, stamp, when, reason } from '../ui/format';
 import { QuestionCard } from '../ui/QuestionCard';
@@ -562,6 +563,14 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   const [endingApprovalSession, setEndingApprovalSession] = useState(false);
   const visibleScope = approveScope && approvals.some((approval) => approval.id === approveScope.id) ? approveScope : null;
   const [error, setError] = useState('');
+  // A refusal because the agent was working ("wait for the current response") is stale once the
+  // turn ends; every other problem stays until dismissed.
+  const busyError = useRef('');
+  const wasRunning = useRef(chat.state === 'running');
+  useEffect(() => {
+    if (wasRunning.current && chat.state !== 'running' && busyError.current) setError((shown) => (shown === busyError.current ? '' : shown));
+    wasRunning.current = chat.state === 'running';
+  }, [chat.state]);
   const scroller = useRef<HTMLDivElement>(null);
 
   const [hostSetup, reloadSetup] = useSetup(source, chat);
@@ -631,7 +640,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
       finish(null);
     });
     if (!isOffline) {
-      source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id || a.chatId === chat.hostedId))).catch(() => undefined);
+      source.approvals().then((all) => setApprovals(all.filter((a) => chatMatches(chat, a.chatId)))).catch(() => undefined);
     }
   }, [source, chat.id, chat.hostedId, isOffline]);
 
@@ -649,19 +658,21 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     document.addEventListener('selectionchange', release);
     return () => document.removeEventListener('selectionchange', release);
   }, []);
-  const mountedChatId = useRef(chat.id);
-  // Only a different chat starts from a blank conversation. Its state changing (a turn ending, or
-  // the list read again over a wobbly connection) keeps what is on screen and just polls differently.
+  // Only a different conversation starts blank. Its state changing (a turn ending, or the list
+  // read again over a wobbly connection) or its listed id moving from the host to the agent's own
+  // session keeps what is on screen, the message just sent included, and only polls differently.
+  const conversation = conversationKey(chat);
+  const mountedConversation = useRef(conversation);
   useEffect(() => {
-    const seeded = mountedChatId.current === chat.id ? seedInitialLaunch(chat, initialLaunch) : { pending: [], sentAt: null };
-    mountedChatId.current = chat.id;
+    if (mountedConversation.current === conversation) return;
+    mountedConversation.current = conversation;
     // A load still running for the chat left behind must not hold up this one.
     loadSeq.current += 1;
     loading.current = false;
     loadAgain.current = null;
     shownNow.current = null;
-    setPending(seeded.pending);
-    setSentAt(seeded.sentAt);
+    setPending([]);
+    setSentAt(null);
     setLatest(null);
     heldLatest.current = null;
     setLoadError('');
@@ -670,7 +681,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     setMore(false);
     loadingOlder.current = false;
     pagedOlder.current = false;
-  }, [chat.id]);
+  }, [conversation]);
   useEffect(() => {
     // A new chat reads its full page; a state change on the same chat reads only its end.
     load(true);
@@ -809,7 +820,9 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     const run = () => {
       setError('');
       return fn().then(() => { load(true); onChanged?.(); return true; }).catch((e: Error) => {
-        setError(e.message || 'That did not work. Try again.');
+        const text = e.message || 'That did not work. Try again.';
+        busyError.current = isBusyRefusal(e) ? text : '';
+        setError(text);
         return false;
       });
     };
@@ -886,10 +899,19 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState, settled,
     unseen,
   } = conv;
+  // A problem and a routine note share the place over the box: the newer one shows, and a problem
+  // comes back when a later note fades.
+  const [noteNewer, setNoteNewer] = useState(false);
+  useLayoutEffect(() => { if (toast) setNoteNewer(true); }, [toast]);
+  useLayoutEffect(() => { if (error) setNoteNewer(false); }, [error]);
   const offlineAt = isOffline ? source.dataAsOf?.(chat.id) : undefined;
   const offlineStamp = offlineAt ? stamp(offlineAt) : '';
   const offlineCopy = cachedChatBanner(linkState, offlineStamp);
   const offlineSaveProblem = source.offlineSaveProblem?.(chat.id);
+  // A card above answers the agent here, so a banner sending you to its terminal would ask twice.
+  const setupShown = Boolean(setup) && !(approvals.length > 0 && (setup?.blocker === 'permission' || setup?.blocker === 'setup'));
+  // What says why Send is off: the offline banner, or the setup step.
+  const blockedId = useId();
   // Images open in a lightbox over the chat; Open in pane hands the same picture to a pane.
   const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
   const openPreview = (p: Preview) => {
@@ -1003,13 +1025,13 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               <SwitchButton targetName={next.name} busy={switching} onSwitch={() => void beginSwitch(next.provider, undefined, true)} />
             </div>
           )}
-          {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={chat.id} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
+          {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={conversationKey(chat)} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
           <SpendLimitNotice source={source} chatId={chat.id} />
           <HabitNotice source={source} chatId={chat.id} />
           {agentLimits?.headline?.leftPct === 0 && !watchOnly && (
             <div className="notice" role="status">
-              <span className="grow">{agentLimits.name} limit reached.</span>
-              <button type="button" className="btn" disabled={busy.busy('resume')} onClick={() => void act(() => source.command({ type: 'resume_on_reset', session_id: chat.id, enabled: true }, 'resume_on_reset_ack').then(() => setToast('Will continue when the limit resets.')), 'resume')}>{busy.busy('resume') ? 'Saving...' : 'Resume when it resets'}</button>
+              <span className="grow">{agentLimits.name} limit reached.{chat.agent === 'antigravity' && ' Noyce cannot resume Antigravity chats on its own: send a message after the limit resets.'}</span>
+              {chat.agent !== 'antigravity' && <button type="button" className="btn" disabled={busy.busy('resume')} onClick={() => void act(() => source.command({ type: 'resume_on_reset', session_id: chat.id, enabled: true }, 'resume_on_reset_ack').then(() => setToast('When the limit resets, Noyce asks the agent to continue.')), 'resume')}>{busy.busy('resume') ? 'Saving...' : 'Resume when it resets'}</button>}
             </div>
           )}
         </div>
@@ -1036,11 +1058,14 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         }} />}
       {lightbox && <Lightbox image={lightbox} onClose={() => setLightbox(null)}
         onOpenInPane={(shown) => onOpenPreview({ path: shown.name, name: shown.name, kind: 'image', language: '', dataUrl: shown.dataUrl, truncated: false, gallery: shown.gallery, chatGallery: lightbox.chatGallery })} />}
-      <div className="chat-composer">
-        {toast && <p className={`transient-notice chat-toast${toastIsProblem(toast) ? ' notice' : ''}`} data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
+      {/* Typing in the box means the person has moved on from a problem shown above it. */}
+      <div className="chat-composer" onInput={error ? () => setError('') : undefined}>
+        {/* Both float above the box, so neither moves the transcript; the newer takes the place of the other.
+            A problem stays until dismissed, so it can be read in full. */}
+        {error && !(toast && noteNewer) ? <p className="chat-toast notice" role="alert"><span className="grow">{error}</span><button type="button" className="icon-btn chat-toast-close" aria-label="Dismiss" onClick={() => setError('')}><Icon name="close" size={14} /></button></p>
+          : toast && <p className={`transient-notice chat-toast${toastIsProblem(toast) ? ' notice' : ''}`} data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
         <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
-        {/* A card above answers the agent here, so a banner sending you to its terminal would ask twice. */}
-        {setup && !(approvals.length > 0 && (setup.blocker === 'permission' || setup.blocker === 'setup')) && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
+        {setup && setupShown && <div id={isOffline ? undefined : blockedId} className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
         {chat.hibernated && (
           <div className="hibernated-banner" role="status">
             <span className="hibernated-badge" title="Hibernated"><Icon name="moon" size={12} /><span className="sr-only">Hibernated</span></span>
@@ -1063,7 +1088,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           </div>
         )}
         {isOffline && (
-          <div className="offline-chat-banner" role="status">
+          <div id={blockedId} className="offline-chat-banner" role="status">
             <span className="offline-badge">{offlineCopy.badge}</span>
             <span className="grow">{offlineCopy.text}</span>
           </div>
@@ -1073,7 +1098,6 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             <span className="grow">{offlineSaveProblem}</span>
           </div>
         )}
-        {error && <div className="composer-notice"><p className="error" role="alert">{error}</p></div>}
         {isRemoteChat(chat) ? (
           <RemoteChatBar source={source} sessionId={chat.hostedId || chat.id} onOpenTerminal={() => openTerminal()} onChanged={() => { load(); onChanged?.(); }} />
         ) : chat.agent === 'generic-cli' ? (
@@ -1100,7 +1124,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         <Composer
           source={source}
           mention={mention}
-          draftKey={chat.hostedId || chat.id}
+          draftKey={conversationKey(chat)}
+          switchOff={chat.canSwitchModel === false ? `${agentName(chat.agent)} chats keep the agent and model they started with. To use another, start a new chat.` : undefined}
           sessionId={chat.id}
           canSchedule
           limits={limits}
@@ -1126,6 +1151,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           running={((chat.state === 'running' && !settled) || Boolean(setup?.busy)) && !setup?.blocker && !setup?.limitMessage}
           hasQueued={Boolean(chat.queuedCount) && !setup?.blocker && !setup?.limitMessage}
           sendBlocked={Boolean(setup?.blocker) || isOffline}
+          sendBlockedBy={isOffline || (setup?.blocker && setupShown) ? blockedId : undefined}
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt').finally(reloadSetup)}
           stopping={busy.busy('interrupt')}
           onPreviewFile={(file) => { void previewLocalFile(file).then(openPreview).catch((e: Error) => setError(e.message)); }}
@@ -2060,7 +2086,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           onOpenGit={openGitPane}
           onOpenSettings={onOpenJiraSettings}
           remoteHost={remoteChat ? machineName || (chat.workspace || '').replace(/^ssh:\/\//, '').split('/')[0] || 'a remote host' : undefined}
-          previewPorts={<PreviewPorts key={chat.id} source={source} sessionId={chat.hostedId || chat.id} onOpenPane={openBrowser} />}
+          previewPorts={<PreviewPorts key={conversationKey(chat)} source={source} sessionId={chat.hostedId || chat.id} onOpenPane={openBrowser} />}
           onRefresh={() => setChangesTick((t) => t + 1)}
           onToast={setToast}
           leading={<PaneDragHandle pane="chat" />}
@@ -2070,7 +2096,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
             <button type="button" className="btn" onClick={() => openBrowser()}>Browser</button>
             <button type="button" className="btn" onClick={openDevicePane}>Device</button>
             {spotifyConnected && <button type="button" className="btn" onClick={openSpotifyPane}>Spotify</button>}
-            {source.desktop && <button type="button" className="btn" onClick={openJiraPicker}>Link Jira issue</button>}
+            <button type="button" className="btn" onClick={openJiraPicker}>Link Jira issue</button>
             {browserViews.some((view) => !view.hidden) && <button type="button" className="btn" onClick={() => openBrowser(undefined, true)}>New browser pane</button>}
             {pluginPanels.length > 0 && <div className="add-pane-section" role="group" aria-labelledby={`add-pane-plugins-${chat.id}`}>
               <span className="add-pane-heading" id={`add-pane-plugins-${chat.id}`}>Plugin panels</span>
@@ -2255,6 +2281,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         );
         return <ChatPane key={id} paneId={paneId} source={source} chat={other} limits={limits} position={splitPanes.positions[paneId]} onChanged={onChanged}
           onSwitchedSession={(nextId) => {
+            // The same chat under another of its ids: the pane stays as it is.
+            if (chatMatches(other, nextId)) return;
             const next = applySwitchedChatPane({ fromId: id, toId: nextId, views: chatViews, layout: layout.saved });
             if (next.changed) {
               setChatViews(next.views);
@@ -2402,7 +2430,8 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
           .catch(() => undefined);
       });
   }, [source, chat.id, onBranchInfo]);
-  useEffect(() => { setChanges(null); setPreviewUrl(null); }, [chat.id]);
+  const conversation = conversationKey(chat);
+  useEffect(() => { setChanges(null); setPreviewUrl(null); }, [conversation]);
   useEffect(() => { loadChanges(); }, [loadChanges, chat.lastAt, refreshKey]);
   useEffect(() => {
     const timer = window.setInterval(loadChanges, chat.state === 'running' ? 5000 : 20000);
@@ -2458,7 +2487,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       {!noFolder && <WorkersRow source={source} chat={chat} onOpen={onOpenWorkers} />}
       <AgentGraphRow onOpen={onOpenGraph} />
       <BrowserRow chatId={chat.id} previewUrl={previewUrl && !remote ? previewUrl : null} hidden={browserHidden} onBrowser={onBrowser} />
-      <DeviceSection source={source} onOpenDevice={onOpenDevice} deviceOpen={deviceOpen} />
+      <DeviceSection onOpenDevice={onOpenDevice} deviceOpen={deviceOpen} />
 
       <div className="ov-sep" />
       <QueueSection source={source} chat={chat} />

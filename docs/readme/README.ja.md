@@ -21,7 +21,7 @@
 
 ## Noyce とは
 
-Noyce, the open-source Agentic Development Environment(オープンソースのエージェント開発環境)は、すでに使っている AI コーディングエージェントを動かすデスクトップアプリです。対応するのは Claude Code、Codex、Antigravity、OpenCode と、その他の CLI エージェントです。各エージェントには専用の Git worktree、ブランチ、ターミナルが割り当てられます。差分をレビューし、プルリクエストを作成し、続きはスマートフォンから進められます。自分のコンピューター上で動作し、SSH で接続する自分の別のマシンでもエージェントを動かせます。開始にアカウントは不要で、テレメトリもありません。コーディングはエージェントとそのプロバイダーが行い、Noyce がベンダーのサインイン情報を保存したり置き換えたりすることはありません。
+Noyce, the open-source Agentic Development Environment(オープンソースのエージェント開発環境)は、すでに使っている AI コーディングエージェントを動かすデスクトップアプリです。対応するのは Claude Code、Codex、Antigravity、OpenCode と、その他の CLI エージェントです。各エージェントには専用の Git worktree、ブランチ、ターミナルが割り当てられます。差分をレビューし、プルリクエストを作成し、続きはスマートフォンから進められます。自分のコンピューター上で動作し、SSH で接続する自分の別のマシンでもエージェントを動かせます。開始にアカウントは不要で、テレメトリもありません。コーディングはエージェントとそのプロバイダーが、あなた自身のサインインで行います。Noyce がそのサインイン情報を保存したり置き換えたりするのは、Claude の長期トークンを保存したときか、サインインの同期をオンにしたときだけです。
 
 **ステータス:** Noyce はまだ新しく、急速に変化しています。問題があれば [issue を作成](https://github.com/NoyceDev/noyce/issues/new/choose)するか、[Discord](https://discord.gg/PbGx9hz766) でお知らせください。
 
@@ -36,15 +36,23 @@ Noyce, the open-source Agentic Development Environment(オープンソースの�
 
 ## ダウンロード
 
+最終確認: 2026-12-18 (v2.3.2 以降の main)
+
 | プラットフォーム | Noyce を入手 |
 | :--- | :--- |
-| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (ARM64) (ユーザー単位のインストール、管理者権限は不要) |
-| **macOS** | `Noyce-<version>-arm64.dmg` (Apple シリコン), `Noyce-<version>-x64.dmg` (Intel), 入手先: [最新リリース](https://noyce.dev/downloads) |
-| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 入手先: [最新リリース](https://noyce.dev/downloads) |
+| **macOS, Linux** (警告なし) | `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`、続けて `noyce console` でブラウザーに Noyce が開きます |
+| **すべてのプラットフォーム** (警告なし) | `npm install -g @noycedev/cli`、続けて `noyce console` |
+| **Homebrew** (macOS, Linux) | `brew install noycedev/noyce/noyce`、続けて `noyce console` |
+| **Scoop** (Windows デスクトップアプリ) | `scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce`、続けて `scoop install noyce` |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (x64), [Noyce-Setup-arm64.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup-arm64.exe) (Windows on ARM、ARM64 向けのネイティブビルド)。ユーザー単位のインストールで管理者権限は不要、更新は自動 |
+| **macOS デスクトップアプリ** | `Noyce-<version>-arm64.dmg` (Apple シリコン), `Noyce-<version>-x64.dmg` (Intel), 入手先: [最新リリース](https://noyce.dev/downloads) |
+| **Linux デスクトップアプリ** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 入手先: [最新リリース](https://noyce.dev/downloads) |
 | **Android** | `noyce-android-<version>.apk` (Android 8 以降。ブラウザーで求められたらインストールを許可してください) |
-| **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, またはリリースページの CLI アーカイブと `SHA256SUMS` |
+| **CLI アーカイブ** | リリースページの CLI アーカイブと `SHA256SUMS` |
 
 各ファイルの SHA-256 チェックサムは次のページに掲載しています: [noyce.dev/downloads](https://noyce.dev/downloads).
+
+Windows のコード署名は [SignPath.io](https://signpath.io) が提供し、証明書は [SignPath Foundation](https://signpath.org) が発行します(今後のリリースから順次適用)。
 
 <details>
 <summary>サイレントインストール、チェックサム、WSL</summary>
@@ -53,11 +61,11 @@ Noyce, the open-source Agentic Development Environment(オープンソースの�
 # Windows (PowerShell)
 irm https://noyce.dev/downloads/install.ps1 | iex
 
-# サイレントインストール
+# サイレントインストール (Windows on ARM の Noyce-Setup-arm64.exe も同じオプションを使えます)
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows のインストーラーには Authenticode 署名がないため、SmartScreen が警告を出すことがあります。macOS アプリは公証されていないため、Gatekeeper が確認を求めることがあります。デスクトップアプリが自分で更新をインストールするのは Windows x64 だけです。Windows では、実行中の WSL ディストリビューションを読み取り、その中でエージェントを起動します。更新や再インストールをしてもデータは `~/.noyce` に残ります。 [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Windows のインストーラーにはまだ Authenticode 署名がないため、SmartScreen が警告を出すことがあります。SignPath による署名は今後のリリースから順次適用されます。macOS アプリは公証されていないため、Gatekeeper が確認を求めることがあります。デスクトップアプリが自分で更新をインストールするのは Windows (x64 と ARM64) だけです。Windows on ARM 版のデスクトップアプリ (Noyce-Setup-arm64.exe) は ARM64 向けにネイティブビルドされているため、x64 エミュレーションなしで動作します。Windows では、実行中の WSL ディストリビューションを読み取り、その中でエージェントを起動します。更新や再インストールをしてもデータは `~/.noyce` に残ります。 [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 
@@ -276,7 +284,7 @@ Noyce を離れずに、変更のステージ、コミットメッセージの�
 
 <h3>ボット</h3>
 
-Slack、GitHub、Linear からのリクエストを受け付けるボットを追加します。登録した人のリクエストはすぐに実行され、それ以外は承認を待ちます。
+Slack、Discord、GitHub、Linear からのリクエストを受け付けるボットを追加します。登録した人のリクエストはすぐに実行され、それ以外は承認を待ちます。
 
 <a href="https://noyce.dev/docs">詳しく見る</a>
 
@@ -377,13 +385,29 @@ MCP サーバーの一覧を 1 つだけ管理すれば、どのエージェン�
 - **サイドチャット。** 返信の文章を選択して、メインのチャットを邪魔せずにサイドチャットで質問できます。
 - **アクティビティフィード。** worktree をまたいでエージェントの動きを 1 つのフィードにまとめ、対応が必要なものを先頭に表示します。
 - **ブラウザーペインと Annotate。** デスクトップアプリで、ページにメモを付けてスクリーンショットと要素のコードと一緒にエージェントへ送れます。
-- **リモートホスト。** `noyce host` でヘッドレスホストを登録するか、Settings > Machines で SSH マシンを追加します。
+- **リモートホスト。** `noyce account login` でヘッドレスホストにサインインして `noyce host` で登録するか、Settings > Machines で SSH マシンを追加します。
 - **`noyce` CLI。** worktree、セッション、ワーカー、スケジュール、ブラウザーをスクリプトで操作します。
-- **連携ツール。** GitHub、GitLab、Bitbucket、Jira、Linear にサインインできます。エージェントは型付きのツールでそれらを使い、書き込みは Agent tools で許可しない限り毎回先に確認されます。Linear では、エージェントは Issue の一覧表示、閲覧、コメントができます。
+- **質問カードとプランモード。** Claude Code や Codex の質問に、デスクトップでもスマートフォンでもカードで答えられます。プランモードを持つエージェントには Plan mode の切り替えが表示されます。
+- **すべてのスラッシュコマンド。** `/` を入力すると、エージェント自身のコマンドが一覧表示されます。エージェント自身の画面が必要なコマンドは、Open in terminal ボタンとともにそのターミナルで開きます。
+- **思考の深さと compact。** Claude Code の思考の深さをチャットごとに選び、長いコンテキストをボタン 1 つで compact できます。
+- **長いチャットの引き継ぎ。** 長いチャットを別のエージェントに移すとき、無料の Noyce 要約か AI 要約を選び、送る前に編集できます。
+- **ブラウザーペインのエージェント。** エージェントは、あなたが見ている前で自分のチャットのブラウザーペインをクリック、入力、スクロールでき、Stop ボタンで止められます。パスワード欄にも入力できますが、Noyce が表示するのは長さだけで値は返さず、カード、銀行、ワンタイムコードの欄には入力できません。
+- **Running。** 各チャットのエージェントが動かしたままのバックグラウンドタスク、プロセス、ポートに加え、このコンピューターと SSH マシンの Docker コンテナと Kubernetes Pod を確認できます。Stop は Codex が起動したバックグラウンドのターミナルも終了します。
+- **連携ツール。** GitHub、GitLab、Bitbucket、Jira、Linear にサインインできます。エージェントは型付きのツールでそれらを使い、書き込みは Agent tools で許可しない限り毎回先に確認されます。Linear では、エージェントは Issue の一覧表示、閲覧、作成、コメント、状態の変更ができます。
 - **エージェントによるペイン配置。** エージェントは自分のチャットのワークスペースのペインを確認し、開き、分割し、サイズを変えられます。
 - **ターミナルのコピーと貼り付け。** Ctrl+C は選択範囲をコピーし、選択がなければ中断します。Ctrl+V または Shift+Insert で貼り付け、右クリックでコピーまたは貼り付けができます。
 - **Claude モデルのバージョン。** モデルメニューは、チャットで実際に動いたバージョン (Opus 5.5 など) で Claude モデルを表示します。
 - **Petrol & Copper。** 緑がかった黒のダークテーマと、温かみのあるライトテーマに銅色のアクセント。バッジはアイコンで表示され、言葉はツールチップに出ます。
+- **エージェントの習慣。** 長い作業の前に上限を確認し、プルリクエストの前に証拠を添付するよう、すべてのエージェントに頼めます。全体でもプロジェクトごとでも設定できます。
+- **すべてのプロバイダーの正確な上限。** Settings > Agents > Exact limits に、Claude、Codex、Antigravity それぞれのスイッチがあります。
+- **シェルの選択。** ワークスペースのターミナルを PowerShell、コマンドプロンプト、Git Bash、WSL ディストリビューション、または `/etc/shells` にある任意のシェルで開けます。
+- **Discord ボット。** `/noyce` コマンドと Approve、Deny ボタンで Discord からリクエストを受け付けます。2 台のコンピューターが同じボットトークンを使っている場合、応答するのは 1 台だけです。ボットのロールへのメンションでも動き、応答しなかったメッセージは理由とともに記録されます。
+- **すべてのボットの既定値。** Default のままのすべてのボットに使うエージェント、モデル、思考の深さを 1 つ設定できます。
+- **環境ごとのサインイン。** このコンピューターと各 WSL ディストリビューションは、それぞれ自分の Claude サインイン(そのディストリビューションでサインインの同期をオンにした場合を除く)と長期トークンを持ちます。ボットとスケジュールは開始前にエージェントがサインイン済みか確認し、そうでなければ直し方を示します。
+- **サインインの同期。** Settings > Machines でオンにするまでオフです。選んだ Claude Code、Codex、OpenCode のサインインを、SSH マシン、WSL ディストリビューション、そして 20 桁のコードを入力して承認した、Noyce が動く他のコンピューターで同じに保ちます。コンピューター間ではアカウントを通じてエンドツーエンドで暗号化されて届きます。SSH マシンや WSL で更新された Codex と Claude Code のサインインは同じアカウントのときだけ戻り、そこで更新された OpenCode のサインインは取り込みません。このコンピューターでの更新は常にそちらへ送られます。
+- **Codex の MCP ツール承認。** Codex のプロトコルチャットでは、MCP ツールを実行したいという Codex の要求が、デスクトップとスマートフォンに承認カードとして表示されます。
+- **スマートフォンのオフラインチャット。** スマートフォンは最近の 30 件のチャットを暗号化して保存し、デスクトップの電源が切れていても読めます。
+- **メディアプレーヤー。** 再生中の内容をステータスバーで確認し、操作できます。
 
 </details>
 
@@ -407,10 +431,10 @@ Noyce はインストール済みの公式 CLI を実行します。各エージ
 
 | プラットフォーム | 配布形式 | 検証の場 |
 | :--- | :--- | :--- |
-| **Windows x64** | インストーラー、zip、npm | CI(インストール、再インストール、アンインストールを含む) |
-| **Windows arm64** | CLI zip、npm | CI のビルドとインポートの確認 |
-| **macOS**(Apple シリコン、Intel) | dmg、zip、CLI、npm | CI のビルドとパッケージのスモークテスト |
-| **Linux x64** | deb、zip、CLI、npm | CI のビルドとパッケージのスモークテスト |
+| **Windows x64** | `Noyce-Setup.exe`、zip、npm、Scoop | CI(インストール、再インストール、アンインストールを含む) |
+| **Windows arm64** | `Noyce-Setup-arm64.exe`、ポータブル zip、CLI zip、npm、Scoop | Windows on ARM ランナーでの CI(インストール、再インストール、アンインストールを含む) |
+| **macOS**(Apple シリコン、Intel) | `Noyce-<version>-arm64.dmg`、`Noyce-<version>-x64.dmg`、zip、CLI、npm | CI のビルドとパッケージのスモークテスト |
+| **Linux x64** | `noyce-desktop_<version>_amd64.deb`、zip、CLI、npm | CI のビルドとパッケージのスモークテスト |
 | **Linux arm64** | CLI、npm | CI のネイティブビルド |
 | **Android 8+** | APK | デスクトップアプリとペアリング |
 
@@ -419,7 +443,7 @@ Noyce はインストール済みの公式 CLI を実行します。各エージ
 - **ループバックのみ。** ローカルサーバーは `127.0.0.1` にバインドし、bearer トークンと `Host`、`Origin` の確認を必要とします。
 - **テレメトリなし。** 分析も外部への自動送信もありません。`noyce doctor --network` で、更新確認、任意のベンダー上限の更新、任意の暗号化リレーなど、すべての外向きエンドポイントを確認できます。
 - **マスクされた履歴。** アクティビティの要約は保存前にマスクされます。マスクは露出を減らしますが、機密性の保証ではありません。エージェントが持つログは読み取り専用です。
-- **権限を勝手に上げない。** Noyce が `--dangerously-skip-permissions` や `--yolo` などのフラグを渡すのは、Skip all permissions に設定したプロジェクトだけです。自動再開やスケジュール実行では渡しません。
+- **権限を勝手に上げない。** Noyce が `--dangerously-skip-permissions`(Claude Code、Antigravity)や `--dangerously-bypass-approvals-and-sandbox`(Codex)を渡すのは、Skip all permissions に設定したプロジェクトだけです。自動再開、スケジュールタスク、ボットの実行では渡しません。
 - **信頼度ラベル。** すべてのトークン数、費用、上限に、正確、推定、不明のいずれかが示されます。
 - **暗号化されたリモート。** スマートフォンとブラウザーからのアクセスは、エンドツーエンド暗号化されたリレーを通ります。独立したセキュリティレビューはまだ受けていません。
 
@@ -471,7 +495,7 @@ Noyce 自体にテレメトリはなく、状態は `~/.noyce` に保存され�
 <details>
 <summary><b>インストール時に Windows や macOS が警告を出します。</b></summary>
 
-Windows のインストーラーには Authenticode 署名がなく、macOS アプリは公証されていません。各リリースで SHA-256 チェックサムを公開しているので、ファイルを検証できます。
+Windows のインストーラーにはまだ Authenticode 署名がなく(SignPath による署名は今後のリリースから順次適用)、macOS アプリは公証されていません。各リリースで SHA-256 チェックサムを公開しているので、ファイルを検証できます。
 
 </details>
 

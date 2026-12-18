@@ -2,6 +2,18 @@
 
 use std::path::Path;
 
+/// Settings for every git Noyce runs in a project: no file-system monitor daemon and no
+/// background gc or maintenance, which would outlive the command and keep the folder in use (a
+/// worktree could then not be removed on Windows).
+pub const GIT_NO_BACKGROUND: [&str; 6] = [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "gc.autoDetach=false",
+    "-c",
+    "maintenance.autoDetach=false",
+];
+
 /// Builds a shell-free command line for the distro that owns a WSL repository.
 ///
 /// # Errors
@@ -42,6 +54,9 @@ pub fn wsl_workspace_argv(
         ]);
     }
     argv.push(program.into());
+    if program == "git" {
+        argv.extend(GIT_NO_BACKGROUND.map(String::from));
+    }
     for arg in args {
         let translated = if program == "git" && args.contains(&"worktree") {
             if let Some((target, path)) = noyce_core::wsl::unc_to_linux(arg) {
@@ -84,7 +99,7 @@ pub fn workspace_command(
             let distro = noyce_core::wsl::distro_of(&dir.to_string_lossy())
                 .unwrap_or_default()
                 .to_owned();
-            if !crate::wsl::running_distros()
+            if !crate::wsl::running_distros_recent()
                 .iter()
                 .any(|running| running.eq_ignore_ascii_case(&distro))
             {
@@ -101,6 +116,9 @@ pub fn workspace_command(
         }
     }
     let mut command = std::process::Command::new(program);
+    if program == "git" {
+        command.args(GIT_NO_BACKGROUND);
+    }
     command.args(args).current_dir(dir);
     #[cfg(windows)]
     {
@@ -143,22 +161,8 @@ pub fn physical_workspace_path(path: &Path) -> std::path::PathBuf {
 /// Resolves an installed official CLI executable path and leading arguments, if available.
 #[must_use]
 pub fn resolve_agent_executable(name: &str) -> Option<(String, Vec<String>)> {
-    if !executable_available(name) {
-        return None;
-    }
-    let (program, args) = agent_command(name);
-    let candidate = Path::new(&program);
-    if candidate.is_file() {
-        return Some((program, args));
-    }
-    if let Some(paths) = std::env::var_os("PATH") {
-        for directory in std::env::split_paths(&paths) {
-            if let Some(found) = find_executable_in(&directory, name) {
-                return Some((found.to_string_lossy().into_owned(), args));
-            }
-        }
-    }
-    Some((program, args))
+    locate_agent(name)?;
+    Some(agent_command(name))
 }
 
 /// Parent-session environment variables removed when launching Claude Code.
@@ -176,8 +180,22 @@ pub const CLAUDE_PARENT_ENV_VARS: &[&str] = &[
 #[must_use]
 pub fn background_agent_command(name: &str) -> std::process::Command {
     let (program, args) = agent_command(name);
+    // A test binary that found no fake agent starts one that cannot exist, so the bare name
+    // never reaches the agent installed on this computer through PATH.
+    let program = if noyce_core::env::in_test_binary() && locate_agent(name).is_none() {
+        noyce_core::env::home_dir()
+            .join("no-agents-in-tests")
+            .join(&program)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        program
+    };
     let mut command = background_command(program);
     command.args(args);
+    if let Some(path) = agent_child_path(name) {
+        command.env("PATH", path);
+    }
     if matches!(name, "claude" | "claude-code") {
         for key in CLAUDE_PARENT_ENV_VARS {
             command.env_remove(key);
@@ -215,44 +233,128 @@ pub fn hook_launcher(exe: &Path) -> std::path::PathBuf {
     }
 }
 
-/// Resolves official CLI executables, including Windows npm packages, without a shell.
+/// The OS family of this computer, for install commands and install folders.
 #[must_use]
-pub fn agent_command(name: &str) -> (String, Vec<String>) {
-    if !on_path(name) {
-        let installed = match name {
-            "agy" => antigravity_cli(),
-            "claude" => claude_cli(),
-            "codex" => standard_cli(name),
-            _ => None,
-        };
-        if let Some(binary) = installed {
-            #[cfg(windows)]
-            if let (Some(dir), Some(package)) = (binary.parent(), npm_package_name(name))
-                && let Some(resolved) = resolve_windows_npm_or_binary(dir, package, name)
-            {
-                return resolved;
-            }
-            return (binary.to_string_lossy().into_owned(), Vec::new());
-        }
+pub const fn current_os() -> noyce_core::agent_cli::TargetOs {
+    if cfg!(windows) {
+        noyce_core::agent_cli::TargetOs::Windows
+    } else if cfg!(target_os = "macos") {
+        noyce_core::agent_cli::TargetOs::MacOs
+    } else {
+        noyce_core::agent_cli::TargetOs::Linux
     }
-    #[cfg(windows)]
-    if let (Some(paths), Some(package)) = (std::env::var_os("PATH"), npm_package_name(name)) {
-        for prefix in std::env::split_paths(&paths) {
-            if let Some(resolved) = resolve_windows_npm_or_binary(&prefix, package, name) {
-                return resolved;
-            }
-        }
-    }
-    (name.to_owned(), Vec::new())
 }
 
-#[cfg(windows)]
-fn npm_package_name(name: &str) -> Option<&'static str> {
-    match name {
-        "claude" => Some("@anthropic-ai/claude-code"),
-        "codex" => Some("@openai/codex"),
-        _ => None,
+/// The program an agent name stands for: `antigravity` is the `agy` CLI (never the IDE),
+/// `claude-code` is `claude`. Other names are kept.
+fn program_name(name: &str) -> &str {
+    noyce_core::agent_cli::find(name).map_or(name, |cli| cli.binary)
+}
+
+/// Where an agent CLI is on this computer: PATH first, then every folder its installers use
+/// (`noyce_core::agent_cli::install_dirs`), then nvm's default Node folder, then (Windows) the
+/// copy bundled with the Claude desktop app. Other programs are looked up on PATH only.
+#[must_use]
+pub fn locate_agent(name: &str) -> Option<std::path::PathBuf> {
+    let program = program_name(name);
+    if noyce_core::agent_cli::find(program).is_none() {
+        return on_path_at(program);
     }
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .chain(install_dirs_for(program))
+        .chain(std::iter::once_with(nvm_default_bin).flatten())
+        // A test binary finds only fake agents in folders it made, never the agents installed on
+        // this computer, which would read and write the person's own agent folders.
+        .filter_map(noyce_core::env::user_path)
+        .find_map(|directory| find_executable_in(&directory, program))
+        .or_else(|| claude_desktop_bundle(program))
+}
+
+/// The folders, in search order, that installers put `program` in on this computer.
+fn install_dirs_for(program: &str) -> Vec<std::path::PathBuf> {
+    use noyce_core::agent_cli::Base;
+    let home = crate::user_home_dir();
+    let env_dir = noyce_core::env::user_dir;
+    noyce_core::agent_cli::install_dirs(current_os())
+        .iter()
+        .filter_map(|entry| {
+            let base = match entry.base {
+                Base::Home => home.clone(),
+                Base::AppData => env_dir("APPDATA")?,
+                Base::LocalAppData => env_dir("LOCALAPPDATA")?,
+                Base::Root => std::path::PathBuf::new(),
+            };
+            let relative = entry.path.replace("{binary}", program);
+            Some(relative.split('/').fold(base, |path, part| {
+                if part.is_empty() {
+                    if path.as_os_str().is_empty() {
+                        std::path::PathBuf::from("/")
+                    } else {
+                        path
+                    }
+                } else {
+                    path.join(part)
+                }
+            }))
+        })
+        .collect()
+}
+
+/// `bin` of nvm's default Node (`$NVM_DIR` or `~/.nvm`), where `npm install -g` puts CLIs.
+fn nvm_default_bin() -> Option<std::path::PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
+    let root =
+        noyce_core::env::user_dir("NVM_DIR").unwrap_or_else(|| crate::user_home_dir().join(".nvm"));
+    let versions = root.join("versions").join("node");
+    let installed: Vec<String> = std::fs::read_dir(&versions)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+        .collect();
+    let alias = std::fs::read_to_string(root.join("alias").join("default")).ok();
+    let version = noyce_core::agent_cli::nvm_default_version(&installed, alias.as_deref())?;
+    Some(versions.join(version).join("bin"))
+}
+
+/// PATH for an agent's child process: `None` (this process's PATH as it is) when it already has
+/// the CLI's folder anywhere, so the person's own order (pyenv, nvm or asdf shims first) still
+/// wins; otherwise that folder first, so an npm CLI's `#!/usr/bin/env node` finds the Node
+/// installed beside it rather than an older one elsewhere on PATH. `None` too when the CLI is not
+/// found.
+#[must_use]
+pub fn agent_child_path(name: &str) -> Option<std::ffi::OsString> {
+    let folder = locate_agent(name)?.parent()?.to_path_buf();
+    let current: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).collect())
+        .unwrap_or_default();
+    if current.contains(&folder) {
+        return None;
+    }
+    std::env::join_paths(std::iter::once(folder).chain(current)).ok()
+}
+
+/// Resolves official CLI executables, including npm packages, without a shell: the absolute
+/// path when the CLI is found, the bare name otherwise (the caller reports it missing).
+#[must_use]
+pub fn agent_command(name: &str) -> (String, Vec<String>) {
+    let program = program_name(name);
+    let Some(binary) = locate_agent(program) else {
+        return (program.to_owned(), Vec::new());
+    };
+    #[cfg(windows)]
+    if let (Some(dir), Some(package)) = (
+        binary.parent(),
+        noyce_core::agent_cli::find(program).and_then(|cli| cli.npm_package),
+    ) && let Some(resolved) = resolve_windows_npm_or_binary(dir, package, program)
+    {
+        return resolved;
+    }
+    (binary.to_string_lossy().into_owned(), Vec::new())
 }
 
 #[cfg(windows)]
@@ -297,14 +399,11 @@ fn npm_entry_point(prefix: &Path, package: &str, name: &str) -> Option<std::path
     (resolved.is_file() && resolved.starts_with(package.canonicalize().ok()?)).then_some(entry)
 }
 
-/// Checks PATH, official CLI installation directories, and Antigravity IDE.
+/// Whether a program is installed: PATH for any program, plus the install folders for an agent
+/// CLI. `antigravity` means the `agy` CLI; the IDE is [`antigravity_ide_available`].
 #[must_use]
 pub fn executable_available(name: &str) -> bool {
-    on_path(name)
-        || (name == "agy" && antigravity_cli().is_some())
-        || (name == "claude" && claude_cli().is_some())
-        || (name == "codex" && standard_cli(name).is_some())
-        || (name == "antigravity" && (antigravity_cli().is_some() || antigravity_ide_available()))
+    locate_agent(name).is_some()
 }
 
 /// Checks whether the Google Antigravity IDE or 2.0 app is installed on this system.
@@ -312,8 +411,8 @@ pub fn executable_available(name: &str) -> bool {
 pub fn antigravity_ide_available() -> bool {
     #[cfg(windows)]
     {
-        if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") {
-            let programs = std::path::PathBuf::from(local_appdata).join("Programs");
+        if let Some(local_appdata) = noyce_core::env::user_dir("LOCALAPPDATA") {
+            let programs = local_appdata.join("Programs");
             // The 2.0 app installs as `Antigravity`, the IDE 1.x as `Antigravity IDE`.
             if ["Antigravity", "Antigravity IDE"]
                 .iter()
@@ -337,11 +436,10 @@ pub fn antigravity_ide_available() -> bool {
             if std::path::Path::new("/Applications").join(bundle).exists() {
                 return true;
             }
-            if let Some(home) = std::env::var_os("HOME")
-                && std::path::PathBuf::from(home)
-                    .join("Applications")
-                    .join(bundle)
-                    .exists()
+            if crate::user_home_dir()
+                .join("Applications")
+                .join(bundle)
+                .exists()
             {
                 return true;
             }
@@ -376,8 +474,8 @@ pub fn adb_executable() -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .collect();
     #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        sdks.push(std::path::PathBuf::from(local).join("Android").join("Sdk"));
+    if let Some(local) = noyce_core::env::user_dir("LOCALAPPDATA") {
+        sdks.push(local.join("Android").join("Sdk"));
     }
     #[cfg(target_os = "macos")]
     sdks.push(
@@ -393,119 +491,71 @@ pub fn adb_executable() -> std::path::PathBuf {
         .unwrap_or_else(|| "adb".into())
 }
 
-fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|directory| executable_in(&directory, name))
-    })
-}
-
-fn standard_cli(name: &str) -> Option<std::path::PathBuf> {
-    let home = crate::user_home_dir();
-    let mut dirs = vec![
-        home.join(".local").join("bin"),
-        home.join(".npm-global").join("bin"),
-    ];
-    #[cfg(windows)]
-    {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            dirs.push(std::path::PathBuf::from(appdata).join("npm"));
-        }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let local = std::path::PathBuf::from(local);
-            dirs.push(local.join("Microsoft").join("WinGet").join("Links"));
-            dirs.push(local.join("Programs").join(name));
-        }
-        dirs.push(home.join("scoop").join("shims"));
-    }
-    #[cfg(target_os = "macos")]
-    {
-        dirs.push(std::path::PathBuf::from("/opt/homebrew/bin"));
-        dirs.push(std::path::PathBuf::from("/usr/local/bin"));
-    }
-    #[cfg(target_os = "linux")]
-    {
-        dirs.push(std::path::PathBuf::from("/usr/local/bin"));
-    }
-    dirs.into_iter()
+fn on_path_at(name: &str) -> Option<std::path::PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|directory| !directory.as_os_str().is_empty())
         .find_map(|directory| find_executable_in(&directory, name))
 }
 
-fn antigravity_cli() -> Option<std::path::PathBuf> {
-    #[cfg(windows)]
-    {
-        let binary = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-            .join("agy")
-            .join("bin")
-            .join("agy.exe");
-        let directory = binary.parent()?;
-        (binary.is_file() && executable_in(directory, "agy")).then_some(binary)
-    }
-    #[cfg(not(windows))]
-    {
-        let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
-        for candidate in [
-            home.join(".local").join("bin").join("agy"),
-            home.join(".gemini").join("bin").join("agy"),
-        ] {
-            if candidate.is_file()
-                && candidate
-                    .parent()
-                    .is_some_and(|dir| executable_in(dir, "agy"))
-            {
-                return Some(candidate);
-            }
-        }
-        standard_cli("agy")
-    }
+pub(crate) fn on_path(name: &str) -> bool {
+    on_path_at(name).is_some()
 }
 
-/// Finds Claude Code outside PATH: the native installer, then the copy bundled with the Claude desktop app or standard CLI prefixes.
-fn claude_cli() -> Option<std::path::PathBuf> {
-    let file = if cfg!(windows) {
-        "claude.exe"
-    } else {
-        "claude"
-    };
-    let native = crate::user_home_dir().join(".local").join("bin").join(file);
-    if native
-        .parent()
-        .is_some_and(|dir| executable_in(dir, "claude"))
-    {
-        return Some(native);
+/// Claude Code bundled with the Windows Claude desktop app (`Claude-Data/<install>/claude-code/
+/// <version>/<build>/claude.exe`, or under `Packages/Claude_*/LocalCache/Local` for the
+/// packaged app), newest first.
+fn claude_desktop_bundle(program: &str) -> Option<std::path::PathBuf> {
+    if program != "claude" || !cfg!(windows) {
+        return None;
     }
-    #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) {
-        // Windows desktop app layout: Claude-Data/<install>/claude-code/<version>/<build>/claude.exe.
-        // The packaged (MSIX) app keeps it under Packages/Claude_*/LocalCache/Local when seen from outside.
-        let children = |dir: &Path| {
-            std::fs::read_dir(dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|entry| entry.path())
-                .collect::<Vec<_>>()
-        };
-        let packaged = children(&local.join("Packages"))
+    let local = noyce_core::env::user_dir("LOCALAPPDATA")?;
+    let children = |dir: &Path| {
+        std::fs::read_dir(dir)
             .into_iter()
-            .filter(|package| {
-                package
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with("Claude_"))
-            })
-            .map(|package| package.join("LocalCache").join("Local").join("Claude-Data"));
-        if let Some(found) = std::iter::once(local.join("Claude-Data"))
-            .chain(packaged)
-            .flat_map(|root| children(&root))
-            .flat_map(|install| children(&install.join("claude-code")))
-            .flat_map(|version| children(&version))
-            .map(|build| build.join(file))
-            .filter(|binary| binary.is_file())
-            .max_by_key(|binary| binary.metadata().and_then(|m| m.modified()).ok())
-        {
-            return Some(found);
-        }
-    }
-    standard_cli("claude")
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>()
+    };
+    let packaged = children(&local.join("Packages"))
+        .into_iter()
+        .filter(|package| {
+            package
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("Claude_"))
+        })
+        .map(|package| package.join("LocalCache").join("Local").join("Claude-Data"));
+    std::iter::once(local.join("Claude-Data"))
+        .chain(packaged)
+        .flat_map(|root| children(&root))
+        .flat_map(|install| children(&install.join("claude-code")))
+        .flat_map(|version| children(&version))
+        .map(|build| build.join("claude.exe"))
+        .filter(|binary| binary.is_file())
+        .max_by_key(|binary| binary.metadata().and_then(|m| m.modified()).ok())
+}
+
+/// Working folder for a helper that may leave a long-lived process behind, such as `adb` and its
+/// server: the folder of the program itself, which that process keeps in use anyway, else the
+/// system temp folder. Never the folder Noyce was started from, which it would keep from being
+/// deleted on Windows.
+#[must_use]
+pub fn program_dir(program: &Path) -> std::path::PathBuf {
+    let found = if program
+        .parent()
+        .is_some_and(|dir| !dir.as_os_str().is_empty())
+    {
+        Some(program.to_path_buf())
+    } else {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .find_map(|dir| find_executable_in(&dir, &program.to_string_lossy()))
+        })
+    };
+    found
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
 }
 
 /// Finds `name` as an executable in `directory` (with Windows launcher extensions).
@@ -536,6 +586,7 @@ fn find_executable_in(directory: &Path, name: &str) -> Option<std::path::PathBuf
     }
 }
 
+#[cfg(test)]
 fn executable_in(directory: &Path, name: &str) -> bool {
     find_executable_in(directory, name).is_some()
 }
@@ -606,6 +657,16 @@ fn terminal_executable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn helpers_run_from_their_own_folder_never_the_callers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(super::program_dir(&dir.path().join("adb")), dir.path());
+        assert_eq!(
+            super::program_dir(std::path::Path::new("noyce-missing-helper")),
+            std::env::temp_dir()
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn background_helpers_have_no_console_window() {
@@ -643,6 +704,29 @@ Add-Type -Name NoyceConsoleProbe -Namespace Tests -MemberDefinition '[System.Run
                 .iter()
                 .any(|arg| arg == "sh" || arg.contains("safe.directory"))
         );
+    }
+
+    /// No git Noyce runs in a project starts a daemon that would keep the folder in use.
+    #[test]
+    fn git_in_a_project_never_starts_background_daemons() {
+        let dir = tempfile::tempdir().expect("dir");
+        let command = workspace_command("git", dir.path(), &["status"]).expect("git");
+        let args: Vec<_> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[..6], GIT_NO_BACKGROUND);
+        assert_eq!(args[6..], ["status"]);
+        let (_, argv) = wsl_workspace_argv(
+            "git",
+            Path::new(r"\\wsl$\Ubuntu\repo"),
+            &["--no-pager", "status"],
+        )
+        .expect("valid")
+        .expect("WSL");
+        let git = argv.iter().position(|arg| arg == "git").expect("git");
+        assert_eq!(argv[git + 1..git + 7], GIT_NO_BACKGROUND);
+        assert!(argv.iter().any(|arg| arg == "GIT_OPTIONAL_LOCKS=0"));
     }
 
     #[test]
@@ -1072,6 +1156,389 @@ Add-Type -Name NoyceConsoleProbe -Namespace Tests -MemberDefinition '[System.Run
             .env("PATH", empty_path.path())
             .status()
             .expect("isolated test");
+        assert!(status.success());
+    }
+
+    /// A test binary never finds or starts an agent installed on this computer: one on PATH
+    /// outside the temp folder is ignored, and one in a temp folder (a test's fake) is found.
+    #[test]
+    fn a_test_binary_sees_only_fake_agents_in_temp_folders() {
+        const CHILD: &str = "NOYCE_TEST_ONLY_FAKE_AGENTS";
+        let file = if cfg!(windows) {
+            "claude.cmd"
+        } else {
+            "claude"
+        };
+        if let Some(fake) = std::env::var_os(CHILD) {
+            let fake = std::path::PathBuf::from(fake);
+            assert_eq!(locate_agent("claude"), Some(fake.join(file)));
+            assert!(locate_agent("codex").is_none());
+            let codex = background_agent_command("codex");
+            let program = std::path::Path::new(codex.get_program());
+            assert!(
+                program.is_absolute() && !program.exists(),
+                "{}",
+                program.display()
+            );
+            return;
+        }
+        let write = |dir: &Path| {
+            std::fs::create_dir_all(dir).expect("dir");
+            for name in [file, if cfg!(windows) { "codex.cmd" } else { "codex" }] {
+                let path = dir.join(name);
+                std::fs::write(&path, "fixture").expect("cli");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                        .expect("mode");
+                }
+            }
+        };
+        // "Installed": outside the temp folder (beside the build), first on PATH, with both agents.
+        let installed = std::env::current_exe()
+            .expect("exe")
+            .parent()
+            .and_then(Path::parent)
+            .expect("build folder")
+            .join(format!("installed-agents-{}", std::process::id()));
+        write(&installed);
+        let fake = tempfile::tempdir().expect("fake");
+        write(fake.path());
+        std::fs::remove_file(
+            fake.path()
+                .join(if cfg!(windows) { "codex.cmd" } else { "codex" }),
+        )
+        .expect("only claude is faked");
+        let path = std::env::join_paths([installed.as_path(), fake.path()]).expect("path");
+        let status = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                "executables::tests::a_test_binary_sees_only_fake_agents_in_temp_folders",
+            ])
+            .env(CHILD, fake.path())
+            .env("PATH", path)
+            .status()
+            .expect("isolated test");
+        let _ = std::fs::remove_dir_all(&installed);
+        assert!(status.success());
+    }
+
+    /// Every agent CLI, in every per-user folder its installers use on this OS (nvm's default
+    /// Node folder included), is found with a PATH that holds nothing, and resolves to its
+    /// absolute path with its folder put first on the child's PATH. An empty home finds none.
+    #[test]
+    fn every_agent_is_found_in_every_install_folder_with_an_empty_path() {
+        const CHILD: &str = "NOYCE_TEST_AGENT_ROW";
+        if let Some(row) = std::env::var_os(CHILD) {
+            let row = row.to_string_lossy().into_owned();
+            let (name, expected) = row.split_once('|').expect("row");
+            let cli = noyce_core::agent_cli::find(name).expect("agent");
+            for id in [cli.provider, cli.agent, cli.binary] {
+                if expected.is_empty() {
+                    assert!(!executable_available(id), "{id} found in an empty home");
+                    assert_eq!(agent_command(id).0, cli.binary);
+                } else {
+                    assert!(executable_available(id), "{id} not found at {expected}");
+                    assert_eq!(agent_command(id), (expected.to_owned(), vec![]), "{id}");
+                    let path = agent_child_path(id).expect("child PATH");
+                    let first = std::env::split_paths(&path).next().expect("first");
+                    assert_eq!(first, Path::new(expected).parent().expect("folder"));
+                }
+            }
+            return;
+        }
+        let file = |binary: &str| {
+            if cfg!(windows) {
+                format!("{binary}.exe")
+            } else {
+                binary.to_owned()
+            }
+        };
+        let mut folders: Vec<(&str, Vec<&str>)> = vec![
+            ("home", vec![".local", "bin"]),
+            ("home", vec![".bun", "bin"]),
+            ("home", vec![".npm-global", "bin"]),
+            ("home", vec![".gemini", "bin"]),
+            ("home", vec![".opencode", "bin"]),
+        ];
+        if cfg!(windows) {
+            folders.extend([
+                ("appdata", vec!["npm"]),
+                ("local", vec!["agy", "bin"]),
+                ("home", vec!["scoop", "shims"]),
+            ]);
+        } else {
+            folders.extend([
+                ("home", vec![".claude", "local"]),
+                ("home", vec![".nvm", "versions", "node", "v22.4.1", "bin"]),
+            ]);
+        }
+        let run = |root: &Path, row: String| {
+            let empty = tempfile::tempdir().expect("empty path");
+            std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "executables::tests::every_agent_is_found_in_every_install_folder_with_an_empty_path",
+                ])
+                .env(CHILD, row)
+                .env("HOME", root)
+                .env("USERPROFILE", root)
+                .env("APPDATA", root.join("appdata"))
+                .env("LOCALAPPDATA", root.join("local"))
+                .env_remove("NVM_DIR")
+                .env("PATH", empty.path())
+                .status()
+                .expect("isolated test")
+                .success()
+        };
+        let mut failed = Vec::new();
+        for cli in &noyce_core::agent_cli::AGENT_CLIS {
+            let root = tempfile::tempdir().expect("root");
+            if !run(root.path(), format!("{}|", cli.binary)) {
+                failed.push(format!("{} in an empty home", cli.binary));
+            }
+            for (base, parts) in &folders {
+                let root = tempfile::tempdir().expect("root");
+                let start = match *base {
+                    "appdata" => root.path().join("appdata"),
+                    "local" => root.path().join("local"),
+                    _ => root.path().to_path_buf(),
+                };
+                let folder = parts.iter().fold(start, |path, part| path.join(part));
+                std::fs::create_dir_all(&folder).expect("folder");
+                if parts.contains(&".nvm") {
+                    let alias = root.path().join(".nvm").join("alias");
+                    std::fs::create_dir_all(&alias).expect("alias");
+                    std::fs::write(alias.join("default"), "22\n").expect("default");
+                }
+                let binary = folder.join(file(cli.binary));
+                std::fs::write(&binary, "fixture").expect("binary");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
+                        .expect("executable");
+                }
+                let row = format!("{}|{}", cli.binary, binary.to_string_lossy());
+                if !run(root.path(), row) {
+                    failed.push(format!("{} in {}", cli.binary, parts.join("/")));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "not resolved: {failed:?}");
+    }
+
+    /// Inside an agent session the person's PATH order wins (their pyenv, nvm or asdf shims
+    /// before a python or node installed elsewhere): a CLI whose folder is on PATH, even after
+    /// the shims, leaves PATH as it is; only an install folder off PATH is added.
+    #[test]
+    fn an_agent_keeps_the_persons_path_order() {
+        const CHILD: &str = "NOYCE_TEST_PATH_ORDER";
+        if let Some(expected) = std::env::var_os(CHILD) {
+            let got = agent_child_path("claude");
+            assert_eq!(got, (!expected.is_empty()).then_some(expected));
+            return;
+        }
+        let run = |root: &Path, path: &std::ffi::OsStr, expected: &std::ffi::OsStr| {
+            std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "executables::tests::an_agent_keeps_the_persons_path_order",
+                ])
+                .env(CHILD, expected)
+                .env("HOME", root)
+                .env("USERPROFILE", root)
+                .env("APPDATA", root.join("appdata"))
+                .env("LOCALAPPDATA", root.join("local"))
+                .env_remove("NVM_DIR")
+                .env("PATH", path)
+                .status()
+                .expect("isolated test")
+                .success()
+        };
+        let install = |folder: &Path| {
+            std::fs::create_dir_all(folder).expect("folder");
+            let binary = folder.join(if cfg!(windows) {
+                "claude.exe"
+            } else {
+                "claude"
+            });
+            std::fs::write(&binary, "fixture").expect("binary");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
+                    .expect("executable");
+            }
+        };
+        let root = tempfile::tempdir().expect("root");
+        let shims = root.path().join("shims");
+        let opt = root.path().join("opt").join("bin");
+        std::fs::create_dir_all(&shims).expect("shims");
+        install(&opt);
+        let on_path = std::env::join_paths([&shims, &opt]).expect("PATH");
+        assert!(
+            run(root.path(), &on_path, "".as_ref()),
+            "on PATH after shims"
+        );
+
+        let root = tempfile::tempdir().expect("root");
+        let shims = root.path().join("shims");
+        let local = root.path().join(".local").join("bin");
+        std::fs::create_dir_all(&shims).expect("shims");
+        install(&local);
+        let expected = std::env::join_paths([&local, &shims]).expect("PATH");
+        assert!(
+            run(root.path(), shims.as_os_str(), &expected),
+            "install folder off PATH"
+        );
+    }
+
+    /// An npm CLI is a `#!/usr/bin/env node` script beside its Node: started with only the
+    /// CLI's absolute path and an empty PATH, it runs because its folder leads the child's PATH.
+    #[cfg(unix)]
+    #[test]
+    fn an_npm_cli_in_an_nvm_folder_starts_with_its_own_node() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "NOYCE_TEST_NPM_SHIM";
+        if let Some(name) = std::env::var_os(CHILD) {
+            let name = name.to_string_lossy().into_owned();
+            let out = background_agent_command(&name)
+                .arg("--version")
+                .output()
+                .expect("started");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                "node ran the cli"
+            );
+            return;
+        }
+        for name in ["codex", "opencode", "claude", "agy"] {
+            let root = tempfile::tempdir().expect("root");
+            let empty = tempfile::tempdir().expect("empty");
+            let bin = root
+                .path()
+                .join(".nvm")
+                .join("versions")
+                .join("node")
+                .join("v22.4.1")
+                .join("bin");
+            std::fs::create_dir_all(&bin).expect("bin");
+            for (file, body) in [
+                ("node", "#!/bin/sh\necho node ran the cli\n"),
+                (name, "#!/usr/bin/env node\n"),
+            ] {
+                std::fs::write(bin.join(file), body).expect("write");
+                std::fs::set_permissions(bin.join(file), std::fs::Permissions::from_mode(0o755))
+                    .expect("mode");
+            }
+            let status = std::process::Command::new(std::env::current_exe().expect("exe"))
+                .args([
+                    "--exact",
+                    "executables::tests::an_npm_cli_in_an_nvm_folder_starts_with_its_own_node",
+                ])
+                .env(CHILD, name)
+                .env("HOME", root.path())
+                .env_remove("NVM_DIR")
+                .env("PATH", empty.path())
+                .status()
+                .expect("child");
+            assert!(status.success(), "{name}");
+        }
+    }
+
+    /// Windows npm installs are `<name>.cmd` shims; every npm-installed agent runs through
+    /// `node.exe` and its package entry point, never `cmd.exe`.
+    #[cfg(windows)]
+    #[test]
+    fn windows_npm_shims_resolve_to_node_for_every_npm_agent() {
+        const CHILD: &str = "NOYCE_TEST_WIN_NPM";
+        if let Some(name) = std::env::var_os(CHILD) {
+            let name = name.to_string_lossy().into_owned();
+            let (program, args) = agent_command(&name);
+            assert!(program.ends_with("node.exe"), "{program}");
+            assert!(
+                args.first().is_some_and(|a| a.ends_with("cli.js")),
+                "{args:?}"
+            );
+            return;
+        }
+        for cli in noyce_core::agent_cli::AGENT_CLIS
+            .iter()
+            .filter(|cli| cli.npm_package.is_some())
+        {
+            let root = tempfile::tempdir().expect("root");
+            let npm = root.path().join("appdata").join("npm");
+            let package = cli
+                .npm_package
+                .expect("package")
+                .split('/')
+                .fold(npm.join("node_modules"), |path, part| path.join(part));
+            std::fs::create_dir_all(&package).expect("package");
+            std::fs::write(
+                package.join("package.json"),
+                format!(r#"{{"bin":{{"{}":"cli.js"}}}}"#, cli.binary),
+            )
+            .expect("manifest");
+            std::fs::write(package.join("cli.js"), "// fixture").expect("entry");
+            std::fs::write(npm.join(format!("{}.cmd", cli.binary)), "@echo off").expect("shim");
+            let empty = tempfile::tempdir().expect("empty");
+            let status = std::process::Command::new(std::env::current_exe().expect("exe"))
+                .args([
+                    "--exact",
+                    "executables::tests::windows_npm_shims_resolve_to_node_for_every_npm_agent",
+                ])
+                .env(CHILD, cli.binary)
+                .env("HOME", root.path())
+                .env("USERPROFILE", root.path())
+                .env("APPDATA", root.path().join("appdata"))
+                .env("LOCALAPPDATA", root.path().join("local"))
+                .env("PATH", empty.path())
+                .status()
+                .expect("child");
+            assert!(status.success(), "{}", cli.binary);
+        }
+    }
+
+    /// The Antigravity IDE or app being present is not the `agy` CLI a chat runs.
+    #[test]
+    fn the_antigravity_ide_alone_is_not_the_cli() {
+        const CHILD: &str = "NOYCE_TEST_IDE_ONLY";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(!executable_available("antigravity"));
+            assert!(!executable_available("agy"));
+            return;
+        }
+        let root = tempfile::tempdir().expect("root");
+        std::fs::create_dir_all(
+            root.path()
+                .join(".gemini")
+                .join("antigravity")
+                .join("brain"),
+        )
+        .expect("brain");
+        let app = root
+            .path()
+            .join("local")
+            .join("Programs")
+            .join("Antigravity");
+        std::fs::create_dir_all(&app).expect("app");
+        std::fs::write(app.join("Antigravity.exe"), "fixture").expect("exe");
+        let empty = tempfile::tempdir().expect("empty");
+        let status = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                "executables::tests::the_antigravity_ide_alone_is_not_the_cli",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", root.path())
+            .env("USERPROFILE", root.path())
+            .env("LOCALAPPDATA", root.path().join("local"))
+            .env("APPDATA", root.path().join("appdata"))
+            .env("PATH", empty.path())
+            .status()
+            .expect("child");
         assert!(status.success());
     }
 }

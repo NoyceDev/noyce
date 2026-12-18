@@ -34,8 +34,9 @@ export const configText = () => `{
 `;
 
 const win = process.platform === 'win32';
+// On Windows npx starts through cmd, which splits an unquoted path at spaces.
 const cli = (workdir, args, options = {}) =>
-  run(win ? 'npx.cmd' : 'npx', ['--yes', `supabase@${SUPABASE_VERSION}`, ...args, '--workdir', workdir], { maxBuffer: 64 << 20, timeout: 600_000, shell: win, ...options });
+  run(win ? 'npx.cmd' : 'npx', ['--yes', `supabase@${SUPABASE_VERSION}`, ...args, '--workdir', win ? `"${workdir}"` : workdir], { maxBuffer: 64 << 20, timeout: 600_000, shell: win, ...options });
 
 /** Removes containers and volumes a crashed earlier run left behind (only this harness's project). */
 export async function removeLeftovers() {

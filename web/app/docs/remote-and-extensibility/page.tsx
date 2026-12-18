@@ -18,7 +18,7 @@ export default function Page() {
     >
       <section>
         <h2>Push Alerts, Mobile Companion &amp; Remote Hosts</h2>
-        <p>Opt in to budget and approval push notifications with session deep-links and automatic retry/revocation handling. Switch between paired hosts in the mobile companion using versioned host capabilities, and enroll or revoke headless hosts with noyce host.</p>
+        <p>Opt in to budget and approval push notifications with session deep-links and automatic retry/revocation handling. Switch between paired hosts in the mobile companion using versioned host capabilities, sign in a headless host with noyce account login, and enroll or revoke it with noyce host.</p>
       </section>
       <section>
         <h2>SSH Machines</h2>

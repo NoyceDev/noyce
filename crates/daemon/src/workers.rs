@@ -565,7 +565,13 @@ impl Host for LiveHost {
             }
             let mut last = String::new();
             for _ in 0..90 {
-                match crate::deliver_conversation_prompt(&self.db, session_id, text).await {
+                match crate::project_trust::unwatched_chat(
+                    &self.db,
+                    session_id,
+                    crate::deliver_conversation_prompt(&self.db, session_id, text),
+                )
+                .await
+                {
                     Ok(()) => return Ok(()),
                     Err(error @ (crate::HandoffError::NotReady | crate::HandoffError::Busy)) => {
                         last = error.to_string();
@@ -1440,7 +1446,13 @@ impl Supervisor {
                 .is_some()
         };
         if has_live_host {
-            match crate::deliver_conversation_prompt(&self.db, &worker.lead_id, &ping_text).await {
+            match crate::project_trust::unwatched_chat(
+                &self.db,
+                &worker.lead_id,
+                crate::deliver_conversation_prompt(&self.db, &worker.lead_id, &ping_text),
+            )
+            .await
+            {
                 Ok(()) => return,
                 Err(crate::HandoffError::Busy | crate::HandoffError::NotReady) => {}
                 Err(error) => {
@@ -2033,9 +2045,42 @@ fn start_reply(result: Result<Worker, StartError>, kind: &str) -> Value {
     }
 }
 
+/// Each of Noyce's agents, whether it is on this computer, and the running WSL distros that have
+/// it. Blocking: the distro scans run a login shell each, so this runs before any database read.
+type Installs = Vec<(noyce_core::AgentId, bool, Vec<String>)>;
+
+fn agent_installs() -> Installs {
+    [
+        noyce_core::AgentId::ClaudeCode,
+        noyce_core::AgentId::Codex,
+        noyce_core::AgentId::Antigravity,
+        noyce_core::AgentId::OpenCode,
+    ]
+    .into_iter()
+    .map(|agent| {
+        let (host_binary, wsl_binary) = match agent.as_str() {
+            "claude-code" => ("claude", "claude"),
+            "antigravity" => ("antigravity", "agy"),
+            id => (id, id),
+        };
+        (
+            agent,
+            noyce_platform::executables::executable_available(host_binary),
+            noyce_platform::wsl::distros_with_cli(wsl_binary),
+        )
+    })
+    .collect()
+}
+
+async fn agent_installs_now() -> Installs {
+    tokio::task::spawn_blocking(agent_installs)
+        .await
+        .unwrap_or_default()
+}
+
 /// Agents a worker can run: Noyce's agents and the saved CLI profiles, each with its limit
 /// reading and stop threshold so the picker can show why one is unavailable.
-fn agent_choices(db: &Database) -> Vec<Value> {
+fn agent_choices(db: &Database, installs: &Installs) -> Vec<Value> {
     let settings = load_settings(db);
     let snapshots = db.get_latest_quota_snapshots().unwrap_or_default();
     let now = Utc::now();
@@ -2055,34 +2100,21 @@ fn agent_choices(db: &Database) -> Vec<Value> {
             "blocked": used.is_some_and(|u| u >= stop),
         }));
     };
-    for agent in [
-        noyce_core::AgentId::ClaudeCode,
-        noyce_core::AgentId::Codex,
-        noyce_core::AgentId::Antigravity,
-        noyce_core::AgentId::OpenCode,
-    ] {
+    for (agent, on_host, distros) in installs {
         let id = agent.as_str();
-        let host_binary = if id == "claude-code" { "claude" } else { id };
-        let wsl_binary = match id {
-            "claude-code" => "claude",
-            "antigravity" => "agy",
-            _ => id,
-        };
         let label = agent_label(db, id);
-        let on_host = noyce_platform::executables::executable_available(host_binary);
         // Name the host explicitly once a distro also offers this agent, so the two are told
         // apart in the picker instead of one standing for both.
-        let distros = noyce_platform::wsl::distros_with_cli(wsl_binary);
         let host_name = if distros.is_empty() {
             label.clone()
         } else {
             format!("{label} (Windows)")
         };
-        push(id.to_owned(), host_name, on_host, "");
+        push(id.to_owned(), host_name, *on_host, "");
         for distro in distros {
             push(
                 format!("{id}@wsl:{distro}"),
-                format!("{label} ({})", noyce_core::wsl::distro_label(&distro)),
+                format!("{label} ({})", noyce_core::wsl::distro_label(distro)),
                 true,
                 &format!("wsl:{distro}"),
             );
@@ -2119,10 +2151,11 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
             let workers = supervisor.list(&lead).await;
             let lead_for_read = lead.clone();
+            let installs = agent_installs_now().await;
             let Some((agents, auto_merge)) = crate::reads::read(db, move |guard| {
                 let settings = load_settings(guard);
                 (
-                    agent_choices(guard),
+                    agent_choices(guard, &installs),
                     settings
                         .auto_merge_leads
                         .iter()
@@ -2218,8 +2251,11 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
         }
         "workers_settings" => {
-            let Some((settings, agents)) =
-                crate::reads::read(db, |guard| (load_settings(guard), agent_choices(guard))).await
+            let installs = agent_installs_now().await;
+            let Some((settings, agents)) = crate::reads::read(db, move |guard| {
+                (load_settings(guard), agent_choices(guard, &installs))
+            })
+            .await
             else {
                 return error("Could not read worker settings right now. Try again.");
             };

@@ -23,6 +23,7 @@ Noyce runs on Linux x86_64 and ARM64 servers (for example Oracle Always Free Amp
    cp deploy/noyce.service ~/.config/systemd/user/noyce.service
    systemctl --user daemon-reload
    systemctl --user enable --now noyce
+   noyce account login
    noyce remote pair --confirm
    ```
 
@@ -37,4 +38,4 @@ docker run -d --name noyce --restart unless-stopped \
   noyce-headless
 ```
 
-No ports are exposed: Remote connects outbound over TLS, and local administration works via `docker exec -it noyce noyce doctor --headless` or `noyce remote pair`.
+No ports are exposed: Remote connects outbound over TLS, and local administration works via `docker exec -it noyce noyce doctor --headless`, `noyce account login` or `noyce remote pair`.

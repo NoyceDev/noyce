@@ -75,9 +75,17 @@ final class WidgetData {
         return String.valueOf(n);
     }
 
-    /** "$3.40", or "$3.40 EST" when the cost is not exact. */
-    static String money(double usd, String basis) {
-        return String.format(Locale.US, "$%.2f", usd) + ("exact".equals(basis) ? "" : " EST");
+    /** "$3.40" when exact, "~$3.40" otherwise, empty when none of today's usage has a known price. */
+    static String money(JSONObject today) {
+        if (today.isNull("cost_usd")) return "";
+        String usd = String.format(Locale.US, "$%.2f", today.optDouble("cost_usd", 0));
+        return "exact".equals(today.optString("basis")) ? usd : "~" + usd;
+    }
+
+    /** What today's cost leaves out, said beside it: ", cost not known" or ", some unpriced". */
+    static String costNote(JSONObject today) {
+        if (today.isNull("cost_usd")) return ", cost not known";
+        return "unknown".equals(today.optString("basis")) ? ", some unpriced" : "";
     }
 
     /** Local "HH:mm" today, or "EEE HH:mm" on another day; empty when absent or malformed. */

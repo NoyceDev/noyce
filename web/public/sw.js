@@ -1,13 +1,14 @@
 // Noyce Progressive Web App Service Worker
 // Bump the name whenever cached assets change look (icons, marks, images): activating a new
 // worker deletes every older cache, so returning visitors and the phone app see the new ones.
-const CACHE_NAME = 'noyce-pwa-v3';
+const CACHE_NAME = 'noyce-pwa-v4';
 const PRECACHE_ASSETS = [
   '/',
   '/console',
   '/offline.html',
   '/manifest.webmanifest',
   '/noyce-mark.svg',
+  '/noyce-mark-small.svg',
   '/icons/noyce-192.png',
   '/icons/noyce-512.png',
   '/fonts/inter-variable.woff2',
@@ -71,7 +72,9 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response.status === 200) {
+          // Sign-in pages carry one-time codes in the URL; never keep them. The console stays
+          // cached so it opens offline.
+          if (response.status === 200 && !/^\/(auth|api)(\/|$)/.test(url.pathname)) {
             const copy = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
           }

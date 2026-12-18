@@ -289,7 +289,7 @@ fn quota_exhausted_reason(db: &Database, plan: &OrchestrationPlan) -> Option<Str
         && plan.spent_usd >= budget
     {
         return Some(format!(
-            "Budget limit reached (${:.2} / ${:.2})",
+            "Budget limit reached (~${:.2} of ${:.2})",
             plan.spent_usd, budget
         ));
     }

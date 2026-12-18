@@ -590,6 +590,7 @@ fn git(args: &[&str], cwd: Option<&Path>, scratch: &Path) -> Result<String> {
     let stderr = fs::File::create(&err_path).map_err(io_failure("run git"))?;
     let mut command = Process::new("git");
     command
+        .args(noyce_platform::executables::GIT_NO_BACKGROUND)
         .args([
             "-c",
             "protocol.ext.allow=never",
@@ -1177,6 +1178,16 @@ pub(crate) fn commands(root: &Path) -> Vec<(String, String, String, String)> {
                 .map(move |c| (m.id.clone(), c.name, c.description, c.prompt))
         })
         .collect()
+}
+
+/// True when a plugin that is on adds an agent whose command runs here.
+pub(crate) fn any_agent_installed(root: &Path) -> bool {
+    active(root).iter().any(|a| {
+        a.manifest
+            .agents
+            .iter()
+            .any(|agent| agent_installed(&agent.command))
+    })
 }
 
 /// The terminal agent profile behind `plugin:<plugin>:<agent>`, only while the plugin is on and

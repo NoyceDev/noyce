@@ -35,14 +35,14 @@ for (const width of [1440, 390]) {
         continue;
       }
       if (selector === 'approvals') {
-        // Approval settings moved into the composer (#623): a button with a popup menu.
+        // Approval settings moved into the composer (#623): a button with a popup.
         const trigger = page.getByRole('button', { name: 'Approval settings', exact: true });
         await trigger.click();
         await expect(trigger).toHaveAttribute('aria-expanded', 'true');
-        await expect(page.getByRole('menu', { name: 'Approval settings' })).toBeVisible();
+        await expect(page.getByRole('dialog', { name: 'Approval settings' })).toBeVisible();
         await page.mouse.click(2, 2);
         await expect(trigger).toHaveAttribute('aria-expanded', 'false');
-        await expect(page.getByRole('menu', { name: 'Approval settings' })).toHaveCount(0);
+        await expect(page.getByRole('dialog', { name: 'Approval settings' })).toHaveCount(0);
         continue;
       }
       const menu = page.locator(selector).first();

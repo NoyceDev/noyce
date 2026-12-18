@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { setTheme } from './fixtures';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -470,27 +471,27 @@ async function mountApp(
     if (pathname.endsWith('/proof')) {
       return route.fulfill({ json: { session_id: data.primaryChat.id, summary: { total: 0, unreviewed: 0, looks_good: 0, needs_work: 0 }, items: [] } });
     }
-    if (pathname.endsWith('/jira')) {
-      return route.fulfill({
-        json: {
-          issue: data.stress
-            ? {
-                key: 'ENG-4281',
-                summary: 'Reconcile cross-host lease epoch after VM reboot',
-                status: 'In Progress',
-                project_key: 'ENG',
-                url: 'https://acme.atlassian.net/browse/ENG-4281',
-              }
-            : null,
-        },
-      });
-    }
     if (pathname === '/api/v1/changes') {
       return route.fulfill({ status: 404, body: '' });
     }
     if (pathname === '/api/v1/command') {
       const body = req.postDataJSON() as { type?: string; session_id?: string };
       switch (body.type) {
+        case 'jira_link':
+          return route.fulfill({
+            json: {
+              type: 'jira_link',
+              issue: data.stress
+                ? {
+                    key: 'ENG-4281',
+                    summary: 'Reconcile cross-host lease epoch after VM reboot',
+                    status: 'In Progress',
+                    project_key: 'ENG',
+                    url: 'https://acme.atlassian.net/browse/ENG-4281',
+                  }
+                : null,
+            },
+          });
         case 'setup':
           return route.fulfill({
             json: {
@@ -614,9 +615,7 @@ async function mountApp(
   await page.goto(`${origin}${hash}`);
   await expect(page.locator('.app')).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
-  await page.evaluate((mode) => {
-    document.documentElement.dataset.theme = mode;
-  }, theme);
+  await setTheme(page, theme);
 }
 
 async function openPrimaryChat(page: Page, width: number, scenario: Scenario) {

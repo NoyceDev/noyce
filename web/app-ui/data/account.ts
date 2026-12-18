@@ -18,9 +18,11 @@ import {
   type OfflineScope,
 } from './offline-history';
 import { attachmentPreviewKind } from '../shell/sources';
-import { ReadFailure, CHAT_PAGE, catalogModels, catalogNotes, type ModelCatalog, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, projectTotals, reportCost, type ProjectReportRow, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { diffStats } from './local';
+import { drafts } from '../ui/drafts';
 import { mergeSnapshotChats } from './snapshot-chats';
+import { projectsFromRows, type ProjectRow } from './new-chat-place';
 
 const ARTIFACT_IMAGES_KEY = '\u0000artifact-images';
 
@@ -33,9 +35,9 @@ type Snapshot = {
   active_profile_name?: string;
   sessions?: RawSession[];
   waiting?: { id?: string; agent?: string; session_id?: string; host_name?: string; profile_name?: string; remaining_secs?: number }[];
-  projects_by_timeline?: Record<string, { name: string; sessions: number; total_tokens?: number | null; cost_usd?: number | null }[] | undefined>;
+  projects_by_timeline?: Record<string, ProjectReportRow[] | undefined>;
   quota?: (RawWindow & { provider: string; plan?: string | null; state?: string; expired?: boolean; used_pct?: number | null })[];
-  timelines?: Record<string, { total_tokens?: number; total_cost_usd?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number }[] } | undefined>;
+  timelines?: Record<string, { total_tokens?: number; total_cost_usd?: number; priced_turns?: number; unpriced_turns?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number; priced_turns?: number; unpriced_turns?: number }[] } | undefined>;
   activity_heatmap?: { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
   roi_by_timeline?: Record<string, { roi_by_provider?: { provider: string; plan_usd: number; monthly_plan_usd?: number; multiplier: number }[] }>;
 };
@@ -78,6 +80,7 @@ export class AccountSource implements Source {
         await forgetDevice(session.user.id, this.link.desktopId || undefined).catch(() => undefined);
       }
       await offlineChatStore?.clearAll?.().catch(() => undefined);
+      drafts.clearAll();
       writeLastLink(null);
       await supabase.auth.signOut();
       this.chatCursors.clear();
@@ -509,7 +512,7 @@ export class AccountSource implements Source {
 
   async today(): Promise<Today> {
     const t = (await this.snap()).timelines?.today || {};
-    return { tokens: t.total_tokens ?? 0, costUsd: t.total_cost_usd ?? 0, basis: (t.cost_basis || 'estimated') as Trust };
+    return { tokens: t.total_tokens ?? 0, ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis) };
   }
 
   async userName(): Promise<string | null> {
@@ -663,10 +666,9 @@ export class AccountSource implements Source {
     return (await this.modelCatalog(origin)).models;
   }
 
-  async modelCatalog(origin?: string): Promise<ModelCatalog> {
-    const reply = await this.link.request({ type: 'models', ...(origin?.startsWith('wsl:') ? { origin } : {}) }, 'models');
-    const providers = reply.providers as ProviderModels[] | undefined;
-    return { models: catalogModels(providers), notes: catalogNotes(providers) };
+  async modelCatalog(origin?: string, refresh = false): Promise<ModelCatalog> {
+    const reply = await this.link.request({ type: 'models', ...(origin?.startsWith('wsl:') ? { origin } : {}), ...(refresh ? { refresh: true } : {}) }, 'models');
+    return modelCatalogOf(reply.providers as ProviderModels[] | undefined, reply.agent_found);
   }
 
   async changes(chatId: string): Promise<Change[]> {
@@ -827,6 +829,13 @@ export class AccountSource implements Source {
 
   async projects(): Promise<Project[]> {
     if (!this.live) return [];
+    try {
+      // The desktop's own project list, each folder with where it lives, as the desktop app reads it.
+      const reply = await this.link.request({ type: 'projects' }, 'projects');
+      if (Array.isArray(reply.projects)) return projectsFromRows(reply.projects as ProjectRow[]);
+    } catch {
+      // A desktop from before the project list was readable over Remote: its home folders.
+    }
     const reply = await this.link.request({ type: 'workspaces' }, 'workspaces');
     return ((reply.folders as { path: string; name: string }[]) || []).filter((f) => !isHiddenProject(f.name)).map((f) => ({ id: f.path, name: f.name, folder: f.path, archived: false }));
   }
@@ -854,22 +863,20 @@ export class AccountSource implements Source {
   async insights(range: Range): Promise<Insights> {
     const s = await this.snap();
     const t = s.timelines?.[range === 'all' ? 'all' : range] || {};
-    const basis = (t.cost_basis || 'estimated') as Trust;
     const roi = new Map((s.roi_by_timeline?.[range]?.roi_by_provider || []).map((r) => [r.provider, r]));
     // Desktops from 1.4.1 send the real per-range totals; older ones only the newest sessions.
     const reported = s.projects_by_timeline?.[range === 'all' ? 'all' : range];
-    const projects = projectTotals(reported || (s.sessions || []).map((row) => ({ name: row.project_name || 'No project', sessions: 1, total_tokens: row.total_tokens, cost_usd: row.total_cost_usd })));
+    const projects = projectTotals(reported || (s.sessions || []).map((row) => ({ name: row.project_name || 'No project', sessions: 1, total_tokens: row.total_tokens, cost_usd: row.total_cost_usd, priced_turns: row.priced_turns, unpriced_turns: row.unpriced_turns })));
     return {
       tokens: t.total_tokens ?? 0,
-      costUsd: t.total_cost_usd ?? 0,
-      basis,
+      ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis),
       cacheSavedUsd: t.total_cache_savings_usd ?? 0,
       days: (s.activity_heatmap?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
       activeDays: s.activity_heatmap?.stats.active_days ?? 0,
       streak: s.activity_heatmap?.stats.current_streak ?? 0,
       agents: (t.providers || []).map((p) => {
         const r = roi.get(p.provider);
-        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
+        return { name: p.provider, ...reportCost(p.total_cost_usd, p.priced_turns, p.unpriced_turns), planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
       }),
       projects,
     };

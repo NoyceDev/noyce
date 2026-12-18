@@ -38,4 +38,4 @@ Supporting differences: a trust label (`exact`, `estimated`, `api`, `unknown`) o
 
 ## Where it is weaker
 
-Noyce is newer than the single-purpose tools, and its Remote and handoff paths have had less real-world use. Physical desktop verification on macOS and Linux is limited (see [PLATFORMS.md](PLATFORMS.md)). Agents other than Claude Code, Codex and Antigravity have no structured chat, usage or limits.
+Noyce is newer than the single-purpose tools, and its Remote and handoff paths have had less real-world use. Physical desktop verification on macOS and Linux is limited (see [PLATFORMS.md](PLATFORMS.md)). OpenCode has history and usage from its logs but no limits; any other CLI agent has no structured chat, usage or limits.

@@ -6,6 +6,7 @@ import { useDataChanged } from '../data/changes';
 import { collisionName, describeKind, entriesOf, entryForChat, overlapsOf, badgeLabel, badgeTitle, type ConflictEntry } from '../ui/conflicts';
 import { useRefreshOnReturn } from '../ui/live';
 import { Icon } from '../ui/Icon';
+import { conversationKey } from '../data/snapshot-chats';
 
 export function ConflictsSection({ source, chat, changes, onOpenFile, onOpenChat, onToast }: {
   source: Source;
@@ -30,7 +31,9 @@ export function ConflictsSection({ source, chat, changes, onOpenFile, onOpenChat
       .catch((e: Error) => setFailed(e.message || 'Noyce did not answer.'))
       .finally(() => setChecking(false));
   }, [source, chat.id, chat.hostedId]);
-  useEffect(() => { setEntry(null); void load(); }, [load]);
+  const conversation = conversationKey(chat);
+  useEffect(() => { setEntry(null); }, [conversation]);
+  useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     const timer = window.setInterval(() => void load(), 20000);
     return () => window.clearInterval(timer);

@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { dotState } from '../data/activity';
 import type { Chat, Source } from '../data/source';
+import { useFocusTrap } from './focus-trap';
 import { Icon } from './Icon';
+import { usePopoverFocus } from './popover-focus';
 import {
   activeSubagentsForChat,
   activeTasksForChat,
@@ -83,6 +85,11 @@ export function LiveActivityPill({
     };
   }, [open]);
 
+  // A modal: it takes focus, keeps Tab inside and gives focus back to the pill when it closes.
+  const dialog = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialog, open);
+  usePopoverFocus(open, () => dialog.current);
+
   const activeSubagents = activeSubagentsForChat(chat.subagents, now);
   const canBackground = Boolean(chat.canBackground || replyCanBg) && chat.state === 'running';
   const pillLabel = liveActivityPillLabel(activeSubagents.length, tasks.length);
@@ -136,7 +143,7 @@ export function LiveActivityPill({
       </div>
       {open && (activeSubagents.length > 0 || tasks.length > 0) && createPortal(
         <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal live-activity-modal" role="dialog" aria-modal="true" aria-labelledby="live-activity-title">
+          <div ref={dialog} className="modal live-activity-modal" role="dialog" aria-modal="true" aria-labelledby="live-activity-title">
             <div className="live-activity-head">
               <h2 id="live-activity-title">Running activity</h2>
               <button type="button" className="btn ghost sm live-activity-close" aria-label="Close" onClick={() => setOpen(false)}>

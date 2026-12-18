@@ -31,7 +31,8 @@ public class ActivityWidgetProvider extends AppWidgetProvider {
         } else {
             line = snap == null ? "Sign in to Noyce Remote" : "Turn on Account sync on your desktop";
         }
-        String todayLine = today == null ? "" : "Today " + WidgetData.compact(today.optLong("tokens")) + " · " + WidgetData.money(today.optDouble("cost_usd", 0), today.optString("basis"));
+        String money = today == null ? "" : WidgetData.money(today);
+        String todayLine = today == null ? "" : "Today " + WidgetData.compact(today.optLong("tokens")) + (money.isEmpty() ? "" : " · " + money) + WidgetData.costNote(today);
         String scope = WidgetData.scopeBadge(snap);
         float density = context.getResources().getDisplayMetrics().density;
         float pitch = Math.max(8f, Math.min(18f, (heightDp - 96) / 7f));

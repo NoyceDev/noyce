@@ -3,8 +3,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Source } from '../data/source';
 import { type SpendHit, shownHit } from '../screens/automations/spending';
+import { money } from './format';
 
-const money = (n: number) => `$${n.toFixed(2)}`;
+// The chat's cost is an estimate; the limit is the person's own amount.
+const cost = (n: number) => money(n, 'estimated');
+const plain = (n: number) => `$${n.toFixed(2)}`;
 
 export function SpendLimitNotice({ source, chatId }: { source: Source; chatId: string }) {
   const [hits, setHits] = useState<SpendHit[]>([]);
@@ -32,14 +35,14 @@ export function SpendLimitNotice({ source, chatId }: { source: Source; chatId: s
       .finally(() => setBusy(false));
   };
   if (hit.stop && hit.outside) {
-    return <div className="notice" role="status"><span className="grow">This chat has cost {money(hit.cost)}, past your {money(hit.limit)} stop limit. Noyce is not running this chat, so it cannot end its turns.</span><a className="btn" href="#/insights">Change limits</a></div>;
+    return <div className="notice" role="status"><span className="grow">This chat has cost {cost(hit.cost)}, past your {plain(hit.limit)} stop limit. Noyce is not running this chat, so it cannot end its turns.</span><a className="btn" href="#/insights">Change limits</a></div>;
   }
   if (!hit.stop) {
-    return <div className="notice" role="status"><span className="grow">This chat has cost {money(hit.cost)}, more than your {money(hit.limit)} warning. It keeps going.</span><a className="btn" href="#/insights">Change limits</a></div>;
+    return <div className="notice" role="status"><span className="grow">This chat has cost {cost(hit.cost)}, more than your {plain(hit.limit)} warning. It keeps going.</span><a className="btn" href="#/insights">Change limits</a></div>;
   }
   return (
     <div className="notice" role="alert">
-      <span className="grow">Stopped: reached your {money(hit.limit)} limit. This chat has cost {money(hit.cost)}. Noyce ends the agent&apos;s turns until you resume.{error && <span className="auto-field-error"> {error}</span>}</span>
+      <span className="grow">Stopped: reached your {plain(hit.limit)} limit. This chat has cost {cost(hit.cost)}. Noyce ends the agent&apos;s turns until you resume.{error && <span className="auto-field-error"> {error}</span>}</span>
       <button type="button" className="btn" disabled={busy} onClick={resume}>{busy ? 'Resuming...' : 'Resume'}</button>
       <a className="btn" href="#/insights">Raise limit</a>
     </div>

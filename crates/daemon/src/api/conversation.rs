@@ -345,12 +345,10 @@ fn is_allowed_imported_image_path(
         return None;
     }
     let mut roots = vec![noyce_platform::noyce_home(), std::env::temp_dir()];
-    if let Ok(codex_home) = std::env::var("CODEX_HOME") {
-        roots.push(std::path::PathBuf::from(codex_home));
-    } else if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
-    {
-        roots.push(std::path::PathBuf::from(home).join(".codex"));
-    }
+    roots.push(
+        noyce_core::env::user_dir("CODEX_HOME")
+            .unwrap_or_else(|| noyce_platform::user_home_dir().join(".codex")),
+    );
     if let Some(repo) = repo_root.filter(|r| !r.trim().is_empty()) {
         roots.push(std::path::PathBuf::from(repo));
     }
