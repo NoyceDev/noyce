@@ -277,7 +277,9 @@ pub fn windows_drive_mount(path: &str) -> bool {
 
 /// A POSIX `sh` function, `noyce_find <program>`, that prints where the program is: what the
 /// shell's PATH finds (never a Windows drive reached through WSL interop), else the first
-/// install folder holding it, else nvm's default Node folder. Prints nothing when absent.
+/// install folder holding it, else nvm's default Node folder, picked as
+/// [`nvm_default_version`] picks it. Prints nothing when absent. A zsh login shell is put in
+/// `sh` emulation first: its NOMATCH and word-splitting rules would break the script.
 #[must_use]
 pub fn unix_find_function() -> String {
     let mut folders: Vec<String> = Vec::new();
@@ -291,7 +293,8 @@ pub fn unix_find_function() -> String {
         }
     }
     format!(
-        r#"noyce_find() {{
+        r#"[ -n "${{ZSH_VERSION-}}" ] && emulate sh
+noyce_find() {{
   _np=$(command -v "$1" 2>/dev/null)
   case "$_np" in /mnt/[A-Za-z]/*|/mnt/[A-Za-z]) _np= ;; /*) ;; *) _np= ;; esac
   if [ -z "$_np" ]; then
@@ -300,10 +303,16 @@ pub fn unix_find_function() -> String {
     done
   fi
   if [ -z "$_np" ]; then
-    _nn="${{NVM_DIR:-$HOME/.nvm}}"; _nv=$(cat "$_nn/alias/default" 2>/dev/null); _nv=${{_nv#v}}
-    for _nd in "$_nn/versions/node/v$_nv/bin" "$_nn"/versions/node/v"$_nv".*/bin "$_nn"/versions/node/*/bin; do
-      if [ -f "$_nd/$1" ] && [ -x "$_nd/$1" ]; then _np="$_nd/$1"; break; fi
-    done
+    _nn="${{NVM_DIR:-$HOME/.nvm}}"; _nv=$(cat "$_nn/alias/default" 2>/dev/null); _nv=${{_nv#v}}; _nd=; _nl=
+    [ -n "$_nv" ] && [ -d "$_nn/versions/node/v$_nv" ] && _nd="v$_nv"
+    if [ -z "$_nd" ]; then
+      for _nx in $(ls "$_nn/versions/node" 2>/dev/null | sed -n 's/^v\([0-9][0-9]*\(\.[0-9][0-9]*\)*\)$/\1/p' | sort -t. -k1,1n -k2,2n -k3,3n); do
+        case "$_nx" in "$_nv".*) _nd="v$_nx" ;; esac
+        _nl="v$_nx"
+      done
+      [ -n "$_nd" ] || _nd=$_nl
+    fi
+    if [ -n "$_nd" ] && [ -f "$_nn/versions/node/$_nd/bin/$1" ] && [ -x "$_nn/versions/node/$_nd/bin/$1" ]; then _np="$_nn/versions/node/$_nd/bin/$1"; fi
   fi
   [ -n "$_np" ] && printf '%s\n' "$_np"
 }}"#,
@@ -522,5 +531,7 @@ mod tests {
             assert!(script.contains(folder), "{folder}");
         }
         assert!(script.contains("\\036NOYCE-CLI\\036"));
+        // zsh login shells run it in sh emulation (NOMATCH would end it at an empty glob).
+        assert!(script.starts_with("[ -n \"${ZSH_VERSION-}\" ] && emulate sh\n"));
     }
 }

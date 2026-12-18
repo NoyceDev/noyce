@@ -685,6 +685,77 @@ mod tests {
         );
     }
 
+    /// nvm's default alias is often `node`, `lts/*` or a major version. The scan picks the same
+    /// Node folder as this computer's lookup (`nvm_default_version`: the newest match), in `sh`
+    /// and in zsh, whose NOMATCH option used to end the whole scan at a glob that matched nothing.
+    #[cfg(unix)]
+    #[test]
+    fn the_scan_picks_nvms_default_node_like_this_computer_in_sh_and_zsh() {
+        use std::os::unix::fs::PermissionsExt;
+        // Found on this PATH: the scan itself runs with a plain one.
+        let shells: Vec<PathBuf> = ["sh", "zsh"]
+            .into_iter()
+            .filter_map(|shell| {
+                std::env::split_paths(&std::env::var_os("PATH")?)
+                    .map(|dir| dir.join(shell))
+                    .find(|path| path.is_file())
+            })
+            .collect();
+        let cases: [(Option<&str>, &[&str]); 6] = [
+            (Some("node"), &["v16.20.2", "v22.4.1", "v9.11.2"]),
+            (Some("lts/*"), &["v16.20.2", "v22.4.1", "v9.11.2"]),
+            (Some("22"), &["v22.11.0", "v22.4.1", "v20.1.0"]),
+            (Some("v20.1.0"), &["v22.11.0", "v20.1.0"]),
+            (Some("18"), &["v16.20.2", "v20.1.0"]),
+            (None, &["v16.20.2", "v20.1.0"]),
+        ];
+        for (alias, versions) in cases {
+            let home = tempfile::tempdir().expect("home");
+            let nvm = home.path().join(".nvm");
+            for version in versions {
+                let bin = nvm.join("versions").join("node").join(version).join("bin");
+                std::fs::create_dir_all(&bin).expect("bin");
+                std::fs::write(bin.join("codex"), "#!/bin/sh\n").expect("cli");
+                std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755))
+                    .expect("mode");
+            }
+            if let Some(alias) = alias {
+                std::fs::create_dir_all(nvm.join("alias")).expect("alias");
+                std::fs::write(nvm.join("alias").join("default"), format!("{alias}\n"))
+                    .expect("default");
+            }
+            let installed: Vec<String> = versions.iter().map(|v| (*v).to_owned()).collect();
+            let expected =
+                noyce_core::agent_cli::nvm_default_version(&installed, alias).expect("version");
+            for shell in &shells {
+                let out = std::process::Command::new(shell)
+                    .args(["-lc", &noyce_core::agent_cli::unix_scan_script(), "noyce"])
+                    .args(["codex", "claude"])
+                    .env("HOME", home.path())
+                    .env_remove("NVM_DIR")
+                    .env("PATH", "/usr/bin:/bin")
+                    .output()
+                    .expect("shell");
+                let text = String::from_utf8_lossy(&out.stdout);
+                let scan = noyce_core::agent_cli::parse_scan(&text);
+                assert!(
+                    scan.as_ref()
+                        .and_then(|scan| scan.get("codex"))
+                        .is_some_and(|path| path.ends_with(&format!("/{expected}/bin/codex"))),
+                    "{} {alias:?}: expected {expected}, got {text} {}",
+                    shell.display(),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                assert!(
+                    scan.is_some_and(|scan| scan.path.is_some()),
+                    "{}: {text}",
+                    shell.display()
+                );
+            }
+        }
+        assert!(shells.iter().any(|shell| shell.ends_with("sh")));
+    }
+
     /// Live, read-only: the real scan through `wsl.exe` in `NOYCE_LIVE_DISTRO`. Run by hand
     /// (`--ignored`) on a machine with WSL.
     #[test]
