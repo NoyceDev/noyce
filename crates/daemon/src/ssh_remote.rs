@@ -1096,7 +1096,8 @@ pub(crate) struct RemoteSession {
     pub attempts: u32,
 }
 
-fn load_sessions(db: &Database) -> Vec<RemoteSession> {
+/// Every chat this computer runs on an SSH machine, as saved.
+pub(crate) fn load_sessions(db: &Database) -> Vec<RemoteSession> {
     db.conn_query_pref(SESSIONS_KEY)
         .ok()
         .flatten()

@@ -219,10 +219,149 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
         }
         _ => {}
     }
+    if named.iter().any(|id| !chat_visible_to_remote(db, id)) {
+        return Some(refusal(kind, NOT_SHARED));
+    }
+    folder_refusal(db, kind, request)
+}
+
+/// Said to a phone that names a folder Noyce does not know as a project.
+pub(crate) const UNKNOWN_FOLDER: &str = "That folder is not one of your projects. From a phone, Noyce works only in project folders it already knows. Start a chat in that folder from Noyce on your computer first, then try again here.";
+
+/// Request fields that name a folder on this computer (or a project on an SSH machine), by
+/// command. Every other path a Remote command takes is relative to its chat's folder and
+/// checked there, or is chosen by Noyce itself.
+fn folder_fields(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "workspaces" => &["path"],
+        "launch"
+        | "tasks"
+        | "task_start_worktree"
+        | "orchestration_create"
+        | "unified_profile_resolve" => &["repo_path"],
+        "pr_loop_status" | "pr_loop_check_log" | "pr_loop_draft" | "pr_loop_create_stacked" => {
+            &["workspace"]
+        }
+        "project_trust" | "project_trust_get" | "set_project_trust" => &["folder", "repo"],
+        "agent_commands" => &["folder"],
+        "host_repo_map_set" => &["local_path"],
+        "resolve_or_clone_repo" => &["workspace_root"],
+        "bot_connector_save" | "automation_job_create" | "automation_job_update" => &["repo"],
+        _ => &[],
+    }
+}
+
+/// Refuses a Remote command that names a folder outside every known project (see [`folder_known`]).
+fn folder_refusal(db: &Database, kind: &str, request: &Value) -> Option<Value> {
+    let named: Vec<&str> = folder_fields(kind)
+        .iter()
+        .filter_map(|field| request.get(*field).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .collect();
+    if named.is_empty() {
+        return None;
+    }
+    let mut known = known_folders(db);
+    // A chat's own folder, so a command about the chat may name it (the chat is shared: checked above).
+    if let Some(chat) = request.get("session_id").and_then(Value::as_str)
+        && let Ok(folder) = crate::workspace_files::resolve_session_workspace(db, chat.trim())
+    {
+        add_known(&mut known, &folder.to_string_lossy());
+    }
     named
         .iter()
-        .any(|id| !chat_visible_to_remote(db, id))
-        .then(|| refusal(kind, NOT_SHARED))
+        .any(|path| !folder_known(&known, path))
+        .then(|| refusal(kind, UNKNOWN_FOLDER))
+}
+
+fn add_known(known: &mut Vec<String>, folder: &str) {
+    if folder.trim().is_empty() {
+        return;
+    }
+    let spelled = crate::project_trust::normalize(folder);
+    // A WSL or network share is not resolved for every request: that can wake a stopped
+    // distribution or wait on the network. Its own spelling is matched (both WSL share names).
+    let share = spelled.starts_with("//") || spelled.starts_with("wsl://");
+    known.push(spelled);
+    if share {
+        return;
+    }
+    if let Ok(real) = std::path::Path::new(folder).canonicalize() {
+        known.push(crate::project_trust::normalize(&real.to_string_lossy()));
+    }
+}
+
+/// Every folder Noyce knows as a project, in [`crate::project_trust::normalize`] spelling (WSL
+/// folders in either share name, `/mnt/c` as `c:/`), with its real path when it is a link: project
+/// roots, folders chats ran or were started in, the folders bots and scheduled tasks work in (set
+/// on the computer, or checked here when a phone set them), and SSH machines' folders and chat
+/// folders as `ssh://` labels.
+pub(crate) fn known_folders(db: &Database) -> Vec<String> {
+    let mut known = Vec::new();
+    for folder in db.known_workspace_folders().unwrap_or_default() {
+        add_known(&mut known, &folder);
+    }
+    for profile in crate::bots::all_profile_ids(db) {
+        let bots: Vec<Value> =
+            crate::bots::load_json_for_profile(db, &profile, crate::bots::CONNECTORS_KEY)
+                .unwrap_or_default();
+        for bot in bots {
+            add_known(&mut known, bot["repo"].as_str().unwrap_or(""));
+        }
+    }
+    for job in crate::repo_triggers::load_jobs(db).unwrap_or_default() {
+        add_known(&mut known, &job.repo);
+    }
+    let targets = crate::ssh::load_targets(db);
+    for target in &targets {
+        known.push(crate::project_trust::normalize(
+            &crate::ssh_remote::workspace_label(target, &target.cwd),
+        ));
+    }
+    for session in crate::ssh_remote::load_sessions(db) {
+        if let Some(target) = targets.iter().find(|t| t.id == session.target_id) {
+            known.push(crate::project_trust::normalize(
+                &crate::ssh_remote::workspace_label(target, &session.folder),
+            ));
+        }
+    }
+    known
+}
+
+/// A folder that holds everything (a drive or WSL root, `/`, the home folder): naming it is
+/// fine when it is known, but it does not make every folder under it a project.
+fn holds_everything(folder: &str) -> bool {
+    folder == "/"
+        || folder.ends_with(":/")
+        || folder
+            .strip_prefix("wsl://")
+            .is_some_and(|rest| !rest.trim_end_matches('/').contains('/'))
+        || folder
+            == crate::project_trust::normalize(&noyce_platform::user_home_dir().to_string_lossy())
+}
+
+/// Whether `path` is a known folder (normalized, see [`known_folders`]) or inside one. A `..`
+/// step is refused outright, and a folder on this computer must also be inside a known one by
+/// its real path, so a link inside a project cannot lead out of it.
+pub(crate) fn folder_known(known: &[String], path: &str) -> bool {
+    if path.split(['/', '\\']).any(|step| step == "..") {
+        return false;
+    }
+    let inside = |folder: &str| {
+        known.iter().any(|root| {
+            folder == root
+                || (!holds_everything(root) && crate::project_trust::within(folder, root))
+        })
+    };
+    if !inside(&crate::project_trust::normalize(path)) {
+        return false;
+    }
+    std::path::Path::new(path)
+        .canonicalize()
+        .map_or(true, |real| {
+            inside(&crate::project_trust::normalize(&real.to_string_lossy()))
+        })
 }
 
 /// Drops entries about unshared chats from a list reply sent to a Remote client.
@@ -325,8 +464,15 @@ mod tests {
             let reply = remote_refusal(&db, &json!({"type": kind, "lead_id": "private-lead"}));
             assert_eq!(reply.expect("refused")["message"], NOT_SHARED, "{kind}");
         }
-        db.set_conversation_remote_exposed("shared-lead", true).expect("share");
-        assert!(remote_refusal(&db, &json!({"type": "workers_list", "lead_id": "shared-lead"})).is_none());
+        db.set_conversation_remote_exposed("shared-lead", true)
+            .expect("share");
+        assert!(
+            remote_refusal(
+                &db,
+                &json!({"type": "workers_list", "lead_id": "shared-lead"})
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -348,5 +494,166 @@ mod tests {
         apply_update(&db, &json!({ "enabled": true })).expect("save on");
         let loaded = load_settings(&db);
         assert!(effective_enabled_for(&loaded, false));
+    }
+
+    fn known(folders: &[&str]) -> Vec<String> {
+        let mut out = Vec::new();
+        for folder in folders {
+            add_known(&mut out, folder);
+        }
+        out
+    }
+
+    #[test]
+    fn a_folder_counts_only_inside_a_known_project() {
+        let k = known(&["/work/app", "/srv/other/"]);
+        assert!(folder_known(&k, "/work/app"));
+        assert!(folder_known(&k, "/work/app/"));
+        assert!(folder_known(&k, "/work/app/crates/core"));
+        assert!(folder_known(&k, "/srv/other"));
+        // A neighbour that only shares the prefix, and anything else, is not a project.
+        assert!(!folder_known(&k, "/work/app2"));
+        assert!(!folder_known(&k, "/work"));
+        assert!(!folder_known(&k, "/etc"));
+        // `..` is refused even when it would land back inside.
+        assert!(!folder_known(&k, "/work/app/../../etc"));
+        assert!(!folder_known(&k, "/work/app/../app"));
+        assert!(!folder_known(&k, r"C:\Work\App\..\..\Windows"));
+        // An empty known folder never makes every path known.
+        assert!(!folder_known(&known(&["", "  "]), "/etc"));
+    }
+
+    #[test]
+    fn windows_wsl_and_ssh_spellings_match_their_project() {
+        let k = known(&[
+            r"C:\Work\App",
+            r"\\wsl$\Ubuntu\home\ada\api",
+            "ssh://dev@vm.example:2222/srv/site",
+        ]);
+        assert!(folder_known(&k, "c:/work/app/src"));
+        assert!(folder_known(&k, r"\\?\C:\Work\App"));
+        assert!(folder_known(&k, "/mnt/c/Work/App/docs"));
+        assert!(folder_known(&k, r"\\wsl.localhost\Ubuntu\home\ada\api\src"));
+        assert!(!folder_known(&k, r"\\wsl.localhost\Debian\home\ada\api"));
+        assert!(!folder_known(&k, r"C:\Work\Apps"));
+        assert!(folder_known(&k, "ssh://dev@vm.example:2222/srv/site/app"));
+        assert!(!folder_known(&k, "ssh://dev@vm.example/srv/site"));
+        assert!(!folder_known(&k, "ssh://dev@vm.example:2222/srv"));
+    }
+
+    #[test]
+    fn a_root_or_home_project_does_not_make_everything_under_it_known() {
+        let home = noyce_platform::user_home_dir()
+            .to_string_lossy()
+            .into_owned();
+        let k = known(&["/", "D:\\", r"\\wsl$\Ubuntu", &home]);
+        assert!(folder_known(&k, "/"));
+        assert!(folder_known(&k, &home));
+        assert!(!folder_known(&k, "/etc"));
+        assert!(!folder_known(&k, r"D:\secrets"));
+        assert!(!folder_known(&k, r"\\wsl$\Ubuntu\etc"));
+        assert!(!folder_known(
+            &k,
+            &std::path::Path::new(&home).join("other").to_string_lossy()
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_inside_a_project_cannot_lead_out_of_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("project");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(project.join("src")).expect("project");
+        std::fs::create_dir_all(&outside).expect("outside");
+        std::os::unix::fs::symlink(&outside, project.join("escape")).expect("link");
+        let k = known(&[&project.to_string_lossy()]);
+        assert!(folder_known(&k, &project.join("src").to_string_lossy()));
+        assert!(!folder_known(&k, &project.join("escape").to_string_lossy()));
+        // A project reached through a link still matches its real folder.
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&project, &alias).expect("alias");
+        assert!(folder_known(
+            &known(&[&alias.to_string_lossy()]),
+            &project.to_string_lossy()
+        ));
+    }
+
+    #[test]
+    fn remote_commands_name_only_known_project_folders() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("project");
+        let chat_folder = dir.path().join("chat-only");
+        std::fs::create_dir_all(&project).expect("project");
+        std::fs::create_dir_all(&chat_folder).expect("chat folder");
+        let project = project.to_string_lossy().into_owned();
+        let db = Database::open_in_memory().expect("db");
+        db.save_conversation_launch("known-chat", "codex", &project, None)
+            .expect("launch");
+        db.conn_execute_pref(
+            "ssh_targets",
+            r#"[{"id":"vm","host":"vm.example","user":"dev","cwd":"/srv/site"}]"#,
+        )
+        .expect("ssh target");
+        let refused = |request: Value| {
+            remote_refusal(&db, &request).is_some_and(|reply| reply["message"] == UNKNOWN_FOLDER)
+        };
+        let unknown = dir.path().join("elsewhere").to_string_lossy().into_owned();
+        // Every command that names a folder, in every field it uses.
+        for (kind, field) in [
+            ("tasks", "repo_path"),
+            ("task_start_worktree", "repo_path"),
+            ("launch", "repo_path"),
+            ("orchestration_create", "repo_path"),
+            ("unified_profile_resolve", "repo_path"),
+            ("workspaces", "path"),
+            ("pr_loop_status", "workspace"),
+            ("pr_loop_draft", "workspace"),
+            ("set_project_trust", "folder"),
+            ("project_trust_get", "repo"),
+            ("agent_commands", "folder"),
+            ("host_repo_map_set", "local_path"),
+            ("resolve_or_clone_repo", "workspace_root"),
+            ("bot_connector_save", "repo"),
+            ("automation_job_create", "repo"),
+            ("automation_job_update", "repo"),
+        ] {
+            assert!(
+                refused(json!({"type": kind, field: unknown})),
+                "{kind} {field}"
+            );
+            assert!(
+                !refused(json!({"type": kind, field: project})),
+                "{kind} {field}"
+            );
+        }
+        assert!(refused(json!({"type": "tasks", "repo_path": "/"})));
+        assert!(!refused(json!({"type": "tasks", "provider": "linear"})));
+        // An SSH machine's folder is a project too.
+        assert!(!refused(
+            json!({"type": "set_project_trust", "folder": "ssh://dev@vm.example/srv/site"})
+        ));
+        // A chat's own folder may be named by a command about that chat once it is shared.
+        let chat_path = chat_folder.to_string_lossy().into_owned();
+        db.save_conversation_launch("shared-chat", "codex", &chat_path, None)
+            .expect("chat launch");
+        db.set_conversation_remote_exposed("shared-chat", true)
+            .expect("share");
+        assert!(!refused(
+            json!({"type": "pr_loop_status", "session_id": "shared-chat", "workspace": chat_path})
+        ));
+        // Folders a bot or scheduled task already works in stay usable from the phone.
+        let bot_folder = dir.path().join("bot-repo").to_string_lossy().into_owned();
+        assert!(refused(
+            json!({"type": "bot_connector_save", "repo": bot_folder})
+        ));
+        db.conn_execute_pref(
+            crate::bots::CONNECTORS_KEY,
+            &json!([{"id": "b1", "repo": bot_folder}]).to_string(),
+        )
+        .expect("bot");
+        assert!(!refused(
+            json!({"type": "bot_connector_save", "repo": bot_folder})
+        ));
     }
 }
