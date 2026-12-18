@@ -219,6 +219,11 @@ pub(crate) fn slash_commands() -> Vec<(String, String, String, String)> {
     store::commands(&store::root())
 }
 
+/// True when a plugin that is on adds an agent installed on this computer.
+pub(crate) fn any_agent_installed() -> bool {
+    store::any_agent_installed(&store::root())
+}
+
 /// The terminal agent profile behind a `plugin:<plugin>:<agent>` id, while its plugin is on.
 pub(crate) fn agent_profile(profile_id: &str) -> Option<noyce_adapters::generic_cli::Profile> {
     store::agent_profile(&store::root(), profile_id)

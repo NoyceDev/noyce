@@ -351,10 +351,14 @@ pub(super) async fn model_catalog_handler(
         crate::model_catalog::forget(query.origin.as_deref());
     }
     let mut providers = crate::model_catalog::discover_for(query.origin.as_deref()).await;
+    // Asked before the profile filters the list: an agent turned off in a profile is still there.
+    let agent_found = crate::model_catalog::agent_found(query.origin.as_deref(), &providers).await;
     if !include_disabled {
         providers.retain(|p| agent_enabled_in_profile(profile.as_ref(), &p.agent));
     }
-    Ok(Json(json!({"providers": providers})))
+    Ok(Json(
+        json!({"providers": providers, "agent_found": agent_found}),
+    ))
 }
 
 /// Query for the routing policy: `current` asks which agent to suggest if it runs out.

@@ -372,6 +372,8 @@ pub(super) fn handoff_error_response(error: crate::HandoffError) -> axum::respon
         )
             .into_response();
     }
+    // The console clears a busy refusal once the turn ends; other problems stay until dismissed.
+    let code = matches!(error, crate::HandoffError::Busy).then_some("busy");
     let (status, message) = match error {
         crate::HandoffError::ImportedSession => (
             StatusCode::FORBIDDEN,
@@ -408,7 +410,7 @@ pub(super) fn handoff_error_response(error: crate::HandoffError) -> axum::respon
             "The target agent could not start or accept the handoff. Check its installation and desktop login.",
         ),
     };
-    (status, Json(json!({"message":message}))).into_response()
+    (status, Json(json!({"message":message, "code":code}))).into_response()
 }
 
 /// Request payload to resume an idle or suspended session.

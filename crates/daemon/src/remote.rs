@@ -1592,9 +1592,10 @@ async fn dispatch_request(
             if request.get("refresh").and_then(Value::as_bool) == Some(true) {
                 crate::model_catalog::forget(request.get("origin").and_then(Value::as_str));
             }
-            let mut providers =
-                crate::model_catalog::discover_for(request.get("origin").and_then(Value::as_str))
-                    .await;
+            let origin = request.get("origin").and_then(Value::as_str);
+            let mut providers = crate::model_catalog::discover_for(origin).await;
+            // Asked before a profile filters the list, as the local catalog does.
+            let agent_found = crate::model_catalog::agent_found(origin, &providers).await;
             let profile_id = request
                 .get("profile_id")
                 .and_then(Value::as_str)
@@ -1615,9 +1616,9 @@ async fn dispatch_request(
                         profile.agent_config(canonical).enabled
                     });
                 }
-                json!({"type":"models","profile_id":pid,"providers":providers})
+                json!({"type":"models","profile_id":pid,"providers":providers,"agent_found":agent_found})
             } else {
-                json!({"type":"models","providers":providers})
+                json!({"type":"models","providers":providers,"agent_found":agent_found})
             }
         }
         // Limits for every provider, not just the open conversation's: the console reads these
@@ -1712,6 +1713,23 @@ async fn dispatch_request(
             .await
             .unwrap_or_default();
             json!({"type":"wsl_distros","distros":distros})
+        }
+        // Where a folder picked by browsing, typed, or named by an old link lives, so the new
+        // chat's place follows it. Reads only the text, never the disk.
+        Some("folder_place") => {
+            let folder = request
+                .get("folder")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if folder.trim().is_empty()
+                || folder.len() > 4096
+                || folder.chars().any(char::is_control)
+            {
+                return json!({"type":"error","message":"Choose a folder, or type its full path."});
+            }
+            let distro = request.get("distro").and_then(Value::as_str);
+            let (folder, place) = noyce_core::place::Place::of_picked(folder, distro);
+            json!({"type":"folder_place","folder":folder,"place":place})
         }
         // The new-chat folder list, each folder with the place it runs in (this computer, a WSL
         // distro or a saved SSH machine), the same list the desktop reads.
@@ -2707,7 +2725,7 @@ async fn dispatch_request(
                 .map(str::to_owned);
             let prepared = crate::prepare_model_change(db, session_id, model, agent).await;
             let Ok(prepared) = prepared else {
-                return json!({"type":"error","message":match prepared {Err(crate::HandoffError::Busy)=>"Wait for the current response or approval to finish before changing models.",Err(crate::HandoffError::NotReady)=>"The agent is starting or needs native approval. Finish setup on your laptop, then retry.",Err(crate::HandoffError::ImportedSession)=>"This imported session is view-only. Start a Noyce conversation to change models.",_=>"Could not prepare model switch. Check the selected agent and workspace on your desktop."}});
+                return json!({"type":"error","code":matches!(prepared, Err(crate::HandoffError::Busy)).then_some("busy"),"message":match prepared {Err(crate::HandoffError::Busy)=>"Wait for the current response or approval to finish before changing models.",Err(crate::HandoffError::NotReady)=>"The agent is starting or needs native approval. Finish setup on your laptop, then retry.",Err(crate::HandoffError::ImportedSession)=>"This imported session is view-only. Start a Noyce conversation to change models.",_=>"Could not prepare model switch. Check the selected agent and workspace on your desktop."}});
             };
             let after_turn = prepared.after_turn;
             match crate::execute_switch(prepared).await {
@@ -2777,7 +2795,8 @@ async fn queue_or_reject_prompt(
     error: crate::HandoffError,
 ) -> Value {
     if !queue_if_busy {
-        return json!({"type":"error","message":error.to_string()});
+        let code = matches!(error, crate::HandoffError::Busy).then_some("busy");
+        return json!({"type":"error","code":code,"message":error.to_string()});
     }
     let msg_id = prompt_id.unwrap_or_else(|| {
         let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
