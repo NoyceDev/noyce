@@ -160,3 +160,5 @@ npx vercel@latest login          # once, by the owner
 npx vercel@latest link           # once, pick the existing project
 npx vercel@latest deploy --prod
 ```
+
+After a deploy that changed pages, run `node scripts/indexnow.mjs` so Bing and the other IndexNow search engines fetch the changed pages (`--dry-run` prints the request and sends nothing; Google ignores IndexNow).

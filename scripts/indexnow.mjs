@@ -10,4 +10,8 @@ const urlList = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => match
 if (!urlList.length) throw new Error('The sitemap lists no pages.');
 const payload = { host: new URL(baseUrl).host, key, keyLocation: `${baseUrl}/${key}.txt`, urlList };
 if (process.argv.includes('--dry-run')) console.log(JSON.stringify(payload, null, 2));
-else console.log((await fetch('https://api.indexnow.org/indexnow', { method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(payload) })).status);
+else {
+  const response = await fetch('https://api.indexnow.org/indexnow', { method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(payload) });
+  console.log(response.status);
+  if (!response.ok) process.exitCode = 1;
+}
