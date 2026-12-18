@@ -323,6 +323,15 @@ pub fn windows_to_wsl_path(path: &str) -> Option<String> {
 /// `None` for an unsafe distro name.
 #[must_use]
 pub fn agent_scan_args(distro: &str) -> Option<Vec<String>> {
+    scan_args(distro, noyce_core::agent_cli::scan_programs())
+}
+
+/// [`agent_scan_args`] for any `programs` (names or absolute Linux paths).
+#[must_use]
+pub fn scan_args<'a>(
+    distro: &str,
+    programs: impl IntoIterator<Item = &'a str>,
+) -> Option<Vec<String>> {
     let safe = !distro.is_empty()
         && !distro.starts_with('-')
         && distro
@@ -336,7 +345,7 @@ pub fn agent_scan_args(distro: &str) -> Option<Vec<String>> {
         .map(str::to_owned)
         .to_vec();
     args.push(noyce_core::agent_cli::unix_scan_script());
-    args.extend(noyce_core::agent_cli::scan_programs().map(str::to_owned));
+    args.extend(programs.into_iter().map(str::to_owned));
     Some(args)
 }
 
@@ -390,6 +399,13 @@ pub fn agent_clis(
         cache.push((distro.to_owned(), std::time::Instant::now(), scan.clone()));
     }
     scan
+}
+
+/// One uncached scan of `distro` for `programs` (a CLI profile's command, by name or Linux
+/// path). It may start a stopped distro, so only an explicit launch calls it. Blocking.
+#[must_use]
+pub fn find_programs(distro: &str, programs: &[&str]) -> Option<noyce_core::agent_cli::CliScan> {
+    run_scan(&scan_args(distro, programs.iter().copied())?)
 }
 
 /// Drops the cached scan of `distro`, so the next check looks again (a Refresh button).
