@@ -20,7 +20,7 @@ const faq = [
   },
   {
     question: "How do I move the task to another agent?",
-    answer: "In the Antigravity chat, press Switch when Noyce suggests another agent, or pick Claude Code or Codex and a model in the message box and send. Noyce starts a new session of that agent in the same project and gives it a briefing first. The Antigravity chat stays exactly as it was. The receiving agent spends its own tokens and limits. Switching does not add Antigravity quota or get around Google's limit.",
+    answer: "In the Antigravity chat, press Switch when Noyce suggests another agent, or pick Claude Code or Codex and a model in the message box and send. Noyce starts a new session of that agent in the same project and gives it a briefing first. The Antigravity chat stays exactly as it was. The receiving agent spends its own tokens and counts against its own limits. Switching does not add Antigravity quota or get around Google's limit.",
   },
   {
     question: "Can Noyce resume Antigravity after the reset?",
