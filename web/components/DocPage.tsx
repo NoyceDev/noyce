@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import branding from "../branding.json";
-import { SITE_UPDATED } from "../lib/site";
+import { lastUpdated } from "../lib/site";
 import { buildBreadcrumbJsonLd } from "../lib/seo";
 
 export default function DocPage({
@@ -17,12 +17,12 @@ export default function DocPage({
   children: ReactNode;
   /** The page's own address, for breadcrumbs and the canonical entity. */
   path?: string;
-  /** ISO date this page last changed; a page that passes none shows the site review date. */
+  /** ISO date this page last changed; a page that passes none shows the site review date, or `published` if later. */
   updated?: string;
   /** ISO date this page first went up, for a page added after the docs launched. */
   published?: string;
 }) {
-  const modified = updated ?? SITE_UPDATED;
+  const modified = lastUpdated(updated, published);
   const shown = new Date(`${modified}T00:00:00Z`).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
   const schema = {
     "@context": "https://schema.org",

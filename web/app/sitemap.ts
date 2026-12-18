@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { MetadataRoute } from "next";
 import branding from "../branding.json";
-import { SITE_UPDATED } from "../lib/site";
+import { SITE_UPDATED, lastUpdatedIn } from "../lib/site";
 
 const pages: Array<[string, number]> = [
   ["", 1], ["/downloads", 0.9], ["/docs", 0.8], ["/docs/getting-started", 0.8], ["/docs/faq", 0.8],
@@ -28,11 +28,10 @@ const pages: Array<[string, number]> = [
   ["/changelog", 0.6], ["/docs/privacy", 0.4], ["/privacy", 0.3], ["/terms", 0.3],
 ];
 
-/** The date a page shows as last updated: the `updated` it passes to its layout, read from its source, else the site review date. */
+/** The date a page shows as last updated, read from the dates it passes to its layout, else the site review date. */
 function updatedOn(route: string): string {
   try {
-    const source = readFileSync(path.join(process.cwd(), "app", route, "page.tsx"), "utf8");
-    return /\bupdated="(\d{4}-\d{2}-\d{2})"/.exec(source)?.[1] ?? SITE_UPDATED;
+    return lastUpdatedIn(readFileSync(path.join(process.cwd(), "app", route, "page.tsx"), "utf8"));
   } catch { return SITE_UPDATED; }
 }
 
