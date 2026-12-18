@@ -3,6 +3,7 @@
 import type { Source } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { SshPanel } from '../shell/RemoteSession';
+import { SignInSync } from './SignInSync';
 
 export function MachinesSettings({ source }: { source: Source }) {
   return (
@@ -22,6 +23,7 @@ export function MachinesSettings({ source }: { source: Source }) {
         </div>
       </div>
       <SshPanel source={source} />
+      <SignInSync source={source} />
     </div>
   );
 }

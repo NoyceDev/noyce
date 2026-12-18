@@ -57,7 +57,7 @@ test('export reads every account table for this user only, page by page',async()
   assert.equal(out.usage_history_backup.usage_records.length,1500);
   assert.deepEqual(out.notifications.push_addresses,[{endpoint:'https://push.example/a',updated_at:'t'}]);
   const reads=log.filter(e=>e[0]==='read');
-  assert.deepEqual([...new Set(reads.map(e=>e[1]))].sort(),['gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_session_meta','gnomcode_usage_record','spawnt_desktops','spawnt_device_requests']);
+  assert.deepEqual([...new Set(reads.map(e=>e[1]))].sort(),['gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_session_meta','gnomcode_usage_record','noyce_credential_hosts','noyce_credential_items','spawnt_desktops','spawnt_device_requests']);
   assert.ok(reads.every(e=>e[3]===JSON.stringify([['user_id','user-1']])));
   assert.deepEqual(reads.filter(e=>e[1]==='gnomcode_usage_record').map(e=>e[4]),[0,1000]);
   assert.equal(reads.find(e=>e[1]==='gnomcode_push_subscription')[2],'endpoint,updated_at');
@@ -132,7 +132,7 @@ test('with a service key the route deletes only the caller rows, then the sign-i
   const {call,log}=loadRoute({account:USER,rpcError:{code:'PGRST202'},env:{SUPABASE_SERVICE_ROLE_KEY:'service-key'},tableErrors:{gnomcode_session_meta:{code:'42P01'}}});
   assert.equal((await call({email:'me@example.com'})).status,200);
   const deletes=log.filter(e=>e[0]==='delete');
-  assert.deepEqual(deletes.map(e=>e[1]),['gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_usage_record','gnomcode_session_meta','spawnt_device_requests','spawnt_desktops']);
+  assert.deepEqual(deletes.map(e=>e[1]),['noyce_credential_items','noyce_credential_hosts','gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_usage_record','gnomcode_session_meta','spawnt_device_requests','spawnt_desktops']);
   assert.ok(deletes.every(e=>e[2]==='user_id' && e[3]==='user-1'));
   assert.deepEqual(log.at(-1),['deleteUser','user-1']);
 });
@@ -147,4 +147,33 @@ test('the delete function only ever acts on the caller and is closed to anonymou
   assert.match(sql,/delete from auth\.users where id = me;/);
   assert.match(sql,/revoke all on function public\.delete_my_account\(\) from public, anon;/);
   assert.match(sql,/grant execute on function public\.delete_my_account\(\) to authenticated;/);
+});
+
+test('sign-in sync tables are owner-only, ciphertext-shaped, revoke on host removal and leave with the account',()=>{
+  const sql=readFileSync(new URL('../../supabase/migrations/20261218120000_credential_sync.sql',import.meta.url),'utf8');
+  for(const table of ['noyce_credential_hosts','noyce_credential_items']){
+    assert.match(sql,new RegExp(`alter table public\\.${table} enable row level security;`));
+    assert.match(sql,new RegExp(`for all to authenticated\\s+using \\(\\(select auth\\.uid\\(\\)\\) = user_id\\) with check \\(\\(select auth\\.uid\\(\\)\\) = user_id\\);`));
+  }
+  assert.match(sql,/revoke all on public\.noyce_credential_hosts, public\.noyce_credential_items from anon, authenticated;/);
+  // Keys and ids are hex, envelopes are bounded {salt, ciphertext} maps, versions start at 1.
+  assert.match(sql,/public_key text not null check \(public_key ~ '\^\[a-f0-9\]\{64\}\$'\)/);
+  assert.match(sql,/version bigint not null check \(version >= 1\)/);
+  assert.match(sql,/check \(public\.noyce_credential_envelopes_valid\(envelopes\)\)/);
+  assert.match(sql,/jsonb_object_keys\(envelopes\)\) <= 16/);
+  assert.match(sql,/primary key \(user_id,item\)/);
+  // A desktop removed from the account takes its key with it, and a removed key its envelopes.
+  assert.match(sql,/references public\.spawnt_desktops\(user_id,id\) on delete cascade/);
+  assert.match(sql,/set envelopes = envelopes - old\.id/);
+  assert.match(sql,/after delete on public\.noyce_credential_hosts/);
+  // A write that races a removal cannot give the removed host an envelope, and only listed hosts publish.
+  assert.match(sql,/before insert or update on public\.noyce_credential_items/);
+  assert.match(sql,/where h\.user_id = new\.user_id and h\.id = e\.key/);
+  assert.match(sql,/where h\.user_id = new\.user_id and h\.id = new\.source_id/);
+  // Delete my account clears both, before the desktops they hang from.
+  const body=sql.slice(sql.indexOf('create or replace function public.delete_my_account()'));
+  assert.match(body,/security definer/);
+  assert.ok(body.indexOf('delete from public.noyce_credential_items where user_id = me;')<body.indexOf('delete from public.spawnt_desktops where user_id = me;'));
+  assert.match(body,/delete from public\.noyce_credential_hosts where user_id = me;/);
+  assert.match(body,/revoke all on function public\.delete_my_account\(\) from public, anon;/);
 });

@@ -34,6 +34,7 @@ mod commit_writer;
 mod conflicts;
 pub(crate) mod connections;
 mod continue_here;
+mod credential_sync;
 mod desktop_control;
 mod device;
 

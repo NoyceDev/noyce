@@ -1,0 +1,735 @@
+use super::*;
+use std::sync::Mutex as Shared;
+
+const USER: &str = "6f1c0d6e-1111-4222-8333-944455556666";
+const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const C: &str = "cccccccccccccccccccccccccccccccc";
+const SECRET: &str = r#"{"tokens":{"refresh_token":"rt-do-not-leak-1"}}"#;
+const RENEWED: &str = r#"{"tokens":{"refresh_token":"rt-do-not-leak-2"}}"#;
+
+/// The account tables as PostgREST serves them to one user, with the same compare-and-swap.
+#[derive(Default)]
+struct FakeCloud {
+    hosts: Shared<BTreeMap<String, HostRow>>,
+    items: Shared<BTreeMap<String, ItemRow>>,
+    serial: std::sync::atomic::AtomicU64,
+    publishes: std::sync::atomic::AtomicU64,
+    not_set_up: bool,
+}
+
+impl Cloud for FakeCloud {
+    async fn hosts(&self) -> Result<Vec<HostRow>, CloudError> {
+        Ok(self.hosts.lock().unwrap().values().cloned().collect())
+    }
+    async fn publish(
+        &self,
+        id: &str,
+        public_key: &str,
+        items: &[String],
+    ) -> Result<(), CloudError> {
+        if self.not_set_up {
+            return Err(CloudError::NotSetUp);
+        }
+        self.publishes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut hosts = self.hosts.lock().unwrap();
+        // Like `created_at`: kept by an upsert, new when the row is created again.
+        let serial = self
+            .serial
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let since = hosts
+            .get(id)
+            .map_or_else(|| format!("t{serial}"), |h| h.since.clone());
+        let row = HostRow {
+            id: id.into(),
+            name: format!("Desktop {}", &id[28..]),
+            public_key: public_key.into(),
+            items: items.to_vec(),
+            since,
+        };
+        hosts.insert(id.into(), row);
+        Ok(())
+    }
+    async fn remove(&self, id: &str) -> Result<(), CloudError> {
+        self.hosts.lock().unwrap().remove(id);
+        // The migration's trigger: the removed host loses its envelopes, versions stay.
+        for row in self.items.lock().unwrap().values_mut() {
+            row.envelopes.remove(id);
+        }
+        Ok(())
+    }
+    async fn items(&self) -> Result<Vec<ItemRow>, CloudError> {
+        Ok(self.items.lock().unwrap().values().cloned().collect())
+    }
+    async fn put(&self, row: &ItemRow, expected: i64) -> Result<bool, CloudError> {
+        let mut items = self.items.lock().unwrap();
+        let current = items.get(&row.item).map_or(0, |r| r.version);
+        if current != expected {
+            return Ok(false);
+        }
+        // The migration's guard: only listed hosts send, and only listed hosts get envelopes.
+        let hosts = self.hosts.lock().unwrap();
+        if !hosts.contains_key(&row.source_id) {
+            return Err(CloudError::NotRegistered);
+        }
+        let mut row = row.clone();
+        row.envelopes.retain(|id, _| hosts.contains_key(id));
+        items.insert(row.item.clone(), row);
+        Ok(true)
+    }
+}
+
+/// A host: its own temp home with each agent's sign-in file.
+struct Host {
+    _home: tempfile::TempDir,
+    files: Files,
+    state: State,
+}
+
+impl Host {
+    fn new(id: &str) -> Self {
+        let home = tempfile::tempdir().expect("home");
+        let files = Files(
+            ITEMS
+                .iter()
+                .map(|item| (*item, Ok(home.path().join(item).join("auth.json"))))
+                .collect(),
+        );
+        let mut state = State {
+            owner: USER.into(),
+            host_id: id.into(),
+            ..State::default()
+        };
+        apply_settings(&mut state, Some(true), Some(&[json!("codex")])).expect("on");
+        Self {
+            _home: home,
+            files,
+            state,
+        }
+    }
+    fn path(&self, item: &str) -> PathBuf {
+        self.files.0[item].clone().expect("path")
+    }
+    fn sign_in(&self, item: &str, value: &str) {
+        let path = self.path(item);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(path, value).expect("write");
+    }
+    fn sign_in_text(&self, item: &str) -> Option<String> {
+        std::fs::read_to_string(self.path(item)).ok()
+    }
+    async fn round(&mut self, cloud: &FakeCloud) -> Result<(), CloudError> {
+        account_round(cloud, USER, &mut self.state, &self.files).await
+    }
+    fn approve(&mut self, cloud: &FakeCloud, id: &str) {
+        let pin = cloud.hosts.lock().unwrap()[id].pin();
+        self.state.peers.insert(id.into(), pin);
+    }
+}
+
+#[tokio::test]
+async fn approved_hosts_sync_renewals_both_ways_and_back_up_what_they_replace() {
+    let cloud = FakeCloud::default();
+    let (mut a, mut b) = (Host::new(A), Host::new(B));
+    a.sign_in("codex", SECRET);
+    b.sign_in("codex", r#"{"tokens":{"refresh_token":"b-own"}}"#);
+    a.round(&cloud).await.expect("a");
+    b.round(&cloud).await.expect("b");
+    // Nothing moves until each host approves the other.
+    assert!(cloud.items.lock().unwrap().is_empty());
+    a.approve(&cloud, B);
+    b.approve(&cloud, A);
+    a.round(&cloud).await.expect("a pushes");
+    let stored = serde_json::to_string(&*cloud.items.lock().unwrap()).expect("json");
+    assert!(
+        !stored.contains("rt-do-not-leak"),
+        "the account holds ciphertext only"
+    );
+    b.round(&cloud).await.expect("b pulls");
+    assert_eq!(b.sign_in_text("codex").as_deref(), Some(SECRET));
+    let backup = b
+        .path("codex")
+        .with_file_name(format!("auth.json{BACKUP_SUFFIX}"));
+    assert!(
+        std::fs::read_to_string(&backup)
+            .expect("backup")
+            .contains("b-own")
+    );
+    // B renews (the agent rotated its refresh token): A takes it.
+    b.sign_in("codex", RENEWED);
+    b.round(&cloud).await.expect("b pushes");
+    a.round(&cloud).await.expect("a pulls");
+    assert_eq!(a.sign_in_text("codex").as_deref(), Some(RENEWED));
+    assert_eq!(cloud.items.lock().unwrap()["codex"].version, 2);
+    // Another renewal reaches B: its backup still holds its own sign-in from before sync.
+    a.sign_in(
+        "codex",
+        r#"{"tokens":{"refresh_token":"rt-do-not-leak-4"}}"#,
+    );
+    a.round(&cloud).await.expect("a pushes");
+    b.round(&cloud).await.expect("b pulls");
+    assert!(
+        std::fs::read_to_string(&backup)
+            .expect("backup")
+            .contains("b-own")
+    );
+    // State, status and debug output never hold the sign-in or the private key.
+    let saved = serde_json::to_string(&a.state).expect("state");
+    let shown = view(&a.state, &a.files, false).to_string();
+    let debug = format!("{:?}", a.state);
+    assert!(!debug.contains(&a.state.private));
+    for text in [saved, shown, debug] {
+        assert!(!text.contains("rt-do-not-leak"));
+    }
+}
+
+#[tokio::test]
+async fn hosts_in_step_stay_in_step_without_publishing_again() {
+    let cloud = FakeCloud::default();
+    let (mut a, mut b, mut c) = (Host::new(A), Host::new(B), Host::new(C));
+    a.sign_in("codex", SECRET);
+    for host in [&mut a, &mut b, &mut c] {
+        host.round(&cloud).await.expect("listed");
+    }
+    // A and B approve each other; B also approves C, which A does not.
+    a.approve(&cloud, B);
+    b.approve(&cloud, A);
+    b.approve(&cloud, C);
+    c.approve(&cloud, B);
+    for _ in 0..4 {
+        a.round(&cloud).await.expect("a");
+        b.round(&cloud).await.expect("b");
+        c.round(&cloud).await.expect("c");
+    }
+    assert_eq!(b.sign_in_text("codex").as_deref(), Some(SECRET));
+    assert_eq!(cloud.items.lock().unwrap()["codex"].version, 1);
+    let publishes = cloud.publishes.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(publishes, 3, "each host lists its key once");
+    // A host that lost its record of publishing sends again once, then settles.
+    a.state.synced.clear();
+    for _ in 0..3 {
+        a.round(&cloud).await.expect("a");
+        b.round(&cloud).await.expect("b");
+    }
+    assert_eq!(cloud.items.lock().unwrap()["codex"].version, 2);
+}
+
+#[tokio::test]
+async fn compare_and_swap_keeps_the_first_renewal_and_the_loser_takes_it() {
+    let cloud = FakeCloud::default();
+    let (mut a, mut b) = (Host::new(A), Host::new(B));
+    a.sign_in("codex", SECRET);
+    a.round(&cloud).await.expect("a");
+    b.round(&cloud).await.expect("b");
+    a.approve(&cloud, B);
+    b.approve(&cloud, A);
+    a.round(&cloud).await.expect("a pushes v1");
+    b.round(&cloud).await.expect("b pulls v1");
+    // Both renew before either syncs: A lands first, so B's write is refused.
+    a.sign_in("codex", RENEWED);
+    b.sign_in("codex", r#"{"tokens":{"refresh_token":"b-late"}}"#);
+    a.round(&cloud).await.expect("a pushes v2");
+    let b_row = ItemRow {
+        version: 2,
+        ..cloud.items.lock().unwrap()["codex"].clone()
+    };
+    assert!(
+        !cloud.put(&b_row, 1).await.expect("cas"),
+        "stale version refused"
+    );
+    b.round(&cloud).await.expect("b round");
+    assert_eq!(b.sign_in_text("codex").as_deref(), Some(RENEWED));
+    assert_eq!(cloud.items.lock().unwrap()["codex"].version, 2);
+}
+
+#[tokio::test]
+async fn removed_or_rekeyed_hosts_lose_approval_and_their_envelopes() {
+    let cloud = FakeCloud::default();
+    let (mut a, mut b) = (Host::new(A), Host::new(B));
+    a.sign_in("codex", SECRET);
+    a.round(&cloud).await.expect("a");
+    b.round(&cloud).await.expect("b");
+    a.approve(&cloud, B);
+    b.approve(&cloud, A);
+    a.round(&cloud).await.expect("push");
+    assert!(
+        cloud.items.lock().unwrap()["codex"]
+            .envelopes
+            .contains_key(B)
+    );
+    // B turns sync off: its key and envelopes leave the account, and A forgets its approval.
+    apply_settings(&mut b.state, Some(false), None).expect("off");
+    b.round(&cloud).await.expect("b leaves");
+    assert!(!cloud.hosts.lock().unwrap().contains_key(B));
+    assert!(
+        !cloud.items.lock().unwrap()["codex"]
+            .envelopes
+            .contains_key(B)
+    );
+    a.round(&cloud).await.expect("a");
+    assert!(!a.state.peers.contains_key(B));
+    // A host that comes back with another key is not trusted until approved again.
+    let mut b2 = Host::new(B);
+    b2.round(&cloud).await.expect("b2");
+    a.sign_in("codex", RENEWED);
+    a.round(&cloud).await.expect("a");
+    assert!(
+        !cloud.items.lock().unwrap()["codex"]
+            .envelopes
+            .contains_key(B)
+    );
+    // Removed from the account and listed again with the same key: approval is gone too.
+    let mut c = Host::new(B);
+    c.round(&cloud).await.expect("c");
+    a.approve(&cloud, B);
+    let pinned = a.state.peers[B].clone();
+    let key = cloud.hosts.lock().unwrap()[B].public_key.clone();
+    cloud.remove(B).await.expect("removed");
+    cloud
+        .publish(B, &key, &["codex".to_owned()])
+        .await
+        .expect("listed again");
+    a.round(&cloud).await.expect("a");
+    assert!(!a.state.peers.contains_key(B), "{pinned} was dropped");
+}
+
+#[tokio::test]
+async fn an_envelope_from_an_unapproved_host_or_a_swapped_key_is_never_written() {
+    let cloud = FakeCloud::default();
+    let (mut a, mut b) = (Host::new(A), Host::new(B));
+    b.sign_in("codex", SECRET);
+    a.round(&cloud).await.expect("a");
+    b.round(&cloud).await.expect("b");
+    b.approve(&cloud, A);
+    b.round(&cloud).await.expect("b pushes to a");
+    // A did not approve B: it waits and writes nothing.
+    a.round(&cloud).await.expect("a");
+    assert_eq!(a.sign_in_text("codex"), None);
+    // A approved a key the server later swapped: the envelope does not open.
+    let swapped = {
+        let mut hosts = cloud.hosts.lock().unwrap();
+        let b_row = hosts.get_mut(B).expect("b");
+        b_row.public_key = sealing::public_key_hex([42; 32]);
+        b_row.pin()
+    };
+    a.state.peers.insert(B.into(), swapped);
+    a.round(&cloud).await.expect("a");
+    assert_eq!(a.sign_in_text("codex"), None);
+}
+
+#[tokio::test]
+async fn signed_out_hosts_stay_signed_out_and_a_missing_table_is_reported() {
+    let cloud = FakeCloud::default();
+    let (mut a, mut b) = (Host::new(A), Host::new(B));
+    a.sign_in("codex", SECRET);
+    a.round(&cloud).await.expect("a");
+    b.round(&cloud).await.expect("b");
+    a.approve(&cloud, B);
+    b.approve(&cloud, A);
+    a.round(&cloud).await.expect("push");
+    b.round(&cloud).await.expect("pull");
+    std::fs::remove_file(b.path("codex")).expect("sign out");
+    a.sign_in("codex", RENEWED);
+    a.round(&cloud).await.expect("push");
+    b.round(&cloud).await.expect("b");
+    assert_eq!(b.sign_in_text("codex"), None);
+    let empty = FakeCloud {
+        not_set_up: true,
+        ..FakeCloud::default()
+    };
+    assert_eq!(Host::new(A).round(&empty).await, Err(CloudError::NotSetUp));
+}
+
+#[test]
+fn every_agent_has_a_sign_in_file_or_a_reason_and_a_bad_file_is_never_sent_or_written() {
+    let host = Host::new(A);
+    for item in ITEMS {
+        assert_eq!(host.files.read(item), Ok(None));
+        host.sign_in(item, "{\"partial\":");
+        assert!(
+            host.files.read(item).is_err(),
+            "{item}: half-written file is skipped"
+        );
+    }
+    assert!(host.files.write("codex", b"not json").is_err());
+    assert!(
+        Host::new(B)
+            .files
+            .write("opencode", SECRET.as_bytes())
+            .is_ok()
+    );
+    let current = Files::current();
+    for item in ITEMS {
+        let path = current.path(item);
+        match item {
+            "antigravity" => assert_eq!(path, Err(ANTIGRAVITY_KEYRING)),
+            "claude-code" if cfg!(target_os = "macos") => assert_eq!(path, Err(CLAUDE_KEYCHAIN)),
+            "codex" => {}
+            _ => assert!(path.is_ok(), "{item}"),
+        }
+    }
+    // Codex in keyring mode keeps no auth.json: nothing to sync.
+    let codex = tempfile::tempdir().expect("codex home");
+    assert!(codex_uses_file(codex.path()));
+    for (config, file) in [
+        ("model = \"x\"\n", true),
+        ("cli_auth_credentials_store = \"file\"\n", true),
+        ("cli_auth_credentials_store = \"keyring\" # safer\n", false),
+        ("cli_auth_credentials_store='auto'\n", false),
+        (
+            "[profiles.x]\ncli_auth_credentials_store = \"keyring\"\n",
+            true,
+        ),
+    ] {
+        std::fs::write(codex.path().join("config.toml"), config).expect("config");
+        assert_eq!(codex_uses_file(codex.path()), file, "{config}");
+    }
+}
+
+/// An SSH machine's files, as the read and write scripts would leave them.
+#[derive(Default)]
+struct FakeMachine {
+    files: Shared<BTreeMap<String, Vec<u8>>>,
+    backups: Shared<BTreeMap<String, Vec<u8>>>,
+    offline: bool,
+    reads: std::sync::atomic::AtomicU64,
+}
+
+impl Machine for FakeMachine {
+    async fn read(&self, item: &str) -> Result<Option<Vec<u8>>, MachineError> {
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.offline {
+            return Err(MachineError::Unreachable("not reachable.".into()));
+        }
+        Ok(self.files.lock().unwrap().get(item).cloned())
+    }
+    async fn write(&self, item: &str, bytes: &[u8]) -> Result<(), MachineError> {
+        if let Some(old) = self
+            .files
+            .lock()
+            .unwrap()
+            .insert(item.into(), bytes.to_vec())
+        {
+            self.backups
+                .lock()
+                .unwrap()
+                .entry(item.into())
+                .or_insert(old);
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn ssh_machines_get_this_computers_sign_in_and_send_back_their_renewals() {
+    let mut a = Host::new(A);
+    let machine = FakeMachine::default();
+    machine
+        .files
+        .lock()
+        .unwrap()
+        .insert("codex".into(), b"{\"old\":1}".to_vec());
+    a.sign_in("codex", SECRET);
+    assert_eq!(
+        machine_round(&mut a.state, &a.files, "vm", &machine).await,
+        "In step."
+    );
+    assert_eq!(machine.files.lock().unwrap()["codex"], SECRET.as_bytes());
+    assert_eq!(machine.backups.lock().unwrap()["codex"], b"{\"old\":1}");
+    // In step: nothing is written again.
+    machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    // The agent on the machine renewed: this computer takes it (and sends it to its hosts).
+    machine
+        .files
+        .lock()
+        .unwrap()
+        .insert("codex".into(), RENEWED.as_bytes().to_vec());
+    machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    assert_eq!(a.sign_in_text("codex").as_deref(), Some(RENEWED));
+    // Renewed here: written there.
+    a.sign_in("codex", SECRET);
+    machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    assert_eq!(machine.files.lock().unwrap()["codex"], SECRET.as_bytes());
+    // A half-written file there is left for the agent to finish, not overwritten.
+    machine
+        .files
+        .lock()
+        .unwrap()
+        .insert("codex".into(), b"{\"tok".to_vec());
+    let note = machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    assert!(note.contains("not complete"), "{note}");
+    assert_eq!(machine.files.lock().unwrap()["codex"], b"{\"tok");
+}
+
+#[tokio::test]
+async fn ssh_sync_never_signs_either_side_back_in_and_stops_at_an_offline_machine() {
+    let mut a = Host::new(A);
+    apply_settings(
+        &mut a.state,
+        None,
+        Some(&[json!("codex"), json!("opencode")]),
+    )
+    .expect("items");
+    let machine = FakeMachine::default();
+    a.sign_in("codex", SECRET);
+    machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    // Signed out there: left signed out.
+    machine.files.lock().unwrap().remove("codex");
+    let note = machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    assert!(note.contains("signed out there"), "{note}");
+    assert!(!machine.files.lock().unwrap().contains_key("codex"));
+    // Signed out here while the machine renews: neither side changes.
+    machine
+        .files
+        .lock()
+        .unwrap()
+        .insert("codex".into(), RENEWED.as_bytes().to_vec());
+    a.state
+        .ssh
+        .get_mut("vm")
+        .expect("vm")
+        .insert("codex".into(), digest(SECRET.as_bytes()));
+    std::fs::remove_file(a.path("codex")).expect("sign out here");
+    let note = machine_round(&mut a.state, &a.files, "vm", &machine).await;
+    assert!(note.contains("signed out on this computer"), "{note}");
+    assert_eq!(a.sign_in_text("codex"), None);
+    // Offline: one attempt, then the rest of its round is skipped.
+    let offline = FakeMachine {
+        offline: true,
+        ..FakeMachine::default()
+    };
+    a.sign_in("codex", SECRET);
+    a.sign_in("opencode", SECRET);
+    machine_round(&mut a.state, &a.files, "down", &offline).await;
+    assert_eq!(offline.reads.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn ssh_read_output_is_taken_between_its_marks() {
+    let output = b"Welcome to the VM\n\x1eNOYCE-SIGN-IN\x1e{\"a\":1}\x1eNOYCE-END\x1ebye\n";
+    assert_eq!(between_marks(output), Some(&b"{\"a\":1}"[..]));
+    assert_eq!(between_marks(b"{\"a\":1}"), None);
+    assert_eq!(between_marks(b"\x1eNOYCE-SIGN-IN\x1e{\"a\""), None);
+}
+
+/// Runs the SSH scripts with `sh` in a temp home (never the real one).
+#[cfg(unix)]
+fn run_script(home: &Path, script: &str, args: &[&str], stdin: &[u8]) -> (i32, Vec<u8>) {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .arg("sh")
+        .args(args)
+        .env("HOME", home)
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("XDG_DATA_HOME")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("sh");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin)
+        .expect("write");
+    let out = child.wait_with_output().expect("wait");
+    (out.status.code().unwrap_or(-1), out.stdout)
+}
+
+#[cfg(unix)]
+#[test]
+fn ssh_scripts_write_whole_files_keep_the_first_backup_and_read_between_marks() {
+    let home = tempfile::tempdir().expect("home");
+    let auth = home.path().join(".codex").join("auth.json");
+    let backup = home.path().join(".codex").join("auth.json.noyce-backup");
+    let write = |bytes: &[u8], size: usize| {
+        run_script(
+            home.path(),
+            &write_script("codex"),
+            &[&size.to_string()],
+            bytes,
+        )
+        .0
+    };
+    assert_eq!(
+        run_script(home.path(), &read_script("codex"), &[], b"").0,
+        3
+    );
+    assert_eq!(write(SECRET.as_bytes(), SECRET.len()), 0);
+    assert_eq!(std::fs::read(&auth).expect("auth"), SECRET.as_bytes());
+    assert!(!backup.exists(), "nothing to back up yet");
+    assert_eq!(write(RENEWED.as_bytes(), RENEWED.len()), 0);
+    assert_eq!(write(b"{\"third\":3}", 11), 0);
+    assert_eq!(std::fs::read(&backup).expect("backup"), SECRET.as_bytes());
+    // Cut off on the way (fewer bytes than sent): the file is left as it was.
+    assert_eq!(write(b"{\"cut", 40), 5);
+    assert_eq!(std::fs::read(&auth).expect("auth"), b"{\"third\":3}");
+    assert!(
+        std::fs::read_dir(auth.parent().expect("dir"))
+            .expect("dir")
+            .all(|e| !e
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .contains("noyce-tmp"))
+    );
+    let (code, out) = run_script(home.path(), &read_script("codex"), &[], b"");
+    assert_eq!(code, 0);
+    assert_eq!(between_marks(&out), Some(&b"{\"third\":3}"[..]));
+    if let Ok(meta) = std::fs::metadata(&auth) {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(meta.permissions().mode() & 0o077, 0, "owner only");
+    }
+    // Codex set to the keyring, and Antigravity: not a file there.
+    std::fs::write(
+        home.path().join(".codex").join("config.toml"),
+        "cli_auth_credentials_store = \"keyring\"\n",
+    )
+    .expect("config");
+    assert_eq!(
+        run_script(home.path(), &read_script("codex"), &[], b"").0,
+        4
+    );
+    assert_eq!(write(SECRET.as_bytes(), SECRET.len()), 4);
+    assert_eq!(
+        run_script(home.path(), &read_script("antigravity"), &[], b"").0,
+        4
+    );
+    assert!(remote_file("claude-code").contains("Darwin ] && exit 4"));
+}
+
+#[test]
+fn settings_refuse_unknown_agents_and_a_new_key_starts_clean() {
+    let mut state = State {
+        owner: USER.into(),
+        ..State::default()
+    };
+    assert!(apply_settings(&mut state, None, Some(&[json!("aider")])).is_err());
+    assert!(state.private.is_empty(), "off: no key yet");
+    apply_settings(
+        &mut state,
+        Some(true),
+        Some(&[json!("claude-code"), json!("opencode")]),
+    )
+    .expect("on");
+    assert!(private_key(&state).is_some());
+    assert_eq!(state.items.len(), 2);
+}
+
+#[test]
+fn signing_out_keeps_sync_and_another_account_starts_over_with_a_new_key() {
+    let mut state = State::default();
+    apply_settings(&mut state, Some(true), Some(&[json!("codex")])).expect("on while signed out");
+    state.ssh.entry("vm".into()).or_default();
+    let key = state.private.clone();
+    // The first sign-in adopts what was set up while signed out.
+    adopt_owner(&mut state, USER);
+    assert_eq!(
+        (state.owner.as_str(), state.private.as_str()),
+        (USER, key.as_str())
+    );
+    state.peers.insert(B.into(), "pin".into());
+    state.published = true;
+    // Signed out: nothing changes.
+    let kept = state.clone();
+    adopt_owner(&mut state, "");
+    assert_eq!(state, kept);
+    // Another account: choices stay, the key and approvals do not.
+    adopt_owner(&mut state, "another-account");
+    assert_eq!(state.owner, "another-account");
+    assert!(state.enabled && state.items.contains("codex") && state.ssh.contains_key("vm"));
+    assert!(state.peers.is_empty() && !state.published);
+    assert!(private_key(&state).is_some() && state.private != key);
+}
+
+#[test]
+fn approval_needs_the_fingerprint_the_person_compared() {
+    let mut state = State {
+        owner: USER.into(),
+        host_id: A.into(),
+        ..State::default()
+    };
+    let row = HostRow {
+        id: B.into(),
+        name: "VM".into(),
+        public_key: sealing::public_key_hex([2; 32]),
+        items: vec!["codex".into()],
+        since: "t1".into(),
+    };
+    let shown = sealing::fingerprint(USER, B, &row.public_key);
+    // The server swapped the key between showing the code and the click: refused.
+    let swapped = HostRow {
+        public_key: sealing::public_key_hex([7; 32]),
+        ..row.clone()
+    };
+    assert!(approve(&mut state, std::slice::from_ref(&swapped), B, &shown).is_err());
+    assert!(approve(&mut state, std::slice::from_ref(&row), A, &shown).is_err());
+    assert!(state.peers.is_empty());
+    approve(&mut state, std::slice::from_ref(&row), B, &shown).expect("approve");
+    assert_eq!(state.peers[B], row.pin());
+}
+
+/// Records every log event's fields, to check that no sign-in ever reaches the log.
+struct Capture(Arc<StdMutex<String>>);
+
+impl tracing::Subscriber for Capture {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Fields<'a>(&'a mut String);
+        impl tracing::field::Visit for Fields<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.push_str(&format!("{}={value:?} ", field.name()));
+            }
+        }
+        if let Ok(mut log) = self.0.lock() {
+            event.record(&mut Fields(&mut log));
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[tokio::test]
+async fn no_sign_in_reaches_the_log_on_success_or_failure() {
+    let log = Arc::new(StdMutex::new(String::new()));
+    let _guard = tracing::subscriber::set_default(Capture(Arc::clone(&log)));
+    tracing::warn!(probe = "capture works");
+    let cloud = FakeCloud::default();
+    let (mut a, mut b) = (Host::new(A), Host::new(B));
+    a.sign_in("codex", SECRET);
+    a.round(&cloud).await.expect("a");
+    b.round(&cloud).await.expect("b");
+    a.approve(&cloud, B);
+    b.approve(&cloud, A);
+    a.round(&cloud).await.expect("push");
+    // A tampered envelope, a half-written file and an SSH write all fail or pass quietly.
+    if let Some(row) = cloud.items.lock().unwrap().get_mut("codex") {
+        row.envelopes
+            .get_mut(B)
+            .expect("b")
+            .ciphertext
+            .replace_range(0..4, "ffff");
+    }
+    b.round(&cloud).await.expect("b");
+    b.sign_in(
+        "codex",
+        "{\"tokens\":{\"refresh_token\":\"rt-do-not-leak-3\"",
+    );
+    b.round(&cloud).await.expect("b");
+    machine_round(&mut a.state, &a.files, "vm", &FakeMachine::default()).await;
+    let text = log.lock().expect("log").clone();
+    assert!(text.contains("capture works"));
+    assert!(!text.contains("rt-do-not-leak"), "{text}");
+}
