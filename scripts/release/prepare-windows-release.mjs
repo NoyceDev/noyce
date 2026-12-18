@@ -5,7 +5,8 @@
 // authenticated gh and NOYCE_UPDATE_PUBLIC_KEY set. It pushes the branch release/vX.Y.Z at HEAD, starts
 // release-build.yml (the files that ship), ci.yml (package=true: every test, and the smoke and e2e tests of the same
 // packages) and npm-release-build.yml on it, checks each run builds HEAD, and deletes the branch when it stops; or it
-// reuses the runs given with --package-run, --ci-run and --npm-run that built HEAD. It waits for all three to pass
+// reuses the runs given with --package-run, --ci-run and --npm-run that built HEAD (and deletes a branch an earlier
+// prepare left). Stopped by Ctrl-C or SIGTERM, it cancels the runs it started and deletes the branch. It waits for all three to pass
 // (the first failed job stops it and cancels the runs that have not passed),
 // checks the Windows x64 and arm64 noyce.exe embed the update public key, and copies the Windows
 // files from the release-build.yml run into web/public/downloads: Noyce-Setup.exe, Noyce-Setup-arm64.exe,
@@ -20,6 +21,7 @@
 // Usage: node scripts/release/prepare-windows-release.mjs [--package-run <id> --ci-run <id> --npm-run <id>] [--dry-run]
 import { execFileSync } from 'node:child_process';
 import { cpSync, readFileSync, rmSync } from 'node:fs';
+import { constants } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunsBuilt, prepareFailureHint, RUN_WORKFLOWS, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRuns, npmState, releaseState } from './release-runs.mjs';
@@ -45,14 +47,33 @@ const reuse = Object.keys(runs).length > 0;
 let started = false;
 // Set once every run passed: from then on they are not running, so reusing them cannot help by itself.
 let passed = false;
-// The branch the runs are started on, once pushed; deleted when prepare stops.
+// The branch the runs are started on, once the version is known; deleted when prepare stops, however it stops.
 let branch;
+const deleteBranch = () => {
+  if (!branch) return;
+  try { git(['push', 'origin', `:refs/heads/${branch}`]); } catch (error) {
+    if (!/does not exist/.test(error.stderr)) console.error(`Could not delete ${branch}; run: git push origin :refs/heads/${branch}`);
+  }
+};
+// A signal skips finally. Handled between polls; while gh runs, Ctrl-C stops gh too, so prepare stops at once anyway.
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    if (!reuse && !passed) {
+      for (const id of Object.values(runs)) {
+        try { execFileSync('gh', ['run', 'cancel', id], { cwd: root, stdio: 'ignore' }); console.error(`Cancelled run ${id}.`); } catch { console.error(`Could not cancel run ${id}; run: gh run cancel ${id}`); }
+      }
+    }
+    deleteBranch();
+    process.exit(128 + constants.signals[signal]);
+  });
+}
 try {
   const dryRun = process.argv.includes('--dry-run');
   if (reuse && Object.keys(runs).length !== flags.length) throw new Error(`Pass all of ${flags.join(', ')}, or none.`);
   const key = updatePublicKey();
   const { version } = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8'));
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
+  if (!dryRun) branch = `release/v${version}`;
   // latest.json and the Android console bundle are made from this checkout, so it must be the commit CI builds.
   const commit = git(['rev-parse', 'HEAD']);
   // finish rewrites the npm shim's tracked notices copy; a finish that stopped early leaves it changed.
@@ -77,8 +98,8 @@ try {
   } else {
     if (!reuse) {
       // A dispatched run builds its branch's head, and main may have moved on since the merge: start them on a branch at HEAD.
-      git(['push', 'origin', `${commit}:refs/heads/release/v${version}`]);
-      branch = `release/v${version}`;
+      // Forced: a branch an earlier prepare left at another commit (a kill, a failed delete) must not stop this one.
+      git(['push', 'origin', `+${commit}:refs/heads/${branch}`]);
       for (const flag of flags) {
         // A run started for this release is cancelled with the new one if the branch moves.
         const run = startRun(RUN_WORKFLOWS[flag], branch, commit, flag === '--ci-run' ? ['package=true'] : [], Object.values(runs));
@@ -90,7 +111,7 @@ try {
     log(`${named()} build ${commit}; waiting for all three to pass (about an hour)`);
     // The files that ship, every test on the release commit, and the npm binaries: all must pass before the tag,
     // since finish runs after it. The first failed job cancels the runs still going.
-    const attempts = waitForReleaseRuns(runs);
+    const attempts = await waitForReleaseRuns(runs);
     passed = true;
 
     // The Windows artifacts land here; a run killed before its finally left it, so clear it now.
@@ -116,11 +137,10 @@ try {
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Preparing the Windows release failed.');
-  for (const line of prepareFailureHint(error, { runs, started, passed })) console.error(line);
+  // A gh that Ctrl-C stopped: the signal handler cancels the runs next, so offering to reuse them would mislead.
+  if (!error?.signal) for (const line of prepareFailureHint(error, { runs, started, passed })) console.error(line);
   process.exitCode = 1;
 } finally {
   // Runs check out their commit, so they and their re-runs do not need the branch.
-  if (branch) {
-    try { git(['push', 'origin', `:refs/heads/${branch}`]); } catch { console.error(`Could not delete ${branch}; run: git push origin :refs/heads/${branch}`); }
-  }
+  deleteBranch();
 }

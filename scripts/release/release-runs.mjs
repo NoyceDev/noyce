@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 // Every ci.yml job gates a release except those with continue-on-error, which cannot fail the run.
@@ -290,11 +291,11 @@ export function parseRunAttempt(value, flag) {
 
 /**
  * Polls the runs (RUN_WORKFLOWS flag to run id) together every 30 s, for up to 2 hours, until each has passed every
- * gating job (all but the report-only ones), and returns the attempt each passed on, by flag. On the first failed job it
- * cancels every run that has not passed, so none builds on for an hour, and throws a RunFailedError naming them.
+ * gating job (all but the report-only ones), and resolves to the attempt each passed on, by flag. On the first failed job
+ * it cancels every run that has not passed, so none builds on for an hour, and rejects with a RunFailedError naming them.
  * gh run view lists all of a run's jobs.
  */
-export function waitForReleaseRuns(runs, attempts = 240, wait = sleep,
+export async function waitForReleaseRuns(runs, attempts = 240, wait = delay,
   view = (id) => JSON.parse(gh(['run', 'view', id, '--json', 'status,conclusion,jobs,attempt'])), cancel = (id) => gh(['run', 'cancel', id])) {
   const named = ([flag, id]) => `${RUN_WORKFLOWS[flag]} run ${id}`;
   for (let attempt = 0; attempt < attempts; attempt++) {
@@ -319,7 +320,8 @@ export function waitForReleaseRuns(runs, attempts = 240, wait = sleep,
       const why = failed.map(({ flag, id, run }) => `${named([flag, id])}: ${failedJobs(run.jobs).map((job) => `${job.name} (${job.conclusion})`).join(', ')}`);
       throw new RunFailedError(open.map(({ id }) => id), `Did not pass: ${why.join('; ')}. ${notes.join(' ')}`.trim());
     }
-    wait(30_000);
+    // Awaited, so prepare's signal handler can run between polls.
+    await wait(30_000);
   }
   throw new Error(`The runs had not finished after 2 hours; check them with: ${Object.values(runs).map((id) => `gh run view ${id}`).join(', ')}`);
 }

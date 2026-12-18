@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { clearTimeout, setTimeout } from 'node:timers';
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -53,18 +55,18 @@ const built = {
 // Runs 11, 33 and 22 as `views` says, each list of views read one per poll; the last view repeats.
 const viewer = (views) => (id) => (views[id].length > 1 ? views[id].shift() : views[id][0]);
 
-test('waitForReleaseRuns says a package=false run built no packages instead of suggesting a rerun', () => {
+test('waitForReleaseRuns says a package=false run built no packages instead of suggesting a rerun', async () => {
   // GitHub lists a skipped reusable workflow call as the calling job alone.
   const ci = { status: 'completed', conclusion: 'success', jobs: [job('rustfmt'), job('release build', 'completed', 'skipped'), job('desktop smoke (macOS ${{ matrix.arch }})', 'completed', 'skipped')] };
   const cancelled = [];
-  assert.throws(() => waitForReleaseRuns(runs, 1, () => {}, viewer({ ...Object.fromEntries(Object.entries(built).map(([id, run]) => [id, [run]])), 33: [ci] }), (id) => cancelled.push(id)),
+  await assert.rejects(waitForReleaseRuns(runs, 1, () => {}, viewer({ ...Object.fromEntries(Object.entries(built).map(([id, run]) => [id, [run]])), 33: [ci] }), (id) => cancelled.push(id)),
     (error) => !(error instanceof RunFailedError) && /Run 33 is not a package=true run/.test(error.message));
   assert.deepEqual(cancelled, []);
 });
 
-test('waitForReleaseRuns polls the three runs together until all pass, and returns the attempt each passed on', () => {
+test('waitForReleaseRuns polls the three runs together until all pass, and returns the attempt each passed on', async () => {
   let waits = 0;
-  const passed = waitForReleaseRuns(runs, 5, () => waits++, viewer({
+  const passed = await waitForReleaseRuns(runs, 5, () => waits++, viewer({
     11: [{ status: 'in_progress', jobs: [job('native archive (x86_64-unknown-linux-gnu)', 'in_progress', '')] }, built[11]],
     33: [{ status: 'in_progress', jobs: packaged.slice(0, 4) }, { status: 'in_progress', jobs: packaged.slice(0, 4) }, built[33]],
     22: [built[22]],
@@ -72,15 +74,15 @@ test('waitForReleaseRuns polls the three runs together until all pass, and retur
   assert.equal(waits, 2);
   // finish refuses a run on any other attempt; the ci.yml run passed on its re-run.
   assert.deepEqual(passed, { '--package-run': '1', '--ci-run': '2', '--npm-run': '1' });
-  assert.throws(() => waitForReleaseRuns(runs, 2, () => {}, viewer({ 11: [built[11]], 33: [{ status: 'in_progress', jobs: packaged.slice(0, 4) }], 22: [built[22]] })),
+  await assert.rejects(waitForReleaseRuns(runs, 2, () => {}, viewer({ 11: [built[11]], 33: [{ status: 'in_progress', jobs: packaged.slice(0, 4) }], 22: [built[22]] })),
     /had not finished after 2 hours; check them with: gh run view 11, gh run view 33, gh run view 22/);
 });
 
-test('waitForReleaseRuns stops at the first failed job and cancels every run not yet passed', () => {
+test('waitForReleaseRuns stops at the first failed job and cancels every run not yet passed', async () => {
   // A ci.yml test fails within minutes while the release build has most of an hour to go.
   const cancelled = [];
   let waits = 0;
-  assert.throws(() => waitForReleaseRuns(runs, 5, () => waits++, viewer({
+  await assert.rejects(waitForReleaseRuns(runs, 5, () => waits++, viewer({
     11: [{ status: 'in_progress', jobs: [job('desktop package (macos-15 / arm64)', 'in_progress', '')] }],
     33: [{ status: 'in_progress', jobs: [job('web lint, typecheck and tests', 'completed', 'failure'), job('release build / native archive (x86_64-apple-darwin)', 'in_progress', '')] }],
     22: [built[22]],
@@ -89,16 +91,16 @@ test('waitForReleaseRuns stops at the first failed job and cancels every run not
   assert.equal(waits, 0);
   assert.deepEqual(cancelled, ['11', '33']);
   // A finished failed run needs no cancel, and one that cannot be cancelled says how.
-  assert.throws(() => waitForReleaseRuns(runs, 5, () => {}, viewer({
+  await assert.rejects(waitForReleaseRuns(runs, 5, () => {}, viewer({
     11: [{ status: 'completed', jobs: [job('native archive (aarch64-apple-darwin)', 'completed', 'failure')] }],
     33: [{ status: 'in_progress', jobs: packaged.slice(0, 4) }],
     22: [{ status: 'in_progress', jobs: [] }],
   }), () => { throw new Error('gh failed'); }), (error) => error.runIds.join() === '11,33,22'
     && /^Did not pass: release-build\.yml run 11: native archive \(aarch64-apple-darwin\) \(failure\)\. Could not cancel run 33; run: gh run cancel 33 Could not cancel run 22/.test(error.message));
   // A run that finished without the jobs it must run is not retried.
-  assert.throws(() => waitForReleaseRuns(runs, 5, () => {}, viewer({ 11: [{ status: 'completed', conclusion: 'failure', jobs: [] }], 33: [built[33]], 22: [built[22]] }), () => {}),
+  await assert.rejects(waitForReleaseRuns(runs, 5, () => {}, viewer({ 11: [{ status: 'completed', conclusion: 'failure', jobs: [] }], 33: [built[33]], 22: [built[22]] }), () => {}),
     (error) => !(error instanceof RunFailedError) && /release-build\.yml run 11 ended as failure without the jobs it must run; start a new one\.$/.test(error.message));
-  assert.throws(() => waitForReleaseRuns(runs, 5, () => {}, viewer({ 11: [built[11]], 33: [{ status: 'completed', conclusion: 'success', jobs: [job('rustfmt')] }], 22: [built[22]] }), () => {}),
+  await assert.rejects(waitForReleaseRuns(runs, 5, () => {}, viewer({ 11: [built[11]], 33: [{ status: 'completed', conclusion: 'success', jobs: [job('rustfmt')] }], 22: [built[22]] }), () => {}),
     /ci\.yml run 33 ended as success without the jobs it must run; start a new one with package=true\./);
 });
 
@@ -499,47 +501,99 @@ test('parseRunAttempt takes the <id>@<attempt> prepare prints and nothing else',
   }
 });
 
-test('prepare starts the runs on a release branch at HEAD when main has moved on, and deletes the branch', { skip: process.platform === 'win32' }, () => {
-  // Stand-in git and gh: main moved past the release commit; the three runs pass; the download then fails.
-  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
+// Stand-in git and gh for prepare: main moved past the release commit; runs 11, 33 and 22 are as `run` gives
+// (passed by default); the download fails. `remoteBranch` is false when origin has no release branch to delete.
+function prepareStandIn(dir, { run = { status: 'completed', conclusion: 'success' }, remoteBranch = true } = {}) {
   const commit = 'a'.repeat(40);
-  const { version } = JSON.parse(readFileSync(new URL('../../web/package.json', import.meta.url), 'utf8'));
+  const names = { 11: 'Release build', 33: 'CI', 22: 'Npm additional release targets' };
   const jobs = { 11: ['native archive (x86_64-unknown-linux-gnu)', 'desktop package (windows-latest / x64)'], 33: packaged.map(({ name }) => name), 22: ['npm binary (win32-arm64)'] };
-  try {
-    for (const [id, names] of Object.entries(jobs)) writeFileSync(path.join(dir, `view-${id}.json`), JSON.stringify({ status: 'completed', conclusion: 'success', attempt: 1, jobs: names.map((name) => job(name)) }));
-    writeFileSync(path.join(dir, 'git'), `#!/bin/sh
+  for (const [id, list] of Object.entries(jobs)) {
+    writeFileSync(path.join(dir, `view-${id}.json`), JSON.stringify({ databaseId: Number(id), headSha: commit, url: 'u', workflowName: names[id], attempt: 1, ...run, jobs: run.status === 'completed' ? list.map((name) => job(name)) : [] }));
+  }
+  writeFileSync(path.join(dir, 'git'), `#!/bin/sh
 echo "git $*" >> "${dir}/calls"
 case "$*" in
   "rev-parse HEAD") echo ${commit} ;;
   *refs/heads/main*) printf '${'b'.repeat(40)}\trefs/heads/main\n' ;;
+  "push origin :refs/heads/"*) ${remoteBranch ? 'true' : `echo "error: unable to delete '\${3#:refs/heads/}': remote ref does not exist" >&2; exit 1`} ;;
 esac
 `);
-    writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+  writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
 echo "gh $*" >> "${dir}/calls"
 case "$1 $2" in
   "release view") echo 'release not found' >&2; exit 1 ;;
   "run list") echo '[]' ;;
   "workflow run") case "$3" in release-build.yml) id=11 ;; ci.yml) id=33 ;; *) id=22 ;; esac; echo "https://github.com/o/r/actions/runs/$id" ;;
-  "run view") case "$5" in databaseId*) echo "{\\"databaseId\\":$3,\\"headSha\\":\\"${commit}\\",\\"url\\":\\"u\\"}" ;; *) cat "${dir}/view-$3.json" ;; esac ;;
+  "run view") cat "${dir}/view-$3.json" ;;
   "run download") exit 1 ;;
 esac
 `);
-    chmodSync(path.join(dir, 'git'), 0o755);
-    chmodSync(path.join(dir, 'gh'), 0o755);
-    const { status, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL('./prepare-windows-release.mjs', import.meta.url))], {
-      encoding: 'utf8', env: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, TMPDIR: dir, NOYCE_UPDATE_PUBLIC_KEY: 'a'.repeat(64) },
-    });
+  chmodSync(path.join(dir, 'git'), 0o755);
+  chmodSync(path.join(dir, 'gh'), 0o755);
+  return {
+    commit,
+    args: [fileURLToPath(new URL('./prepare-windows-release.mjs', import.meta.url))],
+    env: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, TMPDIR: dir, NOYCE_UPDATE_PUBLIC_KEY: 'a'.repeat(64) },
+    calls: () => readFileSync(path.join(dir, 'calls'), 'utf8'),
+  };
+}
+const releaseBranch = () => `release/v${JSON.parse(readFileSync(new URL('../../web/package.json', import.meta.url), 'utf8')).version}`;
+
+test('prepare starts the runs on a release branch at HEAD when main has moved on, and deletes the branch', { skip: process.platform === 'win32' }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
+  try {
+    const { commit, args, env, calls } = prepareStandIn(dir);
+    const { status, stdout, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8', env });
     assert.equal(status, 1, stderr);
     assert.doesNotMatch(stderr, /origin\/main is at/);
     assert.match(stdout, /started release-build\.yml run 11/);
-    const calls = readFileSync(path.join(dir, 'calls'), 'utf8');
-    const branch = `release/v${version}`;
-    assert.ok(calls.includes(`git push origin ${commit}:refs/heads/${branch}\n`), calls);
+    const branch = releaseBranch();
+    // Forced: a branch an earlier prepare left at another commit is replaced, not refused.
+    assert.ok(calls().includes(`git push origin +${commit}:refs/heads/${branch}\n`), calls());
     for (const dispatch of [`release-build.yml --ref ${branch}\n`, `ci.yml --ref ${branch} -f package=true\n`, `npm-release-build.yml --ref ${branch}\n`]) {
-      assert.ok(calls.includes(`gh workflow run ${dispatch}`), dispatch);
+      assert.ok(calls().includes(`gh workflow run ${dispatch}`), dispatch);
     }
     // Deleted once prepare stops, after the runs, even though the download failed.
-    assert.ok(calls.endsWith(`git push origin :refs/heads/${branch}\n`), calls);
+    assert.ok(calls().endsWith(`git push origin :refs/heads/${branch}\n`), calls());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('prepare reusing runs deletes a release branch an earlier prepare left, and says nothing when there is none', { skip: process.platform === 'win32' }, () => {
+  const branch = releaseBranch();
+  for (const remoteBranch of [true, false]) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
+    try {
+      const { args, env, calls } = prepareStandIn(dir, { remoteBranch });
+      const { status, stderr } = spawnSync(process.execPath, [...args, '--package-run', '11', '--ci-run', '33', '--npm-run', '22'], { encoding: 'utf8', env });
+      assert.equal(status, 1, stderr);
+      assert.doesNotMatch(calls(), /workflow run|push origin \+/);
+      assert.ok(calls().endsWith(`git push origin :refs/heads/${branch}\n`), calls());
+      assert.doesNotMatch(stderr, /Could not delete/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('prepare stopped by a signal cancels the runs it started and deletes the release branch', { skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
+  try {
+    const { args, env, calls } = prepareStandIn(dir, { run: { status: 'in_progress', conclusion: '' } });
+    const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    child.stdout.on('data', (data) => {
+      // Sent once, while prepare waits for the runs, between two polls.
+      if (!/waiting for all three/.test(stdout) && /waiting for all three/.test(stdout += data)) setTimeout(() => child.kill('SIGINT'), 200);
+    });
+    // A prepare that ignores the signal would wait for 2 hours.
+    const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
+    const [code] = await once(child, 'close');
+    clearTimeout(timer);
+    assert.equal(code, 130);
+    for (const id of ['11', '33', '22']) assert.ok(calls().includes(`gh run cancel ${id}\n`), calls());
+    assert.ok(calls().endsWith(`git push origin :refs/heads/${releaseBranch()}\n`), calls());
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
