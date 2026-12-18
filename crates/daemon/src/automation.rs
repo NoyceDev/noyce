@@ -1309,10 +1309,10 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
 /// Arms chat `id` to resume when its limit resets, the way the console and `noyce resume` do:
 /// only a Claude Code or Codex chat with its own folder and a fresh reading at its limit, eligible
 /// from that limit's reset. `by_routing` arms it to be reopened only, with no message. Returns
-/// the reason when the chat cannot be armed.
+/// the reason when the chat cannot be armed, an unknown chat included.
 ///
 /// # Errors
-/// Returns [`noyce_store::Error`] when the chat is unknown or the store fails.
+/// Returns [`noyce_store::Error`] when the store fails.
 pub fn arm_resume_on_reset(
     db: &Database,
     id: &str,
@@ -1322,9 +1322,9 @@ pub fn arm_resume_on_reset(
         .conversation_target(id)?
         .and_then(|(_, native, _)| native)
         .unwrap_or_else(|| id.to_owned());
-    let target = db
-        .get_session_focus_target(&native)?
-        .ok_or_else(|| noyce_store::Error::Migration("Missing conversation".into()))?;
+    let Some(target) = db.get_session_focus_target(&native)? else {
+        return Ok(Some(NO_CHAT));
+    };
     let agent = match target.agent.as_str() {
         "codex" => noyce_core::AgentId::Codex,
         "claude-code" => noyce_core::AgentId::ClaudeCode,
@@ -1336,7 +1336,7 @@ pub fn arm_resume_on_reset(
         .clone()
         .filter(|cwd| !cwd.trim().is_empty())
     else {
-        return Ok(Some(NO_FRESH_LIMIT));
+        return Ok(Some(NO_FOLDER));
     };
     // The session's own account: a WSL distro can be signed in to another one.
     let quotas = noyce_core::quota::prefer_origin(
@@ -1379,6 +1379,8 @@ pub fn arm_resume_on_reset(
 /// Said when auto-resume is asked for a chat it cannot queue (Antigravity, other CLIs).
 const NOT_QUEUED: &str = "Auto-resume works only for Claude Code and Codex chats. For this chat, send a message yourself after the limit resets.";
 const NO_FRESH_LIMIT: &str = "No fresh known exhausted quota is available. Refresh Limits after the agent reports its limit, then retry.";
+const NO_CHAT: &str = "Noyce does not know this chat yet. Run `noyce session list` to see session IDs, or turn on resume from the chat in the console.";
+const NO_FOLDER: &str = "Noyce does not know which folder this chat works in, so it cannot reopen it there. Send a message yourself after the limit resets.";
 
 /// Said when a queued message held a secret and Noyce restarted before sending it: the store
 /// keeps only the copy with the secret removed, which is not what was written.
@@ -3251,8 +3253,31 @@ mod tests {
             last_ingested_at: now,
         };
         let mut db = Database::open_in_memory().expect("db");
-        db.commit_batch(&[project], &[session], &[], &[], &[], &checkpoint)
-            .expect("session");
+        db.commit_batch(
+            &[project],
+            std::slice::from_ref(&session),
+            &[],
+            &[],
+            &[],
+            &checkpoint,
+        )
+        .expect("session");
+        assert_eq!(
+            arm_resume_on_reset(&db, "codex:unknown", false).expect("unknown chat"),
+            Some(NO_CHAT)
+        );
+        let loose = Project::from_origin(None, "", None);
+        let unplaced = Session {
+            id: "codex:unplaced".into(),
+            project_id: loose.id.clone(),
+            ..session.clone()
+        };
+        db.commit_batch(&[loose], &[unplaced], &[], &[], &[], &checkpoint)
+            .expect("chat with no folder");
+        assert_eq!(
+            arm_resume_on_reset(&db, "codex:unplaced", false).expect("no folder"),
+            Some(NO_FOLDER)
+        );
         db.record_session_cwd("codex:armed", "/work/app")
             .expect("folder");
         // No reading at the limit: nothing to wait for, so nothing is armed.
