@@ -738,21 +738,21 @@ pub(crate) fn parse_worktrees(stdout: &str) -> Vec<WorktreeEntry> {
 /// The agent's command line for the launch script. The host's PATH is kept as it is when it
 /// already has the agent's folder anywhere, so its own order (pyenv, nvm or asdf shims first)
 /// still wins; otherwise the folder goes first, so an npm CLI found in an nvm folder starts
-/// with the Node beside it rather than an older system one. tmux runs the line with the
-/// person's own shell (fish, tcsh, ...), so the sh part goes to `/bin/sh` as one quoted word.
+/// with the Node beside it rather than an older system one. tmux runs the line with its
+/// default-shell, which may be fish, so the PATH setup is a fixed `/bin/sh` script and the
+/// agent and its arguments follow as words quoted once.
 fn launch_line(path: &str, args: &[String]) -> String {
     let line = agent_command_line(path, args);
     match path.rsplit_once('/') {
         Some((dir, _)) if !dir.is_empty() => {
-            let dir = sh_quote(dir);
-            let line = format!(
-                r#"env PATH="$(case ":$PATH:" in (*:{dir}:*) printf %s "$PATH";; (*) printf %s {dir}"${{PATH:+:$PATH}}";; esac)" {line}"#
-            );
-            format!("/bin/sh -c {}", sh_quote(&line))
+            format!("/bin/sh -c {} {line}", sh_quote(AGENT_PATH_SCRIPT))
         }
         _ => line,
     }
 }
+
+/// `$0` the agent by its path, `$@` its arguments.
+const AGENT_PATH_SCRIPT: &str = r#"case ":$PATH:" in (*:"${0%/*}":*) ;; (*) PATH=${0%/*}${PATH:+:$PATH}; export PATH;; esac; exec "$0" "$@""#;
 
 /// The agent's command line on the host, as shell words.
 pub(crate) fn agent_command_line(path: &str, args: &[String]) -> String {
@@ -3189,6 +3189,17 @@ mod tests {
             path_in_agent(&format!("{shims}:/usr/bin:/bin")),
             format!("{bin}:{shims}:/usr/bin:/bin")
         );
+    }
+
+    /// tmux takes about 16 KiB of command, so the agent line quotes each argument once: an
+    /// apostrophe in the first message costs four bytes (`'\''`), however the agent is found.
+    #[test]
+    fn the_agent_line_quotes_each_argument_once() {
+        let prompt = vec!["don't ".repeat(1000)];
+        let bare = launch_line("claude", &prompt).len();
+        let found = launch_line("/home/me/.local/bin/claude", &prompt).len();
+        assert!(bare < 10_000, "{bare}");
+        assert!(found < bare + 300, "{found} against {bare}");
     }
 
     /// The login shell runs the remote command line, and tmux runs the agent line with its
