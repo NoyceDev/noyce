@@ -388,28 +388,44 @@ pub(crate) async fn project_trusted(
     let tool = tool.to_owned();
     let files = files.to_vec();
     tokio::task::spawn_blocking(move || {
-        let guard = db.blocking_lock();
-        let Some(path) = approval_project_path(&guard, &agent, &session_id) else {
+        use crate::project_trust::{self, Level};
+        let Some(path) = approval_project_path(&db.blocking_lock(), &agent, &session_id) else {
             return false;
         };
-        // The project's trust level already answers what it covers (edits, commands). A
-        // remembered project never answers a request to leave the agent's own sandbox, nor an
-        // edit outside the project.
-        // A run nobody watches, or a chat Noyce restarted on its own, never gets Skip all.
-        let unattended =
-            crate::automation_runs::unattended_session(&guard, &agent, &session_id, Some(&path))
-                || crate::project_trust::started_below_skip_all(&guard, &agent, &session_id, &path);
-        crate::project_trust::covers(
-            std::path::Path::new(&path),
-            &agent,
-            &tool,
-            &files,
-            unattended,
-        ) || (!crate::project_trust::leaves_sandbox(&agent, &tool)
-            && crate::project_trust::stays_inside(std::path::Path::new(&path), &tool, &files)
-            && guard
+        let project = std::path::Path::new(&path);
+        // Files and levels are read without the shared lock: a project on a slow or offline
+        // disk must not stall the daemon.
+        let skip_all = project_trust::level_for(project) == Level::SkipAll;
+        let (launched, unattended_run, remembered) = {
+            let guard = db.blocking_lock();
+            let launched = (skip_all || project_trust::is_edit(&tool))
+                .then(|| project_trust::launched_with(&guard, &agent, &session_id, &path))
+                .flatten();
+            let run = skip_all
+                && crate::automation_runs::unattended_session(
+                    &guard,
+                    &agent,
+                    &session_id,
+                    Some(&path),
+                );
+            let remembered = guard
                 .trusted_projects()
-                .is_ok_and(|paths| paths.contains(&path)))
+                .is_ok_and(|paths| paths.contains(&path));
+            (launched, run, remembered)
+        };
+        // An agent at its trust flags holds only edits it chose to ask about.
+        if project_trust::asks_by_choice(launched, &tool) {
+            return false;
+        }
+        // The project's level answers what it covers (edits, commands). A remembered project
+        // never answers a request to leave the agent's own sandbox, nor an edit outside the
+        // project. A run nobody watches, or a chat Noyce started again by itself, never gets
+        // Skip all.
+        let unattended = unattended_run || launched.is_some_and(|level| level != Level::SkipAll);
+        project_trust::covers(project, &agent, &tool, &files, unattended)
+            || (remembered
+                && !project_trust::leaves_sandbox(&agent, &tool)
+                && project_trust::stays_inside(project, &tool, &files))
     })
     .await
     .unwrap_or(false)
