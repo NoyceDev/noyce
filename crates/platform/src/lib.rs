@@ -240,6 +240,11 @@ pub fn process_start_time(pid: u32) -> Option<u64> {
     if pid == 0 {
         return None;
     }
+    // sysinfo snapshots every process on Windows for one PID; this is called many times a second.
+    #[cfg(target_os = "windows")]
+    if let Some(answer) = windows_process_start_time(pid) {
+        return answer;
+    }
     let mut system = sysinfo::System::new();
     system.refresh_processes(
         sysinfo::ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]),
@@ -250,6 +255,49 @@ pub fn process_start_time(pid: u32) -> Option<u64> {
         .process(sysinfo::Pid::from_u32(pid))
         .filter(|process| process.status() != sysinfo::ProcessStatus::Zombie)
         .map(sysinfo::Process::start_time)
+}
+
+/// Start time of one process straight from Windows, without a snapshot of every process. The
+/// outer `None` means Windows would not say (a protected process): ask sysinfo instead.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn windows_process_start_time(pid: u32) -> Option<Option<u64>> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn GetProcessTimes(
+            process: isize,
+            created: *mut u64,
+            exited: *mut u64,
+            kernel: *mut u64,
+            user: *mut u64,
+        ) -> i32;
+        fn GetExitCodeProcess(process: isize, code: *mut u32) -> i32;
+        fn GetLastError() -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const ERROR_INVALID_PARAMETER: u32 = 87;
+    const STILL_ACTIVE: u32 = 259;
+    // SAFETY: plain call; a zero handle is checked before use.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process == 0 {
+        // SAFETY: reads this thread's last error, set by OpenProcess just above.
+        return (unsafe { GetLastError() } == ERROR_INVALID_PARAMETER).then_some(None);
+    }
+    let (mut created, mut unused, mut code) = (0u64, 0u64, 0u32);
+    // SAFETY: `process` is an open handle and every pointer is to a writable local (FILETIME is
+    // two u32 words, the layout of a u64); the handle is closed once below.
+    let answer = unsafe {
+        let ok = GetProcessTimes(process, &mut created, &mut unused, &mut unused, &mut unused) != 0
+            && GetExitCodeProcess(process, &mut code) != 0;
+        CloseHandle(process);
+        ok
+    };
+    // FILETIME counts 100 ns steps since 1601, as sysinfo converts it.
+    answer.then(|| {
+        (code == STILL_ACTIVE).then(|| (created / 10_000_000).saturating_sub(11_644_473_600))
+    })
 }
 
 /// Returns whether the operating system reports a process as alive. An exited process that has not
@@ -274,6 +322,8 @@ pub fn stop_owned_process(pid: u32) -> Result<(), Error> {
         let status = std::process::Command::new("taskkill")
             .args(["/F", "/T", "/PID", &pid_arg])
             .creation_flags(0x0800_0000)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()?;
         if status.success() || !process_is_alive(pid) {
             return Ok(());
@@ -282,6 +332,8 @@ pub fn stop_owned_process(pid: u32) -> Result<(), Error> {
         let direct = std::process::Command::new("taskkill")
             .args(["/F", "/PID", &pid_arg])
             .creation_flags(0x0800_0000)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()?;
         if direct.success() || !process_is_alive(pid) {
             Ok(())
@@ -793,37 +845,109 @@ pub fn attach_parent_console() {
 #[cfg(not(target_os = "windows"))]
 pub fn attach_parent_console() {}
 
-/// Stops programs Noyce starts from inheriting its own stdin, stdout and stderr on Windows.
+/// Stops programs Noyce starts from inheriting any handle Noyce itself inherited, on Windows.
 ///
 /// Windows hands every inheritable handle to a child, not only the ones set as its standard
-/// streams, so a long-lived grandchild such as the adb server would keep the pipe Noyce writes to
-/// open after Noyce exits, and whoever reads that pipe would wait forever. Children that should
+/// streams, and Rust always starts children with inheritance on. Whatever the program that
+/// started Noyce left inheritable (its pipes, its console) would pass on to long-lived
+/// grandchildren such as the adb server, which then keep it open after Noyce exits, and whoever
+/// reads that pipe waits forever. So at start every handle in this process is made
+/// non-inheritable; handles Noyce opens later are non-inheritable already. Children that should
 /// share the streams still get them: `Stdio::inherit` passes a fresh inheritable duplicate.
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
-pub fn keep_std_handles_private() {
+pub fn keep_handles_private() {
+    /// `PROCESS_HANDLE_TABLE_ENTRY_INFO`.
+    #[repr(C)]
+    struct HandleEntry {
+        handle: isize,
+        handle_count: usize,
+        pointer_count: usize,
+        granted_access: u32,
+        object_type_index: u32,
+        attributes: u32,
+        reserved: u32,
+    }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetStdHandle(std_handle: u32) -> isize;
+        fn GetCurrentProcess() -> isize;
         fn SetHandleInformation(handle: isize, mask: u32, flags: u32) -> i32;
     }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(
+            process: isize,
+            class: u32,
+            info: *mut u8,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+    }
     const HANDLE_FLAG_INHERIT: u32 = 0x1;
-    // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE.
-    for id in [-10i32 as u32, -11i32 as u32, -12i32 as u32] {
-        // SAFETY: GetStdHandle only reads this process's standard handle table.
-        let handle = unsafe { GetStdHandle(id) };
+    const PROCESS_HANDLE_INFORMATION: u32 = 51;
+    const HEADER: usize = 2 * std::mem::size_of::<usize>();
+    let clear = |handle: isize| {
         if handle != 0 && handle != -1 {
-            // SAFETY: clears one flag on a handle this process owns; failure is harmless.
+            // SAFETY: clears one flag on a handle value of this process; an invalid value fails harmlessly.
             unsafe {
                 let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
             }
         }
+    };
+    // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE, also when the snapshot below fails.
+    for id in [-10i32 as u32, -11i32 as u32, -12i32 as u32] {
+        // SAFETY: GetStdHandle only reads this process's standard handle table.
+        clear(unsafe { GetStdHandle(id) });
+    }
+    // usize words keep the buffer aligned for the entries.
+    let mut buffer = vec![0usize; 4096];
+    for _ in 0..4 {
+        let bytes = buffer.len() * std::mem::size_of::<usize>();
+        let mut needed = 0u32;
+        // SAFETY: the buffer is writable for `bytes` bytes and outlives the call; the pseudo
+        // handle from GetCurrentProcess needs no closing.
+        let status = unsafe {
+            NtQueryInformationProcess(
+                GetCurrentProcess(),
+                PROCESS_HANDLE_INFORMATION,
+                buffer.as_mut_ptr().cast(),
+                u32::try_from(bytes).unwrap_or(u32::MAX),
+                &mut needed,
+            )
+        };
+        if status >= 0 {
+            let fits = (bytes - HEADER) / std::mem::size_of::<HandleEntry>();
+            let count = buffer[0].min(fits);
+            // SAFETY: the snapshot starts with two pointer-sized words followed by `count`
+            // entries the call wrote into the buffer, within its length (`fits`).
+            let entries = unsafe {
+                std::slice::from_raw_parts(
+                    buffer
+                        .as_ptr()
+                        .cast::<u8>()
+                        .add(HEADER)
+                        .cast::<HandleEntry>(),
+                    count,
+                )
+            };
+            for entry in entries {
+                clear(entry.handle);
+            }
+            return;
+        }
+        // STATUS_INFO_LENGTH_MISMATCH: grow to the reported size and ask again.
+        let words = (needed as usize).div_ceil(std::mem::size_of::<usize>()) + 256;
+        if words <= buffer.len() {
+            return;
+        }
+        buffer = vec![0usize; words];
     }
 }
 
-/// No-op on non-Windows platforms.
+/// No-op on non-Windows platforms, where Rust opens files and sockets close-on-exec.
 #[cfg(not(target_os = "windows"))]
-pub fn keep_std_handles_private() {}
+pub fn keep_handles_private() {}
 
 #[cfg(target_os = "windows")]
 fn windows_focus_prelude() -> &'static str {
@@ -845,6 +969,9 @@ pub fn bring_to_front(pid: u32) -> bool {
         std::process::Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .creation_flags(0x0800_0000)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
     }
@@ -855,6 +982,9 @@ pub fn bring_to_front(pid: u32) -> bool {
         );
         std::process::Command::new("osascript")
             .args(["-e", &script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
     }
@@ -878,6 +1008,9 @@ pub fn bring_to_front(pid: u32) -> bool {
         window.is_some_and(|id| {
             std::process::Command::new("wmctrl")
                 .args(["-ia", &id])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .status()
                 .is_ok_and(|status| status.success())
         })
@@ -906,6 +1039,9 @@ pub fn focus_agent_application(agent: &str, surface: &str) -> bool {
         std::process::Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .creation_flags(0x0800_0000)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
     }
@@ -913,6 +1049,9 @@ pub fn focus_agent_application(agent: &str, surface: &str) -> bool {
     {
         std::process::Command::new("osascript")
             .args(["-e", &format!("if application \"{app}\" is running then\ntell application \"{app}\" to activate\nelse\nerror \"Agent app is not running\"\nend if")])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
     }
@@ -920,6 +1059,9 @@ pub fn focus_agent_application(agent: &str, surface: &str) -> bool {
     {
         std::process::Command::new("wmctrl")
             .args(["-xa", app])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
     }
@@ -999,7 +1141,10 @@ pub fn spawn_agent_in_terminal(agent: &str, cwd: &str) -> bool {
     let mut command = std::process::Command::new(exe);
     command
         .args(["launch", clean_agent, "--repo", cwd])
-        .current_dir(cwd);
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt as _;
@@ -1008,71 +1153,110 @@ pub fn spawn_agent_in_terminal(agent: &str, cwd: &str) -> bool {
     command.status().is_ok_and(|status| status.success())
 }
 
-/// Dispatches a native desktop notification across Windows, macOS, and Linux (`SPEC §3.10`).
+/// Program and arguments of the operating system's own notification helper, used only when no
+/// Noyce desktop app is running to show the notification itself (`SPEC §3.10`). `None` where the
+/// system has no such helper (Windows), so nothing is shown there without the desktop app.
+///
+/// Title and body travel as separate arguments and are never put into a script: AppleScript reads
+/// them from `argv`, and `--` ends the options so text starting with `-` is not read as one.
+#[must_use]
+pub fn notification_helper(
+    os: &str,
+    title: &str,
+    body: &str,
+) -> Option<(&'static str, Vec<String>)> {
+    let text = [title.to_owned(), body.to_owned()];
+    match os {
+        "macos" => Some((
+            "osascript",
+            [
+                "-e",
+                "on run argv",
+                "-e",
+                "display notification (item 2 of argv) with title (item 1 of argv)",
+                "-e",
+                "end run",
+                "--",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(text)
+            .collect(),
+        )),
+        "linux" => Some((
+            "notify-send",
+            std::iter::once("--".to_owned()).chain(text).collect(),
+        )),
+        _ => None,
+    }
+}
+
+/// Whether this system has a notification helper for [`send_desktop_notification`].
+#[must_use]
+pub fn has_notification_helper() -> bool {
+    notification_helper(std::env::consts::OS, "", "").is_some()
+}
+
+/// Longest wait for a notification helper before it is stopped.
+const NOTIFICATION_HELPER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Shows a notification through the operating system's helper (macOS `osascript`, Linux
+/// `notify-send`) for when no Noyce desktop app is running. The helper gets no input or output and
+/// is waited for, so it neither writes into Noyce's log nor stays behind as a zombie. Blocks for
+/// up to 10 seconds: call it off the async runtime. Returns false where there is no helper or it
+/// failed.
 #[must_use]
 pub fn send_desktop_notification(title: &str, body: &str) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        // Only deliver through the installed shell if the desktop application is ALREADY RUNNING.
-        // Never spawn noyce-desktop.exe when it is closed, as that resurrects the desktop shell
-        // after the user has quit.
-        let shell_running = {
-            let mut system = sysinfo::System::new();
-            system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-            system.processes().values().any(|p| {
-                let name = p.name().to_string_lossy();
-                name.eq_ignore_ascii_case("noyce-desktop.exe")
-                    || name.eq_ignore_ascii_case("noyce-desktop")
-            })
-        };
+    let Some((program, args)) = notification_helper(std::env::consts::OS, title, body) else {
+        return false;
+    };
+    let mut command = executables::background_command(program);
+    command.args(args);
+    run_quietly(&mut command, NOTIFICATION_HELPER_TIMEOUT).is_ok_and(|status| status.success())
+}
 
-        if shell_running
-            && let Some(shell) = std::env::current_exe().ok().and_then(|exe| {
-                exe.ancestors()
-                    .skip(1)
-                    .take(4)
-                    .flat_map(|base| {
-                        [
-                            base.join("desktop").join("noyce-desktop.exe"),
-                            base.join("noyce-desktop.exe"),
-                        ]
-                    })
-                    .find(|path| path.is_file())
-            })
-        {
-            use std::os::windows::process::CommandExt as _;
-            return std::process::Command::new(shell)
-                .creation_flags(0x0800_0000)
-                .args(["--noyce-notification", body])
-                .spawn()
-                .is_ok();
+/// Runs a short helper with no input or output and waits for it, stopping it after `timeout`.
+/// A helper that is waited for leaves no zombie process on macOS and Linux.
+///
+/// # Errors
+/// Returns an error when the helper cannot start or does not finish in time.
+pub fn run_quietly(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> io::Result<std::process::ExitStatus> {
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
         }
-        let _ = (title, body);
-        false
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "helper did not finish in time",
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    #[cfg(target_os = "macos")]
-    {
-        let script = format!(
-            "display notification \"{}\" with title \"{}\"",
-            body.replace('\"', "\\\""),
-            title.replace('\"', "\\\"")
-        );
-        let _ = std::process::Command::new("osascript")
-            .args(["-e", &script])
-            .spawn();
-        true
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = std::process::Command::new("notify-send")
-            .args([title, body])
-            .spawn();
-        true
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (title, body);
-        false
+}
+
+/// Waits for a started program on a background thread so it leaves no zombie process on macOS
+/// and Linux once it exits. For programs Noyce starts and does not otherwise wait for, such as an
+/// editor or a session host. The program keeps running after Noyce exits.
+pub fn reap_in_background(mut child: std::process::Child) {
+    let spawned = std::thread::Builder::new()
+        .name("noyce-reap".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    if spawned.is_err() {
+        tracing::debug!("could not start a thread to wait for a finished program");
     }
 }
 
@@ -1120,6 +1304,164 @@ mod tests {
             .expect("isolated test");
         assert!(status.success());
     }
+    #[test]
+    fn notification_text_is_passed_as_arguments_never_as_script() {
+        let title = "-t \"quoted\\";
+        let body = "\\\" & (do shell script \"touch /tmp/x\") -- $(id) `id`";
+        let (program, args) = super::notification_helper("macos", title, body).expect("macOS");
+        assert_eq!(program, "osascript");
+        assert_eq!(
+            args[..7],
+            [
+                "-e",
+                "on run argv",
+                "-e",
+                "display notification (item 2 of argv) with title (item 1 of argv)",
+                "-e",
+                "end run",
+                "--"
+            ]
+        );
+        assert_eq!(args[7..], [title, body]);
+        let (program, args) = super::notification_helper("linux", title, body).expect("Linux");
+        assert_eq!(program, "notify-send");
+        assert_eq!(args, ["--", title, body]);
+        assert!(super::notification_helper("windows", title, body).is_none());
+    }
+
+    /// The Linux helper gets the text verbatim, writes nothing into Noyce's output and is reaped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_notification_helper_is_quiet_and_reaped() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const CHILD: &str = "NOYCE_TEST_NOTIFY_CHILD";
+        const BODY: &str = "-rf $(touch pwned) \\\" `id`";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(super::send_desktop_notification("Noyce", BODY));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let children: String = std::fs::read_dir("/proc/self/task")
+                .expect("tasks")
+                .flatten()
+                .filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok())
+                .collect();
+            assert!(children.trim().is_empty(), "children left: {children}");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        let argv = dir.path().join("argv");
+        let helper = dir.path().join("notify-send");
+        std::fs::write(
+            &helper,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho HELPER-STDOUT\necho HELPER-STDERR >&2\n",
+                argv.display()
+            ),
+        )
+        .expect("helper");
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "tests::linux_notification_helper_is_quiet_and_reaped",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("PATH", path)
+            .output()
+            .expect("isolated test");
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{printed}");
+        assert!(!printed.contains("HELPER-STD"), "{printed}");
+        assert_eq!(
+            std::fs::read_to_string(&argv).expect("argv"),
+            format!("--\nNoyce\n{BODY}\n")
+        );
+    }
+
+    /// A handle the process was given as inheritable (as from the program that started Noyce)
+    /// no longer passes on to children.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[allow(unsafe_code)]
+    fn inherited_handles_stop_being_inheritable() {
+        #[repr(C)]
+        struct SecurityAttributes {
+            length: u32,
+            descriptor: *mut u8,
+            inherit: i32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateEventW(
+                attributes: *const SecurityAttributes,
+                manual: i32,
+                initial: i32,
+                name: *const u16,
+            ) -> isize;
+            fn GetHandleInformation(handle: isize, flags: *mut u32) -> i32;
+            fn CloseHandle(handle: isize) -> i32;
+        }
+        let attributes = SecurityAttributes {
+            length: u32::try_from(std::mem::size_of::<SecurityAttributes>()).expect("size"),
+            descriptor: std::ptr::null_mut(),
+            inherit: 1,
+        };
+        // SAFETY: valid attributes and a null name; the handle is closed below.
+        let event = unsafe { CreateEventW(&attributes, 1, 0, std::ptr::null()) };
+        assert_ne!(event, 0);
+        let flags = || {
+            let mut flags = 0u32;
+            // SAFETY: `event` is open and `flags` is writable.
+            assert_ne!(unsafe { GetHandleInformation(event, &mut flags) }, 0);
+            flags
+        };
+        assert_eq!(flags() & 1, 1);
+        super::keep_handles_private();
+        assert_eq!(flags() & 1, 0);
+        // SAFETY: closes the handle created above once.
+        unsafe { CloseHandle(event) };
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_start_time_matches_sysinfo_without_a_snapshot() {
+        let pid = sysinfo::Pid::from_u32(std::process::id());
+        let mut system = sysinfo::System::new();
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+        let expected = system.process(pid).map(sysinfo::Process::start_time);
+        assert_eq!(
+            super::windows_process_start_time(std::process::id()),
+            Some(expected)
+        );
+        assert_eq!(super::windows_process_start_time(0xFFFF_FFF0), Some(None));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reaped_child_leaves_no_zombie() {
+        let child = std::process::Command::new("true").spawn().expect("true");
+        let pid = child.id();
+        super::reap_in_background(child);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let stat = format!("/proc/{pid}/stat");
+        while std::path::Path::new(&stat).exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            !std::path::Path::new(&stat).exists(),
+            "pid {pid} still listed"
+        );
+    }
+
     #[test]
     fn process_liveness_reports_current_process() {
         assert!(super::process_is_alive(std::process::id()));

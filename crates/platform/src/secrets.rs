@@ -293,6 +293,9 @@ fn save_secret_os(name: &str, value: &str) -> Result<(), Error> {
             "-w",
             value,
         ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status()?;
     if !status.success() {
         return Err(io::Error::other("macOS Keychain save failed").into());
@@ -328,6 +331,9 @@ fn delete_secret_os(name: &str) -> Result<(), Error> {
     let service = format!("com.gnomcode.{name}");
     let _ = Command::new("security")
         .args(["delete-generic-password", "-s", &service, "-a", KEYSTORE_ID])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status();
     Ok(())
 }
@@ -386,6 +392,9 @@ fn delete_secret_os(name: &str) -> Result<(), Error> {
     if secret_service_available() {
         let _ = Command::new("secret-tool")
             .args(["clear", "service", KEYSTORE_ID, "account", name])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status();
     }
     delete_file_secret_at(&file_secret_path_in(&noyce_home(), name))
