@@ -12,7 +12,7 @@ import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
 import { activationArguments, workspaceLaunchHash, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayBadgeName, trayTooltip, windowChrome } from './security';
 import { handleLinks } from './links';
-import { childRunning, dataHome, readDaemon, daemonRequest, daemonProcessAlive, noticeBodies, startDaemon } from './daemon-client';
+import { childRunning, dataHome, readDaemon, daemonRequest, noticeBodies, startDaemon } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
 import { formatTrayMenu, formatTrayTooltip, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
@@ -104,8 +104,6 @@ function spawnDaemonBinary(): { child: ChildProcess; exitedEarly: () => boolean 
   return { child, exitedEarly: () => exited };
 }
 
-let daemonSlowLogged = false;
-
 /** One line in the desktop app's own log: desktop.log in the Noyce logs folder, so Report a problem sends it. */
 function desktopLog(line: string): void {
   createFileLogger(path.join(dataHome(), 'logs'))(line);
@@ -114,12 +112,9 @@ function desktopLog(line: string): void {
 async function connectDaemon(): Promise<string> {
   const running = await readDaemon(dataHome());
   if (running) return running;
-  if (!daemonSlowLogged && await daemonProcessAlive(dataHome())) {
-    daemonSlowLogged = true;
-    desktopLog('daemon process is running but did not answer its health check in time; starting the daemon anyway');
-  }
   const url = await startDaemon(spawnDaemonBinary, () => readDaemon(dataHome()));
-  if (url) { daemonSlowLogged = false; return url; }
+  if (url) return url;
+  desktopLog('the local daemon did not start or answer its health check in time');
   throw new Error('The local daemon could not be started. Check the installation and try again.');
 }
 

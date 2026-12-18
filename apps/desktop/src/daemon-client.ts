@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { homedir, uptime } from 'node:os';
+import { homedir } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { get, request as httpRequest } from 'node:http';
 import * as path from 'node:path';
@@ -34,19 +34,6 @@ export async function readDaemon(home: string): Promise<string | null> {
   }
 }
 
-/**
- * Whether daemon.json names a process that is still running and started after this boot. Only for
- * the log: the PID may have been reused since a daemon that was killed left the file behind.
- */
-export async function daemonProcessAlive(home: string, isAlive: (pid: number) => boolean = processAlive, bootedAt = Date.now() - uptime() * 1000): Promise<boolean> {
-  try {
-    const { pid, started_at: startedAt } = JSON.parse(await readFile(path.join(home, 'daemon.json'), 'utf8'));
-    return Number.isInteger(pid) && pid > 0 && Date.parse(startedAt) >= bootedAt && isAlive(pid);
-  } catch {
-    return false;
-  }
-}
-
 /** A child that started and has not exited, so stopping it cannot hit a reused PID. */
 export function childRunning<T extends { pid?: number; exitCode: number | null; signalCode: NodeJS.Signals | null }>(child: T | null): child is T {
   return !!child && child.pid !== undefined && child.exitCode === null && child.signalCode === null;
@@ -75,10 +62,6 @@ export async function startDaemon(spawnDaemon: () => { exitedEarly: () => boolea
     }
   }
   return null;
-}
-
-function processAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
 /** Notification bodies from the daemon's claim reply: strings only, single-line, at most 512 characters. */

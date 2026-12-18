@@ -75,32 +75,14 @@ test('daemonRequest sends optional JSON POST body cleanly', async () => {
   }
 });
 
-test('daemonProcessAlive reads the PID and start time in daemon.json', async () => {
-  const { daemonProcessAlive } = require('../dist/daemon-client.js');
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'noyce-daemon-alive-'));
-  try {
-    const bootedAt = Date.parse('2026-01-01T00:00:00Z');
-    const write = info => fs.writeFile(path.join(dir, 'daemon.json'), JSON.stringify({ port: 1, token: 'a'.repeat(64), ...info }));
-    assert.equal(await daemonProcessAlive(dir, () => true, bootedAt), false, 'no daemon.json');
-    await write({ pid: process.pid, started_at: '2026-01-02T00:00:00Z' });
-    assert.equal(await daemonProcessAlive(dir, undefined, bootedAt), true, 'this process is alive');
-    assert.equal(await daemonProcessAlive(dir, () => false, bootedAt), false, 'exited daemon');
-    await write({ pid: process.pid, started_at: '2025-12-31T00:00:00Z' });
-    assert.equal(await daemonProcessAlive(dir, () => true, bootedAt), false, 'PID from before this boot');
-    await write({ pid: 0, started_at: '2026-01-02T00:00:00Z' });
-    assert.equal(await daemonProcessAlive(dir, () => true, bootedAt), false, 'invalid PID');
-  } finally { await fs.rm(dir, { recursive: true, force: true }); }
-});
-
 test('a stale daemon.json naming a live, unrelated PID does not stop the daemon from starting', async () => {
-  const { daemonProcessAlive, readDaemon, startDaemon } = require('../dist/daemon-client.js');
+  const { readDaemon, startDaemon } = require('../dist/daemon-client.js');
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'noyce-daemon-stale-'));
   const token = 'd'.repeat(64);
   const server = http.createServer((request, response) => { response.writeHead(request.headers.authorization === `Bearer ${token}` ? 200 : 401); response.end(); });
   try {
     // Left by a daemon killed with taskkill /F; its PID now belongs to this test process.
     await fs.writeFile(path.join(dir, 'daemon.json'), JSON.stringify({ pid: process.pid, port: 1, token: 'e'.repeat(64), started_at: new Date().toISOString() }));
-    assert.equal(await daemonProcessAlive(dir), true);
     let spawns = 0;
     const spawnDaemon = () => {
       spawns++;
