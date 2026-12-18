@@ -4,7 +4,7 @@
 // Run on main right after the release PR merges, with an authenticated gh and
 // NOYCE_UPDATE_PUBLIC_KEY set. It starts ci.yml (package=true) and npm-release-build.yml on main
 // and checks each run builds HEAD, so origin/main must still be at HEAD; or it reuses the runs
-// given with --package-run and --npm-run, after the same check. It waits for both runs to pass,
+// given with --package-run and --npm-run that built HEAD, which must be on origin/main. It waits for both runs to pass,
 // checks the Windows x64 and arm64 noyce.exe embed the update public key, and copies the Windows
 // files from the ci.yml run into web/public/downloads: Noyce-Setup.exe, Noyce-Setup-arm64.exe,
 // noyce.exe, Noyce-vX.Y.Z-windows-x64.zip, THIRD_PARTY_NOTICES.html and SHA256SUMS-vX.Y.Z.txt.
@@ -81,7 +81,7 @@ try {
       packageRun = ci.id;
       started = true;
       log(`started ci.yml run ${packageRun}: ${ci.url}`);
-      const npm = startRun('npm-release-build.yml', 'main', commit);
+      const npm = startRun('npm-release-build.yml', 'main', commit, [], [packageRun]);
       npmRun = npm.id;
       log(`started npm-release-build.yml run ${npmRun}: ${npm.url}`);
     }
@@ -113,7 +113,7 @@ try {
   if (error instanceof RunFailedError) {
     console.error(`Re-run its failed jobs with: gh run rerun ${error.runId} --failed`);
     console.error(`Once gh run view ${error.runId} shows it in progress again, reuse both runs with --package-run ${packageRun} --npm-run ${npmRun}.`);
-  } else if (started) {
+  } else if (started && !error.moved) {
     console.error(`ci.yml run ${packageRun}${npmRun ? ` and npm-release-build.yml run ${npmRun}` : ''} may still be running; reuse them with --package-run ${packageRun} --npm-run ${npmRun || '<id>'}.`);
   }
   process.exitCode = 1;

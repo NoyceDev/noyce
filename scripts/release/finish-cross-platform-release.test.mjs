@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertSignedManifest } = await import('./finish-cross-platform-release.mjs');
+const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertSignedManifest, sha256Lines } = await import('./finish-cross-platform-release.mjs');
 const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
 
 test('assertSignedManifest requires this version and at least one platform', () => {
@@ -134,6 +134,22 @@ test('a manifest signed by sign-update-manifest.mjs passes every signature check
     // A signature over other bytes keeps asset_signature valid but must still fail.
     manifest.platforms['win32-x64'].signature = sign(null, Buffer.from('other'), privateKey).toString('hex');
     assert.throws(() => assertManifestSignatures(manifest, hex, bytes), /\(win32-x64 signature\)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sha256Lines writes sha256sum lines for every file but the skipped ones, sorted by name', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-sums-'));
+  try {
+    writeFileSync(path.join(dir, 'b.zip'), 'b');
+    writeFileSync(path.join(dir, 'a.exe'), 'a');
+    writeFileSync(path.join(dir, 'SHA256SUMS'), 'old');
+    assert.equal(sha256Lines(dir, ['SHA256SUMS']), [
+      'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  a.exe',
+      '3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d  b.zip',
+      '',
+    ].join('\n'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -280,6 +280,10 @@ jobs:
       - run: npm test
       - name: Release script tests
         run: node --test ../scripts/release/*.test.mjs
+      - name: Release scripts use no undefined names
+        # crypto is left out on purpose: the Web Crypto global has no createHash.
+        run: web/node_modules/.bin/eslint --no-config-lookup --max-warnings 0 --rule '{"no-undef":"error"}' --global process,console,Buffer,URL,fetch scripts/release/
+        working-directory: .
       - name: Build the website
         run: npm run build
       - name: Install Chromium

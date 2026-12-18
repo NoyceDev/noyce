@@ -122,6 +122,15 @@ function run(command, args, options = {}) {
 
 let version = '';
 
+/** `sha256sum` output for every file in `dir` but those named in `skip`, sorted by name. */
+export function sha256Lines(dir, skip) {
+  return readdirSync(dir)
+    .filter((name) => !skip.includes(name))
+    .sort()
+    .map((name) => `${createHash('sha256').update(readFileSync(path.join(dir, name))).digest('hex')}  ${name}`)
+    .join('\n') + '\n';
+}
+
 // The signed manifest must name the exact installers and console bundle this release ships.
 export function assertManifestInstallers(manifest, bytesByPlatform) {
   for (const [platform, bytes] of Object.entries(bytesByPlatform)) {
@@ -348,11 +357,7 @@ try {
     if (name !== androidName) cpSync(path.join(final, name), path.join(downloads, name));
   }
 
-  const checksumLines = readdirSync(final)
-    .filter((name) => name !== 'SHA256SUMS' && name !== `SHA256SUMS-v${version}.txt`)
-    .sort()
-    .map((name) => `${crypto.createHash('sha256').update(readFileSync(path.join(final, name))).digest('hex')}  ${name}`)
-    .join('\n') + '\n';
+  const checksumLines = sha256Lines(final, ['SHA256SUMS', `SHA256SUMS-v${version}.txt`]);
   writeFileSync(path.join(downloads, 'SHA256SUMS'), checksumLines);
   writeFileSync(path.join(downloads, `SHA256SUMS-v${version}.txt`), checksumLines);
   writeFileSync(path.join(final, 'SHA256SUMS'), checksumLines);

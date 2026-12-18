@@ -133,8 +133,11 @@ export function pollForRun(find, what, attempts = 30, wait = sleep) {
   throw new Error(`No run appeared for ${what}.`);
 }
 
-/** Starts `workflow` on `ref`, checks the new run builds `commit`, and returns its id and URL. */
-export function startRun(workflow, ref, commit, fields = []) {
+/**
+ * Starts `workflow` on `ref`, checks the new run builds `commit`, and returns its id and URL. If `ref` moved,
+ * cancels the new run and the `cancelOnMove` runs, and throws an error with `moved` set.
+ */
+export function startRun(workflow, ref, commit, fields = [], cancelOnMove = []) {
   const before = dispatchedRuns(workflow, ref);
   const id = runIdFromDispatch(gh(['workflow', 'run', workflow, '--ref', ref, ...fields.flatMap((field) => ['-f', field])]));
   let run;
@@ -148,9 +151,11 @@ export function startRun(workflow, ref, commit, fields = []) {
   try {
     assertBuiltCommit(run, commit);
   } catch (error) {
-    let note = `Cancelled run ${run.databaseId}.`;
-    try { gh(['run', 'cancel', String(run.databaseId)]); } catch { note = `Could not cancel it; run: gh run cancel ${run.databaseId}`; }
-    throw new Error(`${error.message} ${note}`, { cause: error });
+    // The branch moved: this run, and any started before it for the same release, built or build the wrong commit.
+    const notes = [run.databaseId, ...cancelOnMove].map((id) => {
+      try { gh(['run', 'cancel', String(id)]); return `Cancelled run ${id}.`; } catch { return `Could not cancel run ${id}; run: gh run cancel ${id}`; }
+    });
+    throw Object.assign(new Error(`${error.message} ${notes.join(' ')} Start the release again from ${ref}'s new head.`, { cause: error }), { moved: true });
   }
   return { id: String(run.databaseId), url: run.url };
 }

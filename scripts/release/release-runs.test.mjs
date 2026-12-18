@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { assertBuiltCommit, assertNotReleased, assertEmbedsKey, newRun, pollForRun, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
+import { assertBuiltCommit, assertNotReleased, assertEmbedsKey, newRun, pollForRun, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 const packaged = [
@@ -156,4 +156,27 @@ test('assertBuiltCommit refuses a run from the other workflow', () => {
   // The npm run's id passed as --package-run, and the other way round.
   assert.throws(() => assertBuiltCommit({ databaseId: 2, headSha: release, workflowName: 'Npm additional release targets' }, release, 'ci.yml'), /Run 2 is a "Npm additional release targets" run, not ci\.yml \("CI"\)/);
   assert.throws(() => assertBuiltCommit({ databaseId: 1, headSha: release, workflowName: 'CI' }, release, 'npm-release-build.yml'), /not npm-release-build\.yml/);
+});
+
+test('startRun cancels its run and the ci.yml run when main moved between the two dispatches', { skip: process.platform === 'win32' }, () => {
+  // A stand-in gh on PATH: the dispatch makes run 7, which built another commit.
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-gh-'));
+  const PATH = process.env.PATH;
+  try {
+    writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+echo "$*" >> "${dir}/calls"
+case "$1 $2" in
+  "run list") echo '[]' ;;
+  "workflow run") echo 'https://github.com/o/r/actions/runs/7' ;;
+  "run view") echo '{"databaseId":7,"headSha":"${'b'.repeat(40)}","url":"u"}' ;;
+esac
+`);
+    chmodSync(path.join(dir, 'gh'), 0o755);
+    process.env.PATH = `${dir}${path.delimiter}${PATH}`;
+    assert.throws(() => startRun('npm-release-build.yml', 'main', 'a'.repeat(40), [], ['5']), (error) => error.moved && /Cancelled run 7\. Cancelled run 5\. Start the release again from main's new head\./.test(error.message));
+    assert.match(readFileSync(path.join(dir, 'calls'), 'utf8'), /run cancel 7\nrun cancel 5\n$/);
+  } finally {
+    process.env.PATH = PATH;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
