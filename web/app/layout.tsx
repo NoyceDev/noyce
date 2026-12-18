@@ -15,7 +15,7 @@ export const metadata: Metadata = {
   authors: [{ name: "Wahaj", url: "https://github.com/mwahaj36" }], creator: "Wahaj", publisher: "Noyce",
   robots: { index: true, follow: true, googleBot: { index: true, follow: true } },
   manifest: "/manifest.webmanifest",
-  icons: { icon: "/noyce-mark.svg", apple: "/icons/noyce-192.png" },
+  icons: { icon: "/noyce-mark-small.svg", apple: "/icons/noyce-192.png" },
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",

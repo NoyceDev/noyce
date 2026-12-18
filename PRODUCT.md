@@ -30,7 +30,7 @@ See [docs/PRODUCT.md](docs/PRODUCT.md) and [AGENTS.md](AGENTS.md). Binding for d
 
 ## Brand Commitments
 
-Lowercase wordmark `noyce` and the solid triangle-and-square mark (`web/public/noyce-mark.svg`). The visual world is black and cream grounds with one orange action colour, Inter for the interface, Geist for display type and JetBrains Mono for code, all self-hosted (see [DESIGN.md](DESIGN.md)).
+Lowercase wordmark `noyce` and the lanes mark, a letter N drawn as three parallel lanes (`web/public/noyce-mark.svg`). The visual world is black and cream grounds with one orange action colour, Inter for the interface, Geist for display type and JetBrains Mono for code, all self-hosted (see [DESIGN.md](DESIGN.md)).
 
 ## Evidence on Hand
 
