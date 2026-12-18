@@ -24,7 +24,7 @@ test('with no agent CLI a new chat shows one setup card with the install command
   await page.goto(daemon.consoleUrl);
   // Issue #709: the card takes the place of the box and its agent picker.
   const card = page.getByRole('region', { name: 'Set up an agent' });
-  await expect(card.getByText('No agent CLI found. Install Claude Code, Codex, Antigravity or OpenCode, then refresh.')).toBeVisible({ timeout: 30000 });
+  await expect(card.getByText('No agent CLI found on this computer. Install Claude Code, Codex, Antigravity or OpenCode, then refresh.')).toBeVisible({ timeout: 30000 });
   await expect(page.locator('.home .composer .bar')).toHaveCount(0);
   await expect(card.getByText('npm install -g @openai/codex')).toBeVisible();
   await expect(card.getByRole('button', { name: /^Copy the .*Codex install command$/ })).toBeVisible();

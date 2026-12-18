@@ -668,7 +668,7 @@ export class AccountSource implements Source {
 
   async modelCatalog(origin?: string, refresh = false): Promise<ModelCatalog> {
     const reply = await this.link.request({ type: 'models', ...(origin?.startsWith('wsl:') ? { origin } : {}), ...(refresh ? { refresh: true } : {}) }, 'models');
-    return modelCatalogOf(reply.providers as ProviderModels[] | undefined);
+    return modelCatalogOf(reply.providers as ProviderModels[] | undefined, reply.agent_found);
   }
 
   async changes(chatId: string): Promise<Change[]> {

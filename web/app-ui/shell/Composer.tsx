@@ -268,6 +268,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [models, setModels] = useState<Model[]>([]);
   const [modelNotes, setModelNotes] = useState<Record<string, string>>({});
   const [catalogAgents, setCatalogAgents] = useState<Record<string, CatalogAgent> | null>(null);
+  // The desktop's answer to "can any agent start here"; null until it answers, or when it cannot say.
+  const [agentFound, setAgentFound] = useState<boolean | null>(null);
+  const [moreAgents, setMoreAgents] = useState(false);
   const [agentsRevision, setAgentsRevision] = useState(0);
   const [modelsError, setModelsError] = useState('');
   // null until the daemon answers where the chat runs.
@@ -322,10 +325,14 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     ...(target?.ssh ? [] : pluginAgents.filter((a) => a.installed).map((a) => ({ agent: a.agent, name: a.label }))),
     ...terminalRows.map((g) => ({ agent: terminalId(g), name: g.label })),
   ].filter((a, i, all) => all.findIndex((b) => b.agent === a.agent) === i);
-  // Only once what is there is known: the machine list, or this computer's agents and terminal CLIs.
-  const noAgentFound = target?.ssh
-    ? target.ssh.agents?.length === 0
-    : catalogAgents !== null && genericClis !== null && !Object.keys(catalogAgents).some((key) => rowOf(key) === 'show') && terminalRows.length === 0 && !pluginAgents.some((a) => a.installed);
+  // Only once the desktop says so: the machine's last Test, or its answer for this computer or distro.
+  const noAgentFound = target?.ssh ? target.ssh.agents?.length === 0 : agentFound === false;
+  // Agents the menu leaves out because they are not installed where the chat runs, with how to install each.
+  const missingAgents = target?.ssh
+    ? (sshMachines?.find((m) => m.id === target.ssh?.id)?.check?.setup ?? []).filter((r) => r.state === 'not_installed').map((r) => ({ name: r.name, install: r.install }))
+    : Object.values(catalogAgents ?? {}).filter((a) => a.installed === false);
+  // Where the chat runs, in words: the distro, or the computer the desktop app runs on.
+  const placeWords = target?.distro ? `in ${target.label}` : source.kind === 'account' ? 'on your desktop' : 'on this computer';
   // A new chat never starts with an agent surely missing where it runs (a remembered pick, say).
   useEffect(() => {
     if (!chips || target?.ssh || !catalogAgents || catalogAgents[agent]?.installed !== false) return;
@@ -337,7 +344,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     <>
       <p className="faint">{target?.ssh
         ? `No agent CLI found on ${target.label}. Install Claude Code, Codex, Antigravity or OpenCode there, then press Test for that machine in Settings, Machines.`
-        : 'No agent CLI found. Install Claude Code, Codex, Antigravity or OpenCode, then refresh.'}</p>
+        : `No agent CLI found ${placeWords}. Install Claude Code, Codex, Antigravity or OpenCode${target?.distro ? ' there' : ''}, then refresh.`}</p>
       {!target?.ssh && Object.values(catalogAgents || {}).filter((a) => a.install).map((a) => (
         <p key={a.name} className="faint install-line">{a.name}: <code>{a.install}</code><CopyButton text={a.install} label={`Copy the ${a.name} install command`} /></p>
       ))}
@@ -464,8 +471,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     // The CLIs and sign-ins of a WSL distro are its own, so its chats list that distro's models.
     const where = runOrigin.startsWith('wsl:') ? runOrigin : undefined;
     setCatalogAgents(null);
+    setAgentFound(null);
     const load = source.modelCatalog ? source.modelCatalog(where, agentsRevision > 0) : source.models(where).then((list): ModelCatalog => ({ models: list, notes: {} }));
-    load.then((catalog) => { if (active) { setModels(catalog.models); setModelNotes(catalog.notes); setCatalogAgents(catalog.agents ?? null); } })
+    load.then((catalog) => { if (active) { setModels(catalog.models); setModelNotes(catalog.notes); setCatalogAgents(catalog.agents ?? null); setAgentFound(catalog.agentFound ?? null); } })
       .catch((error: Error) => { if (active) setModelsError(`Could not load the model list: ${reason(error, 'no answer')}. The agent's default model is used.`); });
     return () => { active = false; };
   }, [source, connectionRevision, runOrigin, agentsRevision]);
@@ -729,10 +737,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       source.command({ type: 'wsl_distros' }, 'wsl_distros').then((r) => setDistros((r.distros as { name: string; label: string }[]) || [])).catch(() => setDistros([]));
     }
     // Machines are read each time the menu opens: a Test in Settings may have just passed.
-    if (menu === 'folder') {
+    // The agent menu on a machine names what its last Test found missing there.
+    if (menu === 'folder' || (menu === 'agent' && target?.ssh?.id)) {
       loadMachines(source).then(({ machines }) => setSshMachines(machines.filter((m) => m.kind === 'ssh'))).catch(() => setSshMachines([]));
     }
-  }, [menu, distros, source]);
+  }, [menu, distros, source, target?.ssh?.id]);
 
   const addFiles = (incoming: File[]) => {
     if (incoming.length === 0) return;
@@ -925,6 +934,26 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                   </button>
                 );
               })}
+            </>
+          )}
+          {chips && !noAgentFound && missingAgents.length > 0 && (
+            <>
+              <hr />
+              <button type="button" role="menuitem" className="menu-item" aria-expanded={moreAgents} onClick={() => setMoreAgents((open) => !open)}>
+                <span className="grow ellipsis">More agents: install {missingAgents.map((a) => a.name).join(', ')}</span>
+                <Icon name={moreAgents ? 'chevronDown' : 'chevronRight'} size={14} />
+              </button>
+              {moreAgents && (
+                <div className="model-list" role="note">
+                  {missingAgents.filter((a) => a.install).map((a) => (
+                    <p key={a.name} className="faint install-line">{a.name}: <code>{a.install}</code><CopyButton text={a.install} label={`Copy the ${a.name} install command`} /></p>
+                  ))}
+                  <p className="faint">{target?.ssh
+                    ? `Run it on ${target.label}, then press Test for that machine in Settings, Machines.`
+                    : `Run it in ${target?.distro ? `a ${target.label} terminal` : 'a terminal'}, then refresh.`}</p>
+                  {!target?.ssh && <button type="button" className="menu-item" onClick={() => setAgentsRevision((n) => n + 1)}><span className="grow">Refresh</span></button>}
+                </div>
+              )}
             </>
           )}
           {noAgentFound && (

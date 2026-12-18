@@ -29,5 +29,10 @@ test('the picker lists only agents whose CLI is where the chat runs, and keeps a
   // Existing chat: its own agent stays, disabled; other missing agents are left out.
   assert.equal(source.pickerRow(false, true, true), 'disabled');
   assert.equal(source.pickerRow(false, false, true), 'hidden');
-  assert.deepEqual(source.modelCatalogOf([]), { models: [], notes: {}, agents: {} });
+  // "No agent here" is the desktop's word, never read from an empty or filtered list (issue #719):
+  // an older desktop says nothing, which is not known; an installed agent in the list is found.
+  assert.deepEqual(source.modelCatalogOf([]), { models: [], notes: {}, agents: {}, agentFound: null });
+  assert.equal(source.modelCatalogOf([{ agent: 'codex', installed: false }], true).agentFound, true);
+  assert.equal(source.modelCatalogOf([{ agent: 'codex', installed: false }], false).agentFound, false);
+  assert.equal(source.modelCatalogOf([{ agent: 'codex', installed: true }], false).agentFound, true);
 });
