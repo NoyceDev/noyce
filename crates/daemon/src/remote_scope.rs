@@ -123,12 +123,13 @@ pub(crate) const TOGGLE_FROM_REMOTE: &str = "Remote access can only be turned on
 /// Said to a phone that tries to share a chat.
 pub(crate) const SHARE_FROM_REMOTE: &str = "Chats can only be shared from Noyce on the computer. Open the chat there and turn on Share with Remote.";
 
-/// Request fields that name a chat in Remote commands.
-const CHAT_FIELDS: [&str; 4] = [
+/// Request fields that name a chat in Remote commands (`lead_id`: the chat that leads workers).
+const CHAT_FIELDS: [&str; 5] = [
     "session_id",
     "with_session_id",
     "main_id",
     "conversation_id",
+    "lead_id",
 ];
 
 fn refusal(kind: &str, message: &str) -> Value {
@@ -315,6 +316,17 @@ mod tests {
             &json!({"type": "error", "terminal_id": "workspace-terminal-unit-2"}),
         );
         assert!(terminal_owner("workspace-terminal-unit-2").is_none());
+    }
+
+    #[test]
+    fn workers_answer_to_their_lead_chat_sharing() {
+        let db = Database::open_in_memory().expect("db");
+        for kind in ["workers_list", "workers_start", "workers_auto_merge"] {
+            let reply = remote_refusal(&db, &json!({"type": kind, "lead_id": "private-lead"}));
+            assert_eq!(reply.expect("refused")["message"], NOT_SHARED, "{kind}");
+        }
+        db.set_conversation_remote_exposed("shared-lead", true).expect("share");
+        assert!(remote_refusal(&db, &json!({"type": "workers_list", "lead_id": "shared-lead"})).is_none());
     }
 
     #[test]
