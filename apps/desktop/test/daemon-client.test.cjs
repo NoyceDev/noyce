@@ -74,3 +74,85 @@ test('daemonRequest sends optional JSON POST body cleanly', async () => {
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test('a stale daemon.json naming a live, unrelated PID does not stop the daemon from starting', async () => {
+  const { readDaemon, startDaemon } = require('../dist/daemon-client.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'noyce-daemon-stale-'));
+  const token = 'd'.repeat(64);
+  const server = http.createServer((request, response) => { response.writeHead(request.headers.authorization === `Bearer ${token}` ? 200 : 401); response.end(); });
+  try {
+    // Left by a daemon killed with taskkill /F; its PID now belongs to this test process.
+    await fs.writeFile(path.join(dir, 'daemon.json'), JSON.stringify({ pid: process.pid, port: 1, token: 'e'.repeat(64), started_at: new Date().toISOString() }));
+    let spawns = 0;
+    const spawnDaemon = () => {
+      spawns++;
+      server.listen(0, '127.0.0.1', () => fs.writeFile(path.join(dir, 'daemon.json'), JSON.stringify({ pid: process.pid, port: server.address().port, token, started_at: new Date().toISOString() })));
+      return { exitedEarly: () => false };
+    };
+    const url = await startDaemon(spawnDaemon, () => readDaemon(dir), 5000, 20);
+    assert.equal(spawns, 1);
+    assert.match(url ?? '', new RegExp(`token=${token}$`));
+  } finally {
+    await new Promise(resolve => server.close(() => resolve()));
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a daemon copy that exits early is started once more, then the wait ends at the deadline', async () => {
+  const { startDaemon } = require('../dist/daemon-client.js');
+  let spawns = 0;
+  const url = await startDaemon(() => { spawns++; return { exitedEarly: () => true }; }, async () => null, 900, 20);
+  assert.equal(url, null);
+  assert.equal(spawns, 2);
+});
+
+test('only a started child that has not exited counts as running', async () => {
+  const { childRunning } = require('../dist/daemon-client.js');
+  const { spawn } = require('node:child_process');
+  assert.equal(childRunning(null), false);
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
+  assert.equal(childRunning(child), true);
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  child.stdin.end();
+  await exited;
+  // Exited on its own, so `killed` stays false: only the exit code shows its PID is free for reuse.
+  assert.equal(child.killed, false);
+  assert.equal(childRunning(child), false, 'exited child');
+  const failed = spawn(path.join(os.tmpdir(), 'noyce-no-such-binary'), [], { stdio: 'ignore' });
+  await new Promise(resolve => failed.once('error', resolve));
+  assert.equal(childRunning(failed), false, 'never started');
+});
+
+test('only bounded plain-text notice bodies are shown', () => {
+  const { noticeBodies } = require('../dist/daemon-client.js');
+  assert.deepEqual(noticeBodies(null), []);
+  assert.deepEqual(noticeBodies({ messages: 'x' }), []);
+  assert.deepEqual(noticeBodies({ messages: ['Turn finished', 42, '', 'a\nb\u0007c', 'x'.repeat(600)] }), ['Turn finished', 'a b c', 'x'.repeat(512)]);
+  assert.equal(noticeBodies({ messages: Array(9).fill('n') }).length, 5);
+});
+
+test('notices are claimed only where they can be shown, with a longer wait', async () => {
+  const { claimNotices } = require('../dist/daemon-client.js');
+  const calls = [];
+  const request = async (...args) => { calls.push(args); return { messages: ['Turn finished'] }; };
+  assert.deepEqual(await claimNotices('http://127.0.0.1:1/?token=t', false, request), []);
+  assert.equal(calls.length, 0, 'an unsupported system leaves the notices to the daemon');
+  assert.deepEqual(await claimNotices('http://127.0.0.1:1/?token=t', true, request), ['Turn finished']);
+  assert.equal(calls[0][2], '/api/v1/notifications/claim');
+  assert.ok(calls[0][3] > 3000, 'waits longer than a plain request');
+});
+
+test('the daemon is started holding nothing in the data folder', () => {
+  const main = require('node:fs').readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');
+  const spawnCall = main.slice(main.indexOf("spawn(binary, ['daemon']"), main.indexOf('child.on(\'error\''));
+  assert.match(spawnCall, /stdio: 'ignore'/);
+  assert.match(spawnCall, /cwd: app\.getPath\('home'\)/);
+  assert.doesNotMatch(main, /daemon\.log/);
+});
+
+test('the desktop log goes where Report a problem reads it', () => {
+  const main = require('node:fs').readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');
+  const start = main.indexOf('function desktopLog(');
+  const logger = main.slice(start, main.indexOf('\n}', start));
+  assert.match(logger, /createFileLogger\(path\.join\(dataHome\(\), 'logs'\)\)/);
+});

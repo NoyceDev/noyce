@@ -34,6 +34,9 @@ mod commit_writer;
 mod conflicts;
 pub(crate) mod connections;
 mod continue_here;
+mod credential_sync;
+/// This machine's sign-in sync code for `noyce sign-in-code` (see `credential_sync`).
+pub use credential_sync::own_code_text as sign_in_sync_code;
 mod desktop_control;
 mod device;
 
@@ -886,7 +889,8 @@ pub(crate) async fn ensure_conversation_running(
                 Some(native.to_owned()),
                 target.agent,
                 target.repo_root.ok_or(HandoffError::MissingSession)?,
-                guard.get_session_model(native),
+                // A model picked while the chat was idle, before the agent exited, is kept.
+                guard.shown_model(id, Some(native))?,
             )
         } else {
             let launch = guard
@@ -916,16 +920,22 @@ pub(crate) async fn ensure_conversation_running(
     getrandom::fill(&mut random).map_err(|error| HandoffError::Launch(error.to_string()))?;
     let host = format!("resume-{}", u64::from_be_bytes(random));
     noyce_pty::set_attachment_folder_key(&host, &db.lock().await.conversation_id(id)?);
-    let (bound_profile_id, env_overrides) = bound_profile;
+    let (bound_profile_id, mut env_overrides) = bound_profile;
+    env_overrides.extend(project_trust::unwatched_env(
+        &host,
+        &agent,
+        Path::new(&repo),
+    ));
     let record = if let Some(native) = native.as_deref() {
         let raw = native
             .strip_prefix(&format!("{agent}:"))
             .ok_or(HandoffError::UnsupportedTarget)?;
-        noyce_pty::resume_session_with_env(
+        noyce_pty::resume_session_with_model_and_env(
             &host,
             &agent,
             Path::new(&repo),
             raw,
+            model.as_deref(),
             effort,
             &env_overrides,
         )
@@ -1550,7 +1560,7 @@ pub(crate) async fn execute_switch(
         model,
         native,
         resume_native,
-        env_overrides,
+        mut env_overrides,
         conversation,
         after_turn: _,
     }: PreparedSwitch,
@@ -1572,6 +1582,11 @@ pub(crate) async fn execute_switch(
     if let Some(raw_native) = resume_native {
         let new_id = format!("resume-{rand_id}");
         noyce_pty::set_attachment_folder_key(&new_id, &conversation);
+        env_overrides.extend(project_trust::unwatched_env(
+            &new_id,
+            agent,
+            Path::new(&repo),
+        ));
         return noyce_pty::resume_session_with_model_and_env(
             &new_id,
             agent,
@@ -1586,6 +1601,11 @@ pub(crate) async fn execute_switch(
     }
     let new_id = format!("switch-{rand_id}");
     noyce_pty::set_attachment_folder_key(&new_id, &conversation);
+    env_overrides.extend(project_trust::unwatched_env(
+        &new_id,
+        agent,
+        Path::new(&repo),
+    ));
     let record = noyce_pty::launch_session_with_env(
         &new_id,
         agent,

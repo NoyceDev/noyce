@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
-const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('playwright');
+const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('@playwright/test');
 const base = process.argv[2] || 'http://127.0.0.1:43915';
 const guides = ['getting-started', 'model-switching', 'remote-access', 'supported-agents', 'quota-and-cost', 'model-pricing', 'automate-multiple-agents', 'prompt-from-phone', 'faq', 'quota-limits-explained', 'privacy', 'claude-code-vs-codex', 'switch-when-limit-reached', 'approve-from-phone', 'project-trust', 'search-ai-coding-history', 'compare-ai-coding-agents', 'android-app', 'github-integration', 'gitlab-integration', 'bitbucket-integration', 'jira-integration', 'slack-integration', 'account-profiles', 'workers', 'tasks', 'pull-requests', 'git-pane', 'worktrees', 'workspace-layout', 'editor-and-diff', 'terminals', 'browser-pane', 'devices-and-targets', 'remote-ssh', 'proof', 'composer', 'quick-actions', 'plugins', 'writing-plugins', 'automations', 'bots', 'insights', 'notifications', 'settings-reference', 'cli-reference', 'mcp-tools', 'mcp-servers', 'diagnostics', 'handoff-evals', 'export-chat', 'agent-graph', 'updates', 'install-unsigned'];
 const routes = ['/', '/downloads', '/docs', '/changelog', '/privacy', '/terms', ...guides.map(slug => `/docs/${slug}`)];

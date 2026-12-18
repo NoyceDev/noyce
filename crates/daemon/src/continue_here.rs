@@ -77,6 +77,12 @@ pub(crate) struct ResumePlan {
     pub(crate) native_id: String,
 }
 
+/// True when Continue here can move this outside chat into Noyce, now or once its own terminal
+/// lets go of it. The chat lists send it as `can_continue_here`.
+pub(crate) fn possible(db: &Database, id: &str) -> bool {
+    matches!(plan(db, id), Ok(_) | Err(ContinueHereError::StillRunning))
+}
+
 /// Validates an imported session and returns how to resume it. Pure: starts nothing.
 pub(crate) fn plan(db: &Database, id: &str) -> Result<ResumePlan, ContinueHereError> {
     if id.is_empty() || id.len() > 128 {
@@ -414,6 +420,53 @@ mod tests {
             db.conversation_id("claude-code:u1").expect("id"),
             "claude-code:u1"
         );
+    }
+
+    /// Continue here launches with no model; that is not a pick of the default, so the chat
+    /// keeps showing the model its transcript reports, for every agent.
+    #[test]
+    fn adopt_keeps_the_transcript_model() {
+        let folder = tempfile::tempdir().expect("folder");
+        for (id, agent, model) in [
+            ("claude-code:m1", AgentId::ClaudeCode, "claude-opus-4-5"),
+            ("codex:m1", AgentId::Codex, "gpt-5.1-codex"),
+            ("antigravity:m1", AgentId::Antigravity, "gemini-3-pro"),
+        ] {
+            let mut db = db_with_session(id, agent, Some(folder.path()));
+            let now = chrono::Utc::now();
+            let project = Project::from_origin(None, "scratch-project", None);
+            let session = Session {
+                id: id.into(),
+                agent,
+                surface: Surface::Cli,
+                project_id: project.id.clone(),
+                parent_session_id: None,
+                model: Some(model.into()),
+                title: None,
+                state: SessionState::Idle,
+                pid: None,
+                started_at: now,
+                last_event_at: now,
+            };
+            let checkpoint = noyce_store::SourceCheckpoint {
+                file_path: "fixture".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: "fixture".into(),
+                last_ingested_at: now,
+            };
+            db.commit_batch(&[project], &[session], &[], &[], &[], &checkpoint)
+                .expect("model");
+            let plan = plan(&db, id).expect("plan");
+            adopt(&db, id, "resume-1", &plan).expect("adopt");
+            for shown_as in [id, "resume-1"] {
+                assert_eq!(
+                    db.shown_model(shown_as, None).expect("shown").as_deref(),
+                    Some(model),
+                    "{shown_as}"
+                );
+            }
+        }
     }
 
     #[test]

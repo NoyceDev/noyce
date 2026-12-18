@@ -8,6 +8,7 @@ Public documentation for Noyce. The project's engineering rules are in [AGENTS.m
 - [Platform support](PLATFORMS.md): what CI verifies and what is not verified per OS.
 - [Release update signing](release-signing.md): how the daemon verifies updates (Ed25519), and key custody.
 - [Publishing the npm release](NPM_RELEASE.md): the npm packages and their publish order.
+- [Release checklist](release-checklist.md): keeping download and platform facts in step with a release.
 - [Remote pairing threat model](remote-threat-model.md): assets, trust boundaries and the encrypted-relay model.
 - [Headless Remote host](REMOTE-HOST.md): running the daemon on a server and enrolling it.
 - [Noyce MCP server](MCP-SERVER.md): the stdio tools agents can use.
@@ -20,4 +21,4 @@ Detailed design notes, the full specification, the remaining ADRs and dated sess
 
 ## Device pane and `noyce_device`
 
-Open the **Device** row in Overview to view and drive an Android device (USB or Wi-Fi wireless debugging) or an iOS Simulator (macOS) beside your chat. Bind a target package name or bundle ID to scope `install`, `launch`, `stop`, and `clear_data` to your app. Agents access the bound device through the `noyce_device` MCP tool, governed by **Settings > Agents > Let agents control devices**.
+Open the **Device** row in Overview to view and drive an Android device (USB or Wi-Fi wireless debugging) or an iOS Simulator (macOS) beside your chat. Bind a target package name or bundle ID to scope `install`, `launch`, `stop`, and `clear_data` to your app. **Launch app** opens it on the device, and **Setup** lists what is missing and how to connect a device over USB or Wi-Fi, even before one is connected. Agents access the bound device through the `noyce_device` MCP tool, governed by **Settings > Agents > Let agents control devices**.

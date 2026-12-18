@@ -17,6 +17,7 @@ import { shortcutAction, type PaletteMode } from './quick-open';
 import { useRefreshOnReturn } from '../ui/live';
 import { announceChange, useDataChanged, wasDeleted, type DataTopic } from '../data/changes';
 import { useBusy } from '../ui/busy';
+import { drafts } from '../ui/drafts';
 import { BrowserPane, desktopBrowser } from '../ui/BrowserPane';
 import { OPEN_SPOTIFY_PANE, useSpotify } from '../ui/useSpotify';
 import { playOnThisComputer } from '../ui/spotify';
@@ -40,6 +41,7 @@ import { ActivityPane } from './ActivityPane';
 import { activityBadge, activityButtonLabel } from '../ui/activity-feed';
 import { ChatActions } from '../ui/ChatActions';
 import { hostSwitchRows } from '../data/host-selection';
+import { projectHere } from '../data/new-chat-place';
 import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { useDismissMenus } from '../ui/dismiss';
 import { OPEN_SETUP_EVENT, SetupChecklist, SetupWizard, focusWhenShown, useSetup } from '../ui/Onboarding';
@@ -52,10 +54,13 @@ import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
 import { ProfileSwitcher } from '../ui/ProfileSwitcher';
 import { activateUnifiedProfile, listUnifiedProfiles, type UnifiedProfile } from '../data/profiles';
 import { Tasks } from '../screens/Tasks';
+import { Running } from '../ui/Running';
 import { MobileHosts } from '../screens/MobileHosts';
 import { Switch } from '../screens/Settings';
 import type { RemoteToggleState } from '../data/source';
 import { remoteToggleError } from '../ui/remote-toggle';
+import { usePref } from '../ui/prefs';
+import { usePopoverFocus } from '../ui/popover-focus';
 
 function DesktopRemotePill({
   source,
@@ -88,6 +93,7 @@ function DesktopRemotePill({
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open]);
+  usePopoverFocus(open, () => wrapRef.current?.querySelector<HTMLElement>('.desktop-remote-popover'));
 
   const update = async (patch: { enabled?: boolean; auto_on_lock?: boolean }) => {
     if (!source.setRemoteToggle || busy) return;
@@ -172,7 +178,7 @@ function DesktopRemotePill({
   );
 }
 
-type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'browser' | 'compare' | 'tasks' | 'hosts'; chatId: string | null };
+type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'browser' | 'compare' | 'tasks' | 'hosts' | 'running'; chatId: string | null };
 
 const legacy = () => legacyLink(window.location.hash);
 
@@ -181,7 +187,7 @@ function readRoute(): Route {
   const [view, id] = hash.split('/');
   if (view === 'chat' && id) return { view: 'chat', chatId: decodeURIComponent(id) };
   if (view === 'compare' && id) return { view: 'compare', chatId: decodeURIComponent(id) };
-  if (view === 'insights' || view === 'automations' || view === 'browser' || view === 'tasks' || view === 'hosts') return { view, chatId: null };
+  if (view === 'insights' || view === 'automations' || view === 'browser' || view === 'tasks' || view === 'hosts' || view === 'running') return { view, chatId: null };
   // Old links: the phone's PRs & Linear tab is now Tasks.
   if (view === 'prs') return { view: 'tasks', chatId: null };
   return { view: 'home', chatId: null };
@@ -401,7 +407,8 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   const [limitsError, setLimitsError] = useState('');
   const [today, setToday] = useState<Today | null>(null);
   const [name, setName] = useState<string | null>(null);
-  const [agent, setAgent] = useState('claude-code');
+  // The agent a new chat starts with: the last one picked in this browser or app.
+  const [agent, setAgent] = usePref('new-chat-agent', 'claude-code');
   const [sidebarWidth, setSidebarWidth] = useStoredWidth('noyce-app-sidebar', 300, 220, 460);
   const [activityWidth, setActivityWidth] = useStoredWidth('noyce-app-activity', 340, 260, 520);
   const [activityOpen, setActivityOpen] = useState(false);
@@ -794,6 +801,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   const deleteChats = async (list: ChatItem[], options?: DeleteChatOptions) => {
     const results = await Promise.allSettled(list.map((c) => source.deleteChat(c.id, options)));
     const done = list.filter((_, i) => results[i].status === 'fulfilled');
+    for (const c of done) drafts.forget(c);
     const failed = results.flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
     if (done.some((c) => c.id === current?.id)) go('home');
     // Whatever was deleted leaves every list, even when some deletes failed.
@@ -911,6 +919,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             { id: 'nav-tasks', title: 'Tasks', detail: 'Navigation', action: () => go('tasks') },
             { id: 'nav-hosts', title: 'Hosts', detail: 'Navigation', action: () => go('hosts') },
             { id: 'nav-insights', title: 'Insights', detail: 'Navigation', action: () => go('insights') },
+            { id: 'nav-running', title: 'Running', detail: 'Navigation', action: () => go('running') },
             { id: 'nav-automations', title: 'Automations', detail: 'Navigation', action: () => go('automations') },
             { id: 'nav-browser', title: 'Open browser', detail: 'Navigation', action: () => go('browser') },
             { id: 'nav-profiles', title: 'Manage profiles', detail: 'Settings', action: () => { setSettingsInitial('Profiles'); setSettingsOpen(true); } },
@@ -1032,12 +1041,12 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={(w) => { if (shouldCollapseSidebar(w)) setSidebarOpen(false); else setSidebarWidth(w); }} side="left" label="Resize sidebar" />}
         {route.view === 'home' && (
-          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
+          <Home key={startIn ? `${startIn.place?.kind === 'ssh' ? startIn.place.machine_id : ''}:${startIn.folder}` : 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
             checklist={setupBackend && !setup.open ? <SetupChecklist backend={setupBackend} mode={setup.mode} state={setup.state} chats={chats} onUpdate={setup.update} onOpen={(step) => startSetup(step)} /> : undefined} />
         )}
-        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} onOpenMachineSettings={source.kind === 'local' ? () => openSettings('Machines') : undefined} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={() => setPhonePanel(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
-          initialLaunch={initialLaunch && (initialLaunch.chatId === current.id || initialLaunch.chatId === current.hostedId) ? initialLaunch : null}
-          openDiffRequest={diffRequest && (diffRequest.chatId === current.id || diffRequest.chatId === current.hostedId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
+        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} onOpenMachineSettings={source.kind === 'local' ? () => openSettings('Machines') : undefined} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={() => setPhonePanel(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId && !chatMatches(current, nextId)) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
+          initialLaunch={initialLaunch && chatMatches(current, initialLaunch.chatId) ? initialLaunch : null}
+          openDiffRequest={diffRequest && chatMatches(current, diffRequest.chatId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : deletedOpen ? (
             <div className="gone-state" role="status">
@@ -1082,6 +1091,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
         )}
         {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}
         {route.view === 'automations' && <Automations source={source} />}
+        {route.view === 'running' && <Running source={source} onOpenChat={(id) => go('chat', id)} />}
         {route.view === 'browser' && (
           <main className="browser-standalone-wrap">
             <BrowserPane
@@ -1134,7 +1144,8 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             setSetupOpen(false);
             // A real first chat: the message box, in the chosen project, with the chosen agent. Nothing is sent.
             if (picked) setAgent(picked);
-            if (project) setStartIn({ id: project.folder, name: project.name, folder: project.folder, archived: false });
+            // The listed project brings where it lives, so the new chat runs there too.
+            if (project) setStartIn(projectHere(projects, project.folder) ?? { id: project.folder, name: project.name, folder: project.folder, archived: false });
             go('home');
             if (picked) focusWhenShown('composer-input');
           }} />

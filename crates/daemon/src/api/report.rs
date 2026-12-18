@@ -13,6 +13,8 @@ pub struct ReportQueryParams {
     pub to: Option<String>,
     /// Output format (`json` or `csv`).
     pub format: Option<String>,
+    /// Projects only: also list folders on saved SSH machines and VMs, with their place.
+    pub ssh: Option<bool>,
 }
 
 pub(super) async fn export_handler(

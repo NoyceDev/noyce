@@ -271,11 +271,20 @@ mod tests {
 
 /// What a coding agent is doing right now, read from its terminal screen: the newest step line
 /// (Claude Code "⏺ Bash(npm test)", Codex "• Running tests"), without the bullet, skipping the
-/// spinner and status lines. Returns `None` when the screen shows no step.
+/// spinner and status lines. Returns `None` when the screen shows no step, or when the newest
+/// bulleted line is the agent's own reply (Claude Code and Codex draw prose with the same
+/// bullet): `replies` are the newest assistant messages, already shown as the reply.
 #[must_use]
-pub fn activity_from_screen(screen: &str) -> Option<String> {
+pub fn activity_from_screen(screen: &str, replies: &[&str]) -> Option<String> {
     const BULLETS: [char; 6] = ['⏺', '●', '•', '◦', '▸', '→'];
-    screen.lines().rev().find_map(|line| {
+    // Letters and digits only: the screen renders markdown and wraps lines, the transcript does not.
+    let words = |text: &str| -> String {
+        text.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let step: String = screen.lines().rev().find_map(|line| {
         let line = line.trim();
         let rest = line.strip_prefix(BULLETS)?.trim();
         let lower = rest.to_ascii_lowercase();
@@ -283,7 +292,9 @@ pub fn activity_from_screen(screen: &str) -> Option<String> {
             || lower.contains("ctrl+c")
             || lower.starts_with("working");
         (!status && rest.chars().count() >= 3).then(|| rest.chars().take(160).collect())
-    })
+    })?;
+    let said = words(&step);
+    (!replies.iter().any(|reply| words(reply).contains(&said))).then_some(step)
 }
 
 #[cfg(test)]
@@ -294,15 +305,56 @@ mod activity_tests {
     fn picks_the_newest_step_and_skips_spinners() {
         let claude = "⏺ Read(src/app.ts)\n  ⎿  Read 40 lines\n⏺ Bash(npm test)\n\n✻ Cooking… (12s · esc to interrupt)\n> ";
         assert_eq!(
-            activity_from_screen(claude).as_deref(),
+            activity_from_screen(claude, &[]).as_deref(),
             Some("Bash(npm test)")
         );
         let codex = "• Ran cargo test\n• Working (5s • esc to interrupt)\n›";
         assert_eq!(
-            activity_from_screen(codex).as_deref(),
+            activity_from_screen(codex, &[]).as_deref(),
             Some("Ran cargo test")
         );
-        assert_eq!(activity_from_screen("PS C:> "), None);
+        assert_eq!(activity_from_screen("PS C:> ", &[]), None);
+    }
+
+    /// The reply already shows as the reply: its bulleted first line is not the working step
+    /// (#710). Screens as each agent's terminal draws them.
+    #[test]
+    fn the_newest_reply_is_never_the_working_step() {
+        let reply = "Hi! What would you like to work on?\n\nI can **fix bugs** or `run tests`.";
+        for (agent, screen) in [
+            (
+                "claude-code",
+                "> hi\n\n⏺ Hi! What would you like to work on?\n\n  I can fix bugs or run tests.\n\n> ",
+            ),
+            (
+                "codex",
+                "› hi\n\n• Hi! What would you like to work on?\n\n  I can fix bugs or run tests.\n\n› Find and fix a bug",
+            ),
+            (
+                "antigravity",
+                "> hi\n\n✦ Hi! What would you like to work on?\n  I can fix bugs or run tests.\n> ",
+            ),
+            (
+                "opencode",
+                "┃ hi\n\n● Hi! What would you like to work on?\n  I can fix bugs or run tests.\n┃",
+            ),
+            (
+                "claude-code wrapped",
+                "⏺ Bash(npm test)\n  ⎿  ok\n⏺ Hi! What would you like to work on? I can fix\n  bugs or run tests.\n> ",
+            ),
+        ] {
+            assert_eq!(activity_from_screen(screen, &[reply]), None, "{agent}");
+        }
+        // A tool step after the reply still shows; one the reply does not contain is kept too.
+        let after = "⏺ Hi! What would you like to work on?\n⏺ Bash(cargo test)\n";
+        assert_eq!(
+            activity_from_screen(after, &[reply]).as_deref(),
+            Some("Bash(cargo test)")
+        );
+        assert_eq!(
+            activity_from_screen("• Ran cargo test\n", &[reply]).as_deref(),
+            Some("Ran cargo test")
+        );
     }
 }
 

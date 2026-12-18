@@ -97,10 +97,34 @@ pub enum UpdateMethod {
     Download,
     /// Installed from npm: the person runs `update_command`; no installer is downloaded.
     Npm,
+    /// Installed by Homebrew (`noycedev/noyce` tap): the person runs `update_command`.
+    Homebrew,
+    /// Installed from the AUR package `noyce-bin`: the person runs `update_command`.
+    Aur,
+}
+
+impl UpdateMethod {
+    /// The command that updates a copy installed by a package manager, `None` for copies
+    /// that update in the app or from the downloads page.
+    #[must_use]
+    pub const fn update_command(self) -> Option<&'static str> {
+        match self {
+            Self::Npm => Some(NPM_UPDATE_COMMAND),
+            Self::Homebrew => Some(HOMEBREW_UPDATE_COMMAND),
+            Self::Aur => Some(AUR_UPDATE_COMMAND),
+            Self::InApp | Self::Download => None,
+        }
+    }
 }
 
 /// npm command that updates a CLI installed from npm.
 pub const NPM_UPDATE_COMMAND: &str = "npm install -g @noycedev/cli@latest";
+
+/// Homebrew command that updates a CLI installed from the `noycedev/noyce` tap.
+pub const HOMEBREW_UPDATE_COMMAND: &str = "brew upgrade noyce";
+
+/// AUR helper command that updates the `noyce-bin` package (pacman alone cannot).
+pub const AUR_UPDATE_COMMAND: &str = "yay -S noyce-bin";
 
 /// Snapshot exposed to Electron and local console Settings via `/api/v1/update/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,13 +145,13 @@ pub struct UpdateStatus {
     pub last_checked_at: Option<String>,
     /// Short non-fatal error summary when in `Error` state.
     pub last_error: Option<String>,
-    /// How this copy updates: in the app, from the downloads page, or with npm.
+    /// How this copy updates: in the app, from the downloads page, or with a package manager.
     #[serde(default)]
     pub method: UpdateMethod,
     /// Downloads page to open when `method` is `download`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_url: Option<String>,
-    /// Command to run when `method` is `npm`.
+    /// Command to run when `method` is a package manager (`npm`, `homebrew`, `aur`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_command: Option<String>,
 }

@@ -58,8 +58,7 @@ pub(crate) async fn run_adb_with(
     ) {
         start_server(program, timeout).await;
     }
-    let mut cmd =
-        tokio::process::Command::from(noyce_platform::executables::background_command(program));
+    let mut cmd = adb_command(program);
     // kill_on_drop: when the timeout drops the output future, the child is killed, not leaked.
     cmd.args(args)
         .stdin(std::process::Stdio::null())
@@ -86,14 +85,58 @@ pub(crate) async fn run_adb_with(
 /// keeps that command's stdout open (on Windows it inherits the handle), so reading the output
 /// would wait for the server to exit. Errors surface on the real command.
 async fn start_server(program: &Path, timeout: Duration) {
-    let mut cmd =
-        tokio::process::Command::from(noyce_platform::executables::background_command(program));
+    let mut cmd = adb_command(program);
     cmd.arg("start-server")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
     let _ = tokio::time::timeout(timeout, cmd.status()).await;
+}
+
+/// A hidden `adb` command run from adb's own folder: the server it may start lives on after
+/// Noyce, and would otherwise keep Noyce's working folder in use.
+pub(crate) fn adb_command(program: &Path) -> tokio::process::Command {
+    let mut cmd = noyce_platform::executables::background_command(program);
+    cmd.current_dir(noyce_platform::executables::program_dir(program));
+    tokio::process::Command::from(cmd)
+}
+
+/// Port of the local adb server (`ANDROID_ADB_SERVER_PORT`, else 5037).
+pub(crate) fn adb_server_port() -> u16 {
+    std::env::var("ANDROID_ADB_SERVER_PORT")
+        .ok()
+        .and_then(|port| port.trim().parse().ok())
+        .unwrap_or(5037)
+}
+
+/// How many devices an adb server that is already running on `port` reports, asked over adb's
+/// own loopback protocol so nothing starts or restarts a server. `None` when none is listening.
+pub(crate) async fn running_server_device_count(port: u16) -> Option<usize> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let ask = async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .ok()?;
+        let request = "host:devices-l";
+        stream
+            .write_all(format!("{:04x}{request}", request.len()).as_bytes())
+            .await
+            .ok()?;
+        let mut head = [0u8; 8];
+        stream.read_exact(&mut head).await.ok()?;
+        let len = std::str::from_utf8(&head[4..])
+            .ok()
+            .and_then(|hex| usize::from_str_radix(hex, 16).ok())
+            .filter(|_| &head[..4] == b"OKAY")?;
+        let mut body = vec![0; len];
+        stream.read_exact(&mut body).await.ok()?;
+        Some(parse_adb_devices(&String::from_utf8_lossy(&body)).len())
+    };
+    tokio::time::timeout(Duration::from_secs(2), ask)
+        .await
+        .ok()
+        .flatten()
 }
 
 async fn run_adb_text(args: &[&str]) -> Result<(bool, String, String), String> {
@@ -984,6 +1027,55 @@ mod tests {
         assert!(android_keycode("back").is_ok());
         assert!(android_keycode("power").is_err());
         assert!(validate_apk_in_project("/tmp/evil.apk", Some("/repo")).is_err());
+    }
+
+    /// adb and the server it starts run from adb's own folder, never the daemon's or the CLI's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn adb_runs_from_its_own_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("cwd.log");
+        let script = fake_adb(dir.path(), &format!("pwd >> '{}'", log.display()));
+        for args in [&["version"][..], &["devices"][..]] {
+            run_adb_with(&script, args, Duration::from_secs(10))
+                .await
+                .expect("adb");
+        }
+        let expected = dir.path().canonicalize().expect("canonical");
+        let lines: Vec<_> = std::fs::read_to_string(&log)
+            .expect("log")
+            .lines()
+            .map(|line| std::path::Path::new(line).canonicalize().expect("cwd"))
+            .collect();
+        // version, then start-server and devices.
+        assert_eq!(lines, [expected.clone(), expected.clone(), expected]);
+    }
+
+    #[tokio::test]
+    async fn device_count_comes_only_from_a_server_that_is_already_running() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = closed.local_addr().expect("addr").port();
+        drop(closed);
+        assert_eq!(running_server_device_count(port).await, None);
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = server.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await.expect("accept");
+            let mut request = [0u8; 18];
+            socket.read_exact(&mut request).await.expect("request");
+            assert_eq!(&request, b"000ehost:devices-l");
+            let body = "emulator-5554\tdevice product:x model:Pixel_7\nR5CT\tunauthorized\n";
+            socket
+                .write_all(format!("OKAY{:04x}{body}", body.len()).as_bytes())
+                .await
+                .expect("reply");
+        });
+        assert_eq!(running_server_device_count(port).await, Some(2));
     }
 
     #[cfg(unix)]

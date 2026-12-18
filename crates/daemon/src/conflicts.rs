@@ -506,10 +506,16 @@ fn fingerprint_of(parts: &[String]) -> u64 {
 
 /// Cheap change detector: HEAD, status and the size and mtime of every listed file.
 async fn fingerprint(root: &Path) -> Option<u64> {
-    let records: Vec<WorktreeRecord> = wt::record_index(root)
-        .into_values()
-        .filter(|r| !r.archived && Path::new(&r.path).is_dir())
-        .collect();
+    // File reads and checks run off the async workers, which also answer /health.
+    let root = root.to_path_buf();
+    let records: Vec<WorktreeRecord> = tokio::task::spawn_blocking(move || {
+        wt::record_index(&root)
+            .into_values()
+            .filter(|r| !r.archived && Path::new(&r.path).is_dir())
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
     if records.is_empty() {
         return None;
     }
@@ -524,13 +530,23 @@ async fn fingerprint(root: &Path) -> Option<u64> {
         )
         .await
         {
-            for line in status.stdout.lines() {
-                let file = line.get(3..).unwrap_or_default();
-                let stamp = std::fs::metadata(dir.join(file))
-                    .ok()
-                    .map(|m| (m.len(), m.modified().ok()));
-                parts.push(format!("{line}{stamp:?}"));
-            }
+            let dir = dir.to_path_buf();
+            let stamped = tokio::task::spawn_blocking(move || {
+                status
+                    .stdout
+                    .lines()
+                    .map(|line| {
+                        let file = line.get(3..).unwrap_or_default();
+                        let stamp = std::fs::metadata(dir.join(file))
+                            .ok()
+                            .map(|m| (m.len(), m.modified().ok()));
+                        format!("{line}{stamp:?}")
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            parts.extend(stamped);
         }
         parts.push(
             rev(Path::new(&r.repo), &format!("refs/heads/{}", r.base_branch))

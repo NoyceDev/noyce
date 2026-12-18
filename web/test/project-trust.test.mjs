@@ -37,6 +37,13 @@ test('a never-chosen folder reads as null so the first chat asks; a saved level 
   assert.equal(parseTrust({ folder: '/x' }).projectFolder, '/x');
 });
 
+test('where Antigravity has no command sandbox, the reply says so in plain words', () => {
+  const note = 'Antigravity cannot use its command sandbox on this computer, so at Trust fully it still asks before every command it runs there, and a scheduled task stops at the first one until you answer.';
+  assert.equal(parseTrust({ level: 'full', agy_sandbox: note }).agySandbox, note);
+  assert.equal(parseTrust({ level: 'full', agy_sandbox: null }).agySandbox, '');
+  assert.equal(parseTrust({ level: 'full' }).agySandbox, '');
+});
+
 test('the header label names the level', () => {
   assert.equal(trustBadge('edits'), 'Trusted: edits');
   assert.equal(trustBadge('full'), 'Trusted: fully');

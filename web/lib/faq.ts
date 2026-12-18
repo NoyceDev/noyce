@@ -16,7 +16,7 @@ export const faqGroups = [
       },
       {
         "question": "Which operating systems are supported?",
-        "answer": "Windows (x64 installer and ZIP, plus an ARM64 CLI), macOS (Apple Silicon and Intel, as a .dmg or ZIP) and Linux (x86_64, arm64 and x86_64 musl archives, plus a .deb and desktop ZIP for x64), and Android 8 or later for the phone app. The CLI also installs on Windows, macOS and Linux with npm install -g @noycedev/cli. On Windows, Noyce also discovers sessions inside WSL distros and can launch agents there."
+        "answer": "Windows (x64 and ARM64, each as an installer and ZIP; the ARM64 app runs natively), macOS (Apple Silicon and Intel, as a .dmg or ZIP) and Linux (x86_64, arm64 and x86_64 musl archives, plus a .deb and desktop ZIP for x64), and Android 8 or later for the phone app. The CLI also installs on Windows, macOS and Linux with npm install -g @noycedev/cli. On Windows, Noyce also discovers sessions inside WSL distros and can launch agents there."
       },
       {
         "question": "macOS says Noyce is damaged, or Windows says it protected my PC. What do I do?",
@@ -112,7 +112,7 @@ export const faqGroups = [
       },
       {
         "question": "Does Noyce read my agent API keys?",
-        "answer": "It does not read official agent subscription tokens for launch or model discovery. Optional Noyce account authentication uses its own separate credentials; avoid typing secrets into conversations because redaction is not perfect."
+        "answer": "It does not read official agent subscription tokens for launch or model discovery. Exact limits, when you turn them on, read the agent's own sign-in to ask the provider for your limits, and sign-in sync, when you turn it on, copies the sign-ins you pick between your machines. Optional Noyce account authentication uses its own separate credentials; avoid typing secrets into conversations because redaction is not perfect."
       },
       {
         "question": "What data leaves my machine?",

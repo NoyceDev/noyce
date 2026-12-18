@@ -75,13 +75,15 @@ impl Database {
 
         // 2. Upsert sessions
         {
+            let changed_at = Utc::now().to_rfc3339();
             let mut stmt = tx.prepare_cached(r#"
                 INSERT INTO session (
                     id, agent, surface, project_id, parent_session_id,
-                    model, title, state, pid, started_at, last_event_at
+                    model, title, state, pid, started_at, last_event_at, model_changed_at
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, CASE WHEN ?6 IS NULL THEN NULL ELSE ?12 END)
                 ON CONFLICT(id) DO UPDATE SET
+                    model_changed_at = CASE WHEN excluded.model IS NOT NULL AND excluded.model IS NOT session.model THEN excluded.model_changed_at ELSE session.model_changed_at END,
                     parent_session_id = coalesce(excluded.parent_session_id,session.parent_session_id),
                     project_id = CASE WHEN (SELECT name FROM project WHERE id=session.project_id)='unknown' AND (SELECT name FROM project WHERE id=excluded.project_id)!='unknown' THEN excluded.project_id ELSE session.project_id END,
                     surface = CASE WHEN excluded.surface <> 'cli' THEN excluded.surface ELSE session.surface END,
@@ -105,6 +107,8 @@ impl Database {
                     s.pid,
                     s.started_at.to_rfc3339(),
                     s.last_event_at.to_rfc3339(),
+                    // The daemon's clock, like a model pick's: a WSL or SSH machine's may drift.
+                    changed_at,
                 ])?;
             }
         }
@@ -340,6 +344,7 @@ mod tests {
             "/workspace/noyce",
             Some("main"),
         );
+        let p_id = p.id.clone();
         let s = Session {
             id: "claude-code:s1".to_owned(),
             agent: AgentId::ClaudeCode,
@@ -419,6 +424,8 @@ mod tests {
             .list_sessions_paginated(None, None, 0, 10)
             .expect("list all sessions paginated");
         assert_eq!(total_recent, 1);
+        // Each row names its project by id too: two projects may share a name.
+        assert_eq!(all_recent[0].project_id, p_id);
         let (ongoing, ongoing_count) = db
             .list_sessions_paginated(None, Some("ongoing"), 0, 10)
             .expect("ongoing idle session");

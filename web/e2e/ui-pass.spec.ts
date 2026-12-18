@@ -133,10 +133,10 @@ for (const width of WIDTHS) {
 
   test(`the Jira issue list with its preview fits a ${width} px window`, async ({ page, openApp }) => {
     await page.setViewportSize({ width, height: width < 500 ? 812 : 900 });
-    await page.route('**/api/v1/jira/issues*', (route) => route.fulfill({ json: { jql: 'x', issues: [
+    await page.route(/\/api\/v1\/command$/, (route) => route.request().postDataJSON()?.type === 'jira_issues' ? route.fulfill({ json: { type: 'jira_issues', jql: 'x', issues: [
       { key: 'ENG-42', summary: 'Fix login timeout when the session expires during a long running background sync of many projects', description: 'Retry after 30s when the session expires.', status: 'In Progress', project_key: 'ENG', url: 'https://acme.atlassian.net/browse/ENG-42', issue_type: 'Bug', assignee: 'Ada Lovelace' },
       { key: 'ENG-43', summary: 'Add a settings page', description: '', status: 'Done', project_key: 'ENG', url: 'https://acme.atlassian.net/browse/ENG-43' },
-    ] } }));
+    ] } }) : route.continue());
     await openApp();
     // Tasks is in the left pane on a computer and in the bottom bar on a phone.
     const open = width < 600

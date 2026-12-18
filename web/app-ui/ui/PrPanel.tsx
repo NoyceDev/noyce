@@ -7,6 +7,7 @@ import type { Chat, Source } from '../data/source';
 import { forgeLabels } from '../shell/forge';
 import { Icon } from './Icon';
 import { prGlance, type PrGlanceData } from './pr-review';
+import { conversationKey } from '../data/snapshot-chats';
 
 export function PrLoopSection({ source, chat, onOpenPr }: {
   source: Source;
@@ -32,9 +33,10 @@ export function PrLoopSection({ source, chat, onOpenPr }: {
     }
   }, [source, chat.id]);
 
+  // Another chat starts blank; the same chat under its agent's own id keeps what it showed.
+  const conversation = conversationKey(chat);
+  useEffect(() => { setGlance(null); setFailed(null); }, [conversation]);
   useEffect(() => {
-    setGlance(null);
-    setFailed(null);
     void load();
     // A glance, not a watch: read again every two minutes while the window is in view.
     const id = window.setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 120000);

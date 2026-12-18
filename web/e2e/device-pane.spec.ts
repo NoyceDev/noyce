@@ -1,7 +1,9 @@
 import AxeBuilder from '@axe-core/playwright';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test, expect } from './fixtures';
+import type { Page, Route } from '@playwright/test';
+import { componentFixture } from './component-fixture';
+import { test, expect, setTheme } from './fixtures';
 
 const ONE_PIXEL_PNG_B64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -295,7 +297,7 @@ test('Device pane renders genuine Android and iOS mockups, Pause/Resume icon, fl
   // Close Overview using the real toggle so Device gets clean workspace space without overlay.
   await page.getByRole('button', { name: 'Hide overview' }).click();
   const qaDir = process.env.NOYCE_DEVICE_QA_DIR;
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await setTheme(page, 'dark');
   await expect(pane.locator('img.device-img')).toHaveAttribute('src', new RegExp(renderedFrames.androidPortrait.slice(0, 48)));
   const portraitBox = await pane.locator('.device-bezel').boundingBox();
   expect(portraitBox).toBeTruthy();
@@ -341,9 +343,7 @@ test('Device pane renders genuine Android and iOS mockups, Pause/Resume icon, fl
   await expect(pane.locator('img.device-img')).toHaveAttribute('src', new RegExp(renderedFrames.androidPortrait.slice(0, 48)));
   await pane.getByRole('button', { name: 'Logs' }).click();
   await expect(pane.getByRole('complementary', { name: 'Device logs' })).toBeVisible();
-  await page.evaluate(() => {
-    document.documentElement.dataset.theme = 'light';
-  });
+  await setTheme(page, 'light');
   const lightAxe = await new AxeBuilder({ page }).include('.device-pane').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
   expect(lightAxe.violations).toEqual([]);
   if (qaDir) {
@@ -399,4 +399,220 @@ test('phone (390px): Overview Back button closes Overview cleanly without openin
   // Next click ("Back to chats") opens the chat list cleanly.
   await page.locator('.titlebar').getByRole('button', { name: 'Back to chats' }).click();
   await expect(sidebarShell).toHaveAttribute('data-collapsed', 'false');
+});
+
+// Serve the console built from this checkout and force the screenshot path (no WebCodecs).
+async function useWorktreeConsole(page: Page) {
+  await page.route('**/app/app.js', (route) => route.fulfill({
+    path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'),
+    contentType: 'text/javascript',
+  }));
+  await page.route('**/app/app.css', (route) => route.fulfill({
+    path: path.resolve(__dirname, '../app-ui/app.css'),
+    contentType: 'text/css',
+  }));
+  await page.addInitScript(() => {
+    delete (window as unknown as { VideoDecoder?: unknown }).VideoDecoder;
+  });
+}
+
+type Reply = Record<string, unknown> | ((body: Record<string, unknown>) => Record<string, unknown>);
+
+/** Answers device commands from `replies` (by type), records each one, and lets the rest through. */
+async function mockDevices(page: Page, replies: Record<string, Reply>) {
+  const sent: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/command', async (route: Route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    const reply = replies[String(body.type)];
+    if (!reply) return route.continue();
+    sent.push(body);
+    return route.fulfill({ json: typeof reply === 'function' ? reply(body) : reply });
+  });
+  return sent;
+}
+
+const SCREENSHOT = { type: 'android_action_ack', action: 'screenshot', png_base64: ONE_PIXEL_PNG_B64, width: 1080, height: 1920, rotation: 0 };
+const NO_ANDROID = { type: 'android_devices', devices: [], default_serial: null };
+const NO_IOS = { type: 'ios_simulators', supported: false, simulators: [], unavailable: 'iOS Simulator requires macOS with Xcode. Switch to a paired Mac host in Remote as fallback.' };
+const READY = { type: 'device_readiness', items: [{ id: 'adb_found', label: 'ADB installed', state: 'ok' }, { id: 'device_authorized', label: 'USB debugging authorized', state: 'ok' }] };
+
+async function openDevicePane(page: Page, openApp: (hash?: string) => Promise<void>) {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: /^Device\b/ }).click();
+  const pane = page.getByRole('region', { name: 'Device' });
+  await expect(pane).toBeVisible();
+  return pane;
+}
+
+test('Overview has one device entry, the Device row', async ({ page, openApp }) => {
+  await useWorktreeConsole(page);
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await expect(overview.getByRole('button', { name: /^Device/ })).toHaveCount(1);
+  await expect(overview.getByRole('button', { name: /^Device\b/ })).toBeVisible();
+});
+
+test('android: the pane picks the default emulator, reads its logs and passes axe', async ({ page, openApp }) => {
+  await useWorktreeConsole(page);
+  await mockDevices(page, {
+    android_devices: {
+      type: 'android_devices',
+      default_serial: 'emulator-5554',
+      devices: [
+        { serial: 'R5CT12345', state: 'device', kind: 'device', model: 'Pixel 7' },
+        { serial: 'emulator-5554', state: 'device', kind: 'emulator', model: 'sdk_gphone64' },
+      ],
+    },
+    ios_simulators: NO_IOS,
+    device_readiness: READY,
+    device_bind: (body) => ({ type: 'device_binding', session_id: body.session_id }),
+    android_action: (body) => (body.action === 'logs'
+      ? { type: 'android_action_ack', serial: body.serial, action: 'logs', lines: ['I/ActivityManager: Displayed dev.gnomcode.app'] }
+      : { ...SCREENSHOT, serial: body.serial }),
+  });
+  const pane = await openDevicePane(page, openApp);
+  await expect(pane.getByRole('combobox', { name: 'Android device' })).toContainText('emulator-5554');
+  await pane.getByRole('button', { name: 'Logs' }).click();
+  await expect(pane.getByRole('complementary', { name: 'Device logs' })).toContainText('Displayed dev.gnomcode.app');
+
+  const axe = await new AxeBuilder({ page }).include('.device-pane').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});
+
+test('ios: off macOS the pane says the simulator needs a Mac', async ({ page, openApp }) => {
+  await useWorktreeConsole(page);
+  await mockDevices(page, { android_devices: NO_ANDROID, ios_simulators: NO_IOS, device_readiness: READY });
+  const pane = await openDevicePane(page, openApp);
+  await pane.getByRole('tab', { name: 'iOS', exact: true }).click();
+  await expect(pane.getByText('iOS Simulator requires macOS', { exact: true })).toBeVisible();
+  await expect(pane.getByText(/paired Mac host in Remote/i)).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.device-pane').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});
+
+test('the pane has no Desktop tab, since window capture is not available', async ({ page, openApp }) => {
+  await useWorktreeConsole(page);
+  await mockDevices(page, { android_devices: NO_ANDROID, ios_simulators: NO_IOS, device_readiness: READY });
+  const pane = await openDevicePane(page, openApp);
+  const platforms = pane.getByRole('tablist', { name: 'Device platform' });
+  await expect(platforms.getByRole('tab')).toHaveText(['Android', 'iOS']);
+  await expect(pane.getByRole('button', { name: 'Capture window' })).toHaveCount(0);
+});
+
+test('with no device connected, Open setup guide shows how to connect one', async ({ page, openApp }) => {
+  await useWorktreeConsole(page);
+  const sent = await mockDevices(page, {
+    android_devices: NO_ANDROID,
+    ios_simulators: NO_IOS,
+    device_readiness: {
+      type: 'device_readiness',
+      items: [
+        { id: 'adb_found', label: 'ADB installed', state: 'ok' },
+        { id: 'device_present', label: 'Device connected', state: 'missing', fix: 'Plug in a phone with USB debugging on, or start an emulator.' },
+      ],
+    },
+  });
+  const pane = await openDevicePane(page, openApp);
+  await expect(pane.getByText('No device connected', { exact: true })).toBeVisible();
+  await pane.getByRole('button', { name: 'Open setup guide' }).click();
+  const setup = pane.getByRole('complementary', { name: 'Device setup and readiness' });
+  await expect(setup).toContainText('Plug in a phone with USB debugging on');
+  await expect(setup.getByText('Connect a device', { exact: true })).toBeVisible();
+  await setup.getByRole('tab', { name: 'Wi-Fi' }).click();
+  await expect(setup.getByRole('textbox', { name: 'Pairing code' })).toBeVisible();
+  await expect(setup.getByRole('link', { name: /Learn more/ })).toHaveAttribute('href', 'https://noyce.dev/docs/devices-and-targets');
+  expect(sent.find((c) => c.type === 'device_readiness')).toMatchObject({ kind: 'android' });
+  expect(sent.find((c) => c.type === 'device_readiness')?.device_id).toBeUndefined();
+
+  const axe = await new AxeBuilder({ page }).include('.device-pane').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});
+
+test('Launch app sends the package on Android and the bundle ID on iOS, and Setup boots a simulator', async ({ page, openApp }) => {
+  await useWorktreeConsole(page);
+  const sent = await mockDevices(page, {
+    android_devices: { type: 'android_devices', devices: [{ serial: 'emulator-5554', state: 'device', kind: 'emulator', model: 'Pixel 7' }], default_serial: 'emulator-5554' },
+    ios_simulators: { type: 'ios_simulators', supported: true, simulators: [{ udid: 'SIM-1', name: 'iPhone 16', state: 'Shutdown', runtime: 'iOS 18' }] },
+    device_readiness: (body) => (body.kind === 'ios'
+      ? { type: 'device_readiness', items: [{ id: 'xcode_found', label: 'Xcode installed', state: 'ok' }, { id: 'simulator_booted', label: 'Simulator booted', state: 'missing', fix: 'Boot an iOS Simulator from Xcode or the Device pane.' }] }
+      : READY),
+    device_bind: (body) => ({ type: 'device_binding', session_id: body.session_id }),
+    android_action: (body) => (body.action === 'launch' ? { type: 'android_action_ack', serial: body.serial, action: 'launch', package: body.package } : SCREENSHOT),
+    ios_action: (body) => (body.action === 'launch' ? { type: 'ios_action_ack', udid: body.udid, action: 'launch' } : { ...SCREENSHOT, type: 'ios_action_ack' }),
+  });
+  const pane = await openDevicePane(page, openApp);
+  await expect(pane.getByRole('button', { name: 'Launch app' })).toHaveCount(0);
+  await pane.getByRole('textbox', { name: 'App package name' }).fill('dev.example.app');
+  await pane.getByRole('button', { name: 'Launch app' }).click();
+  await expect.poll(() => sent.find((c) => c.type === 'android_action' && c.action === 'launch')).toMatchObject({ serial: 'emulator-5554', package: 'dev.example.app' });
+  await expect(page.getByText('Launched dev.example.app.')).toBeVisible();
+
+  await pane.getByRole('tab', { name: 'iOS', exact: true }).click();
+  await pane.getByRole('textbox', { name: 'App bundle ID' }).fill('com.example.ios');
+  await pane.getByRole('button', { name: 'Launch app' }).click();
+  await expect.poll(() => sent.find((c) => c.type === 'ios_action' && c.action === 'launch')).toMatchObject({ udid: 'SIM-1', bundle_id: 'com.example.ios' });
+
+  await pane.getByRole('button', { name: /^Setup/ }).click();
+  await pane.getByRole('button', { name: 'Boot iPhone 16' }).click();
+  await expect.poll(() => sent.find((c) => c.type === 'ios_action' && c.action === 'boot')).toMatchObject({ udid: 'SIM-1' });
+});
+
+test.describe('on Remote', () => {
+  let fixture: Awaited<ReturnType<typeof componentFixture>>;
+  test.beforeAll(async () => { fixture = await componentFixture('fixtures/device-remote.tsx'); });
+  test.afterAll(async () => { await fixture?.dispose(); });
+  test.beforeEach(async ({ page }) => {
+    await page.route('http://device-remote.test/**', (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/fixture.js') return route.fulfill({ path: fixture.script, contentType: 'text/javascript' });
+      if (pathname === '/app.css') return route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' });
+      return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html lang="en"><title>Device</title><link rel="stylesheet" href="/app.css"><main><div id="fixture"></div></main><script src="/fixture.js"></script></html>' });
+    });
+  });
+
+  // Every control whose command the desktop refuses from Remote.
+  const offered = async (page: Page) => {
+    const found: string[] = [];
+    for (const name of ['Logs', 'UI tree', 'Back', 'Home', 'Recents', 'Launch app', 'Open setup guide', 'Fix in Setup', 'Stop agent']) {
+      if (await page.getByRole('button', { name, exact: true }).count()) found.push(name);
+    }
+    if (await page.getByRole('button', { name: /^Setup/ }).count()) found.push('Setup');
+    return found;
+  };
+  const refusedSent = (page: Page) => page.evaluate(() => (window as unknown as { refused: string[] }).refused);
+
+  test('the pane shows the screen and screenshots only, and says why', async ({ page }) => {
+    await page.goto('http://device-remote.test/?scenario=device');
+    const pane = page.getByRole('region', { name: 'Device' });
+    await expect(pane.locator('img.device-img')).toBeVisible();
+    // No app to bind or launch from here, so no field that would do nothing.
+    await expect(pane.getByRole('textbox', { name: 'App package name' })).toHaveCount(0);
+    await expect(pane.getByText(/From a phone or browser you can watch this device and take screenshots/)).toBeVisible();
+    await expect(pane.getByRole('link', { name: /Learn more/ })).toHaveAttribute('href', 'https://noyce.dev/docs/devices-and-targets');
+    expect(await offered(page)).toEqual([]);
+    await pane.getByRole('button', { name: 'Screenshot' }).click();
+    await expect(pane.getByRole('alert')).toHaveCount(0);
+    expect(await refusedSent(page)).toEqual([]);
+
+    const axe = await new AxeBuilder({ page }).include('.device-pane').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+    expect(axe.violations).toEqual([]);
+  });
+
+  test('with no device, the pane does not offer a setup the desktop refuses', async ({ page }) => {
+    await page.goto('http://device-remote.test/?scenario=none');
+    const pane = page.getByRole('region', { name: 'Device' });
+    await expect(pane.getByText('Connect a phone, emulator or simulator to the computer running Noyce.')).toBeVisible();
+    expect(await offered(page)).toEqual([]);
+    expect(await refusedSent(page)).toEqual([]);
+  });
+
+  test('an error does not point to a Setup it cannot open', async ({ page }) => {
+    await page.goto('http://device-remote.test/?scenario=error');
+    const pane = page.getByRole('region', { name: 'Device' });
+    await expect(pane.getByRole('alert')).toContainText('device went away');
+    expect(await offered(page)).toEqual([]);
+  });
 });

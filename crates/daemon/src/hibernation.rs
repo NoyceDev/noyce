@@ -449,6 +449,11 @@ async fn wake_launch(
     } else if let Some(mode) = saved.agent_mode.as_deref() {
         env_overrides.push((noyce_pty::RESUME_MODE_ENV.to_owned(), mode.to_owned()));
     }
+    env_overrides.extend(crate::project_trust::unwatched_env(
+        id,
+        &saved.agent,
+        std::path::Path::new(&saved.repo_path),
+    ));
     Ok((effort, env_overrides))
 }
 
@@ -667,11 +672,12 @@ pub(crate) async fn wake_session_handler(
 
 /// Runs one pass of the idle hibernation reaper against currently hosted sessions.
 pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
-    let (settings, candidates) = {
-        let guard = db.lock().await;
+    // Process checks and file reads for every host: off the async workers, which answer /health.
+    let guard = db.clone().lock_owned().await;
+    let Ok(Some((settings, candidates))) = tokio::task::spawn_blocking(move || {
         let settings = load_settings(&guard);
         if !settings.enabled {
-            return;
+            return None;
         }
         let hibernated = load_hibernated(&guard);
         let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
@@ -731,7 +737,11 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
                 list.push((root, record, native_id));
             }
         }
-        (settings, list)
+        Some((settings, list))
+    })
+    .await
+    else {
+        return;
     };
 
     if !settings.enabled || candidates.is_empty() {

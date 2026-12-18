@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { startDaemon } from './daemon';
-import { test, expect } from './fixtures';
+import { test, expect, setTheme } from './fixtures';
 import AxeBuilder from '@axe-core/playwright';
 
 for (const pane of ['spotify', 'pr:123']) {
@@ -391,7 +391,8 @@ test('real workspace shells detach from their own group and keep separate proces
     await mkdir(project, { recursive: true });
     await mkdir(logs, { recursive: true });
     const sample = await readFile(path.resolve(__dirname, '../../fixtures/claude-code/v2.1/session_sample.jsonl'), 'utf8');
-    await writeFile(path.join(logs, '11111111-1111-4111-8111-111111111111.jsonl'), sample.replaceAll('"/workspace/sample-project"', JSON.stringify(project)));
+    // A terminal chat, so the new chat screen offers it under Continue (an IDE chat is not offered).
+    await writeFile(path.join(logs, '11111111-1111-4111-8111-111111111111.jsonl'), sample.replaceAll('"/workspace/sample-project"', JSON.stringify(project)).replaceAll('"entrypoint":"claude-vscode"', '"entrypoint":"cli"'));
   } });
   const shells: string[] = [];
   const command = async (body: Record<string, unknown>) => {
@@ -804,7 +805,7 @@ test('mobile Insights sticky header matches its containing surface', async ({ pa
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp('#/insights');
   for (const theme of ['light', 'dark']) {
-    await page.evaluate((theme) => { document.documentElement.dataset.theme = theme; }, theme);
+    await setTheme(page, theme);
     const colors = await page.locator('.insights-page .page-head').evaluate((header) => [getComputedStyle(header).backgroundColor, getComputedStyle(header.closest('main')!).backgroundColor]);
     expect(colors[0]).toBe(colors[1]);
   }

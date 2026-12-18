@@ -725,7 +725,8 @@ fn claude_command() -> std::process::Command {
 /// The Test button's command for a distro: the Claude installed inside it, in a scratch home
 /// there, with only `CLAUDE_CODE_OAUTH_TOKEN` (and the updater switch) passed in through
 /// `WSLENV`. Nothing else from this computer's environment crosses.
-fn wsl_claude_command(distro: &str) -> std::process::Command {
+/// `claude` is the distro's Claude by the path the shared scan found (see [`wsl_claude_path`]).
+fn wsl_claude_command(distro: &str, claude: &str) -> std::process::Command {
     let mut command = std::process::Command::new("wsl.exe");
     command
         .args([
@@ -734,8 +735,9 @@ fn wsl_claude_command(distro: &str) -> std::process::Command {
             "--exec",
             "sh",
             "-lc",
-            r#"d=$(mktemp -d) && mkdir -p "$d/.claude" && cd "$d" && HOME="$d" CLAUDE_CONFIG_DIR="$d/.claude" exec claude "$@""#,
+            r#"c=$1; shift; case $c in */*) PATH="${c%/*}:$PATH" ;; esac; d=$(mktemp -d) && mkdir -p "$d/.claude" && cd "$d" && HOME="$d" CLAUDE_CONFIG_DIR="$d/.claude" exec "$c" "$@""#,
             "sh",
+            claude,
         ])
         .env("WSLENV", format!("{}/u:DISABLE_AUTOUPDATER/u", pty_token::ENV));
     #[cfg(windows)]
@@ -744,6 +746,19 @@ fn wsl_claude_command(distro: &str) -> std::process::Command {
         command.creation_flags(0x0800_0000);
     }
     command
+}
+
+/// The distro's Claude by the path the shared scan found (`~/.local/bin`, nvm, ...), else the bare
+/// name. The scan runs `wsl.exe`, so it stays off the async workers that answer `/health`.
+async fn wsl_claude_path(distro: String) -> String {
+    tokio::task::spawn_blocking(move || {
+        noyce_platform::wsl::agent_clis(&distro, true)
+            .and_then(|scan| scan.get("claude").map(str::to_owned))
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| "claude".to_owned())
 }
 
 /// Variables that would make the test use something other than the token.
@@ -1110,8 +1125,9 @@ pub(crate) async fn wsl_test_handler(
     authorize(&headers, &state)?;
     let scope =
         resolve_profile_scope(&state.db, query.profile_id.as_deref(), Some(&distro)).await?;
+    let claude = wsl_claude_path(distro.clone()).await;
     test_in(&state.db, &os_store(&scope), &scope, request, || {
-        wsl_claude_command(&distro)
+        wsl_claude_command(&distro, &claude)
     })
     .await
     .map(Json)

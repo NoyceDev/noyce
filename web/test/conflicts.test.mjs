@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { badgeLabel, badgeTitle, conflictIndex, describeKind, entriesOf, entryForChat, overlapsOf } from '../app-ui/ui/conflicts.ts';
+import { register } from 'node:module';
+register('./ts-resolve-hook.mjs', import.meta.url);
+const { badgeLabel, badgeTitle, conflictIndex, describeKind, entriesOf, entryForChat, overlapsOf } = await import('../app-ui/ui/conflicts.ts');
 
 const entry = (over = {}) => ({
   session_id: 's1', branch: 'noyce/s1', base_branch: 'main', uncommitted: 'none', status: 'conflicts', conflict_files: 2,

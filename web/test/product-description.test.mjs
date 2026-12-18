@@ -25,8 +25,7 @@ test('packages, store manifests and installers repeat the description word for w
     'mobile/package.json',
     'crates/cli/Cargo.toml',
     'crates/cli/src/main.rs',
-    'pkg/homebrew/noyce.rb',
-    'pkg/scoop/noyce.json',
+    'scripts/release/package-managers.mjs',
     'pkg/winget/noyce.yaml',
     'pkg/aur/PKGBUILD',
     'apps/desktop/installer/windows/noyce.iss',
@@ -35,6 +34,12 @@ test('packages, store manifests and installers repeat the description word for w
     'web/public/.well-known/ai.txt',
   ];
   for (const file of files) assert.ok(read(file).includes(branding.description), `${file} does not contain "${branding.description}"`);
+});
+
+test('the Homebrew formula desc is the description without its leading name and article', () => {
+  // Homebrew's audit rejects a desc that starts with the formula name or an article, so only "Noyce, the " is dropped.
+  const desc = branding.description.replace(`${branding.productName}, the o`, 'O');
+  assert.ok(read('scripts/release/package-managers.mjs').includes(`\n  desc "${desc}"\n`), `the Homebrew desc is not "${desc}"`);
 });
 
 test('site pages and machine-readable summaries read the description from branding', () => {
@@ -55,4 +60,12 @@ test('no retired product descriptions or names in user-facing files', () => {
   const retired = /\bNoyce (IDE|ADE)\b|mission control for AI coding agents|Live mission control/i;
   const hits = tracked.filter((file) => retired.test(read(file)));
   assert.deepEqual(hits, [], 'Use "Noyce" and branding.description instead');
+});
+
+test('packages and store manifests declare the Apache-2.0 license', () => {
+  for (const file of ['npm/noyce/package.json', 'apps/desktop/forge.config.cjs', 'scripts/release/package-managers.mjs', 'pkg/winget/noyce.yaml', 'pkg/aur/PKGBUILD']) {
+    assert.match(read(file), /license\W{1,5}Apache-2\.0/i, `${file} does not declare Apache-2.0`);
+  }
+  const tracked = execFileSync('git', ['ls-files', 'Cargo.toml', 'crates/*/Cargo.toml', 'pkg', 'npm', 'apps/desktop', 'mobile/package.json'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
+  assert.deepEqual(tracked.filter((file) => /BUSL|Business Source License/i.test(read(file))), [], 'Noyce is Apache-2.0, not BUSL');
 });

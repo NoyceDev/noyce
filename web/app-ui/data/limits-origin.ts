@@ -34,9 +34,3 @@ export function limitsForOrigin(limits: ProviderLimits[] | null | undefined, pro
 export function noLimitsText(agentName: string, environment: string): string {
   return `No ${agentName} limits reported from ${environment} yet`;
 }
-
-/** Recent folders that live where a new chat will run: a distro's own folders for WSL, this
- * computer's otherwise. Same-named folders in different places stay apart. */
-export function projectsFor<T extends { folder: string }>(projects: readonly T[], origin: string): T[] {
-  return projects.filter((p) => originOfWorkspace(p.folder) === origin);
-}

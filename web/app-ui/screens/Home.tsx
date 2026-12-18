@@ -1,14 +1,15 @@
-// Home: a greeting, at most two ways to pick up where you left off, and the message box.
-import { originOfDistro, projectsFor } from '../data/limits-origin';
+// Home: a greeting, at most two ways to pick up where you left off, and the message box. The folder
+// and agent come preselected; every other choice is one click away in the box (issue #709).
+import { foldersFor, pickFolder, pickTarget, placeBlock, projectsChanged, seedPlace, settlePlace, stoppedDistro, type Distro, type NewChatPlace, type Place } from '../data/new-chat-place';
+import { loadMachines, type Machine } from '../data/machines';
 import { Select, SelectOption } from '../ui/Select';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { dotState } from '../data/activity';
 import type { Chat, Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { Mark } from '../ui/Icon';
-import { Composer, effortLabel, profileState, seedComposer, type SendOptions, type Target } from '../shell/Composer';
+import { Composer, effortLabel, profileState, seedComposer, type SendOptions } from '../shell/Composer';
 import { RepoPicker, RepoPrepProgress } from './RepoSource';
-import { Segmented } from './Settings';
 import type { RepoChoice, RepoPrep } from '../ui/repo-prep';
 import { attachmentPayload, FolderBrowser, previewLocalFile, withAttachments, type Preview } from './ChatTools';
 import { reason } from '../ui/format';
@@ -17,15 +18,9 @@ import { REMOTE_AGENTS } from '../shell/RemoteSession';
 import { ProjectTrustDialog, loadTrust } from '../ui/ProjectTrust';
 import type { TrustState } from '../ui/project-trust';
 
-/** A Linux path inside a WSL distribution, as the Windows share path the agent launcher takes. */
-function wslFolder(distro: string, path: string): string {
-  const clean = path.trim().replace(/\/+$/, '');
-  return clean.startsWith('/') ? `${wslRoot(distro)}${clean.slice(1).replace(/\//g, '\\')}` : clean;
-}
+const AGENT_NAMES: Record<string, string> = Object.fromEntries(REMOTE_AGENTS.map((a) => [a.agent, a.name]));
 
-const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
-
-/** The Windows share root of a WSL distribution. */
+/** The Windows share root of a WSL distribution, where Browse starts while that distro is chosen. */
 function wslRoot(distro: string): string {
   return `\\\\wsl.localhost\\${distro}\\`;
 }
@@ -48,13 +43,46 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   onCompare?: (a: string, b: string) => void;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
-  const [folder, setFolder] = useState<Project | null>(startIn);
+  // Where the chat runs and the folder it starts in move together: a folder brings its place
+  // (this computer, a WSL distro or an SSH machine) and a new place brings its own folder.
+  // A chat asked for in a project is the person's choice: it stays even if its place cannot take one.
+  const [place, setPlace] = useState<NewChatPlace>(() => ({ ...seedPlace(startIn), touched: Boolean(startIn) }));
+  const { folder, target } = place;
+  const [distros, setDistros] = useState<Distro[] | null>(null);
+  const [machines, setMachines] = useState<Machine[] | null>(null);
+  const lists = useRef<{ distros: Distro[] | null; machines: Machine[] | null }>({ distros: null, machines: null });
+  lists.current = { distros, machines };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [target, setTarget] = useState<Target>({ distro: null, label: 'This computer' });
   const [browsing, setBrowsing] = useState(false);
   const nativePicker = source.kind === 'local' && typeof window !== 'undefined' && Boolean((window as unknown as { noyceDesktop?: { chooseWorkspace?: unknown } }).noyceDesktop?.chooseWorkspace);
-  const useFolder = (path: string) => setFolder({ id: path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path, archived: false });
+  const chooseFolder = (next: Project) => { launched.current = null; setStartFrom('folder'); setPlace((p) => pickFolder(p, next, lists.current.distros, lists.current.machines)); };
+  // The desktop names where a browsed, typed or linked folder lives (noyce_core::place); a Linux
+  // path typed while a distro is chosen is that distro's. An older desktop: the folder as given.
+  const placed = (picked: string, distro?: string | null): Promise<Project> =>
+    source.command({ type: 'folder_place', folder: picked, ...(distro ? { distro } : {}) }, 'folder_place')
+      .then((r) => ({ folder: typeof r.folder === 'string' && r.folder ? r.folder : picked, place: r.place as Place | undefined }), () => ({ folder: picked, place: undefined }))
+      .then(({ folder: path, place: where }) => ({ id: path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path, archived: false, ...(where ? { place: where } : {}) }));
+  const useFolder = (picked: string) => { void placed(picked, target.distro).then(chooseFolder); };
+  // A chat asked for in a folder the list did not name (an old link, a folder set up in setup).
+  useEffect(() => {
+    if (!startIn || startIn.place) return;
+    void placed(startIn.folder).then((named) => setPlace((p) => (p.folder === startIn ? pickFolder(p, { ...startIn, ...named }, lists.current.distros, lists.current.machines) : p)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for the project Home opened with
+  }, []);
+
+  // Which distros and machines can take a chat: the newest project, picked for the person, gives
+  // way to this computer when its distro is gone or its machine cannot start a chat now.
+  useEffect(() => {
+    let live = true;
+    source.command({ type: 'wsl_distros' }, 'wsl_distros')
+      .then((r) => { if (live) setDistros(Array.isArray(r.distros) ? r.distros as Distro[] : []); })
+      .catch(() => undefined);
+    // A failed read stays unknown: the machine itself answers when the chat starts.
+    loadMachines(source).then(({ machines: list }) => { if (live) setMachines(list); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [source]);
+  useEffect(() => { setPlace((p) => settlePlace(p, distros, machines, projects)); }, [distros, machines, projects]);
 
   // A project added or archived anywhere updates the picker at once.
   const [projectsHeard, setProjectsHeard] = useState(0);
@@ -63,11 +91,18 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     source.projects().then((list) => {
       const active = list.filter((p) => !p.archived);
       setProjects(active);
-      setFolder((f) => f ?? active[0] ?? null);
+      setPlace((p) => projectsChanged(p, active, lists.current.distros, lists.current.machines));
     }).catch(() => undefined);
   }, [source, projectsHeard]);
 
   const [model, setModel] = useState<string | null>(null);
+  // On a machine without the picked agent, switch to one its last Test found.
+  const machineAgents = target.ssh?.agents?.join() ?? '';
+  useEffect(() => {
+    const found = machineAgents ? machineAgents.split(',') : [];
+    if (found[0] && !found.includes(agent)) { onAgent(found[0]); setModel(null); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the machine or what it has changes
+  }, [machineAgents]);
   const [compareWith, setCompareWithState] = useState('');
   // The second agent's own model, thinking effort and account profile: the first agent's
   // choices belong to another provider, so they cannot carry over.
@@ -94,12 +129,12 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const compareModels = models.filter((m) => m.agent === compareWith);
   const compareLevels = target.distro ? [] : compareModels.find((m) => m.id === compareModel)?.reasoningEffort?.levels ?? [];
   const compareProfiles = profiles.filter((p) => p.agent === compareWith);
-  const compareName = AGENT_NAMES[compareWith] ?? compareWith;
+  const compareName = AGENT_NAMES[compareWith] ?? compareWith.replace(/^generic-cli:(plugin:)?/, '');
   const [worktree, setWorktree] = useState(false);
   // Where the new chat's files come from: a folder here, or a hosted repository Noyce prepares.
-  const [startChoice, setStartFrom] = useState<'folder' | 'repo'>('folder');
-  const startFrom = startChoice;
+  const [startFrom, setStartFrom] = useState<'folder' | 'repo'>('folder');
   const [repo, setRepo] = useState<RepoChoice | null>(null);
+  const [picking, setPicking] = useState(false);
   const [prep, setPrep] = useState<RepoPrep | null>(null);
   // The message waiting for a preparation, so Retry finishes the same start.
   const repoSend = useRef<{ key: string; prepId: string; text: string; options: SendOptions } | null>(null);
@@ -107,14 +142,16 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   useEffect(() => () => { mounted.current = false; }, []);
   const [preview, setPreview] = useState<Preview | null>(null);
   const waiting = (chats || []).find((c) => c.state === 'waiting');
-  const recent = (chats || []).filter((c) => c !== waiting).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
+  // Continue only offers a chat Noyce can carry on: its own, or one Continue here can move in
+  // (not one that started in an IDE or the desktop app).
+  const recent = (chats || []).filter((c) => c !== waiting && (c.managed || c.canContinueHere === true)).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
 
   // Chats already started for the message being sent: when the agent started but the message
   // did not reach it, sending again reuses them instead of starting another agent.
   const launched = useRef<{ key: string; ids: string[]; sent?: string[]; sendIds?: Record<string, string> } | null>(null);
 
   // A remote host without tmux: the person chooses whether to start without it.
-  const [noTmux, setNoTmux] = useState<{ text: string; files: File[]; message: string } | null>(null);
+  const [noTmux, setNoTmux] = useState<{ text: string; files: File[]; message: string; folder?: string } | null>(null);
   /**
    * Starts the agent on the SSH target; the first message starts its session. Attached files
    * are copied to the host first. With Compare on, a second agent starts on the same host, each
@@ -150,7 +187,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       return true;
     } catch (e) {
       const message = reason(e, 'The remote agent did not start');
-      if (persistent && /tmux is not installed/.test(message)) setNoTmux({ text, files, message });
+      if (persistent && /tmux is not installed/.test(message)) setNoTmux({ text, files, message, folder });
       else setError(`${message}.`);
       return false;
     } finally {
@@ -206,7 +243,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const startRepo = async (text: string, options: SendOptions): Promise<boolean> => {
     const { files, effort, profileId } = options;
     if (!repo) {
-      setError('Choose a repository first, or switch to Folder to start in a folder.');
+      setError('Choose a repository first, or pick a folder for the new chat.');
       return false;
     }
     if (target.ssh) {
@@ -278,21 +315,26 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   };
 
   const start = async (text: string, sendOptions: SendOptions) => {
+    // The reason shows above the box; nothing starts in the wrong place instead.
+    if (blocked) return false;
     if (startFrom === 'repo') return startRepo(text, sendOptions);
     const { files, effort, profileId } = sendOptions;
     if (target.ssh) {
       const remote = REMOTE_AGENTS.find((a) => a.agent === agent);
       const name = remote?.name ?? AGENT_NAMES[agent] ?? agent;
-      if (compareWith && !target.ssh.agents.includes(compareWith)) { setError(`${AGENT_NAMES[compareWith] ?? compareWith} was not found on ${target.label} at the last Test. Compare with an agent found there, or turn Compare off.`); return false; }
+      // Until the machine list is read, what it has is not known: the machine itself answers.
+      const found = target.ssh.agents;
+      if (compareWith && found && !found.includes(compareWith)) { setError(`${AGENT_NAMES[compareWith] ?? compareWith} was not found on ${target.label} at the last Test. Compare with an agent found there, or turn Compare off.`); return false; }
       if (!remote) { setError(`Noyce cannot start ${name} on another machine. Pick an agent listed under ${target.label} in the agent menu.`); return false; }
-      if (!target.ssh.agents.includes(agent)) { setError(`${name} was not found on ${target.label} at the last Test. Install ${remote.cli} there and press Test in Settings, Machines, or pick an agent the menu lists as found there.`); return false; }
-      return startRemote(text, true, files);
+      if (found && !found.includes(agent)) { setError(`${name} was not found on ${target.label} at the last Test. Install ${remote.cli} there and press Test in Settings, Machines, or pick an agent the menu lists as found there.`); return false; }
+      return startRemote(text, true, files, folder?.folder);
     }
     if (!folder) {
       setError('Choose a folder for the new chat first.');
       return false;
     }
-    const where = target.distro ? wslFolder(target.distro, folder.folder) : folder.folder;
+    // The folder lives where the target runs (its place moves the target), spelled as the launcher routes it.
+    const where = folder.folder;
     // The first chat in a folder asks once how much its agents may do without asking.
     if (!launched.current && !(await trustChosen(where, folder.name))) return false;
     setBusy(true);
@@ -350,6 +392,58 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     }
   };
 
+  const stopped = stoppedDistro(target, distros);
+  const blocked = placeBlock(target, distros, machines);
+  const blockedId = useId();
+  // Compare with and Isolate in worktree, in the Options menu by Send. Compare offers the agents
+  // the agent menu can start where the chat runs: installed ones, terminal and plugin agents too.
+  const options = (startable: { agent: string; name: string }[]) => (
+    <div className="new-chat-options">
+      {onCompare && (
+        <label className="compare-pick">
+          Compare with
+          <Select value={compareWith} onValueChange={setCompareWith} aria-label="Compare with another agent">
+            <SelectOption value="">Off</SelectOption>
+            {startable.filter((a) => a.agent !== agent).map((a) => <SelectOption key={a.agent} value={a.agent}>{a.name}</SelectOption>)}
+          </Select>
+        </label>
+      )}
+      {onCompare && compareWith && compareModels.length > 0 && (
+        <label className="compare-pick">
+          {compareName} model
+          <Select value={compareModel} onValueChange={(next) => { setCompareModel(next); setCompareEffort(''); }} aria-label={`Model for ${compareName}`}>
+            <SelectOption value="">Default</SelectOption>
+            {compareModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
+          </Select>
+        </label>
+      )}
+      {onCompare && compareWith && compareLevels.length > 0 && !target.ssh && (
+        <label className="compare-pick">
+          {compareName} effort
+          <Select value={compareEffort} onValueChange={setCompareEffort} aria-label={`Thinking effort for ${compareName}`}>
+            <SelectOption value="">Provider default</SelectOption>
+            {compareLevels.map((level) => <SelectOption key={level} value={level}>{effortLabel(level)}</SelectOption>)}
+          </Select>
+        </label>
+      )}
+      {onCompare && compareWith && compareProfiles.length > 0 && !target.ssh && (
+        <label className="compare-pick">
+          {compareName} profile
+          <Select value={compareProfile} onValueChange={setCompareProfile} aria-label={`Account profile for ${compareName}`}>
+            <SelectOption value="">Default sign-in</SelectOption>
+            {compareProfiles.map((p) => <SelectOption key={p.id} value={p.id}>{p.label} ({profileState(p).label})</SelectOption>)}
+          </Select>
+        </label>
+      )}
+      {!compareWith && (
+        <label className="compare-pick">
+          <input className="control-check" type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
+          Isolate in worktree
+        </label>
+      )}
+    </div>
+  );
+
   return (
     <main className="panel home">
       <div className="hero">
@@ -373,88 +467,40 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       </div>
 
       <div className="composer-wrap">
-        <div className="start-from">
-          <Segmented value={startFrom} label="Start from" disabled={busy}
-            options={[['folder', target.ssh ? `Folder on ${target.label}` : target.distro ? 'Folder in WSL' : 'Folder on this computer'], ['repo', 'Repository']]}
-            onChange={(next) => { setStartFrom(next); setError(''); launched.current = null; }} />
-        </div>
-        {startFrom === 'repo' && (prep
-          ? <RepoPrepProgress prep={prep} busy={busy}
-            onCancel={() => { void source.command({ type: 'repo_prep_cancel', id: prep.id }, 'repo_prep', 15000).then((r) => setPrep(r.prep as RepoPrep)).catch((e) => setError(reason(e, 'Cancel did not reach your desktop'))); }}
-            onRetry={() => { const pending = repoSend.current; if (pending) void startRepo(pending.text, pending.options); }}
-            onClose={() => { setPrep(null); repoSend.current = null; }} />
-          : <RepoPicker source={source} distro={target.distro} machine={target.ssh ? target.label : null} choice={repo} onChoice={setRepo} disabled={busy} />)}
-        {startFrom === 'folder' && <div className="row-actions" style={{ justifyContent: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-          {onCompare && (
-            <label className="compare-pick faint small">
-              Compare with
-              <Select value={compareWith} onValueChange={setCompareWith} aria-label="Compare with another agent">
-                <SelectOption value="">Off</SelectOption>
-                {target.ssh
-                  ? target.ssh.agents.filter((a) => a !== agent).map((a) => <SelectOption key={a} value={a}>{REMOTE_AGENTS.find((r) => r.agent === a)?.name ?? AGENT_NAMES[a] ?? a}</SelectOption>)
-                  : (['claude-code', 'codex', 'antigravity'] as const).filter((a) => a !== agent).map((a) => <SelectOption key={a} value={a}>{AGENT_NAMES[a]}</SelectOption>)}
-              </Select>
-            </label>
-          )}
-          {onCompare && compareWith && compareModels.length > 0 && (
-            <label className="compare-pick faint small">
-              {compareName} model
-              <Select value={compareModel} onValueChange={(next) => { setCompareModel(next); setCompareEffort(''); }} aria-label={`Model for ${compareName}`}>
-                <SelectOption value="">Default</SelectOption>
-                {compareModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
-              </Select>
-            </label>
-          )}
-          {onCompare && compareWith && compareLevels.length > 0 && !target.ssh && (
-            <label className="compare-pick faint small">
-              {compareName} effort
-              <Select value={compareEffort} onValueChange={setCompareEffort} aria-label={`Thinking effort for ${compareName}`}>
-                <SelectOption value="">Provider default</SelectOption>
-                {compareLevels.map((level) => <SelectOption key={level} value={level}>{effortLabel(level)}</SelectOption>)}
-              </Select>
-            </label>
-          )}
-          {onCompare && compareWith && compareProfiles.length > 0 && !target.ssh && (
-            <label className="compare-pick faint small">
-              {compareName} profile
-              <Select value={compareProfile} onValueChange={setCompareProfile} aria-label={`Account profile for ${compareName}`}>
-                <SelectOption value="">Default sign-in</SelectOption>
-                {compareProfiles.map((p) => <SelectOption key={p.id} value={p.id}>{p.label} ({profileState(p).label})</SelectOption>)}
-              </Select>
-            </label>
-          )}
-          {!compareWith && (
-            <label className="compare-pick faint small">
-              <input className="control-check" type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
-              Isolate in worktree
-            </label>
-          )}
-        </div>}
-        {error && <p className="error" role="alert" style={{ marginBottom: 10 }}>{error}</p>}
+        {startFrom === 'repo' && prep && <RepoPrepProgress prep={prep} busy={busy}
+          onCancel={() => { void source.command({ type: 'repo_prep_cancel', id: prep.id }, 'repo_prep', 15000).then((r) => setPrep(r.prep as RepoPrep)).catch((e) => setError(reason(e, 'Cancel did not reach your desktop'))); }}
+          onRetry={() => { const pending = repoSend.current; if (pending) void startRepo(pending.text, pending.options); }}
+          onClose={() => { setPrep(null); repoSend.current = null; }} />}
+        {blocked ? <p id={blockedId} className="notice small" role="status">{blocked}</p>
+          : startFrom === 'folder' && stopped && <p className="small faint" role="status">{stopped} is not running. Noyce starts it when you send.</p>}
+        {error && <p className="error" role="alert">{error}</p>}
         <Composer
           source={source}
           target={target}
           onTarget={(t) => {
-            // A folder belongs to where it was picked: another target needs its own.
-            if (t.distro !== target.distro || t.ssh?.id !== target.ssh?.id) { setFolder(null); launched.current = null; }
-            // On a machine without the picked agent, switch to one its last Test found.
-            if (t.ssh && !t.ssh.agents.includes(agent) && t.ssh.agents[0]) { onAgent(t.ssh.agents[0]); setModel(null); }
-            setTarget(t);
+            // A folder belongs to where it was picked: another target brings its own.
+            if (t.distro !== target.distro || t.ssh?.id !== target.ssh?.id) launched.current = null;
+            setPlace((p) => pickTarget(p, t, projects));
           }}
           limits={limits}
           agent={agent}
           model={model}
           effortOnLaunch={!target.distro && !target.ssh}
           onAgent={(provider, m) => { onAgent(provider); setModel(m); }}
-          folderChip={startFrom === 'folder'}
-          project={startFrom === 'repo' ? null : target.ssh ? target.ssh.folder : folder?.folder ?? null}
-          projects={target.ssh ? [] : target.distro ? projectsFor(projects, originOfDistro(target.distro)) : projects}
-          onProject={setFolder}
+          repo={startFrom === 'repo' && repo ? `${repo.fullName}${repo.branch ? ` (${repo.branch})` : ''}` : null}
+          onRepository={busy ? undefined : () => setPicking(true)}
+          options={startFrom === 'folder' ? options : undefined}
+          optionsLabel={startFrom !== 'folder' ? '' : compareWith ? `Compare with ${compareName}` : worktree ? 'Isolate in worktree' : ''}
+          project={startFrom === 'repo' ? null : folder?.folder ?? (target.ssh ? target.ssh.folder : null)}
+          projects={foldersFor(projects, target)}
+          onProject={chooseFolder}
           onBrowse={target.ssh ? undefined : () => {
             if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && useFolder(path)).catch((e: Error) => setError(`Could not open the folder picker: ${reason(e, 'no answer')}. Type the folder instead.`));
             else setBrowsing(true);
           }}
           busy={busy}
+          sendBlocked={Boolean(blocked)}
+          sendBlockedBy={blockedId}
           placeholder={busy ? (startFrom === 'repo' ? 'Preparing the repository...' : 'Starting the agent...') : 'Ask anything, / for commands'}
           onPreviewFile={(file) => {
             void previewLocalFile(file)
@@ -463,6 +509,9 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           }}
           onSend={start}
         />
+        {picking && <RepoPicker source={source} distro={target.distro} machine={target.ssh ? target.label : null} initial={repo}
+          onClose={() => setPicking(false)}
+          onUse={(choice) => { setRepo(choice); setStartFrom('repo'); setError(''); launched.current = null; setPicking(false); }} />}
         {preview && (
           <div className="modal-backdrop" role="presentation" onClick={() => setPreview(null)}>
             <div className="modal" role="dialog" aria-modal="true" aria-label={preview.name} style={{ width: 'min(760px, 94vw)', maxHeight: '75vh', display: 'flex', flexDirection: 'column', gap: 'var(--s3)' }} onClick={(e) => e.stopPropagation()}>
@@ -478,7 +527,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           </div>
         )}
         {noTmux && <Confirm title="Start without tmux?" body={noTmux.message} action="Start without tmux" tone="primary"
-          onCancel={() => setNoTmux(null)} onConfirm={() => { const { text, files } = noTmux; setNoTmux(null); void startRemote(text, false, files); }} />}
+          onCancel={() => setNoTmux(null)} onConfirm={() => { const { text, files, folder: there } = noTmux; setNoTmux(null); void startRemote(text, false, files, there); }} />}
         {trustAsk && <ProjectTrustDialog source={source} folder={trustAsk.folder} name={trustAsk.name} mode="first" initial={trustAsk.state}
           onCancel={() => { trustAsk.resolve(false); setTrustAsk(null); }} onDone={() => { trustAsk.resolve(true); setTrustAsk(null); }} />}
         {browsing && <FolderBrowser source={source} start={target.distro ? wslRoot(target.distro) : undefined} onClose={() => setBrowsing(false)} onPick={(path) => { useFolder(path); setBrowsing(false); }} />}

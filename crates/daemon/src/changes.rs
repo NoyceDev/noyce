@@ -547,15 +547,24 @@ fn percent_decode(value: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Announces every successful local API change once its answer is ready.
+/// Announces every successful local API change once its answer is ready. A change runs in its
+/// own task, so a window that reloads or closes while the save waits for the database does not
+/// cancel the write.
 pub(crate) async fn track(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
-    let response = next.run(request).await;
-    if response.status().is_success() {
-        notify(http_topics(&method, &path), http_deleted(&method, &path));
+    if matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(request).await;
     }
-    response
+    tokio::spawn(async move {
+        let response = next.run(request).await;
+        if response.status().is_success() {
+            notify(http_topics(&method, &path), http_deleted(&method, &path));
+        }
+        response
+    })
+    .await
+    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 /// How often an idle stream sends a comment, so a link that died is noticed and reopened.

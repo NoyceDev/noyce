@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test, expect } from './fixtures';
+import { test, expect, setTheme } from './fixtures';
 
 function writeShot(dir: string | undefined, name: string) {
   return dir ? path.join(dir, name) : undefined;
@@ -159,13 +159,13 @@ test('PR 4B-UI QA: Normal Browser Start Page (1440px Dark & Light, WCAG AA)', as
   await expect(pane.getByRole('region', { name: 'Project previews' }).getByRole('button', { name: /localhost:3000/ })).toBeVisible();
   await expect(pane.getByRole('region', { name: 'Pinned bookmarks' }).getByRole('button', { name: /^Noyce Documentation/ })).toBeVisible();
 
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await setTheme(page, 'dark');
   const darkAxe = await new AxeBuilder({ page }).include('.browser-pane').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
   expect(darkAxe.violations).toEqual([]);
   const startDark = writeShot(qaDir, 'browser-start-1440-dark.png');
   if (startDark) await pane.screenshot({ path: startDark });
 
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+  await setTheme(page, 'light');
   const lightAxe = await new AxeBuilder({ page }).include('.browser-pane').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
   expect(lightAxe.violations).toEqual([]);
   const startLight = writeShot(qaDir, 'browser-start-1440-light.png');
@@ -205,7 +205,7 @@ test(`PR 4B-UI QA: Stress Browser at ${width}px (Dark & Light, WCAG AA)`, async 
   await expect(pane.getByRole('listbox', { name: /Suggestions/ })).toBeVisible();
 
   for (const theme of ['dark', 'light']) {
-    await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+    await setTheme(page, theme);
     const stressAxe = await new AxeBuilder({ page }).include('.browser-pane').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
     expect(stressAxe.violations).toEqual([]);
     const stressShot = writeShot(qaDir, `browser-stress-${width}-${theme}.png`);
@@ -226,7 +226,7 @@ test('PR 4B-UI QA: Themed Offline Error page (Dark, WCAG AA)', async ({ page, op
   await pane.getByRole('textbox', { name: 'Search web or enter address' }).fill('https://noyce.dev/docs');
   await pane.getByRole('textbox', { name: 'Search web or enter address' }).press('Enter');
   await expect(pane.getByRole('region', { name: 'You are offline' })).toBeVisible();
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await setTheme(page, 'dark');
   const offAxe = await new AxeBuilder({ page }).include('.browser-pane').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
   expect(offAxe.violations).toEqual([]);
   const offShot = writeShot(qaDir, 'browser-error-offline-1440-dark.png');
@@ -245,7 +245,7 @@ test('PR 4B-UI QA: Themed Connection Refused Error page with countdown (Light, W
   await pane.getByRole('textbox', { name: 'Search web or enter address' }).fill('http://localhost:4321/');
   await pane.getByRole('textbox', { name: 'Search web or enter address' }).press('Enter');
   await expect(pane.getByRole('region', { name: 'Local server is not running' })).toBeVisible();
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+  await setTheme(page, 'light');
   const refAxe = await new AxeBuilder({ page }).include('.browser-pane').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
   expect(refAxe.violations).toEqual([]);
   const refShot = writeShot(qaDir, 'browser-error-refused-1440-light.png');
@@ -264,12 +264,12 @@ test('PR 4B-UI QA: Compact 960px chat Browser pane (Dark & Light, WCAG AA)', asy
   await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: /^Browser\b/ }).click();
   const pane = page.getByRole('region', { name: 'Browser preview' });
   await expect(pane).toBeVisible();
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await setTheme(page, 'dark');
   const compactAxe = await new AxeBuilder({ page }).include('.browser-pane').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
   expect(compactAxe.violations).toEqual([]);
   const compactShot = writeShot(qaDir, 'browser-compact-960-dark.png');
   if (compactShot) await pane.screenshot({ path: compactShot });
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+  await setTheme(page, 'light');
   const lightAxe = await new AxeBuilder({ page }).include('.browser-pane').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
   expect(lightAxe.violations).toEqual([]);
   const lightShot = writeShot(qaDir, 'browser-compact-960-light.png');
@@ -290,13 +290,13 @@ test('PR 4B-UI QA: 390px Phone Browser viewport (Dark & Light, WCAG AA)', async 
   const pane = page.getByRole('region', { name: 'Browser preview' });
   await expect(pane).toBeVisible();
 
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await setTheme(page, 'dark');
   const phoneDarkAxe = await new AxeBuilder({ page }).include('.browser-pane').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
   expect(phoneDarkAxe.violations).toEqual([]);
   const phoneDark = writeShot(qaDir, 'browser-phone-390-dark.png');
   if (phoneDark) await page.screenshot({ path: phoneDark });
 
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+  await setTheme(page, 'light');
   const phoneLightAxe = await new AxeBuilder({ page }).include('.browser-pane').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
   expect(phoneLightAxe.violations).toEqual([]);
   const phoneLight = writeShot(qaDir, 'browser-phone-390-light.png');

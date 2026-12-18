@@ -99,14 +99,6 @@ test('desktop chrome uses themed native window controls on each platform', () =>
  assert.equal(windowChrome('darwin',true).titleBarStyle,'hiddenInset');
 });
 
-test('native notifications require explicit bounded arguments', () => {
-  const { desktopNotification } = require('../dist/security.js');
-  assert.deepEqual(desktopNotification(['app','--noyce-notification','Response ready']),{title:'Noyce',body:'Response ready'});
-  assert.equal(desktopNotification(['app','--noyce-notification']),null);
-  assert.equal(desktopNotification(['app','--noyce-notification','x'.repeat(513)]),null);
-  assert.equal(desktopNotification(['app','ordinary launch']),null);
-});
-
 test('workspace activation accepts only the local conversation route',()=>{
  const {workspaceLaunchHash}=require('../dist/security.js');
  assert.equal(workspaceLaunchHash(['app','--noyce-open-hash','#sessions?folder=C%3A%5Cproject']),'#sessions?folder=C%3A%5Cproject');
@@ -114,10 +106,10 @@ test('workspace activation accepts only the local conversation route',()=>{
 });
 
 test('second-instance activation uses original arguments rather than Chromium reordered switches',()=>{
- const {activationArguments,desktopNotification}=require('../dist/security.js');
- const original=['app','--noyce-notification','Response ready'];
- const reordered=['app','--noyce-notification','--allow-file-access-from-files','Response ready'];
- assert.deepEqual(desktopNotification(activationArguments(reordered,{argv:original})),{title:'Noyce',body:'Response ready'});
+ const {activationArguments,workspaceLaunchHash}=require('../dist/security.js');
+ const original=['app','--noyce-open-hash','#sessions?folder=x'];
+ const reordered=['app','--noyce-open-hash','--allow-file-access-from-files','#sessions?folder=x'];
+ assert.equal(workspaceLaunchHash(activationArguments(reordered,{argv:original})),'#sessions?folder=x');
  assert.deepEqual(activationArguments(original,{argv:[42]}),original);
 });
 

@@ -3,6 +3,7 @@ import type { Chat, DeleteChatOptions, Source } from '../data/source';
 import { Confirm } from './Confirm';
 import { Icon } from './Icon';
 import { useBusy } from './busy';
+import { drafts } from './drafts';
 
 type Action = 'rename' | 'archive' | 'restore' | 'delete' | 'hibernate' | 'wake' | 'remote';
 
@@ -52,6 +53,7 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
       } else if (action === 'delete') {
         // The same delete as the sidebar's "Delete chats": a running agent is stopped first.
         await source.deleteChat(chat.id, options);
+        drafts.forget(chat);
       } else {
         await source.command({
           type: 'chat_presentation', session_id: chat.id, action,

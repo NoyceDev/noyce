@@ -8,6 +8,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod ctl;
+mod daemon_log;
 mod evals;
 mod export;
 mod integrate;
@@ -108,6 +109,9 @@ enum Commands {
         #[arg(long)]
         purge: bool,
     },
+    /// Print this machine's sign-in sync code. Type it on your other computer to approve this
+    /// machine there (for a VM or server you reach over SSH).
+    SignInCode,
     /// Add or remove the optional Claude Code hooks (guardrail and phone approvals).
     Integrate {
         /// Agent to integrate (currently `claude`).
@@ -296,7 +300,7 @@ async fn main() -> Result<()> {
     ) {
         attach_parent_console();
     }
-    noyce_platform::keep_std_handles_private();
+    noyce_platform::keep_handles_private();
 
     let exe_is_installer = std::env::current_exe()
         .ok()
@@ -311,17 +315,24 @@ async fn main() -> Result<()> {
         std::env::args().nth(1).as_deref(),
         Some("hook" | "statusline" | "pty-host" | "mcp-server")
     ) {
-        match noyce_platform::migrate_legacy_home() {
-            Ok(noyce_platform::home_migration::HomeMigration::Deferred { from }) => eprintln!(
+        let note = match noyce_platform::migrate_legacy_home() {
+            Ok(noyce_platform::home_migration::HomeMigration::Deferred { from }) => Some(format!(
                 "Noyce did not move your data from {} yet: an older version is still running from that folder. \
                  Quit it from its tray or menu bar icon, then start Noyce again to finish.",
                 from.display()
-            ),
-            Ok(_) => {}
-            Err(error) => eprintln!("{error}"),
+            )),
+            Ok(_) => None,
+            Err(error) => Some(error.to_string()),
+        };
+        if let Some(note) = note {
+            eprintln!("{note}");
+            // The daemon repeats it in its own log, where the app's users can find it.
+            let _ = MIGRATION_NOTE.set(note);
         }
     }
+    // Absolute before a long-lived command leaves the folder it was started from.
     let db_path = cli.db.unwrap_or_else(default_db_path);
+    let db_path = std::path::absolute(&db_path).unwrap_or(db_path);
     let default_cmd = if exe_is_installer {
         Commands::Install
     } else {
@@ -346,6 +357,9 @@ async fn main() -> Result<()> {
         Commands::Open { port } => cmd_daemon(&db_path, port, true, false).await,
         Commands::Dashboard { port } => cmd_daemon(&db_path, port, true, false).await,
         Commands::Install => cmd_install(&db_path),
+        Commands::SignInCode => noyce_daemon::sign_in_sync_code()
+            .map(|code| println!("This machine's sign-in sync code: {code}\nType it on the computer that approves this machine, under Settings > Machines > Sign-in sync."))
+            .map_err(anyhow::Error::msg),
         Commands::Uninstall { purge } => cmd_uninstall(purge),
         Commands::Integrate {
             agent,
@@ -414,6 +428,8 @@ async fn main() -> Result<()> {
             effort,
             env,
         } => {
+            // `repo` stays as given: absolute from the daemon and `noyce launch`, or an ssh:// label.
+            leave_start_folder();
             cmd_pty_host(
                 &db_path,
                 &session_id,
@@ -426,6 +442,24 @@ async fn main() -> Result<()> {
             )
             .await
         }
+    }
+}
+
+/// Data-folder migration problem, repeated in the daemon's log.
+static MIGRATION_NOTE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Moves a long-lived process (the daemon, a session host) and everything it starts into the
+/// data folder, so it never holds the folder it was started from: a terminal's folder, or the
+/// install folder that shortcuts start in. Path arguments must be absolute before this.
+fn leave_start_folder() {
+    let home = noyce_home();
+    if !home.is_absolute() {
+        return;
+    }
+    if let Err(error) =
+        std::fs::create_dir_all(&home).and_then(|()| std::env::set_current_dir(&home))
+    {
+        tracing::warn!(%error, "could not leave the folder Noyce was started from");
     }
 }
 
@@ -547,11 +581,17 @@ fn hook_permission_request(payload: &serde_json::Value) {
         Vec::new()
     };
     let summary = approval::summarize_tool(tool, tool_input);
+    // The file an edit writes, as given, so a trusted project answers only edits inside it.
+    // The daemon reads its real path: nothing here touches the disk before the connect budget.
+    let paths: Vec<&str> = ["file_path", "notebook_path"]
+        .iter()
+        .filter_map(|key| tool_input.get(*key).and_then(|v| v.as_str()))
+        .collect();
     // Noyce's id for the chat, so the console and phone can put the card in it.
     let session = format!("claude-code:{session}");
     let request = serde_json::json!({
         "agent": "claude-code", "session_id": session, "tool": tool, "summary": summary,
-        "questions": questions,
+        "questions": questions, "paths": paths,
     });
     let Some(created) = call(
         &endpoint,
@@ -873,10 +913,7 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
         }
         _ => None,
     };
-    let custom_dir = std::env::var("CLAUDE_CONFIG_DIR")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from);
+    let custom_dir = noyce_core::env::user_dir("CLAUDE_CONFIG_DIR");
     let home = noyce_platform::user_home_dir();
     let config_dir = custom_dir.clone().unwrap_or_else(|| home.join(".claude"));
     std::fs::create_dir_all(&config_dir)?;
@@ -958,11 +995,8 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
 /// Undoes what Noyce set up outside its data folder, then says how to remove the program itself.
 fn cmd_uninstall(purge: bool) -> Result<()> {
     let home = noyce_platform::user_home_dir();
-    let claude_dir = std::env::var("CLAUDE_CONFIG_DIR")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".claude"));
+    let claude_dir =
+        noyce_core::env::user_dir("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
     if claude_dir.join("settings.json").exists() {
         if let Err(error) = cmd_integrate("claude", true, true, true) {
             eprintln!(
@@ -1432,6 +1466,7 @@ async fn cmd_daemon(
     if headless {
         noyce_daemon::byovm::set_headless_mode(true);
     }
+    leave_start_folder();
     let (mut lock, info) = match noyce_daemon::DaemonLock::hold(port) {
         Ok(res) => res,
         Err(noyce_daemon::Error::AlreadyRunning) => {
@@ -1456,6 +1491,13 @@ async fn cmd_daemon(
         }
         Err(e) => return Err(e.into()),
     };
+    // Opened only once this is the one daemon, and after the data folder moved.
+    if let Err(error) = daemon_log::init(&noyce_home().join("logs")) {
+        eprintln!("Noyce could not open its log file: {error}");
+    }
+    if let Some(note) = MIGRATION_NOTE.get() {
+        tracing::warn!("{note}");
+    }
 
     noyce_daemon::legacy_settings::upgrade_agent_settings();
     let orchestrator =
@@ -1496,6 +1538,13 @@ async fn cmd_daemon(
         .context(format!("failed to bind loopback TCP listener on {addr}"))?;
     // Publish daemon.json only after SQLite initialization and TCP bind succeed so /health is ready immediately.
     lock.publish(&info)?;
+    tracing::info!(
+        port,
+        pid = info.pid,
+        version = env!("CARGO_PKG_VERSION"),
+        headless,
+        "daemon started"
+    );
 
     let local_url = format!("http://127.0.0.1:{port}/?token={}", info.token);
     let console_url = noyce_core::env::var("CONSOLE_URL").unwrap_or_else(|_| local_url.clone());
@@ -1521,8 +1570,12 @@ async fn cmd_daemon(
     noyce_daemon::shutdown_device_streams().await;
     noyce_daemon::shutdown_headless_browser().await;
     if let Some(res) = served {
+        if let Err(error) = &res {
+            tracing::error!(%error, "daemon HTTP server stopped unexpectedly");
+        }
         res.context("daemon HTTP server terminated unexpectedly")?;
     }
+    tracing::info!("daemon stopped");
     drop(lock);
     Ok(())
 }
@@ -1533,9 +1586,10 @@ fn open_browser(url: &str) {
         use std::os::windows::process::CommandExt as _;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_owned());
+        let local_app_data =
+            noyce_core::env::user_dir("LOCALAPPDATA").unwrap_or_else(|| PathBuf::from("."));
         // The install folder keeps its Gnomcode-era name so upgrades replace it in place.
-        let install_dir = std::path::PathBuf::from(&local_app_data).join("Gnomcode");
+        let install_dir = local_app_data.join("Gnomcode");
 
         let desktop = std::env::current_exe()
             .ok()
@@ -1552,6 +1606,9 @@ fn open_browser(url: &str) {
                         .map(|index| vec!["--noyce-open-hash", &url[index..]])
                         .unwrap_or_default(),
                 )
+                // A running app answers and this copy quits; its Chromium start-up lines go nowhere.
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .is_ok()
@@ -1592,6 +1649,8 @@ fn open_browser(url: &str) {
                     "--no-first-run",
                     "--no-default-browser-check",
                 ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
                 .is_ok()
             {
@@ -1607,9 +1666,19 @@ fn open_browser(url: &str) {
         }
     }
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
+    let opener = "open";
     #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let opener = "xdg-open";
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Ok(child) = std::process::Command::new(opener)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        noyce_platform::reap_in_background(child);
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1636,17 +1705,15 @@ fn cmd_install(db_path: &std::path::Path) -> Result<()> {
         use std::os::windows::process::CommandExt as _;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
+        let local_app_data = noyce_core::env::user_dir("LOCALAPPDATA").unwrap_or_else(|| {
             noyce_home()
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("."))
                 .join("AppData")
                 .join("Local")
-                .to_string_lossy()
-                .into_owned()
         });
         // Same folder, Run value and process names as Gnomcode 1.x, so this upgrades it in place.
-        let install_dir = PathBuf::from(local_app_data).join("Gnomcode");
+        let install_dir = local_app_data.join("Gnomcode");
         std::fs::create_dir_all(&install_dir).context("failed to create installation directory")?;
 
         let dest_exe = install_dir.join("noyce.exe");
@@ -1724,8 +1791,7 @@ Add-Type -AssemblyName System.Windows.Forms
 
     #[cfg(not(target_os = "windows"))]
     {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
-        let bin_dir = PathBuf::from(home).join(".local").join("bin");
+        let bin_dir = noyce_platform::user_home_dir().join(".local").join("bin");
         std::fs::create_dir_all(&bin_dir)?;
         let dest = bin_dir.join("noyce");
         if current_exe != dest {
@@ -1738,8 +1804,9 @@ Add-Type -AssemblyName System.Windows.Forms
 }
 
 async fn cmd_launch(agent: &str, repo: Option<PathBuf>, model: Option<String>) -> Result<()> {
+    // Absolute: the session host does not stay in this terminal's folder.
     let repo_path = match repo {
-        Some(r) => r,
+        Some(r) => std::path::absolute(r)?,
         None => std::env::current_dir()?,
     };
 
@@ -2390,6 +2457,13 @@ mod host_cli_tests {
             })
         ));
         assert!(Cli::try_parse_from(["noyce", "daemon", "--headless", "--open"]).is_err());
+        // A VM or server without a screen shows its sign-in sync code here.
+        assert!(matches!(
+            Cli::try_parse_from(["noyce", "sign-in-code"])
+                .expect("sign-in-code")
+                .command,
+            Some(Commands::SignInCode)
+        ));
 
         let doctor =
             Cli::try_parse_from(["noyce", "doctor", "--headless", "--json"]).expect("doctor");

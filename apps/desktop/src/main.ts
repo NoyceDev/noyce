@@ -6,13 +6,13 @@ import { configureBrowserProfile, type BrowserProfile } from './browser-session'
 import { normalizeBrowserProfileId } from './browser-profile';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
-import { closeSync, existsSync, readFileSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
-import { activationArguments, workspaceLaunchHash, desktopNotification, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayBadgeName, trayTooltip, windowChrome } from './security';
+import { activationArguments, workspaceLaunchHash, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayBadgeName, trayTooltip, windowChrome } from './security';
 import { handleLinks } from './links';
-import { dataHome, readDaemon, daemonRequest } from './daemon-client';
+import { childRunning, claimNotices, dataHome, readDaemon, daemonRequest, startDaemon } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
 import { formatTrayMenu, formatTrayTooltip, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
@@ -32,7 +32,8 @@ let trayLimitsTooltip: string | null = null;
 let trayStatusTooltip = 'Noyce';
 
 function stopDaemon(): void {
-  if (spawnedDaemon && !spawnedDaemon.killed) {
+  // An exited child's PID may belong to another process by now; taskkill /T would stop its whole tree.
+  if (childRunning(spawnedDaemon)) {
     try {
       if (process.platform === 'win32' && spawnedDaemon.pid) {
         spawn('taskkill', ['/F', '/T', '/PID', String(spawnedDaemon.pid)], { windowsHide: true, stdio: 'ignore' });
@@ -43,30 +44,11 @@ function stopDaemon(): void {
   }
 }
 
-function notify(args: string[]): boolean {
-  const payload=desktopNotification(args);
-  if(!payload)return false;
-  if(!app.isReady()){void app.whenReady().then(()=>notify(args));return true;}
-  if(Notification.isSupported()){
-    const notification=new Notification(payload);
-    retainNotification(notification,retainedNotifications,showWindow,process.platform);
-    notification.show();
-  }
-  return true;
-}
-
-const DAEMON_CONNECT_ATTEMPTS = 160;
-const DAEMON_CONNECT_INTERVAL_MS = 250;
-
-/** Where the daemon's own output goes, so "Include Noyce logs" in Report a problem has something real to send. */
-function openDaemonLog(): number | null {
-  try {
-    const dir = path.join(dataHome(), 'logs');
-    mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, 'daemon.log');
-    try { if (statSync(file).size > 2 * 1024 * 1024) renameSync(file, path.join(dir, 'daemon.previous.log')); } catch { /* no log yet */ }
-    return openSync(file, 'a');
-  } catch { return null; }
+function notify(body: string): void {
+  if(!Notification.isSupported())return;
+  const notification=new Notification({title:'Noyce',body});
+  retainNotification(notification,retainedNotifications,showWindow,process.platform);
+  notification.show();
 }
 
 function noyceBinary(): string {
@@ -104,40 +86,35 @@ async function offerCliOnce(parent: BrowserWindow): Promise<void> {
 function spawnDaemonBinary(): { child: ChildProcess; exitedEarly: () => boolean } {
   const binary = noyceBinary();
   let exited = false;
-  const log = openDaemonLog();
   const child = spawn(binary, ['daemon'], {
     // On Windows libuv skips CREATE_NO_WINDOW when detached is true, which causes console flashes.
     detached: process.platform !== 'win32',
-    stdio: log === null ? 'ignore' : ['ignore', log, log],
+    // The daemon writes its own log. Holding no file or folder in the data folder lets it
+    // move .gnomcode to .noyce on Windows, and keeps Chromium output out of its log.
+    stdio: 'ignore',
+    cwd: app.getPath('home'),
     windowsHide: true,
     env: daemonEnvironment(process.env),
   });
-  if (log !== null) closeSync(log);
   child.on('error', () => { exited = true; });
   child.once('exit', () => { exited = true; });
-  spawnedDaemon = child;
+  // A copy started next to a running daemon exits at once; keep the one that holds the lock.
+  if (!childRunning(spawnedDaemon)) spawnedDaemon = child;
   child.unref();
   return { child, exitedEarly: () => exited };
+}
+
+/** One line in the desktop app's own log: desktop.log in the Noyce logs folder, so Report a problem sends it. */
+function desktopLog(line: string): void {
+  createFileLogger(path.join(dataHome(), 'logs'))(line);
 }
 
 async function connectDaemon(): Promise<string> {
   const running = await readDaemon(dataHome());
   if (running) return running;
-  let spawned = spawnDaemonBinary();
-  let retried = false;
-  for (let attempt = 0; attempt < DAEMON_CONNECT_ATTEMPTS; attempt++) {
-    await new Promise(resolve => setTimeout(resolve, DAEMON_CONNECT_INTERVAL_MS));
-    const url = await readDaemon(dataHome());
-    if (url) return url;
-    // Retry spawning once if the first boot spawn exited prematurely during AV/login contention.
-    if (spawned.exitedEarly() && !retried) {
-      retried = true;
-      await new Promise(resolve => setTimeout(resolve, 500));
-      const raceUrl = await readDaemon(dataHome());
-      if (raceUrl) return raceUrl;
-      spawned = spawnDaemonBinary();
-    }
-  }
+  const url = await startDaemon(spawnDaemonBinary, () => readDaemon(dataHome()));
+  if (url) return url;
+  desktopLog('the local daemon did not start or answer its health check in time');
   throw new Error('The local daemon could not be started. Check the installation and try again.');
 }
 
@@ -351,9 +328,7 @@ async function start(): Promise<void> {
   current.on('leave-html-full-screen', sendFullScreen);
   current.webContents.on('did-finish-load', sendFullScreen);
   current.once('ready-to-show', () => {
-    if (!notify(process.argv) && !process.argv.includes('--background')) {
-      showWindow();
-    }
+    if (!process.argv.includes('--background')) showWindow();
   });
   // A link clicked in a chat opens in the system browser; the app window itself never leaves the daemon page.
   handleLinks(current.webContents, daemonPort, url => { void shell.openExternal(url).catch(() => {}); });
@@ -389,7 +364,7 @@ async function start(): Promise<void> {
   });
   current.webContents.on('render-process-gone', clearBrowserPanes);
   watchRenderer(current.webContents, {
-    log: createFileLogger(path.join(app.getPath('userData'), 'logs')),
+    log: desktopLog,
     visibility: {
       isHidden: () => current.isDestroyed() || !current.isVisible() || current.isMinimized(),
       onShown: (listener) => { current.on('show', listener); current.on('restore', listener); },
@@ -603,9 +578,7 @@ async function start(): Promise<void> {
     tray = null;
   }
   await current.loadURL(url);
-  if(!notify(process.argv) && !process.argv.includes('--background')) {
-    showWindow();
-  }
+  if(!process.argv.includes('--background')) showWindow();
   setTimeout(() => { void offerCliOnce(current); }, 4000);
   if (!tray) {
     void dialog.showMessageBox(current, { type: 'info', message: 'System tray unavailable', detail: 'Keep this window open to use Noyce. Closing it quits the desktop shell; the daemon keeps running.' });
@@ -628,6 +601,7 @@ async function start(): Promise<void> {
       }
       currentDaemonUrl = nextUrl;
       await refreshTray(nextUrl);
+      for (const body of await claimNotices(nextUrl, Notification.isSupported())) notify(body);
     } catch {
       currentDaemonUrl = '';
       trayLimitsTooltip = null;
@@ -673,7 +647,6 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
 } else {
   app.on('second-instance', (_event,commandLine,_cwd,additionalData) => {
     const args=activationArguments(commandLine,additionalData);
-    if(notify(args))return;
     const hash=workspaceLaunchHash(args);
     if(hash && window){const url=new URL(window.webContents.getURL());url.hash=hash;void window.loadURL(url.href);}
     showWindow();

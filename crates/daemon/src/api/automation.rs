@@ -193,21 +193,49 @@ pub(super) async fn relay_execute_post_handler(
     Json(payload): Json<RelayActionRequest>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    let entry = relay_entry(&*state.db.lock().await, &payload.id)?;
+    // Writing the checkpoint and opening a terminal block: keep them off the async
+    // workers (and off the database lock) so /health keeps answering.
+    let launch = entry.clone();
+    tokio::task::spawn_blocking(move || crate::pro::execute_relay_handoff(&launch))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
     let db = state.db.lock().await;
+    db.update_context_relay_status(&entry.id, "executed")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // Shown like every other notice: by the desktop app, else the system's own helper.
+    let _ = db.automation_notice(
+        &format!("relay:{}", entry.id),
+        &entry.session_id,
+        &crate::pro::relay_notice(&entry),
+    );
+
+    Ok(Json(
+        json!({ "success": true, "id": entry.id, "status": "executed" }),
+    ))
+}
+
+/// The relay to run for `id`: a recorded one, else a new one for that session.
+fn relay_entry(
+    db: &noyce_store::Database,
+    id: &str,
+) -> Result<noyce_store::ContextRelayEntry, StatusCode> {
     let relays = db
         .list_context_relays()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let entry = if let Some(e) = relays
         .into_iter()
-        .find(|r| r.id == payload.id || r.session_id == payload.id)
+        .find(|r| r.id == id || r.session_id == id)
     {
         e
     } else {
         let (sessions, _) = db
             .list_sessions_paginated(None, None, 0, 100)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let sid = payload.id.trim_start_matches("relay-");
-        if let Some(s) = sessions.iter().find(|s| s.id == sid || s.id == payload.id) {
+        let sid = id.trim_start_matches("relay-");
+        if let Some(s) = sessions.iter().find(|s| s.id == sid || s.id == id) {
             let cwd = db
                 .get_session_focus_target(&s.id)
                 .ok()
@@ -236,15 +264,7 @@ pub(super) async fn relay_execute_post_handler(
             return Err(StatusCode::NOT_FOUND);
         }
     };
-
-    crate::pro::execute_relay_handoff(&entry).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    db.update_context_relay_status(&entry.id, "executed")
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(
-        json!({ "success": true, "id": entry.id, "status": "executed" }),
-    ))
+    Ok(entry)
 }
 
 pub(super) async fn relay_dismiss_post_handler(
@@ -280,6 +300,21 @@ pub(super) async fn automation_handler(
 ) -> Result<Json<Value>, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     Ok(Json(crate::automation::command(&state.db, request).await))
+}
+
+/// Pending desktop notices, handed out once. The desktop app asks for them on its 5-second poll
+/// and shows them itself; while it does, the daemon does not start the system's helper.
+pub(super) async fn notifications_claim_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let messages = crate::automation::claim_desktop_notices(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(
+        json!({ "title": crate::automation::NOTICE_TITLE, "messages": messages }),
+    ))
 }
 
 #[cfg(test)]

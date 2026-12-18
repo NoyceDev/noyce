@@ -108,14 +108,15 @@ pub fn execute_relay_handoff(
         return Err("agent session could not launch".into());
     }
 
-    let title = format!("[RELAY] Handoff Complete: {}", entry.target_agent);
-    let body = format!(
-        "Checkpoint created in .noyce/HANDOFF.md for {}. Clean session initialized.",
-        entry.project_name
-    );
-    let _ = noyce_platform::send_desktop_notification(&title, &body);
-
     Ok(())
+}
+
+/// Notice shown once a relay handoff started the fresh chat.
+pub(crate) fn relay_notice(entry: &noyce_store::ContextRelayEntry) -> String {
+    format!(
+        "Handoff complete: a fresh {} chat started in {}. The checkpoint is in .noyce/HANDOFF.md.",
+        entry.target_agent, entry.project_name
+    )
 }
 
 /// Checks whether a session is currently blocked by a guardrail rule.
