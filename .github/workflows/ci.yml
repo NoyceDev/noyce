@@ -214,8 +214,18 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - uses: taiki-e/install-action@cargo-about
+        if: matrix.os != 'ubuntu-22.04-arm'
       - run: cargo build --locked --release -p noyce
       - run: ./target/release/noyce --version
+      # The release's own notices; the committed copy is the previous release's until the checksums PR.
+      - name: Generate third-party notices
+        run: |
+          cargo about --version >/dev/null 2>&1 || cargo install cargo-about --locked --features cli
+          node scripts/release/third-party-notices.mjs web/public/downloads/THIRD_PARTY_NOTICES.html
       - run: python scripts/package-artifacts.py --${{ matrix.argument }} target/release/noyce
       - run: python scripts/check-unix-installer.py
       - name: Stage current target only
@@ -384,9 +394,46 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            web/package-lock.json
+      - uses: actions/setup-python@v7
+        if: matrix.os == 'windows-latest'
+        with:
+          python-version: '3.12'
+      # The Windows x64 job also makes the release's Windows files (setup, noyce.exe, zip, checksums).
+      - name: Release checksum and tray icon regressions
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          python scripts/test-package-checksums.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-tray.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build daemon binary
         run: cargo build --locked --release -p noyce
+      - name: Check the binary is the release version
+        shell: bash
+        run: |
+          bin=target/release/noyce
+          [[ -f "$bin.exe" ]] && bin="$bin.exe"
+          test "$("$bin" --version)" = "noyce $(node -p "require('./apps/desktop/package.json').version")"
+      - name: Console e2e against the release binary
+        if: matrix.os == 'windows-latest'
+        working-directory: web
+        shell: bash
+        env:
+          NOYCE_BINARY: ${{ github.workspace }}/target/release/noyce.exe
+        run: |
+          npm ci
+          npx playwright install chromium
+          npm run test:e2e
+      - uses: actions/upload-artifact@v7
+        if: failure() && matrix.os == 'windows-latest'
+        with:
+          name: console-e2e-traces-release-windows
+          path: web/test-results
+          if-no-files-found: ignore
       - name: Stage desktop release inputs
         shell: bash
         run: |
@@ -403,7 +450,7 @@ jobs:
           if ! cargo about --version >/dev/null 2>&1; then
             cargo install cargo-about --locked --features cli
           fi
-          cargo about generate about.hbs -o apps/desktop/staging/THIRD_PARTY_NOTICES.html
+          node scripts/release/third-party-notices.mjs apps/desktop/staging/THIRD_PARTY_NOTICES.html
       - name: Install Inno Setup
         if: runner.os == 'Windows'
         shell: pwsh
@@ -473,6 +520,24 @@ jobs:
         with:
           name: desktop-${{ matrix.os }}-${{ matrix.arch }}
           path: apps/desktop/out/make/**/*
+          if-no-files-found: error
+      # scripts/release/prepare-windows-release.mjs downloads these for the release and its update manifest.
+      - name: Package the Windows release files
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          cp apps/desktop/staging/THIRD_PARTY_NOTICES.html web/public/downloads/THIRD_PARTY_NOTICES.html
+          python scripts/package-artifacts.py --windows-exe target/release/noyce.exe --windows-setup apps/desktop/out/make/inno/x64/Noyce-Setup.exe
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          mkdir -p target/release-windows
+          for name in noyce.exe Noyce-Setup.exe "Noyce-v$version-windows-x64.zip" THIRD_PARTY_NOTICES.html "SHA256SUMS-v$version.txt"; do
+            cp "web/public/downloads/$name" target/release-windows/
+          done
+      - uses: actions/upload-artifact@v7
+        if: matrix.os == 'windows-latest'
+        with:
+          name: release-windows-x64
+          path: target/release-windows/*
           if-no-files-found: error
 
   desktop-mac-smoke:

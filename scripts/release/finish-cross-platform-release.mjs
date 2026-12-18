@@ -1,22 +1,20 @@
 #!/usr/bin/env node
 // End-to-end cross-platform release finisher for an agent to execute.
 //
-// Preconditions (maintainer-only, key-gated, NOT automated here — see
-// docs/release-signing.md): the Windows installer has already been built and
-// signed, i.e. web/public/downloads/ already contains a signed
-// latest.json plus Noyce-Setup.exe, noyce.exe and
-// Noyce-v{version}-windows-x64.zip for the version in web/package.json,
-// and `git status` is clean on `main` with that version already merged
-// (the "chore(release): vX.Y.Z" commit, tagged vX.Y.Z — see the cut-release
-// skill's version-bump + package-release.ps1 + sign-update-manifest.mjs
-// steps). This script never reads or asks for the private signing key.
+// Preconditions (see the cut-release skill and docs/release-signing.md): the
+// version bump is merged on `main` and tagged vX.Y.Z, prepare-windows-release.mjs
+// has started ci.yml (package=true) and npm-release-build.yml on that tag and
+// brought the Windows files down, and the owner has signed
+// web/public/downloads/latest.json. Pass the two run ids it printed; this script
+// reuses those runs, so the Windows installers it ships are the ones in the
+// signed manifest (it checks their SHA-256). It never reads or asks for the
+// private signing key.
 //
 // What this script DOES automate (everything that needs no secret, only a
 // GitHub-authenticated `gh` and an npm/vercel login already present in the
 // environment — see README below for the full contract):
-//   1. Triggers the two GitHub Actions workflows that build every other
-//      platform's binaries (ci.yml with package=true, npm-release-build.yml)
-//      and waits for them.
+//   1. Waits for the two GitHub Actions runs (ci.yml with package=true,
+//      npm-release-build.yml) and checks they built the release tag.
 //   2. Downloads every artifact, extracts the raw binaries, and assembles
 //      all 7 npm/platform/* packages (binary + LICENSE + THIRD_PARTY_NOTICES).
 //   3. Rebuilds the two supplementary assets that have no dedicated script
@@ -24,10 +22,11 @@
 //      matching scripts/package-artifacts.py's archive shape by hand.
 //   4. Stages every asset into web/public/downloads, regenerates SHA256SUMS
 //      and SHA256SUMS-vX.Y.Z.txt over the complete set, and runs the repo's
-//      own gates (check-release-versions.mjs --artifacts, npm/check-release.cjs,
+//      own gates (a local site build, check-release-versions.mjs --artifacts, npm/check-release.cjs,
 //      npm/smoke-release.cjs) — aborting on any failure, touching nothing further.
-//   5. Commits the two checksum files on a fresh branch (never main directly),
-//      opens a PR, waits for its CI, and merges it once green.
+//   5. Commits the two checksum files, the third-party notices and the Android
+//      console bundle on a fresh branch (never main directly), opens a PR,
+//      waits for its CI, and merges it once green.
 //   6. Creates the GitHub release (tag vX.Y.Z, the matching CHANGELOG.md
 //      section as notes, all assets attached).
 //   7. Deploys the website to production (`vercel deploy --prod`).
@@ -38,7 +37,7 @@
 //      can click through — it waits, same as a human running the command
 //      would, and the person must approve it in their browser.
 //
-// Usage: node scripts/release/finish-cross-platform-release.mjs [--android-apk <file>] [--no-publish] [--dry-run]
+// Usage: node scripts/release/finish-cross-platform-release.mjs --package-run <id> --npm-run <id> [--android-apk <file>] [--no-publish] [--dry-run]
 //
 // Safe to re-run: every step checks what already exists/was already done
 // (published versions, existing PRs/releases/deployments) before acting, so
@@ -49,17 +48,16 @@ import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, existsSync
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertRunBuilt, waitForPackaging, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dryRun = process.argv.includes('--dry-run');
 const skipPublish = process.argv.includes('--no-publish');
-// --package-run <id> --npm-run <id>: reuse build runs already started on main
-// (e.g. while the Windows packaging ran) instead of triggering new ones.
+// --package-run <id> --npm-run <id>: the runs prepare-windows-release.mjs started on the tag.
 const argValue = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
-const givenPackageRun = argValue('--package-run');
-const givenNpmRun = argValue('--npm-run');
+const packageRunId = argValue('--package-run');
+const npmRunId = argValue('--npm-run');
 const androidApk = argValue('--android-apk');
-if (Boolean(givenPackageRun) !== Boolean(givenNpmRun)) throw new Error('Pass both --package-run and --npm-run, or neither.');
 
 function log(step, message) {
   console.log(`[release ${step}] ${message}`);
@@ -116,11 +114,24 @@ function run(command, args, options = {}) {
   return result.stdout;
 }
 
+function spinWait(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function runJson(command, args) {
   return JSON.parse(run(command, args));
 }
 
 let version = '';
+
+// The signed manifest must name the exact installers this run ships.
+export function assertManifestInstallers(manifest, sha256ByPlatform) {
+  for (const [platform, sha256] of Object.entries(sha256ByPlatform)) {
+    if (manifest?.platforms?.[platform]?.sha256 !== sha256) {
+      throw new Error(`latest.json's ${platform} installer is not the one in this CI run. Sign the manifest prepare-windows-release.mjs wrote for this run.`);
+    }
+  }
+}
 
 export function assertSignedManifest(manifest, expectedVersion) {
   const entries = manifest?.platforms ? Object.values(manifest.platforms) : [];
@@ -135,6 +146,9 @@ export function assertSignedManifest(manifest, expectedVersion) {
 }
 
 async function main() {
+if (!packageRunId || !npmRunId) {
+  throw new Error('Pass --package-run <id> --npm-run <id>: the runs prepare-windows-release.mjs started on the release tag.');
+}
 version = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
 log('setup', `targeting v${version}`);
@@ -143,25 +157,23 @@ if (process.argv.includes('--android-apk') && (!androidApk || path.basename(andr
   throw new Error(`Pass the signed ${androidName} to --android-apk.`);
 }
 
-// --- Precondition: the signed Windows installer set must already exist ---
+// --- Precondition: the signed update manifest must already exist ---
 const downloads = path.join(root, 'web/public/downloads');
-for (const name of ['latest.json', 'Noyce-Setup.exe', 'noyce.exe', `Noyce-v${version}-windows-x64.zip`]) {
-  if (!existsSync(path.join(downloads, name))) {
-    throw new Error(
-      `${name} is missing from web/public/downloads. Build and sign the Windows installer first ` +
-      '(bump-version.mjs, package-release.ps1 with NOYCE_UPDATE_PUBLIC_KEY, then ' +
-      'prepare-update-manifest.mjs + sign-update-manifest.mjs with the maintainer-held private key). ' +
-      'This script never touches that key and will not proceed without its output.',
-    );
-  }
+if (!existsSync(path.join(downloads, 'latest.json'))) {
+  throw new Error(
+    'latest.json is missing from web/public/downloads. Run prepare-windows-release.mjs, then sign the ' +
+    'manifest with sign-update-manifest.mjs and the maintainer-held private key. ' +
+    'This script never touches that key and will not proceed without its output.',
+  );
 }
 const manifest = JSON.parse(readFileSync(path.join(downloads, 'latest.json'), 'utf8'));
 assertSignedManifest(manifest, version);
-if (run('git', ['status', '--porcelain', '--untracked-files=no']).trim()) {
+// web/public/downloads holds the release files prepare-windows-release.mjs brought down; the checksums PR commits them.
+if (run('git', ['status', '--porcelain', '--untracked-files=no', '--', '.', ':!web/public/downloads']).trim()) {
   throw new Error('Working tree has uncommitted tracked changes. Commit or stash before running this.');
 }
 if (run('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim() !== 'main') {
-  throw new Error('Must run from main (the version-bump + Windows packaging commit must already be merged).');
+  throw new Error('Must run from main (the version bump must already be merged).');
 }
 run('git', ['fetch', 'origin', 'main']);
 if (run('git', ['rev-parse', 'HEAD']).trim() !== run('git', ['rev-parse', 'origin/main']).trim()) {
@@ -171,7 +183,8 @@ run('git', ['fetch', '--tags', 'origin']);
 let tagExists = true;
 try { run('git', ['rev-parse', `v${version}`]); } catch { tagExists = false; }
 if (!tagExists) throw new Error(`Tag v${version} not found. The version-bump commit should already be tagged.`);
-log('setup', 'preconditions OK: signed Windows assets present, main up to date, tag exists');
+const tagCommit = run('git', ['rev-parse', `v${version}^{commit}`]).trim();
+log('setup', 'preconditions OK: signed manifest present, main up to date, tag exists');
 
 const stage = mkdtempSync(path.join(os.tmpdir(), 'noyce-release-'));
 const artifacts = path.join(stage, 'artifacts');
@@ -179,65 +192,32 @@ const final = path.join(stage, 'final');
 mkdirSync(artifacts, { recursive: true });
 mkdirSync(final, { recursive: true });
 
-// --- Step 1: trigger and wait for the two build workflows ---
-function latestRunId(workflowFile) {
-  const runs = runJson('gh', ['run', 'list', '--workflow', workflowFile, '--branch', 'main', '--limit', '1', '--json', 'databaseId,status,conclusion,createdAt']);
-  return runs[0];
-}
-
-function triggerAndWait(workflowFile, label) {
-  const before = latestRunId(workflowFile);
-  if (dryRun) { log('dry-run', `would trigger ${label} (${workflowFile})`); return null; }
-  run('gh', ['workflow', 'run', workflowFile, '--ref', 'main'], { mutates: true });
-  let run_;
-  for (let i = 0; i < 30 && (!run_ || run_.databaseId === before?.databaseId); i++) {
-    run_ = latestRunId(workflowFile);
-    if (!run_ || run_.databaseId === before?.databaseId) spinWait(2000);
-  }
-  if (!run_) throw new Error(`${label}: could not find the triggered run`);
-  log('build', `${label}: waiting on run ${run_.databaseId}`);
-  execFileSync('gh', ['run', 'watch', String(run_.databaseId), '--exit-status'], { cwd: root, stdio: 'inherit' });
-  return run_.databaseId;
-}
-
-function spinWait(ms) {
-  execFileSync(process.platform === 'win32' ? 'powershell' : 'sleep', process.platform === 'win32' ? ['-Command', `Start-Sleep -Milliseconds ${ms}`] : [String(ms / 1000)]);
-}
-
-log('build', 'triggering ci.yml (package=true) and npm-release-build.yml');
-let packageRunId = dryRun ? null : null;
-if (!dryRun && givenPackageRun) {
-  packageRunId = givenPackageRun;
-  log('build', `reusing ci.yml run ${packageRunId} and npm-release-build.yml run ${givenNpmRun}`);
-  // A reused run may carry unrelated jobs (device e2e, console e2e); only the packaging jobs gate the release.
-  execFileSync('gh', ['run', 'watch', String(packageRunId)], { cwd: root, stdio: 'inherit' });
-  const packaging = runJson('gh', ['run', 'view', String(packageRunId), '--json', 'jobs']).jobs
-    .filter((job) => /^(desktop package|native archive|packaged smoke|desktop smoke)/.test(job.name));
-  const failed = packaging.filter((job) => job.conclusion !== 'success');
-  if (!packaging.length || failed.length) throw new Error(`Packaging jobs did not all pass: ${failed.map((job) => `${job.name} (${job.conclusion})`).join(', ') || 'none found'}`);
-  log('build', `${packaging.length} packaging jobs passed`);
-  execFileSync('gh', ['run', 'watch', String(givenNpmRun), '--exit-status'], { cwd: root, stdio: 'inherit' });
-} else if (!dryRun) {
-  const before = latestRunId('ci.yml');
-  run('gh', ['workflow', 'run', 'ci.yml', '--ref', 'main', '-f', 'package=true'], { mutates: true });
-  run('gh', ['workflow', 'run', 'npm-release-build.yml', '--ref', 'main'], { mutates: true });
-  let run_;
-  for (let i = 0; i < 30 && (!run_ || run_.databaseId === before?.databaseId); i++) {
-    run_ = latestRunId('ci.yml');
-    if (!run_ || run_.databaseId === before?.databaseId) spinWait(2000);
-  }
-  packageRunId = run_.databaseId;
-  log('build', `ci.yml (package=true) is run ${packageRunId}; waiting (this is the slow one, ~15-30 min)`);
-  execFileSync('gh', ['run', 'watch', String(packageRunId), '--exit-status'], { cwd: root, stdio: 'inherit' });
-  const npmRun = latestRunId('npm-release-build.yml');
-  log('build', `npm-release-build.yml is run ${npmRun.databaseId}; waiting`);
-  execFileSync('gh', ['run', 'watch', String(npmRun.databaseId), '--exit-status'], { cwd: root, stdio: 'inherit' });
+// --- Step 1: wait for the two build runs on the release tag ---
+if (!dryRun) {
+  assertRunBuilt(packageRunId, tagCommit);
+  assertRunBuilt(npmRunId, tagCommit);
+  log('build', `waiting on ci.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
+  waitForPackaging(packageRunId);
+  waitForRun(npmRunId);
+} else {
+  log('dry-run', `would reuse ci.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
 }
 
 // --- Step 2: download and assemble npm platform packages ---
 if (!dryRun) {
   run('gh', ['run', 'download', String(packageRunId), '--dir', artifacts]);
-  run('gh', ['run', 'download', String(givenNpmRun || latestRunId('npm-release-build.yml').databaseId), '--dir', artifacts]);
+  run('gh', ['run', 'download', String(npmRunId), '--dir', artifacts]);
+
+  // The Windows x64 files come from this run too, and must be the installers the owner signed.
+  for (const name of ['Noyce-Setup.exe', 'noyce.exe', `Noyce-v${version}-windows-x64.zip`, 'THIRD_PARTY_NOTICES.html']) {
+    cpSync(path.join(artifacts, 'release-windows-x64', name), path.join(downloads, name));
+  }
+  const crypto = await import('node:crypto');
+  const sha256 = (file) => crypto.createHash('sha256').update(readFileSync(file)).digest('hex');
+  assertManifestInstallers(manifest, {
+    'win32-x64': sha256(path.join(downloads, 'Noyce-Setup.exe')),
+    'win32-arm64': sha256(path.join(artifacts, 'desktop-windows-11-arm-arm64', 'inno', 'arm64', 'Noyce-Setup-arm64.exe')),
+  });
 
   const extracted = path.join(stage, 'extract');
   mkdirSync(extracted, { recursive: true });
@@ -257,7 +237,7 @@ if (!dryRun) {
   }
   platformBins['win32-arm64'] = path.join(artifacts, 'npm-extra-win32-arm64', 'noyce.exe');
   platformBins['linux-x64-musl'] = path.join(artifacts, 'npm-extra-linux-x64-musl', 'noyce');
-  platformBins['win32-x64'] = path.join(downloads, 'noyce.exe'); // already built locally alongside the installer
+  platformBins['win32-x64'] = path.join(downloads, 'noyce.exe'); // from the release-windows-x64 artifact above
 
   for (const [platform, binaryPath] of Object.entries(platformBins)) {
     const pkgDir = path.join(root, 'npm/platform', platform);
@@ -323,8 +303,7 @@ if (!dryRun) {
       ['dmg/arm64', `Noyce-${version}-arm64.dmg`],
       ['zip/darwin/arm64', `Noyce-darwin-arm64-${version}.zip`],
     ],
-    // Windows on ARM: built natively in CI. Its installer is in latest.json as win32-arm64, so the
-    // manifest must be signed with it before this runs (docs/release-signing.md).
+    // Windows on ARM: built natively in CI. Its installer is in latest.json as win32-arm64 (checked above).
     'desktop-windows-11-arm-arm64': [
       ['inno/arm64', 'Noyce-Setup-arm64.exe'],
       ['zip/win32/arm64', `Noyce-win32-arm64-${version}.zip`],
@@ -355,7 +334,6 @@ if (!dryRun) {
     if (name !== androidName) cpSync(path.join(final, name), path.join(downloads, name));
   }
 
-  const crypto = await import('node:crypto');
   const checksumLines = readdirSync(final)
     .filter((name) => name !== 'SHA256SUMS' && name !== `SHA256SUMS-v${version}.txt`)
     .sort()
@@ -367,7 +345,8 @@ if (!dryRun) {
   writeFileSync(path.join(final, `SHA256SUMS-v${version}.txt`), checksumLines);
   log('assemble', 'regenerated SHA256SUMS over the complete asset set');
 
-  // Gates: never proceed past this point on failure.
+  // Gates: never proceed past this point on failure. check-release-versions reads the built site.
+  run('npm', ['run', 'build'], { cwd: path.join(root, 'web') });
   run('node', ['scripts/check-release-versions.mjs', '--artifacts']);
   run('node', ['check-release.cjs'], { cwd: path.join(root, 'npm') });
   run('node', ['smoke-release.cjs'], { cwd: path.join(root, 'npm') });
@@ -377,8 +356,10 @@ if (!dryRun) {
   // A release finished in stages (Windows first) already used the plain branch name.
   const branch = `chore/v${version}-checksums-${Date.now().toString(36)}`;
   run('git', ['checkout', '-b', branch]);
-  run('git', ['add', 'web/public/downloads/SHA256SUMS', `web/public/downloads/SHA256SUMS-v${version}.txt`]);
-  run('git', ['commit', '-s', '-m', `chore(release): v${version} checksums\n\nRecord SHA-256 checksums for all release assets.`], { mutates: true });
+  // The notices and the Android console bundle come from the Windows preparation (prepare-windows-release.mjs).
+  run('git', ['add', 'web/public/downloads/SHA256SUMS', `web/public/downloads/SHA256SUMS-v${version}.txt`,
+    'web/public/downloads/THIRD_PARTY_NOTICES.html', `web/public/downloads/noyce-android-console-v${version}.json`]);
+  run('git', ['commit', '-s', '-m', `chore(release): v${version} checksums\n\nRecord SHA-256 checksums for all release assets, the third-party notices and the Android console bundle.`], { mutates: true });
   run('git', ['push', 'origin', branch], { mutates: true });
   const prUrl = run('gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', `chore(release): v${version} checksums`,
     '--body', 'Record SHA-256 checksums for all release assets.'], { mutates: true }).trim();

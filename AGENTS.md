@@ -72,7 +72,7 @@ cd apps/desktop && npm ci && npm run lint && npm run typecheck && npm test
 
 To run the full gate on Windows, use `scripts/check-local.ps1` (`-SkipE2E`, `-E2EGrep <pattern>`, `-Quick`, `-RustPackages a,b`, `-E2ESpecs e2e/x.spec.ts`; console e2e runs only with `NOYCE_LOCAL_E2E=1`). For Rust alone, use the `rust-quality-gate` skill (`.agents/skills/rust-quality-gate/scripts/check.ps1` or `check.sh`).
 
-CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: rustfmt, clippy and tests on Linux, Windows and macOS, the embedded-update-key check, MSRV, cargo-deny, handoff evals (report only), web lint, typecheck, tests and site checks, console e2e on Linux and Windows, desktop tests, the npm shim on three OSes, and (with `package=true`) native archives, desktop packages and packaged smoke tests. The npm workflows are manual.
+CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: rustfmt, clippy and tests on Linux, Windows and macOS, the embedded-update-key check, MSRV, cargo-deny, handoff evals (report only), web lint, typecheck, tests and site checks, console e2e on Linux and Windows, desktop tests, the npm shim on three OSes, and (with `package=true`) native archives, desktop packages (the Windows x64 job also makes the release's Windows files) and packaged smoke tests. The npm workflows are manual.
 
 ## 5. Rust standards
 
@@ -111,7 +111,7 @@ CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: r
 - **Branch & PR workflow:** Never commit directly to `main`. Create a focused feature branch (`feat/...`, `fix/...`, `docs/...`), keep each commit small and atomic, verify locally (section 4), and merge to `main` via a GitHub Pull Request (`gh pr create` + `gh pr merge`).
 - Keep each change small and focused.
 - New agent support → the `add-agent-adapter` skill. Releases → the `cut-release` skill.
-- **Releases:** versions move in lockstep (`bump-version.mjs`). The Windows setup (`Noyce-Setup.exe`, Inno Setup), the Android APK and the update manifest are built locally; macOS (`.dmg`, `.zip`), Linux and npm packages come from CI. Follow the `cut-release` skill and `docs/release-signing.md`; release builds embed the update public key.
+- **Releases:** versions move in lockstep (`bump-version.mjs`). The Windows setups (`Noyce-Setup.exe` and `Noyce-Setup-arm64.exe`, Inno Setup), macOS (`.dmg`, `.zip`), Linux and npm packages come from CI (`ci.yml` with `package=true`); the Android APK is built locally, and the owner signs the update manifest locally. Follow the `cut-release` skill and `docs/release-signing.md`; release builds embed the update public key.
 - **Installed engineering skills (`.agents/skills/`):**
   - `ponytail` (`ponytail`, `ponytail-review`, `ponytail-audit`, `ponytail-debt`, `ponytail-gain`): minimalist filter ladder: write the smallest code that works, reuse stdlib/existing crates, avoid speculative abstractions.
   - `test-driven-development`, `systematic-debugging`, `verification-before-completion` (`obra/superpowers`): strict red-green-refactor TDD, root-cause debugging, and evidence-backed completion checks.

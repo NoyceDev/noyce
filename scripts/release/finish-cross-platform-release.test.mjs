@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-const { assertSignedManifest } = await import('./finish-cross-platform-release.mjs');
+const { assertManifestInstallers, assertSignedManifest } = await import('./finish-cross-platform-release.mjs');
 
 test('assertSignedManifest requires version_signature plus signature and asset_signature on every platform', () => {
   const valid = {
@@ -30,4 +30,16 @@ test('assertSignedManifest requires version_signature plus signature and asset_s
       'win32-x64': { ...valid.platforms['win32-x64'], signature: '' },
     },
   }, '2.1.2'));
+});
+
+test('assertManifestInstallers requires the signed installers to be the ones from the CI run', () => {
+  const manifest = {
+    platforms: {
+      'win32-x64': { sha256: 'aa'.repeat(32) },
+      'win32-arm64': { sha256: 'bb'.repeat(32) },
+    },
+  };
+  assert.doesNotThrow(() => assertManifestInstallers(manifest, { 'win32-x64': 'aa'.repeat(32), 'win32-arm64': 'bb'.repeat(32) }));
+  assert.throws(() => assertManifestInstallers(manifest, { 'win32-x64': 'cc'.repeat(32), 'win32-arm64': 'bb'.repeat(32) }), /win32-x64/);
+  assert.throws(() => assertManifestInstallers({ platforms: { 'win32-x64': manifest.platforms['win32-x64'] } }, { 'win32-arm64': 'bb'.repeat(32) }), /win32-arm64/);
 });

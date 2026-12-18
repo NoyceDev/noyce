@@ -30,7 +30,7 @@ function Start-Process {
 }
 $Errors = $null
 $Tokens = $null
-foreach ($Path in @("$Root/scripts/install.ps1", "$Root/.agents/skills/cut-release/scripts/package-release.ps1")) {
+foreach ($Path in @("$Root/scripts/install.ps1")) {
     [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$Tokens, [ref]$Errors) | Out-Null
     if ($Errors.Count) { throw ($Errors | Out-String) }
 }
