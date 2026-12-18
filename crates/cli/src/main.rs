@@ -1599,6 +1599,9 @@ fn open_browser(url: &str) {
                         .map(|index| vec!["--noyce-open-hash", &url[index..]])
                         .unwrap_or_default(),
                 )
+                // A running app answers and this copy quits; its Chromium start-up lines go nowhere.
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .is_ok()
@@ -1639,6 +1642,8 @@ fn open_browser(url: &str) {
                     "--no-first-run",
                     "--no-default-browser-check",
                 ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
                 .is_ok()
             {
@@ -1654,9 +1659,19 @@ fn open_browser(url: &str) {
         }
     }
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
+    let opener = "open";
     #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let opener = "xdg-open";
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Ok(child) = std::process::Command::new(opener)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        noyce_platform::reap_in_background(child);
+    }
 }
 
 #[cfg(target_os = "windows")]
