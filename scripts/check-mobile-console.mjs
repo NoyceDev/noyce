@@ -1,43 +1,44 @@
+// Phone-size check of the hosted console (/console, which /remote redirects to): signed out it
+// offers sign-in, and signed in with no desktop shared it says how to share one.
+// Usage: node scripts/check-mobile-console.mjs <local-site>
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-const { chromium } = createRequire(import.meta.url)('playwright');
+const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('playwright');
 const site = process.argv[2];
 if (!site) throw Error('Usage: check-mobile-console.mjs <local-site>');
 const browser = await chromium.launch({executablePath:process.env.NOYCE_TEST_BROWSER,headless:true});
+const phone = {viewport:{width:390,height:844},isMobile:true,hasTouch:true};
+const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 const failures=[];
 try {
-  const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  const page=await browser.newPage(phone);
   await page.goto(`${site}/remote`);
-  await page.getByRole('heading',{name:'Connect your desktop'}).waitFor();
-  const rail=page.getByRole('navigation',{name:'Console views'});
-  try { assert.equal(await rail.isVisible(),true,'Remote pairing must retain the console rail'); }
-  catch(error){failures.push(error.message);}
+  assert.equal(new URL(page.url()).pathname,'/console','/remote opens the console');
+  await page.getByRole('heading',{name:'Sign in to reach your desktop'}).waitFor();
+  try {
+    assert.equal(await page.getByRole('link',{name:'Sign in',exact:true}).getAttribute('href'),'/auth');
+    assert.equal(await fits(page),true,'signed-out console fits a phone');
+  } catch(error){failures.push(`Signed-out phone console must offer sign-in: ${error.message}`);}
   await page.close();
 
-  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  const context=await browser.newContext(phone);
   await context.addInitScript(()=>{
-    localStorage.setItem('sb-jjnuxngvhuvxkxrfmnqx-auth-token',JSON.stringify({access_token:'test-token',refresh_token:'test-refresh',expires_at:Math.floor(Date.now()/1000)+3600,token_type:'bearer',user:{id:'00000000-0000-0000-0000-000000000001',aud:'authenticated',email:'test@example.invalid'}}));
+    localStorage.setItem('sb-jjnuxngvhuvxkxrfmnqx-auth-token',JSON.stringify({access_token:'test-token',refresh_token:'test-refresh',expires_at:Math.floor(Date.now()/1000)+3600,expires_in:3600,token_type:'bearer',user:{id:'00000000-0000-4000-8000-000000000001',aud:'authenticated',role:'authenticated',email:'test@example.invalid'}}));
   });
-  let snapshot={generated_at:new Date().toISOString(),sessions:[{id:'one',project_name:'Fleet HUD <test>',agent:'codex',state:'idle',is_active:false,last_event_at:new Date().toISOString()}],timelines:{},quota:[]};
+  // Signed in, but the account has no desktop sharing Remote.
   await context.route('https://*.supabase.co/**',route=>{
-    const url=new URL(route.request().url());
-    return route.fulfill({contentType:'application/json',body:JSON.stringify(url.pathname.includes('gnomcode_sync_state')?{live_snapshot:snapshot}:[])});
+    const path=new URL(route.request().url()).pathname;
+    if(path.includes('/auth/v1/')) return route.fulfill({contentType:'application/json',body:JSON.stringify({id:'00000000-0000-4000-8000-000000000001',aud:'authenticated',role:'authenticated',email:'test@example.invalid'})});
+    return route.fulfill({contentType:'application/json',body:'[]'});
   });
-  const projects=await context.newPage();
-  await projects.goto(`${site}/console?view=projects`);
-  await projects.getByRole('heading',{name:'Project activity'}).waitFor();
+  const console_=await context.newPage();
+  await console_.goto(`${site}/console`);
   try {
-    const project=projects.getByRole('button',{name:'Fleet HUD <test>',exact:true});
-    await project.waitFor({timeout:5000});
-    await project.click();
-    assert.equal(new URL(projects.url()).searchParams.get('view'),'sessions');
-    assert.equal(await projects.getByRole('combobox',{name:'Project',exact:true}).inputValue(),'Fleet HUD <test>');
-  } catch(error){failures.push(`Synced project must open its filtered session history: ${error.message}`);}
-  snapshot=null;
-  await projects.goto(`${site}/console?view=projects`);
-  try { await projects.getByRole('button',{name:'Connect your desktop',exact:true}).waitFor({timeout:5000}); }
-  catch(error){failures.push(`Missing snapshot must offer a connection action: ${error.message}`);}
+    await console_.getByText('No desktop is shared with this account yet. On your desktop, open Settings, Devices and phone.').first().waitFor({timeout:15000});
+    assert.equal(await console_.getByRole('heading',{name:'Sign in to reach your desktop'}).count(),0,'a signed-in phone is not asked to sign in');
+    assert.equal(await fits(console_),true,'signed-in console fits a phone');
+  } catch(error){failures.push(`Missing desktop must say how to share one: ${error.message}`);}
   await context.close();
   assert.deepEqual(failures,[]);
-  console.log('PASS: mobile pairing retains navigation; synced projects open filtered sessions; missing data offers connection');
+  console.log('PASS: /remote opens the phone console; signed out offers sign-in; no shared desktop says how to share one');
 } finally { await browser.close(); }

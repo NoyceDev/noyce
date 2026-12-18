@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir, readFile } from 'node:fs/promises';
-const { chromium } = createRequire(import.meta.url)('playwright');
+const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('playwright');
 const browser = await chromium.launch({headless:true, executablePath:process.env.NOYCE_TEST_BROWSER});
 const base = process.argv[2] || 'http://127.0.0.1:43929';
 await mkdir('.tmp/marketing', {recursive:true});
@@ -50,11 +50,13 @@ try {
   await page.waitForFunction(sel => document.querySelector(sel).getAnimations()[0]?.playState === 'paused', row);
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.waitForFunction(sel => getComputedStyle(document.querySelector(sel)).animationName === 'none', row);
-  // The signed-in header needs the public account project from web/.env.local.
+  // The signed-in header uses the account project the site was built with: web/.env.local when it
+  // sets one, otherwise the public default in web/lib/supabase.ts.
   const env = await readFile(new URL('../web/.env.local', import.meta.url), 'utf8').catch(() => '');
-  const project = env.match(/NEXT_PUBLIC_SUPABASE_URL\s*=\s*["']?https:\/\/([^.]+)/)?.[1];
-  if (!project) console.log('SKIP: signed-in header (web/.env.local has no NEXT_PUBLIC_SUPABASE_URL)');
-  else {
+  const lib = await readFile(new URL('../web/lib/supabase.ts', import.meta.url), 'utf8');
+  const project = (env.match(/NEXT_PUBLIC_SUPABASE_URL\s*=\s*["']?https:\/\/([^.]+)/) || lib.match(/https:\/\/([a-z0-9]+)\.supabase\.co/))?.[1];
+  assert.ok(project, 'account project found');
+  {
     const context = await browser.newContext({viewport:{width:1440, height:900}, reducedMotion:'reduce'});
     await context.addInitScript(project => {
       const user = {id:'00000000-0000-4000-8000-000000000001', aud:'authenticated', role:'authenticated', email:'preview@example.invalid'};
