@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertSignedManifest, sha256Lines } = await import('./finish-cross-platform-release.mjs');
+const { assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertSignedManifest, publishRelease, sha256Lines } = await import('./finish-cross-platform-release.mjs');
 const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
 
 test('assertSignedManifest requires this version and at least one platform', () => {
@@ -151,6 +151,41 @@ test('sha256Lines writes sha256sum lines for every file but the skipped ones, so
       '',
     ].join('\n'));
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('publishRelease publishes the draft a killed gh release create left, and refuses one that stays a draft', { skip: process.platform === 'win32' }, () => {
+  // A stand-in gh on PATH: v2.3.3 exists as a draft until `release edit --draft=false` (unless KEEP_DRAFT is set).
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-gh-'));
+  const PATH = process.env.PATH;
+  try {
+    writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+echo "$*" >> "${dir}/calls"
+case "$1 $2 $5" in
+  "release view isDraft") if [ -e "${dir}/draft" ]; then echo '{"isDraft":true}'; else echo '{"isDraft":false}'; fi ;;
+  "release view tagName") echo '{"tagName":"v2.3.3"}' ;;
+esac
+case "$*" in *--draft=false*) [ -z "$KEEP_DRAFT" ] && rm -f "${dir}/draft" ;; esac
+exit 0
+`);
+    chmodSync(path.join(dir, 'gh'), 0o755);
+    process.env.PATH = `${dir}${path.delimiter}${PATH}`;
+    writeFileSync(path.join(dir, 'draft'), '');
+    assert.equal(publishRelease('2.3.3', ['/f/a.zip'], '/f/notes.md', 'c'.repeat(40)), true);
+    assert.equal(readFileSync(path.join(dir, 'calls'), 'utf8'), [
+      'release view v2.3.3 --json tagName',
+      'release upload v2.3.3 --clobber /f/a.zip',
+      'release edit v2.3.3 --notes-file /f/notes.md --draft=false',
+      'release view v2.3.3 --json isDraft',
+      '',
+    ].join('\n'));
+    writeFileSync(path.join(dir, 'draft'), '');
+    process.env.KEEP_DRAFT = '1';
+    assert.throws(() => publishRelease('2.3.3', ['/f/a.zip'], '/f/notes.md', 'c'.repeat(40)), /GitHub release v2\.3\.3 is still a draft/);
+  } finally {
+    process.env.PATH = PATH;
+    delete process.env.KEEP_DRAFT;
     rmSync(dir, { recursive: true, force: true });
   }
 });

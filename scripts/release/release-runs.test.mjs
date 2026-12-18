@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertBuiltCommit, assertNotReleased, assertEmbedsKey, newRun, pollForRun, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
+import { ARTIFACTS, assertBuiltCommit, cmdArgs, assertNotReleased, assertEmbedsKey, newRun, pollForRun, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 const packaged = [
@@ -241,4 +241,11 @@ test('every release script run directly loads its imports', () => {
     assert.equal(status, 1, script);
     assert.match(stderr, message);
   }
+});
+
+test('cmdArgs quotes what cmd would split and refuses what it would expand', () => {
+  const notice = 'This package has moved. Install @noycedev/cli instead: npm install -g @noycedev/cli';
+  assert.deepEqual(cmdArgs(['deprecate', '@gnomcode/cli-linux-x64', notice, 'C:\\Users\\A B\\x.tgz']), ['deprecate', '@gnomcode/cli-linux-x64', `"${notice}"`, '"C:\\Users\\A B\\x.tgz"']);
+  assert.throws(() => cmdArgs(['%PATH%']), /Cannot pass/);
+  assert.throws(() => cmdArgs(['say "hi"']), /Cannot pass/);
 });

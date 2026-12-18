@@ -54,7 +54,7 @@ import { mkdirSync, cpSync, readFileSync, writeFileSync, existsSync, readdirSync
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { consoleBundleAt } from './android-console-bundle.mjs';
-import { ARTIFACTS, assertEmbedsKey, downloadArgs, tempDir, assertRunBuilt, uncommittedChanges, updatePublicKey, waitForBranchCi, waitForReleaseRun, waitForRun } from './release-runs.mjs';
+import { ARTIFACTS, assertEmbedsKey, cmdArgs, downloadArgs, tempDir, assertRunBuilt, uncommittedChanges, updatePublicKey, waitForBranchCi, waitForReleaseRun, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dryRun = process.argv.includes('--dry-run');
@@ -99,7 +99,7 @@ function restoreExecBit(tgzPath) {
     run('gzip', ['-f', '-n', 'package.tar'], { cwd: work });
     cpSync(path.join(work, 'package.tar.gz'), tgzPath);
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
   }
   const listing = run(TAR, [...TAR_LOCAL, '-tvzf', path.basename(tgzPath)], { cwd: path.dirname(tgzPath) });
   if (!/^-rwxr-xr-x\s.*package\/bin\/noyce\s*$/m.test(listing)) {
@@ -109,11 +109,16 @@ function restoreExecBit(tgzPath) {
 // Git's tar runs gzip from its own folder for .tar.gz files.
 if (TAR === GIT_TAR) process.env.PATH = `C:/Program Files/Git/usr/bin;${process.env.PATH}`;
 
+// npm with its output returned or shown (stdio: 'inherit'); on Windows through cmd, quoted.
+function npm(args, options = {}) {
+  return execFileSync('npm', process.platform === 'win32' ? cmdArgs(args) : args, { encoding: 'utf8', shell: process.platform === 'win32', ...options });
+}
+
 function run(command, args, options = {}) {
   const label = `${command} ${args.join(' ')}`;
   // On Windows npm and npx are .cmd scripts, which only start through a shell.
   const shell = process.platform === 'win32' && /^(npm|npx)$/.test(command);
-  const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', shell, ...options });
+  const result = spawnSync(command, shell ? cmdArgs(args) : args, { cwd: root, encoding: 'utf8', shell, ...options });
   if (result.status !== 0) {
     throw new Error(`${label} failed (exit ${result.status}):\n${result.stderr || result.stdout}`);
   }
@@ -121,6 +126,28 @@ function run(command, args, options = {}) {
 }
 
 let version = '';
+
+/**
+ * Creates the GitHub release for `version` with `files`, or on a re-run uploads them again and publishes it,
+ * and returns whether it existed. Throws unless it ends up published: latest.json, Scoop and Homebrew point
+ * at its assets, which a draft does not serve.
+ */
+export function publishRelease(version, files, notesPath, tagCommit) {
+  const tag = `v${version}`;
+  let exists = true;
+  try { run('gh', ['release', 'view', tag, '--json', 'tagName']); } catch { exists = false; }
+  if (exists) {
+    // A re-run after a partial failure, or over the draft a killed `gh release create` leaves while it uploads.
+    run('gh', ['release', 'upload', tag, '--clobber', ...files]);
+    run('gh', ['release', 'edit', tag, '--notes-file', notesPath, '--draft=false']);
+  } else {
+    run('gh', ['release', 'create', tag, '--title', `Noyce ${tag}`, '--notes-file', notesPath, '--target', tagCommit, ...files]);
+  }
+  if (JSON.parse(run('gh', ['release', 'view', tag, '--json', 'isDraft'])).isDraft) {
+    throw new Error(`GitHub release ${tag} is still a draft. Publish it (gh release edit ${tag} --draft=false), then run this again.`);
+  }
+  return exists;
+}
 
 /** `sha256sum` output for every file in `dir` but those named in `skip`, sorted by name. */
 export function sha256Lines(dir, skip) {
@@ -427,18 +454,8 @@ try {
     : ['-n', `/## ${version}/,/## /p`], { cwd: root, encoding: 'utf8' }).trim();
   const notesPath = path.join(stage, 'notes.md');
   writeFileSync(notesPath, changelogSection || `Noyce v${version}`);
-  let releaseExists = true;
-  try { run('gh', ['release', 'view', `v${version}`, '--json', 'tagName']); } catch { releaseExists = false; }
-  if (releaseExists) {
-    // A re-run after a partial failure: upload every asset again, replacing files that changed (checksums, manifest).
-    run('gh', ['release', 'upload', `v${version}`, '--clobber', ...readdirSync(final).map((name) => path.join(final, name))]);
-    run('gh', ['release', 'edit', `v${version}`, '--notes-file', notesPath]);
-    log('release', `GitHub release v${version} updated with ${readdirSync(final).length} assets`);
-  } else {
-    run('gh', ['release', 'create', `v${version}`, '--title', `Noyce v${version}`, '--notes-file', notesPath,
-      '--target', tagCommit, ...readdirSync(final).map((name) => path.join(final, name))]);
-    log('release', `GitHub release v${version} created with ${readdirSync(final).length} assets`);
-  }
+  const updated = publishRelease(version, readdirSync(final).map((name) => path.join(final, name)), notesPath, tagCommit);
+  log('release', `GitHub release v${version} ${updated ? 'updated' : 'created'} with ${readdirSync(final).length} assets`);
 
   // --- Step 7: website ---
   // A re-run skips the deploy when production already serves this release's signed manifest and checksums.
@@ -477,7 +494,7 @@ try {
       log('release', `${path.basename(dir)} updated to v${version}`);
     }
   } finally {
-    rmSync(managers, { recursive: true, force: true });
+    rmSync(managers, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
   }
 
   // --- Step 8: npm publish ---
@@ -486,18 +503,18 @@ try {
     for (const dir of readdirSync(path.join(npmDir, 'platform')).map((p) => `platform/${p}`).concat(['noyce'])) {
       const name = JSON.parse(readFileSync(path.join(npmDir, dir, 'package.json'), 'utf8')).name;
       let current = '0.0.0';
-      try { current = execFileSync('npm', ['view', name, 'version'], { encoding: 'utf8', shell: process.platform === 'win32' }).trim(); } catch { /* unpublished */ }
+      try { current = npm(['view', name, 'version']).trim(); } catch { /* unpublished */ }
       if (current === version) { log('publish', `${name}@${version} already published, skipping`); continue; }
       log('publish', `publishing ${name}@${version} (approve in your browser if npm asks)`);
       // The checked tarball, not the folder: npm publish on Windows would drop the binary's execute bit again.
-      execFileSync('npm', ['publish', path.join(downloads, npmTarballName(name)), '--access', 'public'], { cwd: npmDir, stdio: 'inherit', shell: process.platform === 'win32' });
+      npm(['publish', path.join(downloads, npmTarballName(name)), '--access', 'public'], { cwd: npmDir, stdio: 'inherit' });
     }
     log('publish', 'all npm packages published');
     // Point the pre-rename packages at the new one. Only after the new
     // launcher is live at this version, so the pointer never names a package that is not there yet.
     const launcher = JSON.parse(readFileSync(path.join(npmDir, 'noyce', 'package.json'), 'utf8')).name;
     let live = '';
-    try { live = execFileSync('npm', ['view', launcher, 'version'], { encoding: 'utf8', shell: process.platform === 'win32' }).trim(); } catch { /* not visible yet */ }
+    try { live = npm(['view', launcher, 'version']).trim(); } catch { /* not visible yet */ }
     if (live !== version) {
       log('deprecate', `${launcher}@${version} is not visible on npm yet; re-run later to deprecate the pre-rename packages`);
     } else {
@@ -505,10 +522,10 @@ try {
       const legacy = ['gnomcode', ...readdirSync(path.join(npmDir, 'platform')).map((target) => `@gnomcode/cli-${target}`)];
       for (const name of legacy) {
         let current = '';
-        try { current = execFileSync('npm', ['view', name, 'deprecated'], { encoding: 'utf8', shell: process.platform === 'win32' }).trim(); } catch { log('deprecate', `${name} not found on npm, skipping`); continue; }
+        try { current = npm(['view', name, 'deprecated']).trim(); } catch { log('deprecate', `${name} not found on npm, skipping`); continue; }
         if (current) { log('deprecate', `${name} already deprecated, skipping`); continue; }
         log('deprecate', `deprecating ${name} (approve in your browser if npm asks)`);
-        execFileSync('npm', ['deprecate', name, notice], { stdio: 'inherit', shell: process.platform === 'win32' });
+        npm(['deprecate', name, notice], { stdio: 'inherit' });
       }
     }
   } else {
@@ -516,7 +533,7 @@ try {
   }
 }
  finally {
-  rmSync(stage, { recursive: true, force: true });
+  rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 }
 log('done', `v${version} release finished`);
 }

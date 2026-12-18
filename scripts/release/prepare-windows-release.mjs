@@ -20,7 +20,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunBuilt, publishedState, RunFailedError, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun } from './release-runs.mjs';
+import { ARTIFACTS, assertEmbedsKey, cmdArgs, downloadArgs, assertNotReleased, assertRunBuilt, publishedState, RunFailedError, staleTagMessage, startRun, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRun, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const downloads = path.join(root, 'web/public/downloads');
@@ -30,7 +30,7 @@ const node = (script) => execFileSync(process.execPath, [path.join(root, 'script
 const log = (message) => console.log(`[prepare-windows] ${message}`);
 
 // A gate after the tag failed and the fix is a new commit: the old tag can move only while nothing for it is published.
-const check = (command, args) => spawnSync(command, args, { encoding: 'utf8', shell: process.platform === 'win32' && command === 'npm' });
+const check = (command, args) => { const shell = process.platform === 'win32' && command === 'npm'; return spawnSync(command, shell ? cmdArgs(args) : args, { encoding: 'utf8', shell }); };
 const releaseState = (version) => publishedState(check('gh', ['release', 'view', `v${version}`, '--json', 'tagName']), /release not found/i);
 
 function staleTagError(version, tagCommit, commit) {
@@ -100,7 +100,7 @@ try {
       cpSync(path.join(work, 'release-windows-x64'), downloads, { recursive: true });
       cpSync(path.join(work, 'desktop-windows-11-arm-arm64', 'inno', 'arm64', 'Noyce-Setup-arm64.exe'), path.join(downloads, 'Noyce-Setup-arm64.exe'));
     } finally {
-      rmSync(work, { recursive: true, force: true });
+      rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
     }
     node('prepare-update-manifest.mjs');
     node('add-arm64-to-manifest.mjs');
@@ -115,6 +115,7 @@ try {
     console.error(`Once gh run view ${error.runId} shows it in progress again, reuse both runs with --package-run ${packageRun} --npm-run ${npmRun}.`);
   } else if (started && !error.moved) {
     console.error(`ci.yml run ${packageRun}${npmRun ? ` and npm-release-build.yml run ${npmRun}` : ''} may still be running; reuse them with --package-run ${packageRun} --npm-run ${npmRun || '<id>'}.`);
+    if (!npmRun) console.error('If no npm-release-build.yml run started, start it with: gh workflow run npm-release-build.yml --ref main');
   }
   process.exitCode = 1;
 }

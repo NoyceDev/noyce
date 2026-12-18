@@ -240,7 +240,7 @@ async function main() {
   } finally {
     stopChild(child);
     await new Promise(resolve => setTimeout(resolve, 200));
-    fs.rmSync(tempHome, { recursive: true, force: true });
+    fs.rmSync(tempHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
   }
 }
 

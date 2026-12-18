@@ -80,7 +80,7 @@ jobs:
               - 'scripts/ci/device-*'
               - '.github/workflows/ci.yml'
             npm:
-              - 'npm/**'
+              - 'npm/**/!(THIRD_PARTY_NOTICES.html)'
               - 'scripts/**'
               - '.github/workflows/ci.yml'
 
@@ -287,6 +287,10 @@ jobs:
         working-directory: .
       - name: Build the website
         run: npm run build
+      # finish-cross-platform-release.mjs runs this again with --artifacts after the tag; prepare waits for it before.
+      - name: Release version consistency
+        if: inputs.package
+        run: node ../scripts/check-release-versions.mjs
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
       - name: Check public pages and web screens (metadata, links, schemas, copy, layouts)

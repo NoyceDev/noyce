@@ -39,6 +39,17 @@ export function uncommittedChanges(cwd) {
   ], { cwd, encoding: 'utf8' }).trim();
 }
 
+/**
+ * `args` for a Windows shell, which npm and npx (.cmd scripts) need: Node joins them with spaces unquoted,
+ * so quote any argument cmd would split or interpret.
+ */
+export function cmdArgs(args) {
+  return args.map((arg) => {
+    if (/["%]/.test(arg)) throw new Error(`Cannot pass ${arg} through cmd.`);
+    return /[\s&|<>^(),;=]/.test(arg) ? `"${arg}"` : arg;
+  });
+}
+
 function gh(args) {
   return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
 }
@@ -57,7 +68,7 @@ function dispatchedRuns(workflow, ref) {
  */
 export function tempDir(name) {
   const dir = path.join(os.tmpdir(), name);
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
   return dir;
 }
 

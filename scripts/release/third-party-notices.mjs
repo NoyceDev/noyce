@@ -42,7 +42,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       execFileSync('cargo', ['about', 'generate', 'about.hbs', '--output-file', rust], { cwd: root, stdio: 'inherit' });
       writeFileSync(path.resolve(output), releaseNotices(readFileSync(rust, 'utf8')));
     } finally {
-      rmSync(work, { recursive: true, force: true });
+      rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
     }
     console.log(`Wrote ${output}`);
   } catch (error) {
