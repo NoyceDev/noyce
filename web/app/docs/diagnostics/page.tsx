@@ -31,7 +31,7 @@ export default function Page() {
       <section>
         <h2>{"What does each check mean?"}</h2>
         <ul>
-          <li>{"Agent CLIs: claude, codex and agy answer --version within 2 seconds. WARN when none is found: install an agent and restart Noyce."}</li>
+          <li>{"Agent CLIs: claude, codex, agy and opencode, found on PATH or in the folders their installers use, answer --version within 2 seconds. A CLI that is found but cannot start counts as not found. WARN when none is found: install an agent, then refresh or restart Noyce."}</li>
           <li>{"Claude sign-in: the Claude Code sign-in exists and has not expired. WARN within 30 minutes of expiry, FAIL when it expired without a refresh. Run claude to sign in again."}</li>
           <li>{"Limit sources: where each agent's limits come from and how old the last reading is. Readings older than 15 minutes are stale."}</li>
           <li>{"Claude integration: the Noyce hook and limits status line are in Claude Code's settings. Fix with noyce integrate claude."}</li>
