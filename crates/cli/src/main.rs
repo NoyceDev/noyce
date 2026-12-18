@@ -901,10 +901,7 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
         }
         _ => None,
     };
-    let custom_dir = std::env::var("CLAUDE_CONFIG_DIR")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from);
+    let custom_dir = noyce_core::env::user_dir("CLAUDE_CONFIG_DIR");
     let home = noyce_platform::user_home_dir();
     let config_dir = custom_dir.clone().unwrap_or_else(|| home.join(".claude"));
     std::fs::create_dir_all(&config_dir)?;
@@ -986,11 +983,8 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
 /// Undoes what Noyce set up outside its data folder, then says how to remove the program itself.
 fn cmd_uninstall(purge: bool) -> Result<()> {
     let home = noyce_platform::user_home_dir();
-    let claude_dir = std::env::var("CLAUDE_CONFIG_DIR")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".claude"));
+    let claude_dir =
+        noyce_core::env::user_dir("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
     if claude_dir.join("settings.json").exists() {
         if let Err(error) = cmd_integrate("claude", true, true, true) {
             eprintln!(
@@ -1580,9 +1574,10 @@ fn open_browser(url: &str) {
         use std::os::windows::process::CommandExt as _;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_owned());
+        let local_app_data =
+            noyce_core::env::user_dir("LOCALAPPDATA").unwrap_or_else(|| PathBuf::from("."));
         // The install folder keeps its Gnomcode-era name so upgrades replace it in place.
-        let install_dir = std::path::PathBuf::from(&local_app_data).join("Gnomcode");
+        let install_dir = local_app_data.join("Gnomcode");
 
         let desktop = std::env::current_exe()
             .ok()
@@ -1698,17 +1693,15 @@ fn cmd_install(db_path: &std::path::Path) -> Result<()> {
         use std::os::windows::process::CommandExt as _;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
+        let local_app_data = noyce_core::env::user_dir("LOCALAPPDATA").unwrap_or_else(|| {
             noyce_home()
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("."))
                 .join("AppData")
                 .join("Local")
-                .to_string_lossy()
-                .into_owned()
         });
         // Same folder, Run value and process names as Gnomcode 1.x, so this upgrades it in place.
-        let install_dir = PathBuf::from(local_app_data).join("Gnomcode");
+        let install_dir = local_app_data.join("Gnomcode");
         std::fs::create_dir_all(&install_dir).context("failed to create installation directory")?;
 
         let dest_exe = install_dir.join("noyce.exe");
@@ -1786,8 +1779,7 @@ Add-Type -AssemblyName System.Windows.Forms
 
     #[cfg(not(target_os = "windows"))]
     {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
-        let bin_dir = PathBuf::from(home).join(".local").join("bin");
+        let bin_dir = noyce_platform::user_home_dir().join(".local").join("bin");
         std::fs::create_dir_all(&bin_dir)?;
         let dest = bin_dir.join("noyce");
         if current_exe != dest {

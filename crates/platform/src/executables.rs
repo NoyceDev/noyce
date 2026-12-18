@@ -180,6 +180,17 @@ pub const CLAUDE_PARENT_ENV_VARS: &[&str] = &[
 #[must_use]
 pub fn background_agent_command(name: &str) -> std::process::Command {
     let (program, args) = agent_command(name);
+    // A test binary that found no fake agent starts one that cannot exist, so the bare name
+    // never reaches the agent installed on this computer through PATH.
+    let program = if noyce_core::env::in_test_binary() && locate_agent(name).is_none() {
+        noyce_core::env::home_dir()
+            .join("no-agents-in-tests")
+            .join(&program)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        program
+    };
     let mut command = background_command(program);
     command.args(args);
     if let Some(path) = agent_child_path(name) {
@@ -246,14 +257,19 @@ fn program_name(name: &str) -> &str {
 #[must_use]
 pub fn locate_agent(name: &str) -> Option<std::path::PathBuf> {
     let program = program_name(name);
-    if let Some(found) = on_path_at(program) {
-        return Some(found);
+    if noyce_core::agent_cli::find(program).is_none() {
+        return on_path_at(program);
     }
-    noyce_core::agent_cli::find(program)?;
-    install_dirs_for(program)
-        .iter()
-        .find_map(|directory| find_executable_in(directory, program))
-        .or_else(|| nvm_default_bin().and_then(|dir| find_executable_in(&dir, program)))
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .chain(install_dirs_for(program))
+        .chain(std::iter::once_with(nvm_default_bin).flatten())
+        // A test binary finds only fake agents in folders it made, never the agents installed on
+        // this computer, which would read and write the person's own agent folders.
+        .filter_map(noyce_core::env::user_path)
+        .find_map(|directory| find_executable_in(&directory, program))
         .or_else(|| claude_desktop_bundle(program))
 }
 
@@ -261,11 +277,7 @@ pub fn locate_agent(name: &str) -> Option<std::path::PathBuf> {
 fn install_dirs_for(program: &str) -> Vec<std::path::PathBuf> {
     use noyce_core::agent_cli::Base;
     let home = crate::user_home_dir();
-    let env_dir = |key: &str| {
-        std::env::var_os(key)
-            .filter(|value| !value.is_empty())
-            .map(std::path::PathBuf::from)
-    };
+    let env_dir = noyce_core::env::user_dir;
     noyce_core::agent_cli::install_dirs(current_os())
         .iter()
         .filter_map(|entry| {
@@ -296,12 +308,8 @@ fn nvm_default_bin() -> Option<std::path::PathBuf> {
     if cfg!(windows) {
         return None;
     }
-    let root = std::env::var_os("NVM_DIR")
-        .filter(|value| !value.is_empty())
-        .map_or_else(
-            || crate::user_home_dir().join(".nvm"),
-            std::path::PathBuf::from,
-        );
+    let root =
+        noyce_core::env::user_dir("NVM_DIR").unwrap_or_else(|| crate::user_home_dir().join(".nvm"));
     let versions = root.join("versions").join("node");
     let installed: Vec<String> = std::fs::read_dir(&versions)
         .ok()?
@@ -401,8 +409,8 @@ pub fn executable_available(name: &str) -> bool {
 pub fn antigravity_ide_available() -> bool {
     #[cfg(windows)]
     {
-        if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") {
-            let programs = std::path::PathBuf::from(local_appdata).join("Programs");
+        if let Some(local_appdata) = noyce_core::env::user_dir("LOCALAPPDATA") {
+            let programs = local_appdata.join("Programs");
             // The 2.0 app installs as `Antigravity`, the IDE 1.x as `Antigravity IDE`.
             if ["Antigravity", "Antigravity IDE"]
                 .iter()
@@ -426,11 +434,10 @@ pub fn antigravity_ide_available() -> bool {
             if std::path::Path::new("/Applications").join(bundle).exists() {
                 return true;
             }
-            if let Some(home) = std::env::var_os("HOME")
-                && std::path::PathBuf::from(home)
-                    .join("Applications")
-                    .join(bundle)
-                    .exists()
+            if crate::user_home_dir()
+                .join("Applications")
+                .join(bundle)
+                .exists()
             {
                 return true;
             }
@@ -465,8 +472,8 @@ pub fn adb_executable() -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .collect();
     #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        sdks.push(std::path::PathBuf::from(local).join("Android").join("Sdk"));
+    if let Some(local) = noyce_core::env::user_dir("LOCALAPPDATA") {
+        sdks.push(local.join("Android").join("Sdk"));
     }
     #[cfg(target_os = "macos")]
     sdks.push(
@@ -499,7 +506,7 @@ fn claude_desktop_bundle(program: &str) -> Option<std::path::PathBuf> {
     if program != "claude" || !cfg!(windows) {
         return None;
     }
-    let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)?;
+    let local = noyce_core::env::user_dir("LOCALAPPDATA")?;
     let children = |dir: &Path| {
         std::fs::read_dir(dir)
             .into_iter()
@@ -1147,6 +1154,66 @@ Add-Type -Name NoyceConsoleProbe -Namespace Tests -MemberDefinition '[System.Run
             .env("PATH", empty_path.path())
             .status()
             .expect("isolated test");
+        assert!(status.success());
+    }
+
+    /// A test binary never finds or starts an agent installed on this computer: one on PATH
+    /// outside the temp folder is ignored, and one in a temp folder (a test's fake) is found.
+    #[test]
+    fn a_test_binary_sees_only_fake_agents_in_temp_folders() {
+        const CHILD: &str = "NOYCE_TEST_ONLY_FAKE_AGENTS";
+        let file = if cfg!(windows) {
+            "claude.cmd"
+        } else {
+            "claude"
+        };
+        if let Some(fake) = std::env::var_os(CHILD) {
+            let fake = std::path::PathBuf::from(fake);
+            assert_eq!(locate_agent("claude"), Some(fake.join(file)));
+            assert!(locate_agent("codex").is_none());
+            let codex = background_agent_command("codex");
+            let program = std::path::Path::new(codex.get_program());
+            assert!(
+                program.is_absolute() && !program.exists(),
+                "{}",
+                program.display()
+            );
+            return;
+        }
+        let write = |dir: &Path| {
+            std::fs::create_dir_all(dir).expect("dir");
+            for name in [file, if cfg!(windows) { "codex.cmd" } else { "codex" }] {
+                let path = dir.join(name);
+                std::fs::write(&path, "fixture").expect("cli");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                        .expect("mode");
+                }
+            }
+        };
+        // "Installed": outside the temp folder, first on PATH, with both agents.
+        let installed = noyce_core::env::home_dir().join("installed-agents");
+        write(&installed);
+        let fake = tempfile::tempdir().expect("fake");
+        write(fake.path());
+        std::fs::remove_file(
+            fake.path()
+                .join(if cfg!(windows) { "codex.cmd" } else { "codex" }),
+        )
+        .expect("only claude is faked");
+        let path = std::env::join_paths([installed.as_path(), fake.path()]).expect("path");
+        let status = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                "executables::tests::a_test_binary_sees_only_fake_agents_in_temp_folders",
+            ])
+            .env(CHILD, fake.path())
+            .env("PATH", path)
+            .status()
+            .expect("isolated test");
+        let _ = std::fs::remove_dir_all(&installed);
         assert!(status.success());
     }
 

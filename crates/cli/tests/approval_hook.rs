@@ -4,7 +4,9 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+
+mod common;
 use std::time::{Duration, Instant};
 
 fn payload() -> String {
@@ -20,14 +22,11 @@ fn payload() -> String {
 
 fn run_hook(home: &std::path::Path, input: &str) -> (String, bool, Duration) {
     let started = Instant::now();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_noyce"))
+    let mut child = common::noyce(home)
         .arg("hook")
         // Running inside a Noyce-started chat must not make the hook stand down.
         .env_remove("NOYCE_LAUNCH_HOOK")
         .env("NOYCE_HOME", home)
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("APPDATA", home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -261,7 +260,7 @@ fn notification_hook_posts_only_permission_prompts() {
 }
 
 fn integrate(config: &std::path::Path, extra: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_noyce"))
+    let output = common::noyce(config)
         .args(["integrate", "claude"])
         .args(extra)
         .env("CLAUDE_CONFIG_DIR", config)
@@ -422,12 +421,9 @@ fn an_integrated_hook_stands_down_when_the_launch_hook_answers() {
     // No launch file in this Noyce home (as for a WSL distro's own home): the flag decides.
     let home = tempfile::tempdir().expect("home");
     let run = |args: &[&str]| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_noyce"))
+        let mut child = common::noyce(home.path())
             .args(args)
             .env("NOYCE_HOME", home.path())
-            .env("HOME", home.path())
-            .env("USERPROFILE", home.path())
-            .env("APPDATA", home.path())
             .env("NOYCE_LAUNCH_HOOK", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

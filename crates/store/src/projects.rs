@@ -172,19 +172,8 @@ impl Database {
     /// # Errors
     /// Returns [`Error`] if querying or updating the local SQLite store fails.
     pub fn reconcile_antigravity_projects(&mut self) -> Result<usize, Error> {
-        let gemini_base = std::env::var("GEMINI_HOME")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map_or_else(
-                || {
-                    let home = std::env::var("USERPROFILE")
-                        .or_else(|_| std::env::var("HOME"))
-                        .map(std::path::PathBuf::from)
-                        .unwrap_or_else(|_| std::path::PathBuf::from("."));
-                    home.join(".gemini")
-                },
-                std::path::PathBuf::from,
-            );
+        let gemini_base = noyce_core::env::user_dir("GEMINI_HOME")
+            .unwrap_or_else(|| noyce_core::env::home_dir().join(".gemini"));
 
         let agy_db_path = gemini_base
             .join("antigravity")
@@ -318,13 +307,8 @@ impl Database {
     /// the IDE and CLI summary databases under `GEMINI_HOME` (default `~/.gemini`).
     #[must_use]
     pub fn find_antigravity_workspace(&self, conv_id: &str) -> Option<String> {
-        let home = std::env::var("USERPROFILE")
-            .or_else(|_| std::env::var("HOME"))
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| std::path::PathBuf::from("."));
-
-        let root = std::env::var_os("GEMINI_HOME")
-            .map_or_else(|| home.join(".gemini"), std::path::PathBuf::from);
+        let root = noyce_core::env::user_dir("GEMINI_HOME")
+            .unwrap_or_else(|| noyce_core::env::home_dir().join(".gemini"));
         antigravity_workspace(&root, conv_id)
     }
 
