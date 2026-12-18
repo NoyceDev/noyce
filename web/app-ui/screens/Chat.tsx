@@ -895,6 +895,11 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState, settled,
     unseen,
   } = conv;
+  // A problem and a routine note share the place over the box: the newer one shows, and a problem
+  // comes back when a later note fades.
+  const [noteNewer, setNoteNewer] = useState(false);
+  useLayoutEffect(() => { if (toast) setNoteNewer(true); }, [toast]);
+  useLayoutEffect(() => { if (error) setNoteNewer(false); }, [error]);
   const offlineAt = isOffline ? source.dataAsOf?.(chat.id) : undefined;
   const offlineStamp = offlineAt ? stamp(offlineAt) : '';
   const offlineCopy = cachedChatBanner(linkState, offlineStamp);
@@ -1047,9 +1052,9 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         onOpenInPane={(shown) => onOpenPreview({ path: shown.name, name: shown.name, kind: 'image', language: '', dataUrl: shown.dataUrl, truncated: false, gallery: shown.gallery, chatGallery: lightbox.chatGallery })} />}
       {/* Typing in the box means the person has moved on from a problem shown above it. */}
       <div className="chat-composer" onInput={error ? () => setError('') : undefined}>
-        {/* Both float above the box, so neither moves the transcript; a problem takes the place of a routine note.
+        {/* Both float above the box, so neither moves the transcript; the newer takes the place of the other.
             A problem stays until dismissed, so it can be read in full. */}
-        {error ? <p className="chat-toast notice" role="alert"><span className="grow">{error}</span><button type="button" className="icon-btn chat-toast-close" aria-label="Dismiss" onClick={() => setError('')}><Icon name="close" size={14} /></button></p>
+        {error && !(toast && noteNewer) ? <p className="chat-toast notice" role="alert"><span className="grow">{error}</span><button type="button" className="icon-btn chat-toast-close" aria-label="Dismiss" onClick={() => setError('')}><Icon name="close" size={14} /></button></p>
           : toast && <p className={`transient-notice chat-toast${toastIsProblem(toast) ? ' notice' : ''}`} data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
         <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
         {/* A card above answers the agent here, so a banner sending you to its terminal would ask twice. */}

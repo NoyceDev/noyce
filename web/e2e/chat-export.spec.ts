@@ -109,3 +109,28 @@ test('the real daemon exports a fixture chat', async ({ page, openApp }) => {
   expect(copied).toContain('## Handoff brief');
   expect(copied).toContain('## Transcript');
 });
+
+test('a routine note after a problem over the box shows, and the problem comes back after it', async ({ page, openApp }) => {
+  await answerExports(page, ['slow']);
+  // A chat Noyce runs, so it has a message box.
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json() as { sessions?: Record<string, unknown>[] };
+    for (const row of body.sessions ?? []) row.managed = true;
+    await route.fulfill({ response, json: body });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const box = page.locator('section[data-pane="chat"]').getByRole('textbox', { name: 'Message' });
+  await box.fill('/btw ');
+  await box.press('Enter');
+  const problem = page.locator('.chat-composer').getByRole('alert').filter({ hasText: 'Type /btw followed by your question' });
+  await expect(problem).toBeVisible();
+  const toolbar = page.getByRole('region', { name: 'Session Git toolbar' });
+  await toolbar.locator('summary[aria-label="Export chat"]').click();
+  await toolbar.getByRole('group', { name: 'Export chat options' }).getByRole('button', { name: /Copy as Markdown/ }).click();
+  await expect(page.locator('.chat-composer').getByRole('status').filter({ hasText: 'Copied the whole chat' })).toBeVisible();
+  await expect(problem).toHaveCount(0);
+  // The note fades; the problem was never dismissed, so it is back.
+  await expect(problem).toBeVisible({ timeout: 10_000 });
+});
