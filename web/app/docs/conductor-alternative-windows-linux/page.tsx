@@ -54,7 +54,7 @@ export default function Page() {
 
       <section>
         <h2>Where Conductor is stronger</h2>
-        <p>Conductor lists Cursor and Muse Code among its agents, which Noyce does not support in full. Noyce is also the newer of the two. If you work only on a Mac and Conductor covers your agents, nothing on this page is a reason to move.</p>
+        <p>Conductor lists Cursor and Muse Code among its agents, which Noyce does not support in full. Its docs also list OpenCode, which Noyce supports through a log adapter and launcher rather than first-class. Noyce is also the newer of the two. If you work only on a Mac and Conductor covers your agents, nothing on this page is a reason to move.</p>
       </section>
 
       <section>
