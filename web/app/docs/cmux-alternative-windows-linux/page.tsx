@@ -22,6 +22,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      updated="2026-12-18"
       title="cmux for Windows and Linux: what to use instead"
       answer="cmux is a terminal for AI coding agents that runs on macOS, and its README says it is macOS only for now. On Windows and Linux, Noyce runs the same agents, but it is a different kind of tool: a larger desktop app built around chats, worktrees and diff review, not a terminal. The facts about cmux below were checked on 18 December 2026."
     >

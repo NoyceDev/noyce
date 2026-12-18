@@ -20,6 +20,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      updated="2026-12-18"
       title="A Conductor alternative for Windows and Linux"
       answer="Conductor runs coding agents in parallel on a Mac, and its installation page says it is not available for Windows or Linux yet. Noyce is an open-source desktop app for Windows, Linux and macOS that runs Claude Code, Codex and Antigravity side by side, each in its own Git worktree. The facts about Conductor below were checked on 18 December 2026."
     >

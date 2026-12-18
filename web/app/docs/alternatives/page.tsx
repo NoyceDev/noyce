@@ -79,6 +79,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      updated="2026-12-18"
       title="Alternatives to Conductor, Paradev, cmux and Vibe Kanban"
       answer="These are the tools people compare when they want to run several AI coding agents side by side. The table says where each one runs, its licence, how a phone reaches it and what it documents about handing a task from one agent to another. Every fact was checked on the project's own site or repository on 18 December 2026."
     >

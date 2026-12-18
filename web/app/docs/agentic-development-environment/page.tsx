@@ -47,6 +47,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
+      updated="2026-12-18"
       title="What is an agentic development environment?"
       answer="An agentic development environment is an app built around running AI coding agents, usually several at once: you give each agent a task and its own copy of the code, then review and merge what it changed. An IDE is built around a person editing files. Here the editor is one pane among chats, diffs, terminals and usage limits."
     >
