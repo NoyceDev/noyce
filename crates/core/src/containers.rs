@@ -340,10 +340,18 @@ fn parse_docker_ports(value: Option<&Value>) -> Vec<String> {
                 if let Some(s) = item.as_str() {
                     return non_empty_redacted(Some(s));
                 }
-                let private = item.get("PrivatePort").and_then(Value::as_u64)?;
-                let kind = item.get("Type").and_then(Value::as_str).unwrap_or("tcp");
-                if let Some(public) = item.get("PublicPort").and_then(Value::as_u64) {
-                    let ip = item.get("IP").and_then(Value::as_str).unwrap_or("0.0.0.0");
+                // Docker's API names (PrivatePort) or Podman's (container_port).
+                let field =
+                    |docker: &str, podman: &str| item.get(docker).or_else(|| item.get(podman));
+                let private = field("PrivatePort", "container_port").and_then(Value::as_u64)?;
+                let kind = field("Type", "protocol")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tcp");
+                if let Some(public) = field("PublicPort", "host_port").and_then(Value::as_u64) {
+                    let ip = field("IP", "host_ip")
+                        .and_then(Value::as_str)
+                        .filter(|ip| !ip.is_empty())
+                        .unwrap_or("0.0.0.0");
                     non_empty_redacted(Some(&format!("{ip}:{public}->{private}/{kind}")))
                 } else {
                     non_empty_redacted(Some(&format!("{private}/{kind}")))
@@ -889,6 +897,16 @@ mod tests {
         assert_eq!(parsed[0].health.as_deref(), Some("starting"));
         assert_eq!(parsed[0].project.as_deref(), Some("frontend"));
         assert_eq!(parsed[0].ports, vec!["0.0.0.0:3000->80/tcp"]);
+
+        // Podman's docker-compatible command prints its own port objects and Unix creation time.
+        let podman = r#"[{"Id":"5e6f7a8b9c0d1e2f","Names":["site_web_1"],"Image":"docker.io/library/node:22","State":"running","Status":"Up 2 minutes","Created":1797400800,"CreatedAt":"2 minutes ago","Ports":[{"host_ip":"","container_port":3000,"host_port":3000,"range":1,"protocol":"tcp"}],"Labels":{"com.docker.compose.project":"site","com.docker.compose.project.working_dir":"/Users/dev/code/site"}}]"#;
+        let parsed = parse_docker_ps_json(podman).expect("podman array");
+        assert_eq!(parsed[0].ports, ["0.0.0.0:3000->3000/tcp"]);
+        assert_eq!(
+            parsed[0].created_at.as_deref(),
+            Some("2026-12-16T06:00:00Z")
+        );
+        assert_eq!(parsed[0].workdir.as_deref(), Some("/Users/dev/code/site"));
 
         assert!(parse_docker_ps_json("").expect("empty").is_empty());
         assert!(parse_docker_ps_json("garbage\nstill-bad").is_err());
