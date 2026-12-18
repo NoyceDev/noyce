@@ -55,14 +55,22 @@ const deleteBranch = () => {
     if (!/does not exist/.test(error.stderr)) console.error(`Could not delete ${branch}; run: git push origin :refs/heads/${branch}`);
   }
 };
-// A signal skips finally. Handled between polls; while gh runs, Ctrl-C stops gh too, so prepare stops at once anyway.
+// Cancels the runs prepare started and has not seen pass, once; false when there are none to cancel.
+const cancelStarted = () => {
+  if (reuse || passed) return false;
+  for (const [flag, id] of Object.entries(runs)) {
+    delete runs[flag];
+    try { execFileSync('gh', ['run', 'cancel', id], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] }); console.error(`Cancelled run ${id}.`); } catch (error) {
+      console.error(/completed/.test(error.stderr) ? `Run ${id} had already finished.` : `Could not cancel run ${id}; run: gh run cancel ${id}`);
+    }
+  }
+  return true;
+};
+// A signal skips finally. Handled between polls; Ctrl-C in a terminal also stops the gh or git prepare waits on, and the
+// catch below handles that.
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
-    if (!reuse && !passed) {
-      for (const id of Object.values(runs)) {
-        try { execFileSync('gh', ['run', 'cancel', id], { cwd: root, stdio: 'ignore' }); console.error(`Cancelled run ${id}.`); } catch { console.error(`Could not cancel run ${id}; run: gh run cancel ${id}`); }
-      }
-    }
+    cancelStarted();
     deleteBranch();
     process.exit(128 + constants.signals[signal]);
   });
@@ -137,9 +145,11 @@ try {
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Preparing the Windows release failed.');
-  // A gh that Ctrl-C stopped: the signal handler cancels the runs next, so offering to reuse them would mislead.
-  if (!error?.signal) for (const line of prepareFailureHint(error, { runs, started, passed })) console.error(line);
-  process.exitCode = 1;
+  // A gh or git that Ctrl-C stopped (startRun wraps the error of the gh it ran): prepare stops here, before the signal
+  // handler would run, so cancel the runs here, and offer to reuse them only if they were not cancelled.
+  const stopped = error?.signal ?? error?.cause?.signal;
+  if (!(stopped && cancelStarted())) for (const line of prepareFailureHint(error, { runs, started, passed })) console.error(line);
+  process.exitCode = stopped ? 128 + constants.signals[stopped] : 1;
 } finally {
   // Runs check out their commit, so they and their re-runs do not need the branch.
   deleteBranch();

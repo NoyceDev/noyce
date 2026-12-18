@@ -501,14 +501,16 @@ test('parseRunAttempt takes the <id>@<attempt> prepare prints and nothing else',
   }
 });
 
-// Stand-in git and gh for prepare: main moved past the release commit; runs 11, 33 and 22 are as `run` gives
-// (passed by default); the download fails. `remoteBranch` is false when origin has no release branch to delete.
-function prepareStandIn(dir, { run = { status: 'completed', conclusion: 'success' }, remoteBranch = true } = {}) {
+// Stand-in git and gh for prepare: main moved past the release commit; runs 11, 33 and 22 are as `runs[id]` or `run` gives
+// (passed by default), and gh refuses to cancel a completed one; the download fails. `remoteBranch` is false when origin has
+// no release branch to delete; a gh call matching the shell pattern `slow` hangs, as gh does on a slow network.
+function prepareStandIn(dir, { run = { status: 'completed', conclusion: 'success' }, runs = {}, remoteBranch = true, slow } = {}) {
   const commit = 'a'.repeat(40);
   const names = { 11: 'Release build', 33: 'CI', 22: 'Npm additional release targets' };
   const jobs = { 11: ['native archive (x86_64-unknown-linux-gnu)', 'desktop package (windows-latest / x64)'], 33: packaged.map(({ name }) => name), 22: ['npm binary (win32-arm64)'] };
   for (const [id, list] of Object.entries(jobs)) {
-    writeFileSync(path.join(dir, `view-${id}.json`), JSON.stringify({ databaseId: Number(id), headSha: commit, url: 'u', workflowName: names[id], attempt: 1, ...run, jobs: run.status === 'completed' ? list.map((name) => job(name)) : [] }));
+    const state = runs[id] ?? run;
+    writeFileSync(path.join(dir, `view-${id}.json`), JSON.stringify({ databaseId: Number(id), headSha: commit, url: 'u', workflowName: names[id], attempt: 1, ...state, jobs: state.status === 'completed' ? list.map((name) => job(name)) : [] }));
   }
   writeFileSync(path.join(dir, 'git'), `#!/bin/sh
 echo "git $*" >> "${dir}/calls"
@@ -520,11 +522,13 @@ esac
 `);
   writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
 echo "gh $*" >> "${dir}/calls"
+${slow ? `case "$*" in ${slow}) sleep 30 ;; esac` : ''}
 case "$1 $2" in
   "release view") echo 'release not found' >&2; exit 1 ;;
   "run list") echo '[]' ;;
   "workflow run") case "$3" in release-build.yml) id=11 ;; ci.yml) id=33 ;; *) id=22 ;; esac; echo "https://github.com/o/r/actions/runs/$id" ;;
   "run view") cat "${dir}/view-$3.json" ;;
+  "run cancel") if grep -q '"status":"completed"' "${dir}/view-$3.json"; then echo 'Cannot cancel a workflow run that is completed' >&2; exit 1; fi ;;
   "run download") exit 1 ;;
 esac
 `);
@@ -594,6 +598,74 @@ test('prepare stopped by a signal cancels the runs it started and deletes the re
     assert.equal(code, 130);
     for (const id of ['11', '33', '22']) assert.ok(calls().includes(`gh run cancel ${id}\n`), calls());
     assert.ok(calls().endsWith(`git push origin :refs/heads/${releaseBranch()}\n`), calls());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Ctrl-C in a terminal signals prepare and the gh it is waiting on: gh dies first, so prepare sees a failed gh, not the signal.
+async function interruptGroup(args, env, when) {
+  const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (data) => {
+    if (!when.test(stdout) && when.test(stdout += data)) setTimeout(() => process.kill(-child.pid, 'SIGINT'), 300);
+  });
+  child.stderr.on('data', (data) => { stderr += data; });
+  const timer = setTimeout(() => process.kill(-child.pid, 'SIGKILL'), 15_000);
+  const [code] = await once(child, 'close');
+  clearTimeout(timer);
+  try { process.kill(-child.pid, 'SIGKILL'); } catch { /* the group is gone */ }
+  return { code, stderr };
+}
+
+test('prepare stopped by Ctrl-C while gh polls the runs cancels them and deletes the release branch', { skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
+  try {
+    const { args, env, calls } = prepareStandIn(dir, { run: { status: 'in_progress', conclusion: '' }, slow: '"run view 11 --json status"*' });
+    const { code, stderr } = await interruptGroup(args, env, /waiting for all three/);
+    assert.equal(code, 130, stderr);
+    for (const id of ['11', '33', '22']) assert.ok(calls().includes(`gh run cancel ${id}\n`), calls());
+    assert.doesNotMatch(stderr, /reuse them/);
+    assert.ok(calls().endsWith(`git push origin :refs/heads/${releaseBranch()}\n`), calls());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('prepare stopped by Ctrl-C while starting the runs cancels the one already started', { skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
+  try {
+    const { args, env, calls } = prepareStandIn(dir, { run: { status: 'in_progress', conclusion: '' }, slow: '"run view 33 --json databaseId"*' });
+    const { code, stderr } = await interruptGroup(args, env, /started release-build\.yml run 11/);
+    assert.equal(code, 130, stderr);
+    assert.ok(calls().includes('gh run cancel 11\n'), calls());
+    assert.doesNotMatch(calls(), /gh run cancel (33|22)/);
+    assert.ok(calls().endsWith(`git push origin :refs/heads/${releaseBranch()}\n`), calls());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('prepare stopped after a run passed says so instead of asking to cancel it', { skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
+  try {
+    const pending = { status: 'in_progress', conclusion: '' };
+    const { args, env, calls } = prepareStandIn(dir, { runs: { 33: pending, 22: pending } });
+    const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (data) => {
+      if (!/waiting for all three/.test(stdout) && /waiting for all three/.test(stdout += data)) setTimeout(() => child.kill('SIGINT'), 200);
+    });
+    child.stderr.on('data', (data) => { stderr += data; });
+    const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
+    const [code] = await once(child, 'close');
+    clearTimeout(timer);
+    assert.equal(code, 130, stderr);
+    for (const id of ['11', '33', '22']) assert.ok(calls().includes(`gh run cancel ${id}\n`), calls());
+    assert.match(stderr, /Run 11 had already finished\./);
+    assert.doesNotMatch(stderr, /gh run cancel 11/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
