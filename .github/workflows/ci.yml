@@ -210,15 +210,15 @@ jobs:
       - name: Require release verification key
         shell: bash
         run: '[[ "$NOYCE_UPDATE_PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]'
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - uses: taiki-e/install-action@cargo-about
+      - uses: taiki-e/install-action@40d213321337d7b6959c23dd0018c3c0580f1a96 # cargo-about
         if: matrix.os != 'ubuntu-22.04-arm'
       - run: cargo build --locked --release -p noyce
       - run: ./target/release/noyce --version
@@ -260,6 +260,8 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - name: Release script tests
+        run: node --test ../scripts/release/*.test.mjs
       - name: Build the website
         run: npm run build
       - name: Install Chromium
@@ -386,10 +388,10 @@ jobs:
       - name: Require release verification key
         shell: bash
         run: '[[ "$NOYCE_UPDATE_PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]'
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # No prebuilt cargo-about for Windows on ARM: the staging step installs it from source there.
-      - uses: taiki-e/install-action@cargo-about
+      - uses: taiki-e/install-action@40d213321337d7b6959c23dd0018c3c0580f1a96 # cargo-about
         if: matrix.os != 'windows-11-arm'
       - uses: actions/setup-node@v7
         with:
@@ -521,6 +523,13 @@ jobs:
         with:
           name: desktop-${{ matrix.os }}-${{ matrix.arch }}
           path: apps/desktop/out/make/**/*
+          if-no-files-found: error
+      # prepare-windows-release.mjs checks this binary (the one in Noyce-Setup-arm64.exe) embeds the update key.
+      - uses: actions/upload-artifact@v7
+        if: matrix.os == 'windows-11-arm'
+        with:
+          name: release-windows-arm64
+          path: target/release/noyce.exe
           if-no-files-found: error
       # scripts/release/prepare-windows-release.mjs downloads these for the release and its update manifest.
       - name: Package the Windows release files

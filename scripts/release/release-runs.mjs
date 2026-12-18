@@ -2,6 +2,7 @@
 // release commit; finish-cross-platform-release.mjs reuses the same runs, so the installers the
 // owner smoke-tested and signed are the ones that ship.
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 
 // Only these jobs gate a release: a package=true run also carries unrelated jobs (device e2e).
 const PACKAGING_JOB = /^(desktop package|native archive|packaged smoke|desktop smoke)/;
@@ -10,12 +11,26 @@ function gh(args) {
   return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
 }
 
-function sleep(ms) {
+/** Blocks for `ms` milliseconds. */
+export function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 function dispatchedRuns(workflow) {
   return JSON.parse(gh(['run', 'list', '--workflow', workflow, '--event', 'workflow_dispatch', '--limit', '20', '--json', 'databaseId,headSha']));
+}
+
+/** The release update public key from NOYCE_UPDATE_PUBLIC_KEY, lowercase; throws unless it is 64 hex. */
+export function updatePublicKey(value = process.env.NOYCE_UPDATE_PUBLIC_KEY) {
+  if (!/^[0-9a-fA-F]{64}$/.test(value?.trim() ?? '')) throw new Error('Set NOYCE_UPDATE_PUBLIC_KEY to the 64-hex release update public key.');
+  return value.trim().toLowerCase();
+}
+
+/** Throws unless the binary embeds `key`: option_env! stores it as plain text, in either case. */
+export function assertEmbedsKey(file, key) {
+  if (!readFileSync(file).toString('latin1').toLowerCase().includes(key)) {
+    throw new Error(`${file} does not embed the release update public key (NOYCE_UPDATE_PUBLIC_KEY).`);
+  }
 }
 
 /** Names of the packaging jobs that did not pass; empty when the run can ship. */

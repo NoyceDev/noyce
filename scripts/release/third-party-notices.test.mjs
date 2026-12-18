@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { htmlEncode, releaseNotices } from './third-party-notices.mjs';
 
@@ -9,11 +11,26 @@ test('htmlEncode matches the .NET encoder the notices were first made with', () 
   assert.equal(htmlEncode('plain = text'), 'plain = text');
 });
 
-test('releaseNotices reproduces the committed notices from their cargo-about part', () => {
-  const committed = readFileSync(new URL('../../web/public/downloads/THIRD_PARTY_NOTICES.html', import.meta.url), 'utf8');
-  const split = committed.indexOf('<h2>xterm.js 6.0.0 (MIT)</h2>');
-  assert.ok(split > 0, 'the committed notices carry the bundled web licenses');
-  assert.equal(releaseNotices(committed.slice(0, split)), committed);
-  // Windows line endings from cargo-about do not change the result.
-  assert.equal(releaseNotices(committed.slice(0, split).replaceAll('\n', '\r\n')), committed);
+test('releaseNotices appends the bundled web licenses to the Rust notices', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'noyce-notices-'));
+  try {
+    const write = (file, text) => { mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); writeFileSync(path.join(root, file), text); };
+    write('web/public/vendor/XTERM-LICENSE.txt', 'xterm <MIT>\n');
+    write('web/public/vendor/XTERM-FIT-LICENSE.txt', 'fit\n');
+    write('web/public/vendor/MARKDOWN-LICENSE.txt', 'Felix Böhm\n');
+    write('web/public/fonts/Zeta-LICENSE.txt', 'zeta  \r\nOFL\n');
+    write('web/public/fonts/Alpha-LICENSE.txt', 'alpha\n');
+    write('web/public/fonts/Alpha.woff2', 'not a license');
+    const expected = '<html>rust</html>\n'
+      + '<h2>xterm.js 6.0.0 (MIT)</h2><pre>xterm &lt;MIT&gt;\n</pre>'
+      + '<h2>xterm addon-fit 0.11.0 (MIT)</h2><pre>fit\n</pre>'
+      + '<h2>Chat Markdown renderer</h2><pre>Felix B&#246;hm\n</pre>'
+      + '<h2>Alpha-LICENSE</h2><pre>alpha\n</pre>\n'
+      + '<h2>Zeta-LICENSE</h2><pre>zeta\nOFL\n</pre>';
+    assert.equal(releaseNotices('<html>rust</html>   \n', root), expected);
+    // Windows line endings from cargo-about do not change the result.
+    assert.equal(releaseNotices('<html>rust</html>\r\n', root), expected);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

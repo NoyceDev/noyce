@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assertBuiltCommit, failedPackagingJobs, newRun } from './release-runs.mjs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { assertBuiltCommit, assertEmbedsKey, failedPackagingJobs, newRun, updatePublicKey } from './release-runs.mjs';
 
 test('failedPackagingJobs gates only on packaging jobs', () => {
   const passed = { conclusion: 'success' };
@@ -31,4 +34,23 @@ test('newRun finds the run a dispatch added', () => {
   const before = [{ databaseId: 2 }, { databaseId: 1 }];
   assert.deepEqual(newRun(before, [{ databaseId: 3, headSha: 'x' }, ...before]), { databaseId: 3, headSha: 'x' });
   assert.equal(newRun(before, before), undefined);
+});
+
+test('updatePublicKey requires 64 hex characters and lowercases them', () => {
+  assert.equal(updatePublicKey(` ${'AB'.repeat(32)}\n`), 'ab'.repeat(32));
+  assert.throws(() => updatePublicKey(undefined), /NOYCE_UPDATE_PUBLIC_KEY/);
+  assert.throws(() => updatePublicKey('ab'.repeat(31)), /64-hex/);
+});
+
+test('assertEmbedsKey finds the key in a binary in either case', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-key-'));
+  try {
+    const key = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a';
+    const binary = path.join(dir, 'noyce.exe');
+    writeFileSync(binary, Buffer.concat([Buffer.from([0x4d, 0x5a, 0, 0xff]), Buffer.from(key.toUpperCase()), Buffer.from([0])]));
+    assert.doesNotThrow(() => assertEmbedsKey(binary, key));
+    assert.throws(() => assertEmbedsKey(binary, 'ab'.repeat(32)), /does not embed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

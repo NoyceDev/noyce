@@ -48,7 +48,7 @@ import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, existsSync
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertRunBuilt, waitForPackaging, waitForRun } from './release-runs.mjs';
+import { assertEmbedsKey, assertRunBuilt, sleep, updatePublicKey, waitForPackaging, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dryRun = process.argv.includes('--dry-run');
@@ -114,10 +114,6 @@ function run(command, args, options = {}) {
   return result.stdout;
 }
 
-function spinWait(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
 function runJson(command, args) {
   return JSON.parse(run(command, args));
 }
@@ -149,6 +145,7 @@ async function main() {
 if (!packageRunId || !npmRunId) {
   throw new Error('Pass --package-run <id> --npm-run <id>: the runs prepare-windows-release.mjs started on the release commit.');
 }
+const key = updatePublicKey();
 version = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
 log('setup', `targeting v${version}`);
@@ -184,24 +181,26 @@ let tagExists = true;
 try { run('git', ['rev-parse', `v${version}`]); } catch { tagExists = false; }
 if (!tagExists) throw new Error(`Tag v${version} not found. Tag the release commit after the smoke test and signing.`);
 const tagCommit = run('git', ['rev-parse', `v${version}^{commit}`]).trim();
+// Only a commit on main ships (main was fetched above).
+try { run('git', ['merge-base', '--is-ancestor', tagCommit, 'origin/main']); } catch { throw new Error(`Tag v${version} (${tagCommit}) is not on origin/main.`); }
 log('setup', 'preconditions OK: signed manifest present, main up to date, tag exists');
 
-const stage = mkdtempSync(path.join(os.tmpdir(), 'noyce-release-'));
-const artifacts = path.join(stage, 'artifacts');
-const final = path.join(stage, 'final');
-mkdirSync(artifacts, { recursive: true });
-mkdirSync(final, { recursive: true });
-
 // --- Step 1: wait for the two build runs; they must have built the tagged commit ---
+assertRunBuilt(packageRunId, tagCommit);
+assertRunBuilt(npmRunId, tagCommit);
 if (!dryRun) {
-  assertRunBuilt(packageRunId, tagCommit);
-  assertRunBuilt(npmRunId, tagCommit);
   log('build', `waiting on ci.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
   waitForPackaging(packageRunId);
   waitForRun(npmRunId);
 } else {
   log('dry-run', `would reuse ci.yml run ${packageRunId} and npm-release-build.yml run ${npmRunId}`);
 }
+
+const stage = mkdtempSync(path.join(os.tmpdir(), 'noyce-release-'));
+const artifacts = path.join(stage, 'artifacts');
+const final = path.join(stage, 'final');
+mkdirSync(artifacts, { recursive: true });
+mkdirSync(final, { recursive: true });
 
 // --- Step 2: download and assemble npm platform packages ---
 if (!dryRun) {
@@ -238,6 +237,7 @@ if (!dryRun) {
   platformBins['win32-arm64'] = path.join(artifacts, 'npm-extra-win32-arm64', 'noyce.exe');
   platformBins['linux-x64-musl'] = path.join(artifacts, 'npm-extra-linux-x64-musl', 'noyce');
   platformBins['win32-x64'] = path.join(downloads, 'noyce.exe'); // from the release-windows-x64 artifact above
+  for (const binary of Object.values(platformBins)) assertEmbedsKey(binary, key);
 
   for (const [platform, binaryPath] of Object.entries(platformBins)) {
     const pkgDir = path.join(root, 'npm/platform', platform);
@@ -365,7 +365,7 @@ if (!dryRun) {
     '--body', 'Record SHA-256 checksums for all release assets.'], { mutates: true }).trim();
   log('release', `checksums PR: ${prUrl}`);
   const prNumber = prUrl.split('/').pop();
-  spinWait(10000);
+  sleep(10000);
   const prRun = runJson('gh', ['run', 'list', '--branch', branch, '--limit', '1', '--json', 'databaseId'])[0];
   if (prRun) execFileSync('gh', ['run', 'watch', String(prRun.databaseId), '--exit-status'], { cwd: root, stdio: 'inherit' });
   run('gh', ['pr', 'merge', prNumber, '--squash', '--delete-branch=false'], { mutates: true });
