@@ -12,6 +12,8 @@ use tokio::sync::Mutex;
 
 const SOURCE_LIMIT: u64 = 2 * 1024 * 1024;
 const CONTAINER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+/// One machine's read over SSH: connecting, then docker and kubectl at up to 3 seconds each.
+const MACHINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
 /// `docker stop --time 10` waits up to ten seconds before it kills, plus time to answer.
 const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -139,8 +141,30 @@ fn project_folders(db: &Database) -> Result<Vec<String>, noyce_store::Error> {
         .collect())
 }
 
-/// Chats, and project folders when the reply includes containers.
-type RunningReadPayload = (Vec<ChatInput>, Option<Vec<String>>);
+/// Saved SSH machines (and VMs) that have had a chat, each with the folders its chats ran in:
+/// Running reads their containers, and those folders are its projects for the stop rule.
+fn machines(db: &Database) -> Vec<(crate::ssh::SshTarget, Vec<String>)> {
+    let sessions = crate::ssh_remote::load_sessions(db);
+    crate::ssh::load_targets(db)
+        .into_iter()
+        .filter_map(|target| {
+            let mut folders: Vec<String> = Vec::new();
+            for session in sessions.iter().filter(|s| s.target_id == target.id) {
+                let repo = session.worktree.as_ref().map(|tree| tree.repo.clone());
+                for folder in std::iter::once(session.folder.clone()).chain(repo) {
+                    if folder.starts_with('/') && !folders.contains(&folder) {
+                        folders.push(folder);
+                    }
+                }
+            }
+            (!folders.is_empty()).then_some((target, folders))
+        })
+        .collect()
+}
+
+/// Chats, and when the reply includes containers, project folders and SSH machines.
+type RunningReadPayload = (Vec<ChatInput>, Option<ContainerPlaces>);
+type ContainerPlaces = (Vec<String>, Vec<(crate::ssh::SshTarget, Vec<String>)>);
 
 pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let requested = request
@@ -163,12 +187,12 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
     let result = crate::reads::read(
         db,
         move |db| -> Result<RunningReadPayload, noyce_store::Error> {
-            let folders = if include_containers {
-                Some(project_folders(db)?)
+            let places = if include_containers {
+                Some((project_folders(db)?, machines(db)))
             } else {
                 None
             };
-            Ok((inputs(db, requested.as_deref(), &hosted)?, folders))
+            Ok((inputs(db, requested.as_deref(), &hosted)?, places))
         },
     )
     .await;
@@ -178,14 +202,86 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
             return json!({"type":"error","message":"Running status unavailable. Refresh to retry."});
         }
     };
-    tokio::task::spawn_blocking(move || {
-        let (inputs, folders) = payload;
-        inspect_with_containers(inputs, all, folders)
-    })
-    .await
-    .unwrap_or_else(
+    let (inputs, places) = payload;
+    let (folders, machines) = places.map_or((None, Vec::new()), |(f, m)| (Some(f), m));
+    // This computer and every machine are read at the same time; each machine fails open alone.
+    let here = tokio::task::spawn_blocking(move || inspect_with_containers(inputs, all, folders));
+    let there = futures_util::future::join_all(
+        machines
+            .into_iter()
+            .map(|(target, folders)| machine_containers(target, folders)),
+    );
+    let (here, there) = tokio::join!(here, there);
+    let mut out = here.unwrap_or_else(
         |_| json!({"type":"error","message":"Running inspection stopped. Refresh to retry."}),
+    );
+    if out["type"] == "running" && out.get("docker").is_some() {
+        out["machines"] = Value::Array(there);
+    }
+    out
+}
+
+/// Gives each container its age and the daemon's stop decision, and each pod its age.
+fn stamp(docker: &mut DockerSnapshot, kubernetes: &mut K8sSnapshot, folders: &[String]) {
+    let now = chrono::Utc::now();
+    for container in &mut docker.containers {
+        container.age_seconds = age_seconds(container.created_at.as_deref(), now);
+        container.stoppable = stop_refusal(container, folders).is_none();
+    }
+    for pod in &mut kubernetes.pods {
+        pod.age_seconds = age_seconds(pod.started_at.as_deref(), now);
+    }
+}
+
+/// One machine's containers and pods, read with one ssh command through the shared connection.
+/// A machine that is off, unreachable or slow says so in its own snapshots.
+async fn read_machine(
+    target: &crate::ssh::SshTarget,
+    docker_only: bool,
+) -> (DockerSnapshot, K8sSnapshot) {
+    let args: &[&str] = if docker_only { &["docker-only"] } else { &[] };
+    let failed = |message: String| {
+        (
+            DockerSnapshot::unavailable(message.clone()),
+            K8sSnapshot::unavailable(None, message),
+        )
+    };
+    match crate::ssh_remote::run_raw(
+        target,
+        noyce_core::containers::MACHINE_SNAPSHOT_SCRIPT,
+        args,
+        None,
+        MACHINE_TIMEOUT,
     )
+    .await
+    {
+        Ok(ran) => noyce_core::containers::parse_machine_snapshot(&String::from_utf8_lossy(
+            &ran.stdout,
+        ))
+        .unwrap_or_else(|| {
+            failed(format!(
+                "{} answered, but Noyce could not read what runs there. It needs a POSIX sh on that machine.",
+                crate::ssh::machine_name(target)
+            ))
+        }),
+        Err(error) => failed(
+            error.reply()["message"]
+                .as_str()
+                .unwrap_or("Noyce could not reach that machine.")
+                .to_owned(),
+        ),
+    }
+}
+
+async fn machine_containers(target: crate::ssh::SshTarget, folders: Vec<String>) -> Value {
+    let (mut docker, mut kubernetes) = read_machine(&target, false).await;
+    let engine = format!("ssh:{}", target.id);
+    for container in &mut docker.containers {
+        container.engine.clone_from(&engine);
+    }
+    stamp(&mut docker, &mut kubernetes, &folders);
+    json!({"id": target.id, "name": crate::ssh::machine_name(&target),
+        "docker": docker, "kubernetes": kubernetes})
 }
 
 #[cfg(test)]
@@ -306,14 +402,7 @@ fn inspect_with_containers(
     let mut out = json!({"type":"running","chats":chats,"observed_at":now});
     if let Some(folders) = folders {
         let (mut docker, mut kubernetes) = collect_containers();
-        let now = chrono::Utc::now();
-        for container in &mut docker.containers {
-            container.age_seconds = age_seconds(container.created_at.as_deref(), now);
-            container.stoppable = stop_refusal(container, &folders).is_none();
-        }
-        for pod in &mut kubernetes.pods {
-            pod.age_seconds = age_seconds(pod.started_at.as_deref(), now);
-        }
+        stamp(&mut docker, &mut kubernetes, &folders);
         out["docker"] = json!(docker);
         out["kubernetes"] = json!(kubernetes);
     }
@@ -332,6 +421,9 @@ pub(crate) async fn stop_container(db: &Arc<Mutex<Database>>, request: &Value) -
             .to_owned()
     };
     let (id, engine) = (field("id"), field("engine"));
+    if let Some(machine) = engine.strip_prefix("ssh:") {
+        return stop_on_machine(db, machine.to_owned(), id).await;
+    }
     let Some(Ok(folders)) = crate::reads::read(db, project_folders).await else {
         return json!({"type":"error","message":"Noyce could not read your projects, so nothing was stopped. Try again."});
     };
@@ -357,6 +449,50 @@ pub(crate) async fn stop_container(db: &Arc<Mutex<Database>>, request: &Value) -
     })
     .await
     .unwrap_or_else(|_| json!({"type":"error","message":"Stopping the container did not finish. Refresh to see whether it stopped."}))
+}
+
+/// [`stop_container`] for a container on a saved SSH machine: the same rule, checked against a
+/// fresh read of that machine, with that machine's chat folders as its projects.
+async fn stop_on_machine(db: &Arc<Mutex<Database>>, machine: String, id: String) -> Value {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return json!({"type":"error","message":"That is not a Docker container id."});
+    }
+    let Some(Some((target, folders))) = crate::reads::read(db, move |db| {
+        machines(db)
+            .into_iter()
+            .find(|(target, _)| target.id == machine)
+    })
+    .await
+    else {
+        return json!({"type":"error","message":"That machine is no longer saved, or no chat ran there, so nothing was stopped."});
+    };
+    let (docker, _) = read_machine(&target, true).await;
+    let Some(container) = docker.containers.iter().find(|c| c.id == id) else {
+        let message = docker.notice.unwrap_or_else(|| {
+            "That container is no longer running. Refresh to see what is.".to_owned()
+        });
+        return json!({"type":"error","message":message});
+    };
+    if let Some(reason) = stop_refusal(container, &folders) {
+        return json!({"type":"error","message":reason});
+    }
+    match crate::ssh_remote::run_raw(
+        &target,
+        noyce_core::containers::MACHINE_STOP_SCRIPT,
+        &[&container.id],
+        None,
+        STOP_TIMEOUT,
+    )
+    .await
+    {
+        Ok(ran) if ran.code == 0 => {
+            json!({"type":"running_container_stop","id":container.id,"name":container.name})
+        }
+        Ok(ran) => json!({"type":"error","message":noyce_core::containers::docker_failure_notice(
+            &noyce_core::redact::redact_summary("", ran.stderr.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default())
+        )}),
+        Err(error) => error.reply(),
+    }
 }
 
 fn record_notifications(
@@ -641,6 +777,113 @@ mod tests {
                 .unwrap()
                 .contains("not when it ends")
         );
+    }
+
+    /// Running covers the SSH machines chats run on: each one's containers (Podman here, which
+    /// is asked when there is no docker) and pods, read over ssh, tagged with the machine, with
+    /// Stop offered and allowed only by the same rule as this computer's. A stand-in `ssh` runs
+    /// the remote command here, with stand-in podman and kubectl.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn running_shows_and_stops_containers_on_ssh_machines() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const CHILD: &str = "NOYCE_RUNNING_MACHINES_TEST";
+        let Some(bin) = std::env::var_os(CHILD) else {
+            let home = tempfile::tempdir().unwrap();
+            let bin = home.path().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let tool = |name: &str, body: &str| {
+                std::fs::write(bin.join(name), format!("#!/bin/sh\n{body}")).unwrap();
+                std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+            };
+            tool(
+                "podman",
+                r#"if [ "$1" = stop ]; then echo "$@" > "$0.stopped"; exit 0; fi
+echo '[{"Id":"5e6f7a8b9c0d1e2f","Names":["shop_web_1"],"Image":"node:22","State":"running","Status":"Up 2 minutes","Labels":{"com.docker.compose.project":"shop","com.docker.compose.project.working_dir":"/srv/shop"}},{"Id":"0a1b2c3d4e5f","Names":["by_hand"],"Image":"redis","State":"running","Status":"Up 1 hour"}]'
+"#,
+            );
+            tool(
+                "kubectl",
+                r#"if [ "$1" = config ]; then echo kind-dev; exit 0; fi
+echo '{"kind":"List","items":[{"metadata":{"name":"api-1","namespace":"shop"},"status":{"phase":"Running"}}]}'
+"#,
+            );
+            // Only these tools: never this computer's own docker or kubectl.
+            crate::ssh::test_ssh::local_ssh_path(&bin).unwrap();
+            std::os::unix::fs::symlink("/bin/sh", bin.join("sh")).unwrap();
+            let path = bin.display().to_string();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "running::tests::running_shows_and_stops_containers_on_ssh_machines",
+                    "--nocapture",
+                ])
+                .env(CHILD, &bin)
+                .env("NOYCE_HOME", home.path().join(".noyce"))
+                .env("HOME", home.path())
+                .env("PATH", path)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        };
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        {
+            let guard = db.lock().await;
+            guard
+                .conn_execute_pref(
+                    "ssh_targets",
+                    r#"[{"id":"vm","host":"lab","cwd":"/srv","name":"Lab VM"},{"id":"idle","host":"idle","cwd":"/srv"}]"#,
+                )
+                .unwrap();
+            guard
+                .conn_execute_pref(
+                    "ssh_sessions",
+                    &json!([{"session_id":"ssh-1","target_id":"vm","agent":"codex","folder":"/srv/shop",
+                        "tmux":null,"title":"t","started_at":"2026-12-18T00:00:00Z",
+                        "attached_at":"2026-12-18T00:00:00Z","state":"ended"}])
+                    .to_string(),
+                )
+                .unwrap();
+        }
+        let reply = command(&db, &json!({"type": "running"})).await;
+        let machines = reply["machines"].as_array().expect("machines");
+        assert_eq!(
+            machines.len(),
+            1,
+            "a machine with no chat is not read: {reply}"
+        );
+        let vm = &machines[0];
+        assert_eq!(
+            (vm["id"].as_str(), vm["name"].as_str()),
+            (Some("vm"), Some("Lab VM"))
+        );
+        let containers = vm["docker"]["containers"].as_array().expect("containers");
+        assert_eq!(containers.len(), 2, "{vm}");
+        let by_name = |name: &str| {
+            containers
+                .iter()
+                .find(|c| c["name"] == name)
+                .expect(name)
+                .clone()
+        };
+        assert_eq!(by_name("shop_web_1")["engine"], "ssh:vm");
+        assert_eq!(by_name("shop_web_1")["stoppable"], true);
+        assert_eq!(by_name("by_hand")["stoppable"], false);
+        assert_eq!(vm["kubernetes"]["context"], "kind-dev");
+        assert_eq!(vm["kubernetes"]["pods"][0]["name"], "api-1");
+
+        let stop = |id: &str, engine: &str| json!({"type":"running_container_stop","id":id,"engine":engine});
+        let refused = stop_container(&db, &stop("0a1b2c3d4e5f", "ssh:vm")).await;
+        assert_eq!(refused["type"], "error");
+        let unknown = stop_container(&db, &stop("5e6f7a8b9c0d", "ssh:idle")).await;
+        assert_eq!(unknown["type"], "error");
+        assert!(!Path::new(&bin).join("podman.stopped").exists());
+        let stopped = stop_container(&db, &stop("5e6f7a8b9c0d", "ssh:vm")).await;
+        assert_eq!(stopped["type"], "running_container_stop", "{stopped}");
+        let args = std::fs::read_to_string(Path::new(&bin).join("podman.stopped")).unwrap();
+        assert_eq!(args.trim(), "stop --time 10 5e6f7a8b9c0d");
     }
 
     #[tokio::test]

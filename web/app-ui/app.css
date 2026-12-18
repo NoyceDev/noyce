@@ -3793,7 +3793,8 @@ html[data-resizing='true'] body { user-select: none; }
 /* Running page: flat reporting rows, same on desktop and phone. */
 .running-page .page-head > div { flex: 1 1 320px; }
 .running-page h2 { font-size: 16px; margin: 0 0 var(--s2); }
-.running-page h3 { font-size: 13px; font-weight: 600; margin: var(--s4) 0 var(--s1); color: var(--muted); }
+.running-page h3, .running-page h4 { font-size: 13px; font-weight: 600; margin: var(--s4) 0 var(--s1); color: var(--muted); }
+.running-page h3.running-sub { font-size: 14px; color: inherit; margin: var(--s3) 0 0; }
 .running-page p { margin: 0; }
 .running-page ul { list-style: none; margin: 0; padding: 0; }
 .running-page li, .running-row { display: flex; align-items: center; gap: var(--s3); padding: 10px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

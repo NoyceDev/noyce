@@ -301,10 +301,7 @@ fn collect_k8s_from(kubectl: &str, timeout: Duration) -> K8sSnapshot {
         }
     };
     if context.is_empty() {
-        return K8sSnapshot::unavailable(
-            None,
-            "kubectl has no current context, so there is no cluster to show. Pick one with kubectl config use-context.",
-        );
+        return K8sSnapshot::unavailable(None, noyce_core::containers::NO_KUBE_CONTEXT);
     }
     let mut cmd = background_command(kubectl);
     // One argument, so a context name can never be read as another flag.

@@ -725,9 +725,179 @@ pub fn parse_kubectl_pods_json(raw: &str) -> Result<Vec<K8sPod>, String> {
     Err("Kubernetes JSON output did not contain a PodList or Pod items array.".to_owned())
 }
 
+/// What the Running page says when kubectl has no current context.
+pub const NO_KUBE_CONTEXT: &str = "kubectl has no current context, so there is no cluster to show. Pick one with kubectl config use-context.";
+
+/// Most bytes of `docker ps` or `kubectl get pods` output read from one machine.
+const MAX_MACHINE_OUTPUT: usize = 4 * 1024 * 1024;
+
+/// Run over SSH, in `sh`, on a machine where chats run: lists its containers with `docker`, or
+/// `podman` when it has no `docker`, then (unless `$1` is `docker-only`) the pods in kubectl's
+/// current context, each bounded by `timeout` when the machine has it. Read by
+/// [`parse_machine_snapshot`]. Container command lines, environments and logs are never read.
+pub const MACHINE_SNAPSHOT_SCRIPT: &str = r#"printf '\036NOYCE-RUNNING\036\n'
+t=; command -v timeout >/dev/null 2>&1 && t="timeout 3"
+d=; for c in docker podman; do command -v "$c" >/dev/null 2>&1 && { d=$c; break; }; done
+printf '\036docker\036%s\n' "$d"
+if [ -n "$d" ]; then
+  { e=$( { $t "$d" ps --no-trunc --format json 2>&1 1>&3 3>&-; } ); r=$?; } 3>&1
+  printf '\n\036docker-exit\036%s\n%s\n' "$r" "$e"
+fi
+[ "$1" = docker-only ] && exit 0
+k=; command -v kubectl >/dev/null 2>&1 && k=kubectl
+printf '\036kubectl\036%s\n' "$k"
+if [ -n "$k" ]; then
+  c=$($t kubectl config current-context 2>/dev/null)
+  printf '\036context\036%s\n' "$c"
+  if [ -n "$c" ]; then
+    { e=$( { $t kubectl "--context=$c" get pods -A -o json --request-timeout=3s 2>&1 1>&3 3>&-; } ); r=$?; } 3>&1
+    printf '\n\036kubectl-exit\036%s\n%s\n' "$r" "$e"
+  fi
+fi
+exit 0"#;
+
+/// Run over SSH: stops container `$1` with the tool [`MACHINE_SNAPSHOT_SCRIPT`] reads, giving it
+/// 10 seconds to shut down. Exits 127 when the machine has neither `docker` nor `podman`.
+pub const MACHINE_STOP_SCRIPT: &str = r#"for c in docker podman; do command -v "$c" >/dev/null 2>&1 && exec "$c" stop --time 10 "$1"; done; exit 127"#;
+
+fn first_line_redacted(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| redact_summary("", line))
+        .unwrap_or_default()
+}
+
+/// Reads [`MACHINE_SNAPSHOT_SCRIPT`] output into the machine's Docker (or Podman) and Kubernetes
+/// snapshots, each `unknown` with plain words when its tool is missing, failed or was slow.
+/// `None` when the script did not run.
+#[must_use]
+pub fn parse_machine_snapshot(stdout: &str) -> Option<(DockerSnapshot, K8sSnapshot)> {
+    let start = stdout.find("\u{1e}NOYCE-RUNNING\u{1e}")?;
+    // (name, value, the lines after it): a JSON body never starts a line with \x1e.
+    let mut sections: Vec<(&str, &str, String)> = Vec::new();
+    for line in stdout[start..].lines().skip(1) {
+        let line = line.trim_end_matches('\r');
+        if let Some((name, value)) = line
+            .strip_prefix('\u{1e}')
+            .and_then(|rest| rest.split_once('\u{1e}'))
+        {
+            sections.push((name, value, String::new()));
+        } else if let Some((_, _, body)) = sections.last_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    let get = |name: &str| {
+        sections
+            .iter()
+            .find(|(n, _, _)| *n == name)
+            .map(|(_, value, body)| (*value, body.as_str()))
+    };
+    let slow = "did not answer in time. Refresh to try again.";
+    let docker = match (get("docker"), get("docker-exit")) {
+        (Some(("", _)), _) | (None, _) => DockerSnapshot::unavailable(
+            "Neither Docker nor Podman is installed on that machine, or Noyce cannot find them on its PATH.",
+        ),
+        (Some((_, body)), Some(("0", _))) if body.len() > MAX_MACHINE_OUTPUT => {
+            DockerSnapshot::unavailable("Docker output exceeded size limit.")
+        }
+        (Some((_, body)), Some(("0", _))) => match parse_docker_ps_json(body) {
+            Ok(containers) => DockerSnapshot {
+                available: true,
+                containers,
+                notice: None,
+                trust: "exact",
+            },
+            Err(err) => DockerSnapshot::unavailable(err),
+        },
+        (Some(_), Some(("124", _)) | None) => DockerSnapshot::unavailable(format!("Docker {slow}")),
+        (Some(_), Some((_, stderr))) => {
+            DockerSnapshot::unavailable(docker_failure_notice(&first_line_redacted(stderr)))
+        }
+    };
+    let context = get("context")
+        .map(|(context, _)| redact_summary("", context.trim()))
+        .filter(|context| !context.is_empty());
+    let kubernetes = match (get("kubectl"), get("context"), get("kubectl-exit")) {
+        (None, ..) => K8sSnapshot::unavailable(None, "Kubernetes was not checked."),
+        (Some(("", _)), ..) => K8sSnapshot::unavailable(
+            None,
+            "kubectl is not installed on that machine, or Noyce cannot find it on its PATH.",
+        ),
+        (_, None | Some(("", _)), _) => K8sSnapshot::unavailable(None, NO_KUBE_CONTEXT),
+        (_, Some((_, body)), Some(("0", _))) if body.len() > MAX_MACHINE_OUTPUT => {
+            K8sSnapshot::unavailable(context, "Kubernetes output exceeded size limit.")
+        }
+        (_, Some((_, body)), Some(("0", _))) => match parse_kubectl_pods_json(body) {
+            Ok(pods) => K8sSnapshot {
+                available: true,
+                context,
+                pods,
+                notice: None,
+                trust: "exact",
+            },
+            Err(err) => K8sSnapshot::unavailable(context, err),
+        },
+        (_, _, Some(("124", _)) | None) => {
+            K8sSnapshot::unavailable(context, format!("The Kubernetes cluster {slow}"))
+        }
+        (_, _, Some((_, stderr))) => K8sSnapshot::unavailable(
+            context,
+            kubectl_failure_notice(&first_line_redacted(stderr)),
+        ),
+    };
+    Some((docker, kubernetes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A machine's Running read: containers from docker (or podman), pods from kubectl's current
+    /// context, and plain words, never zero, for each tool that is missing, failed or slow.
+    #[test]
+    fn machine_snapshots_read_each_tool_or_say_why_not() {
+        let rs = '\u{1e}';
+        let out = |body: &str| format!("motd noise\n{rs}NOYCE-RUNNING{rs}\n{body}");
+        let pods = r#"{"kind":"List","items":[{"metadata":{"name":"api-1","namespace":"shop"},"status":{"phase":"Running"}}]}"#;
+        let full = out(&format!(
+            "{rs}docker{rs}podman\n{{\"ID\":\"abc123\",\"Names\":\"web\",\"Image\":\"nginx\",\"State\":\"running\",\"Status\":\"Up\"}}\n\n{rs}docker-exit{rs}0\nWARN cgroups\n{rs}kubectl{rs}kubectl\n{rs}context{rs}kind-dev\n{pods}\n\n{rs}kubectl-exit{rs}0\n\n"
+        ));
+        let (docker, kube) = parse_machine_snapshot(&full).expect("ran");
+        assert!(docker.available && docker.trust == "exact");
+        assert_eq!(docker.containers[0].name, "web");
+        assert!(kube.available);
+        assert_eq!(kube.context.as_deref(), Some("kind-dev"));
+        assert_eq!(kube.pods[0].name, "api-1");
+
+        let missing = out(&format!("{rs}docker{rs}\n{rs}kubectl{rs}\n"));
+        let (docker, kube) = parse_machine_snapshot(&missing).expect("ran");
+        assert!(!docker.available && docker.trust == "unknown" && docker.containers.is_empty());
+        assert!(docker.notice.unwrap().contains("Neither Docker nor Podman"));
+        assert!(kube.notice.unwrap().contains("kubectl is not installed"));
+
+        let failed = out(&format!(
+            "{rs}docker{rs}docker\n\n{rs}docker-exit{rs}1\npermission denied while trying to connect\n{rs}kubectl{rs}kubectl\n{rs}context{rs}\n"
+        ));
+        let (docker, kube) = parse_machine_snapshot(&failed).expect("ran");
+        assert!(docker.notice.unwrap().contains("not allowed"));
+        assert_eq!(kube.notice.as_deref(), Some(NO_KUBE_CONTEXT));
+
+        let slow = out(&format!(
+            "{rs}docker{rs}docker\n\n{rs}docker-exit{rs}124\n\n{rs}kubectl{rs}kubectl\n{rs}context{rs}prod\n\n{rs}kubectl-exit{rs}1\nUnable to connect to the server\n"
+        ));
+        let (docker, kube) = parse_machine_snapshot(&slow).expect("ran");
+        assert!(docker.notice.unwrap().contains("did not answer in time"));
+        assert_eq!(kube.context.as_deref(), Some("prod"));
+        assert!(kube.notice.unwrap().contains("did not answer"));
+
+        // A stop's docker-only read leaves Kubernetes out; output with no marker did not run.
+        let docker_only = out(&format!("{rs}docker{rs}docker\n\n{rs}docker-exit{rs}0\n\n"));
+        let (docker, kube) = parse_machine_snapshot(&docker_only).expect("ran");
+        assert!(docker.available && docker.containers.is_empty() && !kube.available);
+        assert!(parse_machine_snapshot("sh: not found").is_none());
+    }
 
     #[test]
     fn parses_docker_ndjson_with_health_compose_ports_and_secret_redaction() {
