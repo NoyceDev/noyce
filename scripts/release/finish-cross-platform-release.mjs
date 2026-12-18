@@ -343,6 +343,19 @@ export function assertPublishedChecksumsKept(version, fresh, cwd = root) {
   throw new Error(`GitHub release v${version} is published, so its checksums cannot change, but this run's differ from SHA256SUMS-v${version}.txt on main: ${diff.join('; ')}. Run this again with the flags the run that published it used (pass the same APK to --android-apk if it had one).`);
 }
 
+/**
+ * Throws unless the two files the checksums PR commits that SHA256SUMS does not list are unchanged: the Android console
+ * bundle is the one the signed manifest names, and the npm shim's notices copy is `downloads`' THIRD_PARTY_NOTICES.html
+ * (which assertChecksums checks). Third-party code runs after finish checked them, as for assertChecksums.
+ */
+export function assertUnlistedUnchanged(downloads, manifest, version, npmNotices) {
+  const bundle = path.join(downloads, `noyce-android-console-v${version}.json`);
+  const changed = [];
+  try { assertManifestInstallers(manifest, { 'android-console': readFileSync(bundle) }); } catch { changed.push(bundle); }
+  if (!existsSync(npmNotices) || !readFileSync(npmNotices).equals(readFileSync(path.join(downloads, 'THIRD_PARTY_NOTICES.html')))) changed.push(npmNotices);
+  if (changed.length) throw new Error(`${changed.join(', ')} changed after finish checked it; nothing more was uploaded.`);
+}
+
 // The signed manifest must name the exact installers and console bundle this release ships.
 export function assertManifestInstallers(manifest, bytesByPlatform) {
   for (const [platform, bytes] of Object.entries(bytesByPlatform)) {
@@ -595,6 +608,8 @@ try {
   log('verify', 'all release gates passed');
   // The site build ran web's npm dependencies: check what the checksums PR, the release and the deploy take from here.
   assertChecksums(downloads, checksumLines, version, { skip: [androidName] });
+  const npmNotices = path.join(root, 'npm/noyce/THIRD_PARTY_NOTICES.html');
+  assertUnlistedUnchanged(downloads, manifest, version, npmNotices);
 
   // --- Step 5: checksums PR ---
   checksumsPr(version);
@@ -624,6 +639,7 @@ try {
     log('release', 'website already serves this release; skipping the deploy');
   } else {
     assertChecksums(downloads, checksumLines, version, { skip: [androidName] });
+    assertUnlistedUnchanged(downloads, manifest, version, npmNotices);
     // An exact version, the one the cut-release skill's manual deploy uses: npx runs whatever a range resolves to on the day.
     run('npx', ['vercel@69.5.0', 'deploy', '--prod', '--yes'], { cwd: root });
     log('release', 'website deployed to production');

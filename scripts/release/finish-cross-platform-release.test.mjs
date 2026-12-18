@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const { assertChecksums, assertListedSha256, assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, ensureConsoleBundle, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
+const { assertChecksums, assertListedSha256, assertUnlistedUnchanged, assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, ensureConsoleBundle, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
 const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
 
 test('assertSignedManifest requires this version and at least one platform', () => {
@@ -196,6 +196,28 @@ test('assertChecksums stops an upload once a file differs from the SHA256SUMS ma
   }
 });
 
+test('assertUnlistedUnchanged checks the console bundle and the npm notices copy, which SHA256SUMS does not list', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-sums-'));
+  try {
+    const bundle = path.join(dir, 'noyce-android-console-v1.0.0.json');
+    const npmNotices = path.join(dir, 'npm-notices.html');
+    writeFileSync(bundle, '{}');
+    writeFileSync(path.join(dir, 'THIRD_PARTY_NOTICES.html'), 'notices');
+    writeFileSync(npmNotices, 'notices');
+    const manifest = { platforms: { 'android-console': { sha256: createHash('sha256').update('{}').digest('hex') } } };
+    assert.doesNotThrow(() => assertUnlistedUnchanged(dir, manifest, '1.0.0', npmNotices));
+    writeFileSync(bundle, '{"swapped":1}');
+    assert.throws(() => assertUnlistedUnchanged(dir, manifest, '1.0.0', npmNotices), /noyce-android-console-v1\.0\.0\.json changed after finish checked it/);
+    writeFileSync(bundle, '{}');
+    writeFileSync(npmNotices, 'swapped');
+    assert.throws(() => assertUnlistedUnchanged(dir, manifest, '1.0.0', npmNotices), /npm-notices\.html changed after finish checked it/);
+    rmSync(npmNotices);
+    assert.throws(() => assertUnlistedUnchanged(dir, manifest, '1.0.0', npmNotices), /npm-notices\.html changed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('assertListedSha256 checks one npm tarball against its SHA256SUMS line', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'noyce-sums-'));
   try {
@@ -221,8 +243,10 @@ test('finish checks the files again after the last third-party code and before e
   // Each upload, and the check of what it takes, which must come after the third-party code and the step before it.
   const steps = [
     [/checksumsPr\(version\)/g, /assertChecksums\(downloads,/g],
+    [/checksumsPr\(version\)/g, /assertUnlistedUnchanged\(/g],
     [/publishRelease\(version/g, /assertChecksums\(final, checksumLines, version, \{ only: true \}\)/g],
     [/run\('npx'/g, /assertChecksums\(downloads,/g],
+    [/run\('npx'/g, /assertUnlistedUnchanged\(/g],
     [/package-managers\.mjs/g, /assertChecksums\(downloads,/g],
     [/npm\(\['publish'/g, /assertListedSha256\(/g],
   ];
