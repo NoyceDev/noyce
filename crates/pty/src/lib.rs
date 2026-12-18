@@ -68,6 +68,31 @@ pub enum Error {
     /// Process failure.
     #[error("process error: {0}")]
     Process(String),
+    /// The agent's CLI is not installed where the chat runs; says how to install it.
+    #[error("{0}")]
+    NotInstalled(String),
+}
+
+/// Why `agent` cannot start for `repo`: its CLI is not installed on this computer, or in the
+/// WSL distro that holds the folder (found by the shared scan, which may start the distro).
+/// `None` when it is there, when the agent has no CLI of its own (a shell, a terminal agent),
+/// or when a distro could not be checked, so the launch itself reports what happened. Blocking.
+#[must_use]
+pub fn missing_cli(agent: &str, repo: &Path) -> Option<String> {
+    let cli = noyce_core::agent_cli::find(agent)?;
+    if let Some((distro, _)) = wsl::target(repo) {
+        let scan = noyce_platform::wsl::agent_clis(&distro, true)?;
+        return scan
+            .get(cli.binary)
+            .is_none()
+            .then(|| wsl::install_hint(cli.binary, &distro));
+    }
+    (!noyce_platform::executables::executable_available(cli.binary)).then(|| {
+        cli.missing_message(
+            "on this computer",
+            noyce_platform::executables::current_os(),
+        )
+    })
 }
 
 /// A validated agent executable and its arguments.
@@ -676,6 +701,19 @@ pub fn remove_session_record(session_id: &str) {
     }
     let path = session_file_path(session_id);
     remove_session_files(&path);
+}
+
+/// PATH for an agent CLI's terminal: its own folder first, so an npm CLI's `#!/usr/bin/env node`
+/// finds its Node. `None` for shells, terminal agents, overrides, or when the launch sets PATH.
+fn agent_path(
+    is_agent: bool,
+    agent: &str,
+    env_overrides: &[(String, String)],
+) -> Option<std::ffi::OsString> {
+    if !is_agent || env_overrides.iter().any(|(key, _)| key == "PATH") {
+        return None;
+    }
+    noyce_platform::executables::agent_child_path(agent)
 }
 
 fn remove_session_files(path: &Path) {
@@ -1503,6 +1541,13 @@ pub async fn run_pty_host_with_env(
         if wsl::target(repo).is_none() {
             command.current_dir(child_cwd);
             command.env_remove(GENERIC_LAUNCH_ENV);
+            if let Some(path) = agent_path(
+                custom.is_none() && override_command.is_none() && terminal.is_none(),
+                agent,
+                env_overrides,
+            ) {
+                command.env("PATH", path);
+            }
             for (key, value) in env_overrides {
                 command.env(key, value);
             }
@@ -1579,7 +1624,12 @@ pub async fn run_pty_host_with_env(
                 agent,
                 repo,
             );
-            (launch.executable, launch.arguments)
+            // By absolute path, as on Windows: a CLI found only in an install folder (a desktop
+            // app started from the Dock or a launcher has a short PATH) still starts.
+            let (executable, mut arguments) =
+                noyce_platform::executables::agent_command(&launch.executable);
+            arguments.extend(launch.arguments);
+            (executable, arguments)
         };
 
         let pair = portable_pty::native_pty_system()
@@ -1595,6 +1645,13 @@ pub async fn run_pty_host_with_env(
         command.args(&args);
         command.cwd(child_cwd);
         command.env_remove(GENERIC_LAUNCH_ENV);
+        if let Some(path) = agent_path(
+            custom.is_none() && override_command.is_none() && terminal.is_none(),
+            agent,
+            env_overrides,
+        ) {
+            command.env("PATH", path);
+        }
         for (key, value) in env_overrides {
             command.env(key, value);
         }
@@ -3262,6 +3319,16 @@ async fn launch_session_with_resume_and_env(
     if agent != "generic-cli" {
         let _ = launch_with_effort(agent, repo, model, resume_id, effort)?;
     }
+    // Every launch checks the agent's CLI is installed where the chat runs, and says how to
+    // install it, instead of starting a host that cannot start the agent.
+    {
+        let (agent, folder) = (agent.to_owned(), repo.to_owned());
+        if let Ok(Some(message)) =
+            tokio::task::spawn_blocking(move || missing_cli(&agent, &folder)).await
+        {
+            return Err(Error::NotInstalled(message));
+        }
+    }
     if matches!(agent, "terminal" | "shell") {
         let requested = env_overrides
             .iter()
@@ -3338,33 +3405,75 @@ async fn launch_session_with_resume_and_env(
     if let Some(token) = claude_token::for_launch(session_id, agent, &own, distro.as_deref()) {
         cmd.env(claude_token::ENV, token);
     }
+    // The host's startup error goes to a file beside the session, so a host that exits says why
+    // (for example the agent could not be started) instead of the launch waiting out its deadline.
+    let sessions = sessions_dir();
+    let _ = fs::create_dir_all(&sessions);
+    let startup_log = sessions.join(format!("{session_id}.start.log"));
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::null());
-    cmd.stderr(std::process::Stdio::null());
+    cmd.stderr(
+        fs::File::create(&startup_log)
+            .map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from),
+    );
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000 | 0x0000_0200);
-    let mut child = cmd.spawn().map_err(Error::Io)?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            discard_failed_launch(&sessions, session_id);
+            return Err(Error::Io(error));
+        }
+    };
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(150)).await;
         if let Ok(record) = load_session_record(session_id) {
+            // The host keeps writing to the open file; only its name goes.
+            let _ = fs::remove_file(&startup_log);
             return Ok(record);
         }
-        if agent == "generic-cli" && child.try_wait()?.is_some() {
-            return Err(Error::Process(
-                "CLI terminal host exited during startup".into(),
-            ));
+        if child.try_wait()?.is_some() {
+            let reason = startup_error(&fs::read_to_string(&startup_log).unwrap_or_default());
+            discard_failed_launch(&sessions, session_id);
+            return Err(Error::Process(reason.unwrap_or_else(|| {
+                "The agent's session host stopped while starting.".to_owned()
+            })));
         }
     }
 
-    if agent == "generic-cli" {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    let _ = child.kill();
+    let _ = child.wait();
+    discard_failed_launch(&sessions, session_id);
     Err(Error::Process(
         "Session host failed to start within timeout".to_owned(),
     ))
+}
+
+/// The last thing a host that failed to start printed, without the CLI's `Error:` wrapping.
+fn startup_error(log: &str) -> Option<String> {
+    let line = log.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+    let mut text = line.strip_prefix("Error: ").unwrap_or(line);
+    for prefix in [
+        "Session host failed: ",
+        "Protocol session host failed: ",
+        "process error: ",
+    ] {
+        text = text.strip_prefix(prefix).unwrap_or(text);
+    }
+    Some(text.chars().take(600).collect())
+}
+
+/// Removes what a launch that never started left: its startup log, the trust it noted and an
+/// empty terminal log. A log with earlier output (a resumed chat) is kept.
+fn discard_failed_launch(sessions: &Path, session_id: &str) {
+    let _ = fs::remove_file(sessions.join(format!("{session_id}.start.log")));
+    let _ = fs::remove_file(sessions.join(format!("{session_id}.trust")));
+    let log = sessions.join(format!("{session_id}.pty.log"));
+    if fs::metadata(&log).is_ok_and(|meta| meta.len() == 0) {
+        let _ = fs::remove_file(log);
+    }
 }
 
 /// Stops an ongoing session by ID.
@@ -6620,19 +6729,9 @@ pub struct GenericCliSpec {
     pub resume: bool,
 }
 
+/// On PATH, or (for an agent CLI such as OpenCode) in a folder its installer uses.
 fn binary_on_path(binary: &str) -> bool {
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path_var).any(|dir| {
-        let found = dir.join(binary).is_file();
-        #[cfg(windows)]
-        let found = found
-            || ["exe", "cmd", "bat"]
-                .iter()
-                .any(|ext| dir.join(format!("{binary}.{ext}")).is_file());
-        found
-    })
+    noyce_platform::executables::executable_available(binary)
 }
 
 /// Validates a generic CLI binary and argv list, rejecting shell metacharacters, path traversal,

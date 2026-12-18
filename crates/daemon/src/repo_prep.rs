@@ -358,21 +358,19 @@ impl PrepHost for LiveHost {
         Box::pin(async move {
             let agent = spec.agent.as_str();
             if !agent.starts_with("generic-cli") {
-                if spec.distro.is_some() {
-                    match crate::wsl_launch::preflight(agent, root).await {
-                        Ok(_) => {}
-                        Err(crate::wsl_launch::Refusal::Missing(message)) => return Err(message),
-                        Err(crate::wsl_launch::Refusal::BadFolder) => {
-                            return Err("Noyce could not open the repositories folder in WSL. Start the distribution, then press Retry.".to_owned());
-                        }
+                match crate::wsl_launch::preflight(agent, root).await {
+                    Ok(_) => {}
+                    Err(crate::wsl_launch::Refusal::Missing(message)) => {
+                        return Err(format!(
+                            "{message} Or pick another agent, then press Retry."
+                        ));
                     }
-                } else if let Some(bin) = noyce_core::canonical_profile_agent(agent)
-                    .and_then(crate::byovm::agent_cli_binary)
-                    && !noyce_platform::executables::executable_available(bin)
-                {
-                    return Err(format!(
-                        "{bin} is not installed on this computer. Install it, or pick another agent, then press Retry."
-                    ));
+                    Err(crate::wsl_launch::Refusal::BadFolder) if spec.distro.is_some() => {
+                        return Err("Noyce could not open the repositories folder in WSL. Start the distribution, then press Retry.".to_owned());
+                    }
+                    Err(crate::wsl_launch::Refusal::BadFolder) => {
+                        return Err("Noyce could not open the repositories folder. Check it exists, then press Retry.".to_owned());
+                    }
                 }
             }
             let guard = self.db.lock().await;
