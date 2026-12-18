@@ -445,3 +445,44 @@ fn the_finish_page_escapes_what_the_provider_sent() {
     assert!(!html.contains("<script>"));
     assert!(html.contains("&lt;script&gt;"));
 }
+
+#[tokio::test]
+async fn every_settings_page_shares_one_answer_from_the_sign_in_service() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hits);
+    let app = Router::new().route(
+        "/api/oauth/config",
+        get(move || {
+            let counted = Arc::clone(&counted);
+            async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                AxJson(json!({"providers": {"github": true}}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let broker = format!("http://{}", listener.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let endpoints = Endpoints {
+        broker,
+        ..fake("ok").await.endpoints
+    };
+    let expected = Some(BTreeMap::from([("github".to_owned(), true)]));
+    // Pages opened one after another while the first read is still out, then once more.
+    let (a, b, c) = tokio::join!(
+        broker_config(&endpoints),
+        broker_config(&endpoints),
+        broker_config(&endpoints)
+    );
+    assert_eq!(
+        [a, b, c],
+        [expected.clone(), expected.clone(), expected.clone()]
+    );
+    assert_eq!(broker_config(&endpoints).await, expected);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}

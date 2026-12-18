@@ -488,7 +488,7 @@ fn on_path_at(name: &str) -> Option<std::path::PathBuf> {
         .find_map(|directory| find_executable_in(&directory, name))
 }
 
-fn on_path(name: &str) -> bool {
+pub(crate) fn on_path(name: &str) -> bool {
     on_path_at(name).is_some()
 }
 
