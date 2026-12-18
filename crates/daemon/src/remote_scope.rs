@@ -469,18 +469,26 @@ pub(crate) fn known_folders(db: &Database) -> Vec<String> {
     known
 }
 
-/// A folder that holds everything (a drive or WSL root, `/`, the home folder, an SSH machine's
-/// root or home): naming it is fine when it is known, but it does not make every folder under
-/// it a project.
-/// `home` holds the home folder's spellings ([`home_spellings`]).
+/// A folder that holds everything: a drive or filesystem root, a home folder or any folder above
+/// one (`/home`, `/Users`, `C:/Users`, and this computer's home and its parents), on this
+/// computer, in WSL or on an SSH machine. Naming it is fine when it is known, but it does not
+/// make every folder under it a project.
+/// `home` holds this computer's home folder spellings ([`home_spellings`]).
 fn holds_everything(folder: &str, home: &[String]) -> bool {
-    folder == "/"
-        || folder.ends_with(":/")
-        || folder
-            .strip_prefix("wsl://")
-            .is_some_and(|rest| !rest.trim_end_matches('/').contains('/'))
-        || folder.strip_prefix("ssh://").is_some_and(remote_home)
-        || home.iter().any(|home| folder == home)
+    if let Some(rest) = folder
+        .strip_prefix("wsl://")
+        .or_else(|| folder.strip_prefix("ssh://"))
+    {
+        return remote_home(rest);
+    }
+    let path = match folder.as_bytes() {
+        [drive, b':', ..] if drive.is_ascii_alphabetic() => &folder[2..],
+        _ => folder,
+    };
+    home_or_above(path)
+        || home
+            .iter()
+            .any(|home| crate::project_trust::within(home, folder))
 }
 
 /// This computer's home folder as written and by its real path.
@@ -493,17 +501,25 @@ fn home_spellings() -> Vec<String> {
     home
 }
 
-/// Whether the part of an `ssh://` label after the scheme is the machine's root or a home
-/// folder there (`~`, `/root`, `/home/<user>`, `/Users/<user>`, or the folder holding them).
+/// Whether the part of a `wsl://` or `ssh://` label after the distro or machine is the root or
+/// a home folder there (see [`home_or_above`]).
 fn remote_home(label: &str) -> bool {
-    let Some((_, path)) = label.split_once('/') else {
-        return true;
-    };
+    label
+        .split_once('/')
+        .is_none_or(|(_, path)| home_or_above(path))
+}
+
+/// Whether a path (without a drive) is the root, a home folder (`~`, `/root`,
+/// `/home/<user>`, `/Users/<user>`) or the folder holding them.
+fn home_or_above(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    matches!(
-        parts.as_slice(),
-        [] | ["~"] | ["root"] | ["home" | "Users"] | ["home" | "Users", _]
-    )
+    let homes =
+        |part: &str| part.eq_ignore_ascii_case("home") || part.eq_ignore_ascii_case("users");
+    match parts.as_slice() {
+        [] | ["~"] | ["root"] => true,
+        [first] | [first, _] => homes(first),
+        _ => false,
+    }
 }
 
 /// Whether `path` is a known folder (normalized, see [`known_folders`]) or inside one. A `..`
@@ -749,6 +765,56 @@ mod tests {
             &k,
             &std::path::Path::new(&home).join("other").to_string_lossy()
         ));
+    }
+
+    /// A chat once started in `/home`, `C:\Users`, another person's home or above this
+    /// computer's home folder does not make every folder under it known to a phone.
+    #[test]
+    fn a_folder_above_or_at_a_home_folder_is_no_project_root() {
+        let home = noyce_platform::user_home_dir();
+        let above: Vec<String> = home
+            .ancestors()
+            .skip(1)
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .collect();
+        let mut folders = vec![
+            "/home",
+            "/Users/",
+            r"C:\Users",
+            r"c:\users\bob",
+            "/home/bob",
+            "/root",
+            r"\\wsl$\Ubuntu\home",
+            r"\\wsl.localhost\Ubuntu\home\ada",
+            "ssh://dev@vm/home",
+        ];
+        folders.extend(above.iter().map(String::as_str));
+        let k = known(&folders);
+        for asked in [
+            "/home/bob/secrets",
+            "/home/alice",
+            "/Users/ada/.ssh",
+            r"C:\Users\Ada\AppData",
+            r"C:\Users\bob\.aws",
+            "/root/.ssh",
+            r"\\wsl$\Ubuntu\home\ada\.ssh",
+            r"\\wsl$\Ubuntu\home\eve",
+            "ssh://dev@vm/home/dev/.ssh",
+            &home.join(".ssh").to_string_lossy(),
+        ] {
+            assert!(!folder_known(&k, asked), "{asked}");
+        }
+        // Each is still known by itself, and real projects below a home folder still count.
+        assert!(folder_known(&k, "/home"));
+        assert!(folder_known(&k, r"C:\Users"));
+        let k = known(&[
+            "/home/bob/app",
+            r"C:\Users\Ada\src\site",
+            r"\\wsl$\Ubuntu\home\ada\api",
+        ]);
+        assert!(folder_known(&k, "/home/bob/app/src"));
+        assert!(folder_known(&k, r"C:\Users\Ada\src\site\docs"));
+        assert!(folder_known(&k, r"\\wsl$\Ubuntu\home\ada\api\src"));
     }
 
     #[cfg(unix)]
