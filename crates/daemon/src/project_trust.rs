@@ -24,8 +24,8 @@ use tokio::sync::Mutex;
 const PREF_KEY: &str = "project_trust";
 const MAX_FOLDER: usize = 4096;
 
-/// How far a project's agents may go without asking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// How far a project's agents may go without asking, from least to most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Level {
     Ask,
@@ -221,7 +221,20 @@ fn launch_record(host: &str) -> PathBuf {
 fn launched_level(host: &str) -> Option<Level> {
     std::fs::read_to_string(launch_record(host))
         .ok()
-        .and_then(|text| Level::parse(text.trim()))
+        .and_then(|text| {
+            text.lines()
+                .next()
+                .and_then(|line| Level::parse(line.trim()))
+        })
+}
+
+/// Second line of a launch record [`unwatched_env`] wrote: nobody was watching that start.
+const UNWATCHED_MARK: &str = "unwatched";
+
+/// Whether `host` was started by [`unwatched_env`] at the project's own level, capped.
+fn started_unwatched(host: &str) -> bool {
+    std::fs::read_to_string(launch_record(host))
+        .is_ok_and(|text| text.lines().nth(1).map(str::trim) == Some(UNWATCHED_MARK))
 }
 
 /// `noyce_pty`'s lookup at every launch: remembers what the host started with, and returns the
@@ -260,37 +273,72 @@ pub(crate) fn note_unattended(host: &str, agent: &str, env: &[(String, String)])
 }
 
 tokio::task_local! {
-    static UNWATCHED: ();
+    static UNWATCHED: Option<Vec<(String, String)>>;
 }
 
 /// Runs `work` as a start nobody asked for just now: auto-resume, resume on reset, a scheduled
 /// or queued message, a worker's or a run's message to a chat. A chat it starts or wakes never
 /// gets Skip all permissions ([`unwatched_env`]).
 pub(crate) async fn unwatched<F: std::future::Future>(work: F) -> F::Output {
-    UNWATCHED.scope((), work).await
+    UNWATCHED.scope(None, work).await
 }
 
-/// The trust entry for a host started inside [`unwatched`]: the project's level with Skip all
-/// capped at Trust fully, noted as what the host started with. `None` outside it (and at Ask),
-/// so the launch asks [`launch_level`] and a Resume the person clicks keeps the project's level.
-pub(crate) fn unwatched_env(host: &str, agent: &str, repo: &Path) -> Option<(String, String)> {
-    UNWATCHED.try_with(|()| ()).ok()?;
+/// [`unwatched`] for a chat a scheduled task or bot run started: what it starts gets the run's
+/// own unattended `env` (see `noyce_pty::unattended_args`), not the project's level, so an
+/// edits-only run never comes back able to run commands.
+pub(crate) async fn unwatched_run<F: std::future::Future>(
+    env: Vec<(String, String)>,
+    work: F,
+) -> F::Output {
+    UNWATCHED.scope(Some(env), work).await
+}
+
+/// [`unwatched`] for work on `chat`: when a scheduled task or bot run works in that chat, what
+/// it starts gets the run's own access ([`unwatched_run`]).
+pub(crate) async fn unwatched_chat<F: std::future::Future>(
+    db: &Arc<Mutex<Database>>,
+    chat: &str,
+    work: F,
+) -> F::Output {
+    let run = crate::automation_runs::env_for_host(&*db.lock().await, chat);
+    match run {
+        Some(env) => unwatched_run(env, work).await,
+        None => unwatched(work).await,
+    }
+}
+
+/// The trust entries for a host started inside [`unwatched`]: the project's level with Skip all
+/// capped at Trust fully, noted as what the host started with, or inside [`unwatched_run`] the
+/// run's own entries. Empty outside both (and at Ask), so the launch asks [`launch_level`] and a
+/// Resume the person clicks keeps the project's level.
+pub(crate) fn unwatched_env(host: &str, agent: &str, repo: &Path) -> Vec<(String, String)> {
+    let Ok(run) = UNWATCHED.try_with(Clone::clone) else {
+        return Vec::new();
+    };
+    if let Some(env) = run.filter(|env| env.iter().any(|(key, _)| key == noyce_pty::UNATTENDED_ENV))
+    {
+        note_unattended(host, agent, &env);
+        return env;
+    }
     if !has_permission_flags(agent) {
-        return None;
+        return Vec::new();
     }
     let level = match level_for(repo) {
         Level::SkipAll => Level::Full,
         level => level,
     };
-    if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
+    let record = format!("{}\n{UNWATCHED_MARK}", level.as_str());
+    if let Err(error) = std::fs::write(launch_record(host), record) {
         tracing::debug!(%error, "could not note the trust a host started with");
     }
-    level.trusted().then(|| {
-        (
+    if level.trusted() {
+        vec![(
             noyce_pty::PROJECT_TRUST_ENV.to_owned(),
             level.as_str().to_owned(),
-        )
-    })
+        )]
+    } else {
+        Vec::new()
+    }
 }
 
 /// The level the running host behind `session_id` (its own id, or the agent's session id)
@@ -544,6 +592,22 @@ pub(crate) fn unattended_access(path: &Path) -> Option<&'static str> {
     }
 }
 
+/// Whether `host` was started at Skip all permissions.
+pub(crate) fn started_skipping_all(host: &str) -> bool {
+    launched_level(host) == Some(Level::SkipAll)
+}
+
+/// Whether `host` runs below its project's level because Noyce started it with nobody watching
+/// (see [`unwatched_env`]), and a restart from Project trust would lift it. A chat the person
+/// started before the project was raised is not held back (Project trust still lists it), and
+/// the agent of a scheduled task or bot run keeps its run's access instead.
+pub(crate) fn held_back(db: &Database, host: &noyce_pty::SessionRecord) -> bool {
+    started_unwatched(&host.session_id)
+        && launched_level(&host.session_id)
+            .is_some_and(|started| started < level_for(Path::new(&host.repo_path)))
+        && crate::automation_runs::env_for_host(db, &host.session_id).is_none()
+}
+
 /// Whether the agent's "do you trust this folder" screen may be answered for the person in
 /// `folder` by its level: its project is trusted above Ask, cloned by Noyce or not.
 fn answers_in(folder: &str) -> bool {
@@ -567,7 +631,8 @@ fn failure(message: &str) -> Value {
     json!({"type": "error", "message": message})
 }
 
-/// Running agents in `folder`'s project that started with another level than `level`.
+/// Running agents in `folder`'s project that started with another level than `level`. The
+/// agent of a scheduled task or bot run is left out: it keeps the access its run allows.
 fn needing_restart(db: &Database, folder: &str, level: Level) -> Vec<Value> {
     let entry = [Entry {
         folder: folder.to_owned(),
@@ -577,6 +642,7 @@ fn needing_restart(db: &Database, folder: &str, level: Level) -> Vec<Value> {
         .into_iter()
         .filter(|host| has_permission_flags(&host.agent))
         .filter(|host| find_in(&entry, Path::new(&host.repo_path)).is_some())
+        .filter(|host| crate::automation_runs::env_for_host(db, &host.session_id).is_none())
         .filter_map(|host| {
             let launched = launched_level(&host.session_id)?;
             (level_for(Path::new(&host.repo_path)) != launched).then(|| {
@@ -706,7 +772,8 @@ fn recorded_folder(db: &Database, id: &str) -> Option<String> {
 }
 
 /// Stops a chat's agent and starts it again on the same conversation, so it picks up the
-/// project's current level. Refused while it works or before Noyce knows its conversation.
+/// project's current level. Refused while it works, before Noyce knows its conversation, and for
+/// the agent of a scheduled task or bot run, which keeps the access its run allows.
 async fn restart(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let Some(id) = request
         .get("session_id")
@@ -744,6 +811,11 @@ async fn restart(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
                     )
             })
         });
+        if crate::automation_runs::env_for_host(&guard, &host.session_id).is_some() {
+            return failure(
+                "This agent works for a scheduled task or bot run, which keeps the access the run allows. It is not restarted from Project trust.",
+            );
+        }
         if native.is_none() {
             return failure(
                 "Noyce does not know this chat's conversation yet, so a restart would start it over. Send it a message first, then restart it.",
@@ -1044,10 +1116,36 @@ mod tests {
     /// What `noyce_pty` passes the agent: the launch's own trust entry, else [`launch_level`].
     fn launch_args(host: &str, agent: &str, repo: &str) -> Vec<String> {
         let level = unwatched_env(host, agent, Path::new(repo))
+            .pop()
             .map(|(_, level)| level)
             .or_else(|| launch_level(host, agent, Path::new(repo)))
             .unwrap_or_default();
         noyce_pty::project_trust_args(agent, &level)
+    }
+
+    #[tokio::test]
+    async fn a_run_agent_restarted_on_its_own_keeps_the_run_access() {
+        let _turn = SHARED.lock().await;
+        *cache().write().unwrap() = vec![entry("/p/skip-run", Level::SkipAll)];
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        let edits = vec![(noyce_pty::UNATTENDED_ENV.to_owned(), "edits".to_owned())];
+        let env = unwatched_run(edits.clone(), async {
+            unwatched_env("run-restart", "claude-code", Path::new("/p/skip-run"))
+        })
+        .await;
+        assert_eq!(env, edits);
+        assert_eq!(launched_level("run-restart"), Some(Level::Edits));
+        // A run with no access of its own falls back to the capped project level.
+        let env = unwatched_run(Vec::new(), async {
+            unwatched_env("run-restart", "claude-code", Path::new("/p/skip-run"))
+        })
+        .await;
+        assert_eq!(
+            env,
+            vec![(noyce_pty::PROJECT_TRUST_ENV.to_owned(), "full".to_owned())]
+        );
+        let _ = std::fs::remove_file(launch_record("run-restart"));
+        cache().write().unwrap().clear();
     }
 
     #[tokio::test]
@@ -1813,6 +1911,136 @@ mod tests {
         // Back to Ask: asked again.
         set(ssh, "ask").await;
         assert!(!answers(ssh).await);
+        cache().write().unwrap().clear();
+    }
+
+    #[tokio::test]
+    async fn agents_noyce_starts_on_its_own_never_skip_all_and_a_restart_by_hand_does() {
+        if !crate::isolated_home(
+            "project_trust::tests::agents_noyce_starts_on_its_own_never_skip_all_and_a_restart_by_hand_does",
+        ) {
+            return;
+        }
+        let _turn = SHARED.lock().await;
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let dir = tempfile::tempdir().expect("dir");
+        let folder = dir.path().to_string_lossy().into_owned();
+        let skip = remote_command(
+            &db,
+            &json!({"type": "set_project_trust", "folder": folder, "level": "skip_all"}),
+        )
+        .await;
+        assert_eq!(skip["level"], "skip_all");
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        let switch = crate::PreparedSwitch {
+            agent: "claude-code",
+            repo: folder.clone(),
+            model: "@default".into(),
+            native: None,
+            resume_native: None,
+            env_overrides: Vec::new(),
+            conversation: "chat".into(),
+            after_turn: false,
+        };
+        // An automatic switch starts its agent at Trust fully, never with a skip flag, and notes
+        // that; a switch the person starts adds nothing, so its launch takes Skip all.
+        assert_eq!(
+            unwatched(async { switch.launch_env("switched") }).await,
+            [(noyce_pty::PROJECT_TRUST_ENV.to_owned(), "full".to_owned())]
+        );
+        assert_eq!(launched_level("switched"), Some(Level::Full));
+        assert!(switch.launch_env("by-hand").is_empty());
+        assert_eq!(launched_level("by-hand"), None);
+        // Project trust lists the agent Noyce started at Trust fully, for a restart by hand.
+        let switched = noyce_pty::SessionRecord {
+            session_id: "switched".into(),
+            agent: "claude-code".into(),
+            repo_path: folder.clone(),
+            model: None,
+            host_pid: std::process::id(),
+            child_pid: std::process::id(),
+            port: 1,
+            token: "fixture".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            native_id: None,
+            first_input_at: None,
+        };
+        noyce_pty::save_session_record(&switched).expect("host");
+        // Held back, so a restart after a crash keeps it held back.
+        assert!(held_back(&*db.lock().await, &switched));
+        let running = || async {
+            remote_command(&db, &json!({"type": "project_trust", "folder": folder})).await
+                ["running"]
+                .clone()
+        };
+        let listed = running().await;
+        assert_eq!(listed[0]["host"], "switched", "{listed}");
+        assert_eq!(listed[0]["launched"], "full", "{listed}");
+        // That restart (`resume_conversation`) passes no unattended level, so its launch gets
+        // the project's own level, Skip all, and the row goes away.
+        assert_eq!(
+            launch_level("switched", "claude-code", dir.path()).as_deref(),
+            Some("skip_all")
+        );
+        assert_eq!(running().await, json!([]));
+        assert!(!held_back(&*db.lock().await, &switched));
+        // A bot run's agent keeps its run's access: not listed, and not restarted from here.
+        let run = crate::automation_runs::enqueue(
+            &*db.lock().await,
+            crate::automation_runs::RunRequest {
+                source: "bot".into(),
+                source_id: "trust-bot".into(),
+                event_key: "trust-bot-1".into(),
+                name: "Fix it".into(),
+                repo: folder.clone(),
+                agent: "claude-code".into(),
+                model: None,
+                profile_id: None,
+                host_id: None,
+                machine_id: None,
+                prompt: "Fix the test".into(),
+                budget_usd: None,
+                continues: None,
+                channel_only: false,
+            },
+            None,
+        )
+        .expect("run");
+        let run_host = noyce_pty::SessionRecord {
+            session_id: run.session_id.clone(),
+            ..switched.clone()
+        };
+        noyce_pty::save_session_record(&run_host).expect("run host");
+        note_unattended(
+            &run.session_id,
+            "claude-code",
+            &[(noyce_pty::UNATTENDED_ENV.to_owned(), "edits".to_owned())],
+        );
+        assert_eq!(running().await, json!([]));
+        assert!(!held_back(&*db.lock().await, &run_host));
+        // A chat the person started at Trust edits before the project was raised is listed for a
+        // restart, but nobody was left unwatched, so it gets no held-back notice.
+        let by_person = noyce_pty::SessionRecord {
+            session_id: "by-person".into(),
+            ..switched.clone()
+        };
+        noyce_pty::save_session_record(&by_person).expect("person's host");
+        std::fs::write(launch_record("by-person"), Level::Edits.as_str()).expect("note");
+        let listed = running().await;
+        assert_eq!(listed[0]["host"], "by-person", "{listed}");
+        assert_eq!(listed[0]["launched"], "edits", "{listed}");
+        assert!(!held_back(&*db.lock().await, &by_person));
+        let refused = remote_command(
+            &db,
+            &json!({"type": "restart_agent", "session_id": run.session_id}),
+        )
+        .await;
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("scheduled task or bot run")),
+            "{refused}"
+        );
         cache().write().unwrap().clear();
     }
 }

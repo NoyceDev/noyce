@@ -385,7 +385,7 @@ En el primer uso, Noyce comprueba cada CLI de agente y muestra el comando que ar
 - **Chat lateral.** Selecciona texto de una respuesta y haz una pregunta en un chat lateral sin molestar al principal.
 - **Feed de actividad.** Un solo feed de lo que hicieron los agentes en todos los worktrees, con lo que te necesita arriba.
 - **Panel de navegador y Annotate.** En la app de escritorio, fija notas en una página y envíalas al agente con una captura y el código del elemento.
-- **Hosts remotos.** Registra un host sin interfaz con `noyce host`, o añade máquinas SSH en Settings > Machines.
+- **Hosts remotos.** Inicia sesión en un host sin interfaz con `noyce account login` y regístralo con `noyce host`, o añade máquinas SSH en Settings > Machines.
 - **La CLI `noyce`.** Automatiza worktrees, sesiones, workers, programaciones y el navegador.
 - **Tarjetas de preguntas y modo plan.** Responde una pregunta de Claude Code o Codex en una tarjeta, en el escritorio o en tu teléfono. Aparece un interruptor Plan mode en los agentes que lo tienen.
 - **Todos los comandos de barra.** Escribe `/` para ver los comandos propios del agente. Los que necesitan la pantalla del propio agente se abren en su terminal, con un botón Open in terminal.

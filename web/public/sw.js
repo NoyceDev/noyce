@@ -72,7 +72,9 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response.status === 200) {
+          // Sign-in pages carry one-time codes in the URL; never keep them. The console stays
+          // cached so it opens offline.
+          if (response.status === 200 && !/^\/(auth|api)(\/|$)/.test(url.pathname)) {
             const copy = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
           }

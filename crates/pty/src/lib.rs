@@ -6178,6 +6178,18 @@ mod tests {
         for agent in ["claude", "codex", "agy", "antigravity"] {
             assert!(unattended_args(agent, "skip_all").is_empty());
             assert!(unattended_args(agent, "yolo").is_empty());
+            for level in ["edits", "commands", "full"] {
+                for args in [
+                    unattended_args(agent, level),
+                    project_trust_args(agent, level),
+                ] {
+                    assert!(
+                        args.iter()
+                            .all(|arg| !arg.contains("dangerously") && arg != "--yolo"),
+                        "{agent} {level}: {args:?}"
+                    );
+                }
+            }
         }
         let repo = tempfile::tempdir().unwrap();
         let base = launch_command("claude", repo.path(), None).unwrap();

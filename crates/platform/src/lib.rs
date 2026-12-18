@@ -816,6 +816,125 @@ pub fn attach_parent_console() {
 #[cfg(not(target_os = "windows"))]
 pub fn attach_parent_console() {}
 
+/// Stops the terminal showing what is typed, for a password, until the returned guard is
+/// dropped. Does nothing when standard input is not a terminal or console (a pipe, or Git Bash's
+/// mintty on Windows). The Enter key is not echoed either, so callers print the line break.
+#[must_use = "echo comes back when the guard is dropped"]
+pub fn hide_input() -> EchoOff {
+    EchoOff::new()
+}
+
+pub use echo::EchoOff;
+
+impl EchoOff {
+    /// Whether echo is really off. False when standard input is not a terminal or console, such
+    /// as a pipe or Git Bash's mintty on Windows, where typed text still shows.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+#[cfg(test)]
+mod echo_tests {
+    #[test]
+    fn hiding_input_reports_inactive_when_stdin_is_not_a_terminal() {
+        // Run in a child with stdin from nothing, so the test never touches a real terminal.
+        if std::env::var_os("NOYCE_ECHO_TEST").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().expect("exe"))
+                .args([
+                    "echo_tests::hiding_input_reports_inactive_when_stdin_is_not_a_terminal",
+                    "--exact",
+                ])
+                .env("NOYCE_ECHO_TEST", "1")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("child");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{stdout}");
+            assert!(stdout.contains("1 passed"), "the child must run: {stdout}");
+            return;
+        }
+        assert!(!super::hide_input().is_active());
+    }
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+mod echo {
+    /// Restores terminal echo when dropped. See [`super::hide_input`].
+    pub struct EchoOff(pub(crate) Option<libc::termios>);
+
+    impl EchoOff {
+        pub(crate) fn new() -> Self {
+            // SAFETY: termios is plain data; tcgetattr fills it for fd 0 or fails without writing.
+            let mut term: libc::termios = unsafe { std::mem::zeroed() };
+            // SAFETY: fd 0 is this process's stdin; `term` is a valid, writable termios.
+            if unsafe { libc::tcgetattr(0, &raw mut term) } != 0 {
+                return Self(None);
+            }
+            let saved = term;
+            term.c_lflag &= !libc::ECHO;
+            // SAFETY: applies a copy of the settings just read, with echo cleared.
+            let applied = unsafe { libc::tcsetattr(0, libc::TCSANOW, &raw const term) } == 0;
+            Self(applied.then_some(saved))
+        }
+    }
+
+    impl Drop for EchoOff {
+        fn drop(&mut self) {
+            if let Some(saved) = self.0 {
+                // SAFETY: restores the settings read from fd 0 in `new`.
+                unsafe {
+                    let _ = libc::tcsetattr(0, libc::TCSANOW, &raw const saved);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod echo {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(std_handle: u32) -> isize;
+        fn GetConsoleMode(handle: isize, mode: *mut u32) -> i32;
+        fn SetConsoleMode(handle: isize, mode: u32) -> i32;
+    }
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    const ENABLE_ECHO_INPUT: u32 = 0x4;
+
+    /// Restores console echo when dropped. See [`super::hide_input`].
+    pub struct EchoOff(pub(crate) Option<(isize, u32)>);
+
+    impl EchoOff {
+        pub(crate) fn new() -> Self {
+            // SAFETY: GetStdHandle only reads this process's standard handle table.
+            let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+            let mut mode = 0u32;
+            // SAFETY: `mode` is a valid u32 to write; a non-console handle makes the call fail.
+            if unsafe { GetConsoleMode(handle, &raw mut mode) } == 0 {
+                return Self(None);
+            }
+            // SAFETY: sets the mode just read on the same console handle, with echo cleared.
+            let applied = unsafe { SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) } != 0;
+            Self(applied.then_some((handle, mode)))
+        }
+    }
+
+    impl Drop for EchoOff {
+        fn drop(&mut self) {
+            if let Some((handle, mode)) = self.0 {
+                // SAFETY: restores the mode read from this console handle in `new`.
+                unsafe {
+                    let _ = SetConsoleMode(handle, mode);
+                }
+            }
+        }
+    }
+}
+
 /// Stops programs Noyce starts from inheriting any handle Noyce itself inherited, on Windows.
 ///
 /// Windows hands every inheritable handle to a child, not only the ones set as its standard

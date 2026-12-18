@@ -128,6 +128,7 @@ mod worktree_recipe;
 mod worktree_session;
 mod wsl_launch;
 
+pub use automation::arm_resume_on_reset;
 use chrono::Utc;
 use noyce_platform::noyce_home;
 use noyce_store::Database;
@@ -575,6 +576,20 @@ pub(crate) struct PreparedSwitch {
     conversation: String,
     /// The agent is mid-turn: the new model applies from its next turn.
     pub(crate) after_turn: bool,
+}
+
+impl PreparedSwitch {
+    /// What a new agent `host` starts with for this switch: inside
+    /// [`project_trust::unwatched`] it never gets Skip all.
+    fn launch_env(&self, host: &str) -> Vec<(String, String)> {
+        let mut env = self.env_overrides.clone();
+        env.extend(project_trust::unwatched_env(
+            host,
+            self.agent,
+            Path::new(&self.repo),
+        ));
+        env
+    }
 }
 
 /// Serializes the work that starts, switches, stops or sends to chats. [`ControlLock::lock`]
@@ -1554,69 +1569,48 @@ fn prepare_switch_with_host_state(
 }
 
 pub(crate) async fn execute_switch(
-    PreparedSwitch {
-        agent,
-        repo,
-        model,
-        native,
-        resume_native,
-        mut env_overrides,
-        conversation,
-        after_turn: _,
-    }: PreparedSwitch,
+    mut prepared: PreparedSwitch,
 ) -> Result<noyce_pty::SessionRecord, HandoffError> {
-    if let Some(mut record) = native {
-        noyce_pty::switch_model(&record, &model)
+    if let Some(mut record) = prepared.native.take() {
+        let model = prepared.model.as_str();
+        noyce_pty::switch_model(&record, model)
             .await
             .map_err(|error| match error {
                 noyce_pty::Error::NotReady => HandoffError::NotReady,
                 other => HandoffError::Launch(other.to_string()),
             })?;
-        record.model = Some(model);
+        record.model = Some(prepared.model);
         let _ = noyce_pty::save_session_record(&record);
         return Ok(record);
     }
+    let model = prepared.model.as_str();
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|e| HandoffError::Launch(e.to_string()))?;
     let rand_id = u64::from_be_bytes(random);
-    if let Some(raw_native) = resume_native {
+    let repo = Path::new(&prepared.repo);
+    let model = (model != "@default").then_some(model);
+    if let Some(raw_native) = &prepared.resume_native {
         let new_id = format!("resume-{rand_id}");
-        noyce_pty::set_attachment_folder_key(&new_id, &conversation);
-        env_overrides.extend(project_trust::unwatched_env(
-            &new_id,
-            agent,
-            Path::new(&repo),
-        ));
+        noyce_pty::set_attachment_folder_key(&new_id, &prepared.conversation);
+        let env = prepared.launch_env(&new_id);
         return noyce_pty::resume_session_with_model_and_env(
             &new_id,
-            agent,
-            Path::new(&repo),
-            &raw_native,
-            (model != "@default").then_some(model.as_str()),
+            prepared.agent,
+            repo,
+            raw_native,
+            model,
             None,
-            &env_overrides,
+            &env,
         )
         .await
         .map_err(|e| HandoffError::Launch(e.to_string()));
     }
     let new_id = format!("switch-{rand_id}");
-    noyce_pty::set_attachment_folder_key(&new_id, &conversation);
-    env_overrides.extend(project_trust::unwatched_env(
-        &new_id,
-        agent,
-        Path::new(&repo),
-    ));
-    let record = noyce_pty::launch_session_with_env(
-        &new_id,
-        agent,
-        Path::new(&repo),
-        (model != "@default").then_some(model.as_str()),
-        None,
-        &env_overrides,
-    )
-    .await
-    .map_err(|e| HandoffError::Launch(e.to_string()))?;
-    Ok(record)
+    noyce_pty::set_attachment_folder_key(&new_id, &prepared.conversation);
+    let env = prepared.launch_env(&new_id);
+    noyce_pty::launch_session_with_env(&new_id, prepared.agent, repo, model, None, &env)
+        .await
+        .map_err(|e| HandoffError::Launch(e.to_string()))
 }
 
 /// Prepare a handoff using the source session's repository and recent chat.

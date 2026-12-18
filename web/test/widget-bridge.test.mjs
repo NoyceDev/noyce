@@ -24,6 +24,10 @@ test('keeps the tightest window per provider and only needs-you sessions', () =>
 test('carries today totals with their basis', () => {
   const snap = widgetSnapshot('2026-11-28T10:00:00Z', heatmap, quota, sessions, { total_tokens: 5000, total_cost_usd: 1.25, cost_basis: 'estimated' });
   assert.deepEqual(snap.today, { tokens: 5000, cost_usd: 1.25, basis: 'estimated' });
+  const unpriced = widgetSnapshot('2026-11-28T10:00:00Z', heatmap, quota, sessions, { total_tokens: 5000, total_cost_usd: 0, cost_basis: 'unknown', priced_turns: 0, unpriced_turns: 3 });
+  assert.deepEqual(unpriced.today, { tokens: 5000, cost_usd: null, basis: 'unknown' }, 'no known price is never a zero cost');
+  const partly = widgetSnapshot('2026-11-28T10:00:00Z', heatmap, quota, sessions, { total_tokens: 5000, total_cost_usd: 1.25, cost_basis: 'unknown', priced_turns: 2, unpriced_turns: 3 });
+  assert.deepEqual(partly.today, { tokens: 5000, cost_usd: 1.25, basis: 'unknown' });
 });
 
 test('passes the run-out forecast only when fresh', () => {

@@ -249,19 +249,19 @@ fn evaluate_with(
                 .unwrap_or_else(|| "A chat".to_owned());
             let message = if stop && outside {
                 format!(
-                    "“{title}” has cost {}, past your {} stop limit. Noyce is not running this chat, so it cannot end its turns.",
+                    "“{title}” has cost ~{}, past your {} stop limit. Noyce is not running this chat, so it cannot end its turns.",
                     money(cost),
                     money(limit)
                 )
             } else if stop {
                 format!(
-                    "Noyce stopped “{title}”: it has cost {}, which reached your {} limit. Open the chat to resume it, or raise the limit in Insights.",
+                    "Noyce stopped “{title}”: it has cost ~{}, which reached your {} limit. Open the chat to resume it, or raise the limit in Insights.",
                     money(cost),
                     money(limit)
                 )
             } else {
                 format!(
-                    "“{title}” has cost {}, more than your {} warning. It keeps going. Open Insights to change your limits.",
+                    "“{title}” has cost ~{}, more than your {} warning. It keeps going. Open Insights to change your limits.",
                     money(cost),
                     money(limit)
                 )

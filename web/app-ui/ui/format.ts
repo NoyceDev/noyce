@@ -55,6 +55,12 @@ export function money(usd: number, basis: Trust): string {
   return basis === 'exact' ? text : `~${text}`;
 }
 
+/** A cost total in a few words: "Cost not known" when none of it has a price, "~$1.20 + unpriced" when part has none. */
+export function costTotal(usd: number | null, basis: Trust): string {
+  if (usd == null) return 'Cost not known';
+  return basis === 'unknown' ? `${money(usd, basis)} + unpriced` : money(usd, basis);
+}
+
 /** "Sat 09:00", "16:10" today, or "in 4d 17h" when further out. */
 export function when(iso: string | null, now = new Date()): string {
   if (!iso) return '';

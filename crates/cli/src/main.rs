@@ -144,7 +144,7 @@ enum Commands {
     Limits {
         /// `enable`, `disable`, `status` or `check` (fetch once and print).
         action: String,
-        /// Provider (`claude` or `antigravity`).
+        /// Provider (`claude`, `codex` or `antigravity`).
         provider: String,
         /// With `enable claude`: do not run the official `claude` CLI to refresh an expiring sign-in.
         #[arg(long)]
@@ -197,12 +197,14 @@ enum Commands {
         #[arg(short, long)]
         model: String,
     },
-    /// Resume an idle or rate-limited session when quota resets.
+    /// Queue a Claude Code or Codex session at its usage limit to continue when the limit
+    /// resets: Noyce reopens it and sends one message asking the agent to continue. Noyce needs
+    /// a recent reading at the limit. Antigravity sessions cannot be queued.
     Resume {
         /// Session ID to resume.
         session_id: String,
-        /// Prompt sent on resume. Only `continue` (the default) is accepted, so no chat text is
-        /// stored while the session waits.
+        /// Only `continue` (the default) is accepted: Noyce sends its own fixed message, so no
+        /// chat text is stored while the session waits.
         #[arg(short, long)]
         prompt: Option<String>,
     },
@@ -253,6 +255,11 @@ enum Commands {
         args: ctl::BrowserArgs,
         #[command(flatten)]
         opts: ctl::CtlGlobalOpts,
+    },
+    /// Sign this machine in to or out of your Noyce account, without the desktop app.
+    Account {
+        #[command(subcommand)]
+        action: AccountAction,
     },
     /// Manage headless remote host identity, explicit enrollment, and revocation.
     Host {
@@ -408,6 +415,7 @@ async fn main() -> Result<()> {
         Commands::Browser { args, opts } => {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Browser(args), opts).await)
         }
+        Commands::Account { action } => cmd_account(action).await,
         Commands::Host { action } => cmd_host(action).await,
         Commands::Remote { action } => cmd_remote(action).await,
         Commands::Profile { action } => cmd_profile(&db_path, action),
@@ -739,6 +747,13 @@ fn cmd_protocol_approvals(action: &str, agent: &str) -> Result<()> {
     Ok(())
 }
 
+/// What turning on exact limits can risk, as the Exact limits setting says it.
+fn limits_risk(name: &str) -> String {
+    format!(
+        "Noyce, not {name}'s own app, uses your {name} sign-in for this. The provider may not allow that, and it could affect your account. Without it, Noyce estimates your limits."
+    )
+}
+
 async fn cmd_limits(
     action: &str,
     provider: &str,
@@ -758,8 +773,13 @@ async fn cmd_limits(
                 vendor_limits::set_refresh_enabled(!no_refresh)?;
             }
             println!(
-                "{provider} API limits {action}d. When enabled, Noyce reads {provider}'s local sign-in only to request your limits from the provider every 5 minutes; the token is never stored or logged."
+                "{provider} API limits {action}d. When enabled, Noyce reads {provider}'s local sign-in only to request your limits from the provider every minute; the token is never stored or logged."
             );
+            if action == "enable"
+                && let Some(source) = vendor_limits::source(provider)
+            {
+                println!("{}", limits_risk(source.name));
+            }
             if provider == "claude" && action == "enable" {
                 println!(
                     "{}",
@@ -1162,6 +1182,25 @@ fn cmd_status(db_path: &std::path::Path, limit: usize) -> Result<()> {
     Ok(())
 }
 
+/// One report cost: "not known" when none of its usage has a known price, never a zero.
+fn cost_cell(usd: f64, unpriced: u64, turns: u64) -> String {
+    if unpriced > 0 && unpriced == turns {
+        "not known".to_owned()
+    } else {
+        format!("~{usd:.2}")
+    }
+}
+
+/// The report total, saying so when it leaves out usage with no known price.
+fn cost_total(usd: f64, unpriced: u64, turns: u64) -> String {
+    match unpriced {
+        0 => format!("~${usd:.2}"),
+        n if n == turns => "not known (no usage here has a known price)".to_owned(),
+        1 => format!("~${usd:.2}, not counting 1 call with no known price"),
+        n => format!("~${usd:.2}, not counting {n} calls with no known price"),
+    }
+}
+
 fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> Result<()> {
     let mut db = Database::open(db_path).context("failed to open database")?;
     let _ = ingest_all(&mut db);
@@ -1188,23 +1227,24 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
         for prov in &tl.providers {
             for m in &prov.models {
                 println!(
-                    "{:<20} {:<24} {:>10} {:>10} {:>10} {:>10.2}",
+                    "{:<20} {:<24} {:>10} {:>10} {:>10} {:>10}",
                     truncate_str(&prov.provider, 20),
                     truncate_str(&m.model, 24),
                     format_tokens(m.input_tokens),
                     format_tokens(m.cache_read_tokens),
                     format_tokens(m.output_tokens),
-                    m.cost_usd,
+                    cost_cell(m.cost_usd, m.unpriced_turns, m.turn_count),
                 );
             }
         }
         println!("{}", "-".repeat(90));
         println!(
-            "TOTAL: API-Equivalent Spend: ${:.2}  |  Prompt Cache Savings: ${:.2} EXACT",
-            tl.total_cost_usd, tl.total_cache_savings_usd
+            "TOTAL: API-equivalent spend: {}  |  Prompt cache savings: ~${:.2}",
+            cost_total(tl.total_cost_usd, tl.unpriced_turns, tl.total_turns),
+            tl.total_cache_savings_usd
         );
 
-        if let Some(price) = plan_usd {
+        if let Some(price) = plan_usd.filter(|_| tl.priced_turns > 0) {
             let (time_factor, period_label): (f64, &str) = match range {
                 "today" | "24h" => (1.0 / 30.0, "day"),
                 "7d" => (7.0 / 30.0, "7d"),
@@ -1214,7 +1254,7 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
             let eff_plan = price * time_factor;
             let roi = calculate_plan_roi(tl.total_cost_usd, eff_plan);
             println!(
-                "PLAN VALUE ROI: ${:.2}/{} Plan -> {:.1}x Value (Net Value: +${:.2}) EXACT",
+                "PLAN VALUE ROI: ${:.2}/{} Plan -> ~{:.1}x Value (Net Value: ~+${:.2})",
                 eff_plan, period_label, roi.multiplier, roi.net_savings_usd
             );
         }
@@ -1267,32 +1307,36 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
 
     let mut total_cost = 0.0;
     let mut total_savings = 0.0;
+    let (mut unpriced, mut turns) = (0, 0);
 
     for r in &report_rows {
         total_cost += r.total_cost_usd;
         total_savings += r.total_cache_savings_usd;
+        unpriced += r.unpriced_turns;
+        turns += r.turn_count;
         println!(
-            "{:<20} {:<12} {:<22} {:>10} {:>10} {:>10} {:>10.2} {:>10.2}",
+            "{:<20} {:<12} {:<22} {:>10} {:>10} {:>10} {:>10} {:>10}",
             truncate_str(&r.project_name, 20),
             r.agent.as_str(),
             truncate_str(&r.model, 22),
             format_tokens(r.input_tokens),
             format_tokens(r.cache_read_tokens),
             format_tokens(r.output_tokens),
-            r.total_cost_usd,
-            r.total_cache_savings_usd
+            cost_cell(r.total_cost_usd, r.unpriced_turns, r.turn_count),
+            format!("~{:.2}", r.total_cache_savings_usd)
         );
     }
     println!("{}", "-".repeat(110));
     println!(
-        "TOTAL: API-Equivalent Spend: ${:.2}  |  Prompt Cache Savings: ${:.2} EXACT",
-        total_cost, total_savings
+        "TOTAL: API-equivalent spend: {}  |  Prompt cache savings: ~${:.2}",
+        cost_total(total_cost, unpriced, turns),
+        total_savings
     );
 
-    if let Some(price) = plan_usd {
+    if let Some(price) = plan_usd.filter(|_| unpriced < turns) {
         let roi = calculate_plan_roi(total_cost, price);
         println!(
-            "PLAN VALUE ROI: ${:.2}/mo Plan -> {:.1}x Value (Net Value: +${:.2}) EXACT",
+            "PLAN VALUE ROI: ${:.2}/mo Plan -> ~{:.1}x Value (Net Value: ~+${:.2})",
             price, roi.multiplier, roi.net_savings_usd
         );
     }
@@ -1950,31 +1994,15 @@ async fn cmd_resume(session_id: &str, prompt: Option<String>, db_path: &Path) ->
     );
     println!("[WAIT] Arming resume queue for session {}...", session_id);
     let db = noyce_store::Database::open(db_path)?;
-    let target = db
-        .get_session_focus_target(session_id)?
+    db.get_session_focus_target(session_id)?
         .context("No session has that ID. Run `noyce session list` to see session IDs.")?;
-    let agent = match target.agent.as_str() {
-        "claude-code" => noyce_core::AgentId::ClaudeCode,
-        "codex" => noyce_core::AgentId::Codex,
-        other => anyhow::bail!(
-            "{other} sessions cannot be resumed on a limit reset; only Claude Code and Codex sessions can. Start a new session instead."
-        ),
-    };
-    let cwd = target.repo_root.context(
-        "Session has no recorded folder to resume in (Codex chats, temporary and unassigned sessions cannot be resumed)",
-    )?;
-    let entry = noyce_core::rules::ResumeQueueEntry {
-        session_id: session_id.to_owned(),
-        agent,
-        cwd,
-        resume_prompt: prompt.unwrap_or_else(|| "continue".to_owned()),
-        max_runs: 1,
-        runs_completed: 0,
-        eligible_after: chrono::Utc::now(),
-    };
-    db.arm_resume_queue(&entry)?;
+    if let Some(refused) = noyce_daemon::arm_resume_on_reset(&db, session_id, false)? {
+        anyhow::bail!(refused);
+    }
     println!("[RUN] Session {} armed in Resume Queue", session_id);
-    println!("Session will resume automatically upon quota reset.");
+    println!(
+        "When the limit resets, Noyce reopens the session and sends one message asking the agent to continue."
+    );
     Ok(())
 }
 
@@ -2091,6 +2119,18 @@ async fn cmd_pty_host(
 }
 
 #[derive(Subcommand, Debug)]
+enum AccountAction {
+    /// Sign in with GitHub: open the printed link on any device, then paste the code it shows.
+    Login {
+        /// Sign in with this email address and its password instead.
+        #[arg(long)]
+        email: Option<String>,
+    },
+    /// Sign out, which also turns off phone access to this machine.
+    Logout,
+}
+
+#[derive(Subcommand, Debug)]
 enum HostAction {
     /// Show host identity, version, capabilities, and paired devices.
     Status,
@@ -2176,6 +2216,160 @@ async fn daemon_reply(response: reqwest::Response) -> Result<serde_json::Value> 
     anyhow::bail!(
         "The Noyce daemon refused the request (HTTP {status}). Run `noyce doctor` to check the setup, then retry."
     )
+}
+
+/// Said when the daemon predates `noyce account login`.
+const UPDATE_NOYCE: &str = "This Noyce daemon cannot sign in from a terminal yet. Update Noyce so the CLI and app match, then retry.";
+
+/// Whether an authorize URL returns to the website's code page, which only a daemon that knows
+/// `noyce account login` asks for; an older one returns to its own loopback port.
+fn returns_to_code_page(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        url.query_pairs()
+            .any(|(key, value)| key == "redirect_to" && value.ends_with("/auth/cli"))
+    })
+}
+
+/// Asks for a password and reads it with echo off. Ctrl+C turns echo back on before exiting,
+/// and from then on still exits 130.
+async fn read_password(prompt: &str) -> Result<String> {
+    let echo = noyce_platform::hide_input();
+    if !echo.is_active() {
+        eprintln!(
+            "Echo cannot be turned off here, so the password will show as you type. In Git Bash on Windows, run `winpty noyce account login --email ADDRESS`, or sign in with GitHub using `noyce account login`."
+        );
+    }
+    print!("{prompt}");
+    std::io::Write::flush(&mut std::io::stdout())?;
+    let read = tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map(|_| line)
+    });
+    let line = tokio::select! {
+        line = read => line,
+        Ok(()) = tokio::signal::ctrl_c() => {
+            drop(echo);
+            println!();
+            std::process::exit(130);
+        }
+    };
+    drop(echo);
+    println!();
+    // The handler above stays installed and would swallow Ctrl+C for the rest of the run.
+    tokio::spawn(async {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            std::process::exit(130);
+        }
+    });
+    Ok(line??.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// `noyce account`: the desktop's Settings > Account sign-in for a machine with no desktop. The
+/// daemon does the work and saves the session exactly as the app does (ADR 0068).
+async fn cmd_account(action: AccountAction) -> Result<()> {
+    let endpoint = noyce_daemon::approvals::client::Endpoint::from_daemon_info()
+        .context(ctl::DAEMON_NOT_RUNNING)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+    let base = format!("http://127.0.0.1:{}", endpoint.port);
+    let request = |method: reqwest::Method, path: &str| {
+        client
+            .request(method, format!("{base}{path}"))
+            .bearer_auth(&endpoint.token)
+    };
+    let prompt = |text: &str| {
+        print!("{text}");
+        std::io::Write::flush(&mut std::io::stdout())
+    };
+    match action {
+        AccountAction::Logout => {
+            let reply = request(reqwest::Method::DELETE, "/api/v1/auth/session").send();
+            daemon_reply(reply.await.context(HOST_UNREACHABLE)?).await?;
+            println!("Signed out. Phones can no longer reach this machine.");
+            return Ok(());
+        }
+        AccountAction::Login { email: Some(email) } => {
+            // Check the daemon accepts this CLI first, so a later 401 can only mean the password.
+            let reply = request(reqwest::Method::GET, "/api/v1/auth/session").send();
+            daemon_reply(reply.await.context(HOST_UNREACHABLE)?).await?;
+            let password = read_password(&format!("Password for {email}: ")).await?;
+            anyhow::ensure!(
+                !password.is_empty(),
+                "No password entered. Run `noyce account login --email {email}` again."
+            );
+            let response = request(reqwest::Method::POST, "/api/v1/auth/signin")
+                .json(&serde_json::json!({"email": email, "password": password}))
+                .send()
+                .await
+                .context(HOST_UNREACHABLE)?;
+            match response.status() {
+                reqwest::StatusCode::BAD_REQUEST => {
+                    anyhow::bail!("Enter a full email address and a password, then retry.")
+                }
+                reqwest::StatusCode::UNAUTHORIZED => anyhow::bail!(
+                    "That email and password did not sign in. Check them, or confirm the address from the email Noyce sent, then retry. A GitHub account signs in with `noyce account login` alone."
+                ),
+                reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                    anyhow::bail!("Too many sign-in attempts. Wait a minute, then retry.")
+                }
+                reqwest::StatusCode::INTERNAL_SERVER_ERROR => anyhow::bail!(
+                    "Signed in, but this computer could not save the session. Check that the Noyce data folder is writable, then retry."
+                ),
+                reqwest::StatusCode::UNPROCESSABLE_ENTITY => anyhow::bail!(
+                    "Your account answered with a session this version of Noyce cannot read. Update Noyce, then retry."
+                ),
+                reqwest::StatusCode::BAD_GATEWAY | reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+                    anyhow::bail!(
+                        "Noyce could not reach your account. Check your internet connection, then retry."
+                    )
+                }
+                _ => daemon_reply(response).await?,
+            };
+        }
+        AccountAction::Login { email: None } => {
+            let reply = request(reqwest::Method::POST, "/api/v1/auth/oauth/start")
+                .json(&serde_json::json!({"provider": "github", "out_of_band": true}))
+                .send();
+            let start = daemon_reply(reply.await.context(HOST_UNREACHABLE)?).await?;
+            let url = start["url"]
+                .as_str()
+                .filter(|url| returns_to_code_page(url));
+            let url = url.context(UPDATE_NOYCE)?;
+            println!("Open this link on any device and sign in with GitHub:\n\n{url}\n");
+            // A paste that is not a code keeps the sign-in waiting, so offer a few more tries.
+            for attempt in 1..=3 {
+                prompt("Paste the code the page shows, then press Enter: ")?;
+                let mut code = String::new();
+                std::io::stdin().read_line(&mut code)?;
+                anyhow::ensure!(
+                    !code.trim().is_empty(),
+                    "No code was pasted. Run `noyce account login` again."
+                );
+                let reply = request(reqwest::Method::POST, "/api/v1/auth/oauth/finish")
+                    .json(&serde_json::json!({"code": code.trim()}))
+                    .send()
+                    .await
+                    .context(HOST_UNREACHABLE)?;
+                match reply.status() {
+                    reqwest::StatusCode::NOT_FOUND => anyhow::bail!(UPDATE_NOYCE),
+                    reqwest::StatusCode::BAD_REQUEST if attempt < 3 => println!(
+                        "That is not the code the sign-in page shows. Copy the whole code and try again."
+                    ),
+                    _ => {
+                        daemon_reply(reply).await?;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let reply = request(reqwest::Method::GET, "/api/v1/auth/session").send();
+    let session = daemon_reply(reply.await.context(HOST_UNREACHABLE)?).await?;
+    let who = session["email"].as_str().unwrap_or("your Noyce account");
+    println!("Signed in as {who}.");
+    println!("To reach this machine from your phone, run `noyce host enroll --confirm`.");
+    Ok(())
 }
 
 async fn cmd_host(action: HostAction) -> Result<()> {
@@ -2322,7 +2516,7 @@ async fn cmd_remote(action: RemoteAction) -> Result<()> {
             println!();
             if !account_access {
                 println!(
-                    "Remote access is currently disabled on this host. Re-run `noyce remote pair --confirm` after signing in to Noyce Account Sync."
+                    "Remote access is off on this host. If it is not signed in, run `noyce account login`; then run `noyce remote pair --confirm`."
                 );
             } else {
                 println!(
@@ -2404,6 +2598,37 @@ mod host_cli_tests {
     use super::*;
 
     #[test]
+    fn enabling_exact_limits_says_what_it_can_risk() {
+        assert_eq!(
+            limits_risk(
+                noyce_daemon::vendor_limits::source("codex")
+                    .expect("codex")
+                    .name
+            ),
+            "Noyce, not Codex's own app, uses your Codex sign-in for this. The provider may not allow that, and it could affect your account. Without it, Noyce estimates your limits."
+        );
+    }
+
+    #[test]
+    fn report_never_shows_unpriced_usage_as_zero() {
+        assert_eq!(cost_total(1.5, 0, 3), "~$1.50");
+        assert_eq!(
+            cost_total(0.0, 3, 3),
+            "not known (no usage here has a known price)"
+        );
+        assert_eq!(
+            cost_total(1.5, 1, 3),
+            "~$1.50, not counting 1 call with no known price"
+        );
+        assert_eq!(
+            cost_total(1.5, 2, 3),
+            "~$1.50, not counting 2 calls with no known price"
+        );
+        assert_eq!(cost_cell(0.0, 2, 2), "not known");
+        assert_eq!(cost_cell(1.5, 1, 2), "~1.50");
+    }
+
+    #[test]
     fn proof_session_prefers_the_flag_then_env_then_the_launching_chat() {
         let db = Database::open_in_memory().expect("db");
         db.bind_conversation_host("host-1", "claude-code:native-1")
@@ -2440,6 +2665,52 @@ mod host_cli_tests {
             revoke.command,
             Some(Commands::Host {
                 action: HostAction::Revoke { device: Some(_) }
+            })
+        ));
+    }
+
+    #[test]
+    fn login_needs_a_daemon_that_returns_to_the_code_page() {
+        let authorize = |redirect: &str| {
+            reqwest::Url::parse_with_params(
+                "https://example.supabase.co/auth/v1/authorize",
+                &[("provider", "github"), ("redirect_to", redirect)],
+            )
+            .expect("url")
+            .to_string()
+        };
+        assert!(returns_to_code_page(&authorize(
+            "https://noyce.dev/auth/cli"
+        )));
+        assert!(!returns_to_code_page(&authorize(
+            "http://127.0.0.1:41738/auth/callback"
+        )));
+        assert!(!returns_to_code_page("not a url"));
+    }
+
+    #[test]
+    fn account_subcommand_parses_login_and_logout() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from([&["noyce", "account"], args].concat())
+                .expect("parse")
+                .command
+        };
+        assert!(matches!(
+            parse(&["login"]),
+            Some(Commands::Account {
+                action: AccountAction::Login { email: None }
+            })
+        ));
+        assert!(matches!(
+            parse(&["login", "--email", "me@example.com"]),
+            Some(Commands::Account {
+                action: AccountAction::Login { email: Some(e) }
+            }) if e == "me@example.com"
+        ));
+        assert!(matches!(
+            parse(&["logout"]),
+            Some(Commands::Account {
+                action: AccountAction::Logout
             })
         ));
     }

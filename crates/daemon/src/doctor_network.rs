@@ -289,13 +289,13 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "Exact Claude limits",
             &["api.anthropic.com"],
-            "Your Claude Code sign-in token, every five minutes, to read your usage limits.",
+            "Your Claude Code sign-in token, every minute, to read your usage limits.",
             Use::from(setup.claude_limits),
         ),
         entry(
             "Exact Codex limits",
             &["chatgpt.com"],
-            "Your Codex sign-in token, every five minutes, to read your usage limits.",
+            "Your Codex sign-in token, every minute, to read your usage limits.",
             Use::from(setup.codex_limits),
         ),
         entry(

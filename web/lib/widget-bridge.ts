@@ -14,7 +14,7 @@ type Quota = {
   source_issue?: string | null;
   pace?: { runs_out_at?: string | null; stale?: boolean } | null;
 };
-type Today = { total_tokens?: number; total_cost_usd?: number; cost_basis?: string } | null | undefined;
+type Today = { total_tokens?: number; total_cost_usd?: number; cost_basis?: string; priced_turns?: number; unpriced_turns?: number } | null | undefined;
 type Session = { agent?: string; project_name?: string; home_group?: string | null };
 
 export type WidgetWaitingItem = {
@@ -107,7 +107,14 @@ export function widgetSnapshot(
     profile_name: meta?.profile_name || null,
     remote_enabled: meta?.remote_enabled ?? true,
     headless: Boolean(meta?.headless),
-    today: today ? { tokens: today.total_tokens ?? 0, cost_usd: today.total_cost_usd ?? 0, basis: today.cost_basis || 'estimated' } : null,
+    // A cost with no known price is null, never zero; basis `unknown` means some usage is unpriced.
+    today: today
+      ? {
+          tokens: today.total_tokens ?? 0,
+          cost_usd: (today.unpriced_turns ?? 0) > 0 && !today.priced_turns ? null : today.total_cost_usd ?? null,
+          basis: today.cost_basis || 'estimated',
+        }
+      : null,
     heatmap: heatmap
       ? {
           days: (heatmap.days || []).slice(-40 * 7).map((d) => ({ date: d.date, level: d.level })),

@@ -3,7 +3,7 @@
 use super::*;
 
 /// Shown when a device action needs the Noyce account but this computer is not signed in.
-const NOT_SIGNED_IN: &str = "This computer is not signed in to a Noyce account, so phone access cannot change. Sign in from the Noyce app under Settings > Account, then retry.";
+const NOT_SIGNED_IN: &str = "This computer is not signed in to a Noyce account, so phone access cannot change. Sign in from the Noyce app under Settings > Account, or run `noyce account login`, then retry.";
 
 pub(super) async fn remote_devices_handler(
     headers: HeaderMap,
@@ -344,6 +344,7 @@ mod tests {
             send(r#"{"type":"enable_account_access","remote_access_confirmed":true}"#).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(error.contains("Settings > Account"), "{error}");
+        assert!(error.contains("noyce account login"), "{error}");
         let (status, error) = send(r#"{"type":"remove_device","device_id":"x"}"#).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(error.contains("Settings > Account"), "{error}");

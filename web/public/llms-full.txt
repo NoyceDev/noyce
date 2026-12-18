@@ -22,7 +22,7 @@ Noyce is an open-source (Apache-2.0), local-first Agentic Development Environmen
 4. Zero Telemetry: No analytics or user tracking. Only opt-in pricing refreshes, opt-out update manifest checks, and opt-in encrypted remote pairing exist.
 5. Loopback Security: The local daemon binds strictly to 127.0.0.1 with bearer token authorization and Host/Origin validation.
 6. Declared Trust Levels: All numerical metrics state their accuracy: `exact`, `estimated`, `api`, or `unknown`.
-7. Non-Escalation: Auto-resume and orchestration never supply dangerous permission bypass flags (`--dangerously-skip-permissions` or `--yolo`).
+7. Non-Escalation: Auto-resume, automatic switches, crash restarts, scheduled tasks and bot runs never pass a skip flag (`--dangerously-skip-permissions` or `--dangerously-bypass-approvals-and-sandbox`). Only a project the person set to Skip all permissions, after a warning, passes one to the chats and workers they start there.
 
 ## Model Handoff Architecture
 When switching models mid-task (e.g. from Claude Code to Codex, or Codex to Antigravity):

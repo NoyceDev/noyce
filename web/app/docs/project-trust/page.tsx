@@ -32,7 +32,7 @@ export default function Page() {
       <section>
         <h2>{"How do I change it?"}</h2>
         <p>{"In the sidebar, open the project's More menu and choose Project trust. The shield in the chat header (for example Trusted: edits) opens the same setting. From your phone or the web, an approved device can view and change it too."}</p>
-        <p>{"A change applies to new launches. Agents that are already running keep their mode until they restart. Noyce lists them and offers Restart agent where it can."}</p>
+        <p>{"A change applies to new launches. Agents that are already running keep their mode until they restart. Noyce lists them and offers Restart agent where it can. An agent Noyce starts on its own (auto-resume, an automatic switch at a limit, or a restart after a crash) never gets a skip flag: in a project set to Skip all permissions it starts at Trust fully. Such an agent is listed here too, and Restart agent starts it again at the project's level. The agent of a scheduled task or bot run comes back after a crash with that run's own access."}</p>
       </section>
       <section>
         <h2>{"What about the start-up trust screen?"}</h2>
@@ -56,7 +56,7 @@ export default function Page() {
             <tr><td>{"Other CLI agents"}</td><td colSpan={2}>{"They have no permission system Noyce can set, so the setting has no effect."}</td></tr>
           </tbody>
         </table>
-        <p>{"Scheduled tasks that nobody is watching use variants that refuse instead of asking where the agent allows it. Antigravity has no such option, so a scheduled Antigravity run can still stop at a command that needs to leave its sandbox. See the automations guide."}</p>
+        <p>{"Scheduled tasks and bot runs that nobody is watching use variants that refuse instead of asking where the agent allows it, and never a skip flag. Antigravity has no such option, so a scheduled Antigravity run can still stop at a command that needs to leave its sandbox. See the automations guide."}</p>
       </section>
       <section>
         <h2>Related reading</h2>

@@ -197,7 +197,7 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, noyce_store::Error> {
             .generate_project_report(range, None, None)?
             .into_iter()
             .take(500)
-            .map(|p| json!({"name": p.name, "sessions": p.sessions, "total_tokens": p.total_tokens, "cost_usd": p.cost_usd}))
+            .map(|p| json!({"name": p.name, "sessions": p.sessions, "total_tokens": p.total_tokens, "cost_usd": p.cost_usd, "priced_turns": p.priced_turns, "unpriced_turns": p.unpriced_turns}))
             .collect();
         projects_by_timeline.insert(range.into(), json!(projects));
     }
@@ -1351,7 +1351,17 @@ mod tests {
                 .map(String::as_str)
                 .collect();
             row_keys.sort_unstable();
-            assert_eq!(row_keys, ["cost_usd", "name", "sessions", "total_tokens"]);
+            assert_eq!(
+                row_keys,
+                [
+                    "cost_usd",
+                    "name",
+                    "priced_turns",
+                    "sessions",
+                    "total_tokens",
+                    "unpriced_turns"
+                ]
+            );
         }
         let encoded = snapshot.to_string();
         let mut keys: Vec<_> = snapshot

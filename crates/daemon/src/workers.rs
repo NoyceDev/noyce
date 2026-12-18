@@ -565,9 +565,11 @@ impl Host for LiveHost {
             }
             let mut last = String::new();
             for _ in 0..90 {
-                match crate::project_trust::unwatched(crate::deliver_conversation_prompt(
-                    &self.db, session_id, text,
-                ))
+                match crate::project_trust::unwatched_chat(
+                    &self.db,
+                    session_id,
+                    crate::deliver_conversation_prompt(&self.db, session_id, text),
+                )
                 .await
                 {
                     Ok(()) => return Ok(()),
@@ -1444,11 +1446,11 @@ impl Supervisor {
                 .is_some()
         };
         if has_live_host {
-            match crate::project_trust::unwatched(crate::deliver_conversation_prompt(
+            match crate::project_trust::unwatched_chat(
                 &self.db,
                 &worker.lead_id,
-                &ping_text,
-            ))
+                crate::deliver_conversation_prompt(&self.db, &worker.lead_id, &ping_text),
+            )
             .await
             {
                 Ok(()) => return,

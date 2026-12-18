@@ -2325,6 +2325,7 @@ function OfflineHistorySettings() {
 /** Sign-in failure copy: say what happened, why, and the right recovery for the cause (connection, server or credentials). */
 export function signInFailure(cause: unknown): string {
   const raw = (cause instanceof Error ? cause.message : '').trim().replace(/\.+$/, '');
+  if (/\(429\)/.test(raw)) return 'Too many sign-in attempts. Wait a minute, then try again.';
   const server = /^Request failed \((5\d\d)\)/.exec(raw);
   if (server) return `Could not sign in: the sign-in service returned an error (${server[1]}). This is a problem on the server, not with your email or password. Wait a minute, then try again.`;
   if (!raw || cause instanceof TypeError || /failed to fetch|networkerror|load failed|network request failed|aborted|timed? ?out|did not answer/i.test(raw)) {

@@ -491,7 +491,7 @@ fn check_limit_sources(inputs: &DoctorInputs<'_>) -> DoctorCheck {
             status: CheckStatus::Warn,
             summary: "No opt-in limit sources enabled and no quota readings recorded".into(),
             fix: Some(
-                "Run `noyce limits enable claude` or `noyce limits enable antigravity`.".into(),
+                "Run `noyce limits enable claude`, `codex` or `antigravity` (Noyce then uses that agent's sign-in, which the provider may not allow).".into(),
             ),
             details,
         };

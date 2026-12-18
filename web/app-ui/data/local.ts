@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, projectTotals, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, projectTotals, reportCost, type ProjectReportRow, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { normalizeNativeQueue } from '../ui/queue';
 import { projectsFromRows, type ProjectRow } from './new-chat-place';
 
@@ -188,6 +188,8 @@ export type RawSession = {
   delivery_capability?: { queued_count?: number };
   last_event_at?: string;
   total_cost_usd?: number;
+  priced_turns?: number;
+  unpriced_turns?: number;
   /** Measured session tokens with cache counted once. */
   total_tokens?: number | null;
   cost_basis?: string;
@@ -334,29 +336,27 @@ export class LocalSource implements Source {
 
   async insights(range: Range): Promise<Insights> {
     type Report = {
-      timeline?: { total_tokens?: number; total_cost_usd?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number }[] };
+      timeline?: { total_tokens?: number; total_cost_usd?: number; priced_turns?: number; unpriced_turns?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number; priced_turns?: number; unpriced_turns?: number }[] };
       roi_by_provider?: { provider: string; spend_usd: number; plan_usd: number; monthly_plan_usd?: number; multiplier: number }[];
     };
     type Heat = { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
     const [report, heat, projects] = await Promise.all([
       get<Report>(`/api/v1/report?range=${range}`, 60000),
       get<Heat>('/api/v1/activity/heatmap').catch(() => null),
-      get<{ name: string; sessions: number; total_tokens?: number | null; cost_usd?: number | null }[]>(`/api/v1/projects?range=${range}`).catch(() => []),
+      get<ProjectReportRow[]>(`/api/v1/projects?range=${range}`).catch(() => []),
     ]);
     const t = report.timeline || {};
-    const basis = (t.cost_basis || 'estimated') as Trust;
     const roi = new Map((report.roi_by_provider || []).map((r) => [r.provider, r]));
     return {
       tokens: t.total_tokens ?? 0,
-      costUsd: t.total_cost_usd ?? 0,
-      basis,
+      ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis),
       cacheSavedUsd: t.total_cache_savings_usd ?? 0,
       days: (heat?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
       activeDays: heat?.stats.active_days ?? 0,
       streak: heat?.stats.current_streak ?? 0,
       agents: (t.providers || []).map((p) => {
         const r = roi.get(p.provider);
-        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
+        return { name: p.provider, ...reportCost(p.total_cost_usd, p.priced_turns, p.unpriced_turns), planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
       }),
       projects: projectTotals(projects),
     };
@@ -419,12 +419,8 @@ export class LocalSource implements Source {
   }
 
   async today(): Promise<Today> {
-    const data = await get<{ timeline?: { total_tokens?: number; total_cost_usd?: number; cost_basis?: string } }>('/api/v1/report?range=today');
-    return {
-      tokens: data.timeline?.total_tokens ?? 0,
-      costUsd: data.timeline?.total_cost_usd ?? 0,
-      basis: (data.timeline?.cost_basis || 'estimated') as Trust,
-    };
+    const t = (await get<{ timeline?: { total_tokens?: number; total_cost_usd?: number; priced_turns?: number; unpriced_turns?: number; cost_basis?: string } }>('/api/v1/report?range=today')).timeline || {};
+    return { tokens: t.total_tokens ?? 0, ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis) };
   }
 
   async userName(): Promise<string | null> {

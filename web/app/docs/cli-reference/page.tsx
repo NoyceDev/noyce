@@ -45,10 +45,10 @@ export default function Page() {
       <section>
         <h2>{"Usage, limits and switching"}</h2>
         <Cmd name="noyce report"><p>{"Token usage, API-equivalent spend, cache savings and quota pools. --range today, 7d, 30d or all (default all). --plan-usd 20 adds plan value for a monthly price."}</p></Cmd>
-        <Cmd name="noyce limits ACTION PROVIDER"><p>{"Exact limits read from the provider with the agent's own sign-in. ACTION is enable, disable, status or check (fetch once and print). PROVIDER is claude or antigravity. While enabled, the daemon asks every 5 minutes; the token is never stored or logged. With enable claude, --no-refresh skips refreshing an expiring sign-in."}</p></Cmd>
+        <Cmd name="noyce limits ACTION PROVIDER"><p>{"Exact limits read from the provider with the agent's own sign-in. ACTION is enable, disable, status or check (fetch once and print). PROVIDER is claude, codex or antigravity. While enabled, the daemon asks every minute; the token is never stored or logged. Noyce, not the agent\u2019s own app, uses your sign-in for this; the provider may not allow that, and it could affect your account. With enable claude, --no-refresh skips refreshing an expiring sign-in."}</p></Cmd>
         <Cmd name="noyce models"><p>{"Lists the models each signed-in agent CLI reports, with a status per agent such as signed_out or authenticated."}</p></Cmd>
         <Cmd name="noyce switch SESSION --model MODEL"><p>{"Moves an ongoing session to another model or agent with a local handoff."}</p></Cmd>
-        <Cmd name="noyce resume SESSION"><p>{"Queues a stopped or rate-limited Claude Code or Codex session to continue when its limit resets. The daemon does the resuming. -p/--prompt accepts only continue, the default, so no chat text is stored while it waits."}</p></Cmd>
+        <Cmd name="noyce resume SESSION"><p>{"Queues a Claude Code or Codex session at its usage limit to continue when the limit resets; Noyce needs a recent reading at the limit, as in Limits. The daemon reopens it and sends one message, \u201cThe usage limit has reset. Continue the task from where you stopped.\u201d, once, without changing its permissions (a Skip all permissions project resumes at Trust fully instead). Antigravity sessions cannot be queued. -p/--prompt accepts only continue, the default, so no chat text is stored while it waits."}</p></Cmd>
         <Cmd name="noyce policy"><p>{"Shows the switching policy. --set ask_first, automatic or deny_cross_provider changes it (Ask me, Automatically or Never in Settings)."}</p></Cmd>
       </section>
       <section>
@@ -74,8 +74,9 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Headless host (daemon)"}</h2>
+        <Cmd name="noyce account"><p>{"For a machine without the desktop app. login prints a GitHub sign-in link: open it on any device, sign in, and paste the code the page shows back into the terminal. The code works once; paste it within 5 minutes of opening the link. login --email ADDRESS signs in with a password instead, asked for without showing it in a terminal (in Git Bash on Windows, run it through winpty). logout signs out and turns phone access off. Both need the daemon running."}</p></Cmd>
         <Cmd name="noyce sign-in-code"><p>{"Prints this machine's sign-in sync code, for a VM or server you reach over SSH. Type it on the computer that approves this machine, under Settings > Machines > Sign-in sync. Says so when sign-in sync is off here or the machine has not synced with your account yet."}</p></Cmd>
-        <Cmd name="noyce host"><p>{"For a machine without the desktop app. status shows the host's identity, capabilities and paired devices. enroll --confirm turns on account Remote access; it needs a signed-in Noyce account on that machine, and says to sign in from the Noyce app under Settings > Account when there is none. revoke removes all devices and turns Remote off, or --device ID removes one."}</p></Cmd>
+        <Cmd name="noyce host"><p>{"For a machine without the desktop app. status shows the host's identity, capabilities and paired devices. enroll --confirm turns on account Remote access; it needs a signed-in Noyce account on that machine, and says to run noyce account login or sign in from the Noyce app under Settings > Account when there is none. revoke removes all devices and turns Remote off, or --device ID removes one."}</p></Cmd>
       </section>
       <section>
         <h2>{"Diagnostics"}</h2>

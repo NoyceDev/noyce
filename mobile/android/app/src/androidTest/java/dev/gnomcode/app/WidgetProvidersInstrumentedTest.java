@@ -174,6 +174,16 @@ public class WidgetProvidersInstrumentedTest {
         ImageView heatmap = activityRoot.findViewById(R.id.heatmap);
         assertNotNull(heatmap.getDrawable());
 
+        // No known price is never a zero cost; a partly priced one says so.
+        snap.getJSONObject("today").put("cost_usd", JSONObject.NULL).put("basis", "unknown");
+        todayRoot = inflate(ctx, TodayWidgetProvider.buildViews(ctx, snap));
+        assertEquals("--", ((TextView) todayRoot.findViewById(R.id.cost)).getText().toString());
+        assertEquals("1.2M tokens, cost not known", ((TextView) todayRoot.findViewById(R.id.tokens)).getText().toString());
+        snap.getJSONObject("today").put("cost_usd", 3.4);
+        todayRoot = inflate(ctx, TodayWidgetProvider.buildViews(ctx, snap));
+        assertEquals("~$3.40", ((TextView) todayRoot.findViewById(R.id.cost)).getText().toString());
+        assertEquals("1.2M tokens, some unpriced", ((TextView) todayRoot.findViewById(R.id.tokens)).getText().toString());
+
         assertNotNull(inflate(ctx, LimitsWidgetProvider.buildViews(ctx, null)));
         assertNotNull(inflate(ctx, WaitingWidgetProvider.buildViews(ctx, null)));
         assertNotNull(inflate(ctx, TodayWidgetProvider.buildViews(ctx, null)));

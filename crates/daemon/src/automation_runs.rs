@@ -270,6 +270,23 @@ fn settle(run: &mut AutomationRun) {
     }
 }
 
+/// The unattended environment of the scheduled task or bot run whose chat `host` (a host, or
+/// the chat itself) belongs to, so an agent Noyce starts again there gets the same access and
+/// no more.
+pub(crate) fn env_for_host(db: &Database, host: &str) -> Option<Vec<(String, String)>> {
+    let chat = db.conversation_id(host).ok();
+    load(db)
+        .ok()?
+        .into_iter()
+        .rev()
+        .find(|run| {
+            matches!(run.request.source.as_str(), "job" | "bot")
+                && (run.session_id == host
+                    || chat.is_some() && db.conversation_id(&run.session_id).ok() == chat)
+        })
+        .map(|run| unattended_env(&run))
+}
+
 /// Environment for an agent started by a scheduled task or a bot: what it may do without
 /// asking (see `noyce_pty::unattended_args`).
 fn unattended_env(run: &AutomationRun) -> Vec<(String, String)> {
@@ -844,11 +861,10 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                         .and_then(|id| guard.observed_session_spend(id).ok().flatten());
                     save_one(&guard, &run)?;
                 }
-                match crate::project_trust::unwatched(crate::deliver_conversation_prompt(
-                    db,
-                    &run.session_id,
-                    &run.request.prompt,
-                ))
+                match crate::project_trust::unwatched_run(
+                    unattended_env(&run),
+                    crate::deliver_conversation_prompt(db, &run.session_id, &run.request.prompt),
+                )
                 .await
                 {
                     Ok(()) => {
@@ -967,7 +983,11 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                     if waiting {
                         if run.needs_you.is_none() {
                             let message = if run.limit_hit && screen.is_none() {
-                                "The agent reached its usage limit. Choose Resume when it resets and the run continues after the reset (the task\u{2019}s time limit still applies).".to_owned()
+                                if matches!(run.request.agent.as_str(), "antigravity" | "agy") {
+                                    "The agent reached its usage limit. Noyce cannot resume Antigravity on its own: open the chat and send a message after the limit resets.".to_owned()
+                                } else {
+                                    "The agent reached its usage limit. Choose Resume when it resets and the run continues after the reset (the task\u{2019}s time limit still applies).".to_owned()
+                                }
                             } else {
                                 waiting_message(screen)
                             };
@@ -1497,6 +1517,17 @@ mod tests {
         let listed = enqueue(&db, listed, None).expect("listed");
         let env = unattended_env(&listed);
         assert!(env.iter().any(|(key, _)| key == noyce_pty::UNATTENDED_ENV));
+        // A restart of the run's agent after a crash gets the same access.
+        assert_eq!(env_for_host(&db, &listed.session_id), Some(env.clone()));
+        assert_eq!(env_for_host(&db, "someone-else"), None);
+        // So does an agent Noyce starts again in that chat under another host.
+        db.save_conversation_launch(&listed.session_id, "claude-code", "/fixture", None)
+            .expect("launch");
+        let chat = db.conversation_id(&listed.session_id).expect("chat");
+        db.reattach_conversation(&chat, "resume-run-chat", None)
+            .expect("reattach");
+        assert_eq!(env_for_host(&db, "resume-run-chat"), Some(env.clone()));
+        assert_eq!(env_for_host(&db, &chat), Some(env.clone()));
         assert!(
             !env.iter().any(|(key, _)| key == "NOYCE_WEB_ACCESS"),
             "a listed person's request keeps web access"

@@ -14,7 +14,7 @@ test.beforeEach(async ({ page }) => {
 
 const section = (page: Page) => page.locator('section.set-group', { has: page.getByRole('heading', { name: 'Exact limits', exact: true }) });
 
-const SIGNED_OUT = 'Codex is signed out, so limits cannot refresh. Run `codex login` in a terminal; limits update within five minutes. Codex has no second sign-in that can read limits.';
+const SIGNED_OUT = 'Codex is signed out, so limits cannot refresh. Run `codex login` in a terminal; limits update within a minute. Codex has no second sign-in that can read limits.';
 
 test('every provider has the same switch, and a signed-out one says how to recover', async ({ page, openApp }) => {
   const posted: { id: string; body: unknown }[] = [];
@@ -38,6 +38,10 @@ test('every provider has the same switch, and a signed-out one says how to recov
     const sw = group.getByRole('switch', { name: `Exact ${name} limits` });
     await expect(sw).toBeVisible();
     await expect(sw).toHaveAttribute('aria-checked', 'false');
+    // Before it is turned on, each row says whose app uses the sign-in and what that can risk.
+    await expect(group.getByTestId(`limits-terms-${name.toLowerCase()}`)).toHaveText(
+      `Your ${name} sign-in is used by Noyce, not by ${name}'s own app. The provider may not allow that, and it could affect your account. Without this, Noyce estimates your limits.`,
+    );
   }
   await expect(group.getByText('Off', { exact: true })).toHaveCount(3);
 

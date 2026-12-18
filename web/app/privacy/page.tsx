@@ -157,7 +157,9 @@ export default function Page() {
         <h2>Other network requests</h2>
         <ul>
           <li><strong>Update check, on by default:</strong> at start-up and every six hours the desktop reads the update manifest from noyce.dev. Updates download from noyce.dev or GitHub. Turn it off in Settings or set <code>NOYCE_AUTO_UPDATE=0</code>.</li>
-          <li><strong>Exact Claude limits, off by default:</strong> after <code>noyce limits enable claude</code>, Noyce sends your Claude Code sign-in token to Anthropic every five minutes to read your usage limits. Nothing goes anywhere else.</li>
+          <li><strong>Exact Claude limits, off by default:</strong> after <code>noyce limits enable claude</code>, Noyce sends your Claude Code sign-in token to Anthropic every minute to read your usage limits. Nothing goes anywhere else.</li>
+          <li><strong>Exact Codex limits, off by default:</strong> after <code>noyce limits enable codex</code>, Noyce sends your Codex sign-in token to OpenAI (chatgpt.com) every minute to read your usage limits. Nothing goes anywhere else.</li>
+          <li>With either one on, Noyce, not the agent&apos;s own app, uses your sign-in. The provider may not allow that, and it could affect your account. Without it, Noyce estimates your limits.</li>
           <li><strong>Price list, when you ask:</strong> refreshing model prices downloads a public price file from GitHub.</li>
           <li><strong>Containers and Kubernetes, while the Running page is open:</strong> every 10 seconds Noyce lists running containers with <code>docker</code> (or Podman) and pods with <code>kubectl</code> in its current context, and stops a container only when you press Stop and confirm. When <code>DOCKER_HOST</code>, a Docker context, a Podman connection or the kubectl context points at another computer or a cloud cluster, that is what Noyce contacts. On SSH machines, the same tools run there.</li>
           <li><strong>Problem reports, when you send one:</strong> see <a href="#reports">Reports you send</a>.</li>

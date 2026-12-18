@@ -18,7 +18,7 @@ import {
   type OfflineScope,
 } from './offline-history';
 import { attachmentPreviewKind } from '../shell/sources';
-import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, projectTotals, reportCost, type ProjectReportRow, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { diffStats } from './local';
 import { drafts } from '../ui/drafts';
 import { mergeSnapshotChats } from './snapshot-chats';
@@ -35,9 +35,9 @@ type Snapshot = {
   active_profile_name?: string;
   sessions?: RawSession[];
   waiting?: { id?: string; agent?: string; session_id?: string; host_name?: string; profile_name?: string; remaining_secs?: number }[];
-  projects_by_timeline?: Record<string, { name: string; sessions: number; total_tokens?: number | null; cost_usd?: number | null }[] | undefined>;
+  projects_by_timeline?: Record<string, ProjectReportRow[] | undefined>;
   quota?: (RawWindow & { provider: string; plan?: string | null; state?: string; expired?: boolean; used_pct?: number | null })[];
-  timelines?: Record<string, { total_tokens?: number; total_cost_usd?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number }[] } | undefined>;
+  timelines?: Record<string, { total_tokens?: number; total_cost_usd?: number; priced_turns?: number; unpriced_turns?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number; priced_turns?: number; unpriced_turns?: number }[] } | undefined>;
   activity_heatmap?: { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
   roi_by_timeline?: Record<string, { roi_by_provider?: { provider: string; plan_usd: number; monthly_plan_usd?: number; multiplier: number }[] }>;
 };
@@ -512,7 +512,7 @@ export class AccountSource implements Source {
 
   async today(): Promise<Today> {
     const t = (await this.snap()).timelines?.today || {};
-    return { tokens: t.total_tokens ?? 0, costUsd: t.total_cost_usd ?? 0, basis: (t.cost_basis || 'estimated') as Trust };
+    return { tokens: t.total_tokens ?? 0, ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis) };
   }
 
   async userName(): Promise<string | null> {
@@ -863,22 +863,20 @@ export class AccountSource implements Source {
   async insights(range: Range): Promise<Insights> {
     const s = await this.snap();
     const t = s.timelines?.[range === 'all' ? 'all' : range] || {};
-    const basis = (t.cost_basis || 'estimated') as Trust;
     const roi = new Map((s.roi_by_timeline?.[range]?.roi_by_provider || []).map((r) => [r.provider, r]));
     // Desktops from 1.4.1 send the real per-range totals; older ones only the newest sessions.
     const reported = s.projects_by_timeline?.[range === 'all' ? 'all' : range];
-    const projects = projectTotals(reported || (s.sessions || []).map((row) => ({ name: row.project_name || 'No project', sessions: 1, total_tokens: row.total_tokens, cost_usd: row.total_cost_usd })));
+    const projects = projectTotals(reported || (s.sessions || []).map((row) => ({ name: row.project_name || 'No project', sessions: 1, total_tokens: row.total_tokens, cost_usd: row.total_cost_usd, priced_turns: row.priced_turns, unpriced_turns: row.unpriced_turns })));
     return {
       tokens: t.total_tokens ?? 0,
-      costUsd: t.total_cost_usd ?? 0,
-      basis,
+      ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis),
       cacheSavedUsd: t.total_cache_savings_usd ?? 0,
       days: (s.activity_heatmap?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
       activeDays: s.activity_heatmap?.stats.active_days ?? 0,
       streak: s.activity_heatmap?.stats.current_streak ?? 0,
       agents: (t.providers || []).map((p) => {
         const r = roi.get(p.provider);
-        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
+        return { name: p.provider, ...reportCost(p.total_cost_usd, p.priced_turns, p.unpriced_turns), planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
       }),
       projects,
     };

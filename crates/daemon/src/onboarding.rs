@@ -363,7 +363,7 @@ fn limits_step(inputs: &Inputs<'_>) -> Step {
         },
         (true, false) => Step {
             state: StepState::Waiting,
-            note: "Enabled; waiting for the first reading (polled every 5 minutes)".into(),
+            note: "Enabled; waiting for the first reading (polled every minute)".into(),
             ..base
         },
         (false, false) => Step {

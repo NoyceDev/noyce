@@ -383,7 +383,7 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Side chat.** Select text in a reply and ask a question in a side chat without disturbing the main one.
 - **Activity feed.** One feed of what agents did, across worktrees, with the items that need you at the top.
 - **Browser pane and Annotate.** In the desktop app, pin notes on a page and send them with a screenshot and the element code to the agent.
-- **Remote hosts.** Enroll a headless host with `noyce host`, or add SSH machines under Settings > Machines.
+- **Remote hosts.** Sign a headless host in with `noyce account login` and enroll it with `noyce host`, or add SSH machines under Settings > Machines.
 - **The `noyce` CLI.** Script worktrees, sessions, workers, schedules and the browser.
 - **Question cards and plan mode.** Answer a Claude Code or Codex question on a card, on the desktop or your phone. A Plan mode toggle appears for agents that have one.
 - **Every slash command.** Type `/` to list the agent's own commands. Commands that need the agent's own screen open in its terminal, with an Open in terminal button.

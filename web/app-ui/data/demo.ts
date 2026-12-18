@@ -518,9 +518,9 @@ export class DemoSource implements Source {
         { name: 'Antigravity', costUsd: 24.6 * scale, basis: 'estimated', planUsd: 0, multiplier: null },
       ],
       projects: [
-        { name: 'storefront', chats: 38, tokens: Math.round(260_000_000 * scale), costUsd: 198.2 * scale },
-        { name: 'infra', chats: 14, tokens: Math.round(98_000_000 * scale), costUsd: 77.4 * scale },
-        { name: 'docs-site', chats: 9, tokens: Math.round(54_000_000 * scale), costUsd: 43 * scale },
+        { name: 'storefront', chats: 38, tokens: Math.round(260_000_000 * scale), costUsd: 198.2 * scale, basis: 'estimated' },
+        { name: 'infra', chats: 14, tokens: Math.round(98_000_000 * scale), costUsd: 77.4 * scale, basis: 'estimated' },
+        { name: 'docs-site', chats: 9, tokens: Math.round(54_000_000 * scale), costUsd: 43 * scale, basis: 'estimated' },
       ],
     };
   }
