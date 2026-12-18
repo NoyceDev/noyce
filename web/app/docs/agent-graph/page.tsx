@@ -27,7 +27,7 @@ export default function Page() {
         <ul>
           <li>{"Task: what started the chat. Your first request, a scheduled task, a bot request from Slack, GitHub or Linear, a linked Jira issue, a worker's task or a plan step."}</li>
           <li>{"Chat: the conversation, with its folder. Open chat, Open changes and any pull request link are here."}</li>
-          <li>{"Agent session: one agent and model the chat ran on, with rolled-up counts for turns, tool calls, skills, MCP calls, files changed, duration and cost (with trust label). When a chat switches agents, for example from Claude Code to Codex, the sessions are joined by a petrol line that says when it switched and, when Noyce recorded one, why (limit reached)."}</li>
+          <li>{"Agent session: one agent and model the chat ran on, with rolled-up counts for turns, tool calls, skills, MCP calls, files changed, duration and cost (an estimate is shown with a ~). When a chat switches agents, for example from Claude Code to Codex, the sessions are joined by a petrol line that says when it switched and, when Noyce recorded one, why (limit reached)."}</li>
           <li>{"Permission request: the agent is waiting for your yes or no. Its line is dashed, and its details have Approve and Deny."}</li>
           <li>{"Subagent: a helper the agent started under a session. More than five subagents collapse into one node while failed or waiting ones stay visible."}</li>
           <li>{"Worker: a job this chat handed to another agent. Open its chat or its own graph from the card."}</li>
