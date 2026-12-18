@@ -56,3 +56,11 @@ test('no retired product descriptions or names in user-facing files', () => {
   const hits = tracked.filter((file) => retired.test(read(file)));
   assert.deepEqual(hits, [], 'Use "Noyce" and branding.description instead');
 });
+
+test('packages and store manifests declare the Apache-2.0 license', () => {
+  for (const file of ['npm/noyce/package.json', 'apps/desktop/forge.config.cjs', 'pkg/homebrew/noyce.rb', 'pkg/scoop/noyce.json', 'pkg/winget/noyce.yaml', 'pkg/aur/PKGBUILD']) {
+    assert.match(read(file), /license\W{1,5}Apache-2\.0/i, `${file} does not declare Apache-2.0`);
+  }
+  const tracked = execFileSync('git', ['ls-files', 'Cargo.toml', 'crates/*/Cargo.toml', 'pkg', 'npm', 'apps/desktop', 'mobile/package.json'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
+  assert.deepEqual(tracked.filter((file) => /BUSL|Business Source License/i.test(read(file))), [], 'Noyce is Apache-2.0, not BUSL');
+});

@@ -5,7 +5,7 @@
   "version": "PLACEHOLDER",
   "description": "Noyce, the open-source Agentic Development Environment",
   "homepage": "https://noyce.dev",
-  "license": "BUSL-1.1",
+  "license": "Apache-2.0",
   "architecture": {
     "64bit": {
       "url": "https://github.com/NoyceDev/noyce/releases/download/vPLACEHOLDER/Noyce-vPLACEHOLDER-windows-x64.zip",
