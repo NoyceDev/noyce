@@ -7277,7 +7277,13 @@ mod remote_sharing_tests {
             json!({"type":"workspaces","path":project.join("src").to_string_lossy()}),
         )
         .await;
-        assert_eq!(sub["parent"], json!(project_text));
+        // The listing names folders by their real path (a short Windows name or macOS
+        // `/var` link resolved), and that spelling is still the known project.
+        let real_project =
+            noyce_platform::workspaces::display_path(&project.canonicalize().expect("real"));
+        assert_eq!(sub["parent"], json!(real_project));
+        let up = remote(&db, json!({"type":"workspaces","path":real_project})).await;
+        assert_eq!(up["type"], "workspaces", "{up}");
         for outside in [dir.path().to_string_lossy().into_owned(), "/".to_owned()] {
             let reply = remote(&db, json!({"type":"workspaces","path":outside})).await;
             assert!(
