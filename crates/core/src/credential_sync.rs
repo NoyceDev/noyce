@@ -204,7 +204,7 @@ pub enum Step {
     Idle,
     /// A newer version is sealed for this host: write it here.
     Pull,
-    /// A newer version exists but nothing is sealed for this host yet.
+    /// A newer version exists but nothing is sealed for this host yet, and nothing was renewed here.
     Wait,
     /// Publish this host's sign-in, replacing `expected` (0 when none is published yet).
     Push {
@@ -219,8 +219,9 @@ pub enum Step {
 ///
 /// `local` is the hash of the sign-in on this host, `synced` the `(version, hash)` it last sent or
 /// received. A newer published version wins over a local change (compare-and-swap: the first
-/// renewal to land is the one every host keeps). Only the host that published a version seals it
-/// again for a newly approved host, so two hosts never take turns re-publishing the same sign-in.
+/// renewal to land is the one every host keeps), unless it is not sealed for this host: a renewal
+/// made here still goes out then. Only the host that published a version seals it again for a
+/// newly approved host, so two hosts never take turns re-publishing the same sign-in.
 #[must_use]
 pub fn plan(
     local: Option<&str>,
@@ -244,6 +245,11 @@ pub fn plan(
             },
             (None, None) if published.mine => Step::Idle,
             _ if published.for_me => Step::Pull,
+            // Nothing sealed here (its sender is not approved on this host, or this host not on
+            // it): a renewal made here still goes out to the hosts that approved this one.
+            (Some(hash), Some((_, last))) if hash != last => Step::Push {
+                expected: published.version,
+            },
             _ => Step::Wait,
         };
     }
@@ -422,5 +428,26 @@ mod tests {
             plan(Some("h1"), Some((5, "h1")), p(2, true, false)),
             Step::Idle
         );
+    }
+
+    #[test]
+    fn a_newer_version_not_sealed_here_does_not_hold_back_a_renewal_here() {
+        // A host approved on some machines only published v4; nothing is sealed for this one.
+        let other = Some(Published {
+            version: 4,
+            mine: false,
+            for_me: false,
+            missing_recipient: false,
+        });
+        // Renewed here since the last sync: it still goes out, replacing v4.
+        assert_eq!(
+            plan(Some("h2"), Some((3, "h1")), other),
+            Step::Push { expected: 4 }
+        );
+        // Not renewed here, or never synced here: wait as before.
+        assert_eq!(plan(Some("h1"), Some((3, "h1")), other), Step::Wait);
+        assert_eq!(plan(Some("h1"), None, other), Step::Wait);
+        // Signed out here after a sync: still left signed out.
+        assert_eq!(plan(None, Some((3, "h1")), other), Step::SignedOutHere);
     }
 }
