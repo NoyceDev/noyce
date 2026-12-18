@@ -953,6 +953,36 @@ pub fn keep_handles_private() {
 #[cfg(not(target_os = "windows"))]
 pub fn keep_handles_private() {}
 
+/// Points this process's standard error, and what programs it starts later inherit, at the null
+/// device. A session host's stderr is its startup log, which the daemon reads and deletes once
+/// the host is up; anything written after that would only fill a file nobody can open.
+#[allow(unsafe_code)]
+pub fn silence_stderr() {
+    #[cfg(unix)]
+    if let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: both descriptors are open; dup2 atomically replaces descriptor 2, and `null`
+        // is closed when dropped, leaving descriptor 2 pointing at /dev/null.
+        unsafe {
+            libc::dup2(null.as_raw_fd(), libc::STDERR_FILENO);
+        }
+    }
+    #[cfg(windows)]
+    if let Ok(null) = std::fs::OpenOptions::new().write(true).open("NUL") {
+        use std::os::windows::io::IntoRawHandle as _;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetStdHandle(std_handle: u32, handle: isize) -> i32;
+        }
+        const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4; // (DWORD)-12
+        // SAFETY: the handle is open and owned from here on (never closed, as standard handles
+        // are not); Rust looks the standard error handle up on every write.
+        unsafe {
+            SetStdHandle(STD_ERROR_HANDLE, null.into_raw_handle() as isize);
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn windows_focus_prelude() -> &'static str {
     r#"$ErrorActionPreference='Stop'; Add-Type 'using System; using System.Runtime.InteropServices; public class NoyceFocus { [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int command); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }'; $shell=New-Object -ComObject WScript.Shell; $focus={ param([int]$targetId) $window=Get-Process -Id $targetId -ErrorAction SilentlyContinue; if(!$window -or $window.MainWindowHandle -eq 0){return $false}; if([NoyceFocus]::IsIconic($window.MainWindowHandle)){[NoyceFocus]::ShowWindowAsync($window.MainWindowHandle,9)|Out-Null}; $null=$shell.AppActivate($targetId); [NoyceFocus]::SetForegroundWindow($window.MainWindowHandle)|Out-Null; return ([NoyceFocus]::GetForegroundWindow() -eq $window.MainWindowHandle) }; "#
@@ -1266,6 +1296,46 @@ pub fn reap_in_background(mut child: std::process::Child) {
 
 #[cfg(test)]
 mod tests {
+    /// After a session host is up its startup log is deleted, so what it (or a program it starts)
+    /// writes to stderr afterwards must go nowhere instead of filling that hidden file.
+    #[test]
+    fn stderr_goes_nowhere_once_silenced() {
+        const CHILD: &str = "NOYCE_SILENCE_STDERR_TEST";
+        if std::env::var_os(CHILD).is_some() {
+            eprintln!("before");
+            super::silence_stderr();
+            eprintln!("after");
+            let mut shell = if cfg!(windows) {
+                let mut c = std::process::Command::new("cmd");
+                c.args(["/c", "echo child-after 1>&2"]);
+                c
+            } else {
+                let mut c = std::process::Command::new("sh");
+                c.args(["-c", "echo child-after >&2"]);
+                c
+            };
+            let _ = shell.status();
+            return;
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        let log = dir.path().join("start.log");
+        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "tests::stderr_goes_nowhere_once_silenced",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&log).expect("log"))
+            .status()
+            .expect("child");
+        assert!(status.success());
+        let text = std::fs::read_to_string(&log).expect("read");
+        assert!(text.contains("before"), "{text}");
+        assert!(!text.contains("after"), "{text}");
+    }
+
     #[test]
     fn relay_launches_all_three_supported_agents_and_rejects_others() {
         assert_eq!(super::relay_launch_agent("claude"), Some("claude"));

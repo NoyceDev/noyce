@@ -92,10 +92,13 @@ pub(crate) async fn probe_unattended_with_env(
     let Some((program, args)) = status_args(provider) else {
         return Probe::Unknown;
     };
-    let command = check_command_with_env(program, args, repo, env_overrides);
-    tokio::task::spawn_blocking(move || run_check(command))
-        .await
-        .unwrap_or(Probe::Unknown)
+    // Building a WSL check may scan the distro (`wsl.exe`), so it is built off the async workers.
+    let (repo, env_overrides) = (repo.to_owned(), env_overrides.to_vec());
+    tokio::task::spawn_blocking(move || {
+        run_check(check_command_with_env(program, args, &repo, &env_overrides))
+    })
+    .await
+    .unwrap_or(Probe::Unknown)
 }
 
 /// Probes `provider`'s sign-in status in `repo` under the default environment without sending a

@@ -143,6 +143,62 @@ for (const width of [1200, 390]) {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
   });
 
+  test(`Running page shows each SSH machine's containers and pods and stops there with confirmation at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1300 });
+    const requests: Record<string, unknown>[] = [];
+    await page.route(`${origin}/**`, route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/') return route.fulfill({ path: path.join(assets, 'app-ui.html') });
+      if (url.pathname === '/app/app.js') return route.fulfill({ path: path.join(assets, 'app-ui.js') });
+      if (url.pathname === '/app/app.css') return route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css') });
+      if (url.pathname === '/api/v1/sessions') return route.fulfill({ json: { sessions: [] } });
+      if (url.pathname === '/api/v1/command') {
+        const request = route.request().postDataJSON();
+        requests.push(request);
+        if (request.type === 'running_container_stop') return route.fulfill({ json: { type: 'running_container_stop', id: request.id, name: 'shop_web_1' } });
+        if (request.type === 'running') return route.fulfill({ json: {
+          type: 'running', observed_at: '2026-12-18T02:00:00Z', chats: [],
+          docker: { available: true, trust: 'exact', containers: [] },
+          kubernetes: { available: false, pods: [], trust: 'unknown', notice: 'kubectl is not installed on this computer, or Noyce cannot find it on the PATH.' },
+          machines: [
+            { id: 'vm', name: 'Lab VM',
+              docker: { available: true, trust: 'exact', containers: [
+                { id: '5e6f7a8b9c0d', name: 'shop_web_1', image: 'node:22', state: 'running', status: 'Up 2 minutes', ports: ['0.0.0.0:3000->3000/tcp'], project: 'shop', engine: 'ssh:vm', stoppable: true, trust: 'exact' },
+                { id: '0a1b2c3d4e5f', name: 'by_hand', image: 'redis', state: 'running', status: 'Up 1 hour', ports: [], engine: 'ssh:vm', stoppable: false, trust: 'exact' },
+              ] },
+              kubernetes: { available: true, trust: 'exact', context: 'k3s-lab', pods: [
+                { name: 'api-7c9d', namespace: 'shop', phase: 'Running', ready_containers: 1, total_containers: 1, restarts: 0, status_text: 'Running', trust: 'exact' },
+              ] } },
+            { id: 'off', name: 'Old box',
+              docker: { available: false, containers: [], trust: 'unknown', notice: 'Old box did not answer within 12 seconds. Check that the machine is on and your network or VPN works, then try again.' },
+              kubernetes: { available: false, pods: [], trust: 'unknown', notice: 'Old box did not answer within 12 seconds. Check that the machine is on and your network or VPN works, then try again.' } },
+          ],
+        } });
+        return route.fulfill({ json: { type: request.type } });
+      }
+      return route.fulfill({ status: 404 });
+    });
+    await page.goto(`${origin}/#/running`);
+    const main = page.getByRole('main', { name: 'Running' });
+    const vm = main.getByRole('region', { name: 'On Lab VM' });
+    await expect(vm.getByText('shop_web_1')).toBeVisible();
+    await expect(vm.getByText('Compose project shop')).toBeVisible();
+    await expect(vm.getByText(/Context k3s-lab\./)).toBeVisible();
+    await expect(vm.getByText('api-7c9d')).toBeVisible();
+    // A machine that does not answer says so; it never reads as empty.
+    const off = main.getByRole('region', { name: 'On Old box' });
+    await expect(off.getByText('did not answer within 12 seconds').first()).toBeVisible();
+    await expect(off.getByText('No running containers.')).toHaveCount(0);
+    // Stop only for the project's container, after confirmation, sent to that machine.
+    await expect(main.getByRole('button', { name: /^Stop / })).toHaveCount(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+    await vm.getByRole('button', { name: 'Stop shop_web_1' }).click();
+    await page.getByRole('alertdialog', { name: 'Stop shop_web_1?' }).getByRole('button', { name: 'Stop container' }).click();
+    await expect(main.getByText('Stopped shop_web_1.')).toBeVisible();
+    expect(requests.find(r => r.type === 'running_container_stop')).toMatchObject({ id: '5e6f7a8b9c0d', engine: 'ssh:vm' });
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  });
+
   test(`Running page says Docker and kubectl are missing instead of showing zero at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 840 });
     await page.route(`${origin}/**`, route => {

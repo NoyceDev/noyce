@@ -373,7 +373,7 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "SSH hosts",
             &["hosts you add"],
-            "Chats, workspaces, port forwards and repository clones, scheduled tasks you run there, and sign-in sync copies for the machines you turn it on for, through your own ssh command.",
+            "Chats, workspaces, port forwards and repository clones, scheduled tasks you run there, the containers the Running page lists, and sign-in sync copies for the machines you turn it on for, through your own ssh command.",
             Use::OnRequest,
         ),
     ]

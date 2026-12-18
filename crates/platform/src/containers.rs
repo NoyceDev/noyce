@@ -164,15 +164,28 @@ pub fn collect_docker_snapshot(timeout: Duration) -> DockerSnapshot {
 
 #[cfg(windows)]
 fn wsl_docker_snapshot(timeout: Duration) -> Option<DockerSnapshot> {
+    // Each running distro is asked directly: the shared agent scan looks only for agent CLIs.
+    merge_engines(&crate::wsl::running_distros_recent(), |engine| {
+        let mut cmd = docker_command(engine);
+        cmd.args(["ps", "--no-trunc", "--format", "json"]);
+        collect_docker_with_cmd(&mut cmd, timeout)
+    })
+}
+
+/// The containers of every distro whose `docker` answered, each tagged `wsl:<distro>`; `None`
+/// when none did. Docker Desktop's own distros are skipped: the Windows CLI already serves them.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn merge_engines(
+    distros: &[String],
+    collect: impl Fn(&str) -> DockerSnapshot,
+) -> Option<DockerSnapshot> {
     let mut merged: Option<DockerSnapshot> = None;
-    for distro in crate::wsl::distros_with_cli("docker") {
+    for distro in distros {
         if distro.starts_with("docker-desktop") {
             continue;
         }
         let engine = format!("wsl:{distro}");
-        let mut cmd = docker_command(&engine);
-        cmd.args(["ps", "--no-trunc", "--format", "json"]);
-        let mut snapshot = collect_docker_with_cmd(&mut cmd, timeout);
+        let mut snapshot = collect(&engine);
         if !snapshot.available {
             continue;
         }
@@ -288,10 +301,7 @@ fn collect_k8s_from(kubectl: &str, timeout: Duration) -> K8sSnapshot {
         }
     };
     if context.is_empty() {
-        return K8sSnapshot::unavailable(
-            None,
-            "kubectl has no current context, so there is no cluster to show. Pick one with kubectl config use-context.",
-        );
+        return K8sSnapshot::unavailable(None, noyce_core::containers::NO_KUBE_CONTEXT);
     }
     let mut cmd = background_command(kubectl);
     // One argument, so a context name can never be read as another flag.
@@ -356,6 +366,41 @@ fn collect_k8s_with_cmd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Docker inside WSL is asked for in every running distro, not looked up in the agent scan
+    /// (which never lists `docker`); a distro without a working `docker` is skipped.
+    #[test]
+    fn docker_is_asked_in_every_running_distro() {
+        assert!(!noyce_core::agent_cli::scan_programs().any(|p| p == "docker"));
+        let distros = ["Ubuntu", "docker-desktop", "Debian", "Alpine"].map(str::to_owned);
+        let asked = std::sync::Mutex::new(Vec::new());
+        let merged = merge_engines(&distros, |engine| {
+            asked.lock().unwrap().push(engine.to_owned());
+            if engine == "wsl:Debian" {
+                return DockerSnapshot::unavailable("not installed");
+            }
+            let mut snap = DockerSnapshot::unavailable("");
+            snap.available = true;
+            snap.notice = None;
+            snap.containers = parse_docker_ps_json(
+                r#"{"ID":"abc123","Names":"web","Image":"nginx","State":"running","Status":"Up"}"#,
+            )
+            .unwrap();
+            snap
+        })
+        .expect("containers");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            ["wsl:Ubuntu", "wsl:Debian", "wsl:Alpine"]
+        );
+        let engines: Vec<_> = merged
+            .containers
+            .iter()
+            .map(|c| c.engine.as_str())
+            .collect();
+        assert_eq!(engines, ["wsl:Ubuntu", "wsl:Alpine"]);
+        assert!(merge_engines(&[], |_| unreachable!()).is_none());
+    }
 
     #[test]
     fn missing_binary_returns_not_found() {

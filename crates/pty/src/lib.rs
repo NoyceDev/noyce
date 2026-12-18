@@ -1925,6 +1925,10 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         first_input_at: None,
     };
     save_session_record(&record)?;
+    // Started: the daemon now deletes the startup log this host's stderr writes to.
+    if std::env::args().nth(1).as_deref() == Some("pty-host") {
+        noyce_platform::silence_stderr();
+    }
 
     let last_ctrl_c = Arc::new(Mutex::new(None));
     let final_screen = Arc::clone(&scrollback);
@@ -3507,7 +3511,7 @@ async fn wait_for_host(
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(150)).await;
         if let Ok(record) = load_session_record(session_id) {
-            // The host keeps writing to the open file; only its name goes.
+            // The host points its stderr at the null device once its record is written.
             let _ = fs::remove_file(&startup_log);
             // Waited for once it ends, so a finished host leaves no zombie in the daemon.
             noyce_platform::reap_in_background(child);

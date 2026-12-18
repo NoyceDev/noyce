@@ -302,7 +302,7 @@ impl Refresher {
         dir: &Path,
         now_ms: i64,
         now: std::time::Instant,
-        command: impl FnOnce() -> std::process::Command,
+        command: impl FnOnce() -> std::process::Command + Send + 'static,
         timeout: Duration,
     ) -> bool {
         let Some(expires_ms) = claude_oauth_in(dir).ok().map(|oauth| {
@@ -328,9 +328,9 @@ impl Refresher {
             return false;
         }
         self.last_attempt = Some(now);
-        let command = command();
+        // Building a WSL command may scan the distro (`wsl.exe`), so it is built off the workers.
         let refreshed =
-            match tokio::task::spawn_blocking(move || run_hidden(command, timeout)).await {
+            match tokio::task::spawn_blocking(move || run_hidden(command(), timeout)).await {
                 Ok(Ok(())) => true,
                 Ok(Err(reason)) => {
                     tracing::warn!("Claude sign-in refresh failed: {reason}");
@@ -1378,10 +1378,13 @@ mod tests {
         std::fs::read_to_string(dir.join("marker.txt")).map_or(0, |text| text.lines().count())
     }
 
-    fn command(path: &std::path::Path) -> std::process::Command {
-        let mut command = std::process::Command::new(path);
-        command.args(["auth", "status"]);
-        command
+    fn command(path: &std::path::Path) -> impl FnOnce() -> std::process::Command + Send + 'static {
+        let path = path.to_owned();
+        move || {
+            let mut command = std::process::Command::new(path);
+            command.args(["auth", "status"]);
+            command
+        }
     }
 
     const NOW_MS: i64 = 1_000_000_000_000;
@@ -1398,7 +1401,7 @@ mod tests {
                 dir.path(),
                 NOW_MS,
                 std::time::Instant::now(),
-                || command(&cli),
+                command(&cli),
                 Duration::from_secs(20),
             )
             .await;
@@ -1421,7 +1424,7 @@ mod tests {
                     dir.path(),
                     NOW_MS,
                     now,
-                    || command(&cli),
+                    command(&cli),
                     Duration::from_secs(20)
                 )
                 .await
@@ -1434,7 +1437,7 @@ mod tests {
                     dir.path(),
                     NOW_MS,
                     now,
-                    || command(&cli),
+                    command(&cli),
                     Duration::from_secs(20)
                 )
                 .await
@@ -1455,7 +1458,7 @@ mod tests {
                     dir.path(),
                     NOW_MS,
                     at,
-                    || command(&cli),
+                    command(&cli),
                     Duration::from_secs(20),
                 )
                 .await
@@ -1479,7 +1482,7 @@ mod tests {
                 dir.path(),
                 NOW_MS,
                 now,
-                || command(&cli),
+                command(&cli),
                 Duration::from_millis(500),
             )
             .await;
@@ -1491,7 +1494,7 @@ mod tests {
                     dir.path(),
                     NOW_MS,
                     now,
-                    || command(&cli),
+                    command(&cli),
                     Duration::from_millis(500)
                 )
                 .await
@@ -1510,7 +1513,7 @@ mod tests {
                     dir.path(),
                     NOW_MS,
                     now,
-                    || command(&missing),
+                    command(&missing),
                     Duration::from_secs(5)
                 )
                 .await
@@ -1522,7 +1525,7 @@ mod tests {
                     dir.path(),
                     NOW_MS,
                     now,
-                    || command(&missing),
+                    command(&missing),
                     Duration::from_secs(5)
                 )
                 .await

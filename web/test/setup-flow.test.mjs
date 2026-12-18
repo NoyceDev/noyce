@@ -67,6 +67,9 @@ test('setup opens while it was never finished and no agent can start a chat, wha
   // One agent usable, or no answer: the usual rules.
   assert.deepEqual(decideGate({ saved: null, noyceUsed: true, legacy: true, usable: true }), { open: false, mode: 'existing' });
   assert.deepEqual(decideGate({ saved: null, noyceUsed: true, legacy: false, usable: null }), { open: false, mode: 'existing' });
+  // A place the desktop could not read (a stopped WSL distro after a reboot, a machine never
+  // tested) is unknown: setup the person closed stays closed.
+  assert.deepEqual(decideGate({ saved: { ...saved, closed: true }, noyceUsed: true, legacy: false, usable: null }), { open: false, mode: 'returning' });
 });
 
 test('with no agent that can start a chat anywhere chats run, setup opens on the agents step at most once a day', () => {

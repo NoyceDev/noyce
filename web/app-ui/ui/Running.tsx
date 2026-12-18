@@ -13,7 +13,8 @@ type Pod = { name: string; namespace: string; ready_containers: number; total_co
   restarts: number; status_text: string; age_seconds?: number };
 type Docker = { available: boolean; containers: Container[]; notice?: string };
 type Kubernetes = { available: boolean; context?: string; pods: Pod[]; notice?: string };
-type Snapshot = { chats: RunningChat[]; observedAt: string; docker?: Docker; kubernetes?: Kubernetes };
+type Machine = { id: string; name: string; docker: Docker; kubernetes: Kubernetes };
+type Snapshot = { chats: RunningChat[]; observedAt: string; docker?: Docker; kubernetes?: Kubernetes; machines: Machine[] };
 
 const UNAVAILABLE = 'Running status unavailable. Refresh to retry.';
 
@@ -25,7 +26,50 @@ function groups<T>(items: T[], key: (item: T) => string): [string, T[]][] {
 
 const age = (seconds?: number) => (seconds == null ? '' : `${formatElapsedSeconds(seconds)} old`);
 
-/** What runs on this computer. Attribution, job lifecycle and which containers may stop are decided in Rust. */
+type Heading = 'h3' | 'h4';
+
+/** One place's containers, grouped by Compose project. Which ones may stop is decided in Rust. */
+function DockerList({ docker, onStop, H }: { docker?: Docker; onStop: (c: Container) => void; H: Heading }) {
+  if (!docker) return <p className="faint small">Not checked.</p>;
+  if (!docker.available) return <p className="faint small">{docker.notice || 'Docker status unknown.'}</p>;
+  if (docker.containers.length === 0) return <p className="faint small">No running containers.</p>;
+  return <>
+    {groups(docker.containers, c => c.project ?? '').map(([project, list]) => <div key={project} className="running-group">
+      <H>{project ? `Compose project ${project}` : 'Not in a Compose project'}</H>
+      <ul>{list.map(c => <li key={`${c.engine ?? ''}:${c.id}`}>
+        <div className="running-what"><span className="running-name">{c.name}</span><span className="faint small ellipsis">{c.image}</span></div>
+        <div className="running-meta faint small">
+          <span>{c.status}</span>{c.age_seconds != null && <span>{age(c.age_seconds)}</span>}
+          {c.engine?.startsWith('wsl:') && <span>WSL: {c.engine.slice(4)}</span>}
+          {c.ports.map(p => <code key={p}>{p}</code>)}
+        </div>
+        {c.stoppable && <button type="button" className="btn sm outline" aria-label={`Stop ${c.name}`} onClick={() => onStop(c)}>Stop</button>}
+      </li>)}</ul>
+    </div>)}
+    <p className="faint small">Stop is offered only for containers one of your projects started (Compose, Dev Containers or Supabase CLI in a project folder).</p>
+  </>;
+}
+
+/** One place's pods in kubectl's current context, grouped by namespace. Read only. */
+function PodList({ kube, H }: { kube?: Kubernetes; H: Heading }) {
+  if (!kube) return <p className="faint small">Not checked.</p>;
+  if (!kube.available) return <p className="faint small">{kube.notice || 'Kubernetes status unknown.'}</p>;
+  return <>
+    <p className="faint small">{kube.context ? `Context ${kube.context}.` : "kubectl's current context."} Read only: Noyce does not stop or delete pods.</p>
+    {kube.pods.length === 0 ? <p className="faint small">No pods.</p> : groups(kube.pods, p => p.namespace).map(([namespace, list]) => <div key={namespace} className="running-group">
+      <H>Namespace {namespace}</H>
+      <ul>{list.map(p => <li key={p.name}>
+        <div className="running-what"><span className="running-name">{p.name}</span></div>
+        <div className="running-meta faint small">
+          <span>{p.status_text}</span><span>{p.ready_containers}/{p.total_containers} ready</span>
+          {p.restarts > 0 && <span>{p.restarts} restarts</span>}{p.age_seconds != null && <span>{age(p.age_seconds)}</span>}
+        </div>
+      </li>)}</ul>
+    </div>)}
+  </>;
+}
+
+/** What runs on this computer and the SSH machines chats run on. Attribution, job lifecycle and which containers may stop are decided in Rust. */
 export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (id: string) => void }) {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [error, setError] = useState('');
@@ -45,7 +89,8 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
         if (stopped) return;
         if (!Array.isArray(reply.chats)) throw new Error(typeof reply.message === 'string' ? reply.message : UNAVAILABLE);
         setSnap({ chats: reply.chats as RunningChat[], observedAt: typeof reply.observed_at === 'string' ? reply.observed_at : '',
-          docker: reply.docker as Docker | undefined, kubernetes: reply.kubernetes as Kubernetes | undefined });
+          docker: reply.docker as Docker | undefined, kubernetes: reply.kubernetes as Kubernetes | undefined,
+          machines: Array.isArray(reply.machines) ? reply.machines as Machine[] : [] });
         setError('');
       } catch (cause) {
         if (stopped) return;
@@ -70,14 +115,13 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
     setRefresh(n => n + 1);
   };
 
-  const docker = snap?.docker;
-  const kube = snap?.kubernetes;
+  const askStop = (c: Container) => { setNotice(''); setStopping(c); };
   return (
     <main className="panel page" aria-labelledby="running-title">
       <div className="page-inner running-page">
         <div className="page-head">
           <div><h1 id="running-title">Running</h1>
-            <p className="set-desc">What is running on this computer: agent jobs, processes and ports, Docker containers and Kubernetes pods. Refreshes every 10 seconds while this page is open.</p></div>
+            <p className="set-desc">What is running on this computer: agent jobs, processes and ports, Docker containers and Kubernetes pods, then the containers and pods on each SSH machine your chats run on. Refreshes every 10 seconds while this page is open.</p></div>
           <button type="button" className="btn outline" onClick={() => setRefresh(n => n + 1)}>Refresh</button>
         </div>
         {notice && <p role="status" className="small">{notice}</p>}
@@ -96,38 +140,19 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
           </section>
           <section className="running-section" aria-labelledby="running-docker">
             <h2 id="running-docker">Docker containers</h2>
-            {!docker ? <p className="faint small">Not checked.</p> : !docker.available ? <p className="faint small">{docker.notice || 'Docker status unknown.'}</p>
-              : docker.containers.length === 0 ? <p className="faint small">No running containers.</p>
-              : groups(docker.containers, c => c.project ?? '').map(([project, list]) => <div key={project} className="running-group">
-                <h3>{project ? `Compose project ${project}` : 'Not in a Compose project'}</h3>
-                <ul>{list.map(c => <li key={`${c.engine ?? ''}:${c.id}`}>
-                  <div className="running-what"><span className="running-name">{c.name}</span><span className="faint small ellipsis">{c.image}</span></div>
-                  <div className="running-meta faint small">
-                    <span>{c.status}</span>{c.age_seconds != null && <span>{age(c.age_seconds)}</span>}
-                    {c.engine?.startsWith('wsl:') && <span>WSL: {c.engine.slice(4)}</span>}
-                    {c.ports.map(p => <code key={p}>{p}</code>)}
-                  </div>
-                  {c.stoppable && <button type="button" className="btn sm outline" aria-label={`Stop ${c.name}`} onClick={() => { setNotice(''); setStopping(c); }}>Stop</button>}
-                </li>)}</ul>
-              </div>)}
-            {docker?.available && docker.containers.length > 0 && <p className="faint small">Stop is offered only for containers one of your projects started (Compose, Dev Containers or Supabase CLI in a project folder).</p>}
+            <DockerList docker={snap.docker} onStop={askStop} H="h3" />
           </section>
           <section className="running-section" aria-labelledby="running-pods">
             <h2 id="running-pods">Kubernetes pods</h2>
-            {!kube ? <p className="faint small">Not checked.</p> : !kube.available ? <p className="faint small">{kube.notice || 'Kubernetes status unknown.'}</p> : <>
-              <p className="faint small">{kube.context ? `Context ${kube.context}.` : "kubectl's current context."} Read only: Noyce does not stop or delete pods.</p>
-              {kube.pods.length === 0 ? <p className="faint small">No pods.</p> : groups(kube.pods, p => p.namespace).map(([namespace, list]) => <div key={namespace} className="running-group">
-                <h3>Namespace {namespace}</h3>
-                <ul>{list.map(p => <li key={p.name}>
-                  <div className="running-what"><span className="running-name">{p.name}</span></div>
-                  <div className="running-meta faint small">
-                    <span>{p.status_text}</span><span>{p.ready_containers}/{p.total_containers} ready</span>
-                    {p.restarts > 0 && <span>{p.restarts} restarts</span>}{p.age_seconds != null && <span>{age(p.age_seconds)}</span>}
-                  </div>
-                </li>)}</ul>
-              </div>)}
-            </>}
+            <PodList kube={snap.kubernetes} H="h3" />
           </section>
+          {snap.machines.map(machine => <section key={machine.id} className="running-section" aria-labelledby={`running-machine-${machine.id}`}>
+            <h2 id={`running-machine-${machine.id}`}>On {machine.name}</h2>
+            <h3 className="running-sub">Containers</h3>
+            <DockerList docker={machine.docker} onStop={askStop} H="h4" />
+            <h3 className="running-sub">Kubernetes pods</h3>
+            <PodList kube={machine.kubernetes} H="h4" />
+          </section>)}
         </>}
       </div>
       {stopping && <Confirm title={`Stop ${stopping.name}?`}

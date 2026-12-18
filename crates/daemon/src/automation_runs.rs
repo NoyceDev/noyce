@@ -974,6 +974,11 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                             let held =
                                 crate::spend_watch::held_limit(&*db.lock().await, &run.session_id);
                             run.status = RunStatus::Completed;
+                            // The screen can show the end before the timed report read comes
+                            // round; the summary is what Runs shows for a machine run.
+                            if run.request.machine_id.is_some() && run.output.is_none() {
+                                run.output = machine_output(db, &run.session_id).await;
+                            }
                             if let Some(limit) = held {
                                 run.status = RunStatus::Stopped;
                                 run.error = Some(format!(
@@ -1124,6 +1129,12 @@ async fn machine_report(
         .ok()?;
     let text = noyce_core::redact::redact_chat_content(String::from_utf8_lossy(&bytes).trim());
     (text.chars().filter(|c| c.is_alphabetic()).count() >= 3).then_some(text)
+}
+
+/// The report of a machine run's agent, read when its screen shows it finished.
+async fn machine_output(db: &Arc<Mutex<Database>>, session_id: &str) -> Option<String> {
+    let (session, _) = crate::ssh_remote::find_session(db, session_id).await?;
+    machine_report(db, session_id, &session.folder).await
 }
 
 /// What the run tick learns about the agent's own session.
@@ -1371,6 +1382,61 @@ async fn end_agent(db: &Mutex<Database>, run: &AutomationRun) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A machine run's agent writes its summary there; when its screen shows the end, the
+    /// summary is read then, so Runs shows it even before the timed read comes round.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_machine_runs_summary_is_read_when_it_finishes() {
+        const CHILD: &str = "NOYCE_MACHINE_OUTPUT_TEST";
+        let Some(folder) = std::env::var_os(CHILD) else {
+            let home = tempfile::tempdir().expect("home");
+            let folder = tempfile::tempdir().expect("folder");
+            let report = folder.path().join(MACHINE_REPORT);
+            std::fs::create_dir_all(report.parent().expect("dir")).expect("dir");
+            std::fs::write(&report, "Fixed the flaky login test.\n").expect("report");
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "automation_runs::tests::a_machine_runs_summary_is_read_when_it_finishes",
+                    "--nocapture",
+                ])
+                .env(CHILD, folder.path())
+                .env("NOYCE_HOME", home.path())
+                .env(
+                    "PATH",
+                    crate::ssh::test_ssh::local_ssh_path(home.path()).expect("ssh"),
+                )
+                .status()
+                .expect("isolated process");
+            assert!(status.success());
+            return;
+        };
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let guard = db.lock().await;
+        guard
+            .conn_execute_pref(
+                "ssh_targets",
+                r#"[{"id":"vm","host":"lab","cwd":"/srv/app","name":"Lab VM"}]"#,
+            )
+            .expect("machine");
+        guard
+            .conn_execute_pref(
+                "ssh_sessions",
+                &json!([{"session_id":"ssh-1","target_id":"vm","agent":"codex",
+                    "folder": folder.to_string_lossy(),"tmux":"noyce-ssh-1","title":"t",
+                    "started_at":"2026-12-18T00:00:00Z","attached_at":"2026-12-18T00:00:00Z",
+                    "state":"connected"}])
+                .to_string(),
+            )
+            .expect("session");
+        drop(guard);
+        assert_eq!(
+            machine_output(&db, "ssh-1").await.as_deref(),
+            Some("Fixed the flaky login test.")
+        );
+        assert_eq!(machine_output(&db, "ssh-unknown").await, None);
+    }
 
     fn request() -> RunRequest {
         RunRequest {
