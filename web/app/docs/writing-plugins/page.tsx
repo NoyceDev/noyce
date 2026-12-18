@@ -3,7 +3,7 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/writing-plugins",
-  "Writing a Noyce Plugin: Manifest and Panel API | Noyce",
+  "Writing a Noyce Plugin: Manifest and Panel API",
   "The noyce-plugin.json reference: fields, themes, prompts, agent presets, panels, permissions and the postMessage API panels use."
 );
 

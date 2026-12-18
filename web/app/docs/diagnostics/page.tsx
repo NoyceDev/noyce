@@ -4,7 +4,7 @@ import { CopyCommand } from "../../components/CopyCommand";
 
 export const metadata = pageMetadata(
   "/docs/diagnostics",
-  "Diagnose Noyce Problems with noyce doctor | Noyce",
+  "Diagnose Noyce Problems with noyce doctor",
   "Run noyce doctor or Settings > Diagnostics to check agent CLIs, sign-in, limit sources, hooks, the daemon and disk space, and list network use."
 );
 

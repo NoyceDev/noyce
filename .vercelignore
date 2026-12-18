@@ -5,7 +5,7 @@ npm/
 # crates/daemon/src/console-react.js from an excluded parent did not survive the upload,
 # and the web prebuild fails without that bundle.
 fixtures/
-workers/
+/workers/
 /docs/
 .agents/
 .github/

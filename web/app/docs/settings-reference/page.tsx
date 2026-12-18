@@ -3,7 +3,7 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/settings-reference",
-  "Noyce Settings Reference: Every Section Explained | Noyce",
+  "Noyce Settings Reference: Every Section Explained",
   "What each Noyce settings section holds, from fallback order and hibernation to agent setup, plugins, attachments, diagnostics and updates."
 );
 

@@ -4,7 +4,7 @@ import { CopyCommand } from "../../components/CopyCommand";
 
 export const metadata = pageMetadata(
   "/docs/handoff-evals",
-  "Handoff Evals: How Much Context Survives an Agent Switch | Noyce",
+  "Handoff Evals: Context That Survives an Agent Switch | Noyce",
   "Run Noyce's handoff evals to score how much of a conversation's goals, files and open tasks reach the next agent. Local sample cases, no quota used."
 );
 

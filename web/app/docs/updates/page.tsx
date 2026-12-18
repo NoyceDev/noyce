@@ -6,7 +6,7 @@ const { facts } = platformFacts;
 
 export const metadata = pageMetadata(
   "/docs/updates",
-  "Update Noyce: Automatic Updates and Checking by Hand | Noyce",
+  "Update Noyce: Automatic Updates and Checking by Hand",
   "How Noyce checks for new versions on Windows, macOS, Linux, npm and Homebrew, verifies Windows downloads, and how to turn automatic updates off."
 );
 

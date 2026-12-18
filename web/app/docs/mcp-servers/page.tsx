@@ -7,7 +7,7 @@ const title = "MCP servers: one list for Claude Code, Codex and Antigravity";
 
 export const metadata = pageMetadata(
   path,
-  "Manage MCP Servers for Claude Code, Codex and Antigravity | Noyce",
+  "MCP Servers for Claude Code, Codex and Antigravity | Noyce",
   "Keep one list of MCP servers in Noyce, add them to each chat's agent, import the servers your agents already use and test them first.",
 );
 

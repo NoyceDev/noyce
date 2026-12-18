@@ -7,7 +7,7 @@ const title = "Jira integration: connect Jira to Claude Code";
 
 export const metadata = pageMetadata(
   path,
-  "Jira Integration: Connect Jira to Claude Code and Codex | Noyce",
+  "Jira Integration for Claude Code and Codex | Noyce",
   "Connect Jira Cloud to Noyce with an Atlassian API token, start agent chats from Jira issues, and move issues when a pull request opens or merges.",
 );
 

@@ -9,7 +9,7 @@ export function pageMetadata(path: string, title: string, description: string, i
   return {
     title: { absolute: title }, description,
     alternates: { canonical: url, types: { "application/rss+xml": [{ url: "/changelog/feed.xml", title: "Noyce changelog" }] } },
-    openGraph: { title, description, url, siteName: "Noyce", type: "website", images },
+    openGraph: { title, description, url, siteName: "Noyce", type: path.startsWith("/docs/") ? "article" : "website", images },
     twitter: { card: "summary_large_image", title, description, images: images.map(image => image.url) },
     robots: { index, follow: index },
   };

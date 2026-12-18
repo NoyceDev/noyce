@@ -9,12 +9,12 @@ export const metadata = pageMetadata("/docs", "Noyce Documentation", "Install No
 const docsJsonLd = {
   "@context": "https://schema.org",
   "@type": "TechArticle",
-  headline: "noyce Technical Documentation and Architecture Guide",
+  headline: `${branding.productName} Technical Documentation and Architecture Guide`,
   description:
     "Manual for running Claude Code, Codex and Antigravity with Noyce: setup, switching, phone control, CLI usage and REST API.",
   author: {
     "@type": "Organization",
-    name: "noyce",
+    name: branding.productName,
     url: branding.baseUrl,
   },
   dependencies: "Windows (x64 & ARM64), macOS (arm64 & x86_64), and Linux (x86_64 & arm64)",
@@ -332,20 +332,20 @@ export default function DocsPage() {
           {/* Pricing and quota remain in the local Rust engine. */}
           <section id="pricing-engine" className="sp-docs-section mb-14 scroll-mt-24">
             <h2>Cost and trust</h2>
-            <p>Noyce calculates token costs, cache savings and quota usage locally. Costs use the rate catalog available on your desktop; unpriced usage is identified separately.</p>
+            <p>Noyce calculates token costs, cache savings and quota usage locally. Costs use the rate catalog available on your desktop; usage on a model with no known rate is left out of the cost.</p>
             <h3>Reading model and pricing labels</h3>
             <dl className="sp-docs-label-list">
               <div><dt>Frontier</dt><dd>A model family or capability tier label. It is not a price or a measurement-confidence level.</dd></div>
               <div><dt>Tiered</dt><dd>The provider rate depends on a tier or request conditions such as context length, volume, or service level. A rate-based cost remains estimated unless usage is reconciled against an API or invoice.</dd></div>
-              <div><dt>Exact</dt><dd>In a provider pricing catalog, the rate is listed by the provider for the named model and conditions. In Noyce&apos;s live views, <code>EXACT</code> separately means the measurement came directly from an exact local record or provider limit response.</dd></div>
+              <div><dt>Exact</dt><dd>In a provider pricing catalog, the rate is listed by the provider for the named model and conditions. It does not make a cost in Noyce exact: a rate-based cost is an estimate and is shown with a ~.</dd></div>
             </dl>
-            <div className="sp-docs-trust-grid" aria-label="Measurement trust levels">
-              <div><strong>EXACT</strong><p>Measured from local usage records or an exact provider limit response.</p></div>
-              <div><strong>EST</strong><p>Calculated from a rate catalog when provider usage is not an invoice.</p></div>
-              <div><strong>API</strong><p>Reported directly by an opted-in provider API.</p></div>
-              <div><strong>UNKNOWN</strong><p>Shown when a value cannot be measured reliably; it is never replaced with zero.</p></div>
+            <div className="sp-docs-trust-grid" aria-label="How reliable each number is">
+              <div><strong>Measured</strong><p>Read from local usage records or an exact provider limit response. Shown as the plain number.</p></div>
+              <div><strong>Estimated</strong><p>Calculated from a rate catalog when provider usage is not an invoice. Shown with a ~, as in ~$1.20.</p></div>
+              <div><strong>From the provider</strong><p>Reported directly by an opted-in provider API. Shown as the plain number.</p></div>
+              <div><strong>Missing</strong><p>A limit with no reliable reading says Not reported or No reading; it is never replaced with zero.</p></div>
             </div>
-            <p>API-equivalent cost estimates public model rates; it is not a subscription invoice. Unknown model prices remain unknown. Any remote pricing refresh is opt-in; normal local collection does not contact the pricing registry.</p>
+            <p>API-equivalent cost estimates public model rates; it is not a subscription invoice. A model with no known rate gets no price; its usage is left out of the cost rather than guessed. Any remote pricing refresh is opt-in; normal local collection does not contact the pricing registry.</p>
           </section>
           {/* Section 7: FAQ */}
           <section id="faq" className="mb-14 scroll-mt-24">
