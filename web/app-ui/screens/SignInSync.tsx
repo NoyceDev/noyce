@@ -6,10 +6,16 @@ import type { Source } from '../data/source';
 import { loadMachines, machineName, type SshTarget } from '../data/machines';
 import { Group, Row, Switch } from './Settings';
 
-type Agent = { id: string; name: string; on: boolean; note?: string | null };
-type Host = { id: string; name: string; items: string[]; approved: boolean; code?: string | null };
+type Agent = { id: string; name: string; on: boolean; available: boolean; note?: string | null };
+type Host = { id: string; name: string; items: string[]; approved: boolean; fingerprint: string };
 type View = {
   enabled: boolean;
+  /** Asked from a phone or browser for a computer with a screen: shown, not changed. */
+  read_only: boolean;
+  /** Turned off, but this machine's key is still listed in the account. */
+  withdrawing: boolean;
+  /** This machine's own code, once it is listed in the account. */
+  fingerprint?: string | null;
   agents: Agent[];
   hosts: Host[];
   machines: { target_id: string; note?: string | null }[];
@@ -53,18 +59,22 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
   const names = (ids: string[]) => view.agents.filter((a) => ids.includes(a.id)).map((a) => a.name).join(', ') || 'nothing yet';
   const chosen = view.agents.filter((a) => a.on).map((a) => a.id);
   const machine = (id: string) => view.machines.find((m) => m.target_id === id);
+  const locked = busy || view.read_only;
   return (
     <>
       <Group title={title}>
         <Row
           title="Keep agent sign-ins the same on my machines"
-          desc={<>Copies the sign-ins you pick to the machines you approve, so each agent stays signed in everywhere and a renewed sign-in reaches the others. Between computers and VMs that run Noyce, they travel through your account end-to-end encrypted: the account stores only ciphertext it cannot open. SSH machines get them from this computer over SSH. Turning this on is your request for Noyce to write those agents&apos; sign-in files here and on the machines you turn on; each file it replaces is kept beside it as <code>.noyce-backup</code>.</>}
+          desc={<>Copies the sign-ins you pick to the machines you approve, so each agent stays signed in everywhere and a renewed sign-in reaches the others. Between computers and VMs that run Noyce, they travel through your account end-to-end encrypted: the account stores only ciphertext it cannot open. SSH machines get them from this computer over SSH. Turning this on is your request for Noyce to write those agents&apos; sign-in files here and on the machines you turn on; the first file it replaces is kept beside it as <code>.noyce-backup</code>. If a provider allows one active copy of a sign-in, using it on two machines at once can sign one of them out.</>}
         >
-          <Switch label="Keep agent sign-ins the same on my machines" disabled={busy} on={view.enabled} onChange={(on) => void send({ action: 'set', enabled: on })} />
+          <Switch label="Keep agent sign-ins the same on my machines" disabled={locked} on={view.enabled} onChange={(on) => void send({ action: 'set', enabled: on })} />
         </Row>
+        {view.read_only && <p className="set-desc">Sign-in sync on a computer is changed in Noyce on that computer.</p>}
+        {!view.enabled && view.withdrawing && <p className="set-desc">Turning off: this machine&apos;s key stays listed in your account until Noyce reaches it again.</p>}
+        {view.enabled && <p className="set-desc">{view.fingerprint ? <>This machine&apos;s code: <code>{view.fingerprint}</code></> : 'This machine gets its code after its first sync with your account.'}</p>}
         {view.enabled && view.agents.map((a) => (
           <Row key={a.id} title={a.name} desc={a.note || (a.on ? 'Waiting for the next sync.' : 'Not synced.')}>
-            <Switch label={`Sync the ${a.name} sign-in`} disabled={busy} on={a.on} onChange={(on) => void send({ action: 'set', items: on ? [...chosen, a.id] : chosen.filter((id) => id !== a.id) })} />
+            <Switch label={`Sync the ${a.name} sign-in`} disabled={locked || (!a.available && !a.on)} on={a.on} onChange={(on) => void send({ action: 'set', items: on ? [...chosen, a.id] : chosen.filter((id) => id !== a.id) })} />
           </Row>
         ))}
         {view.enabled && view.account_note && <p className="set-desc">{view.account_note}</p>}
@@ -76,8 +86,8 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
           {view.hosts.map((h) => (
             <Row key={h.id} title={h.name} desc={h.approved
               ? `Approved. Syncs ${names(h.items)}.`
-              : `Code ${h.code ?? 'unavailable'}. Approve only if ${h.name} shows the same code for this machine, and approve this machine there too. Wants ${names(h.items)}.`}>
-              <button type="button" className={h.approved ? 'btn outline sm' : 'btn primary sm'} disabled={busy || (!h.approved && !h.code)} onClick={() => void send({ action: h.approved ? 'forget' : 'approve', host_id: h.id })}>
+              : `Its code here: ${h.fingerprint}. Approve only if ${h.name} shows exactly this code as its own, then approve this machine there after checking this machine's code the same way. Wants ${names(h.items)}.`}>
+              <button type="button" className={h.approved ? 'btn outline sm' : 'btn primary sm'} disabled={locked} onClick={() => void send(h.approved ? { action: 'forget', host_id: h.id } : { action: 'approve', host_id: h.id, fingerprint: h.fingerprint })}>
                 {h.approved ? 'Stop syncing' : 'Approve'}
               </button>
             </Row>
@@ -88,7 +98,7 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
         <Group title="SSH machines">
           {targets.map((t) => (
             <Row key={t.id} title={machineName(t)} desc={machine(t.id)?.note || 'Gets the sign-ins from this computer over SSH, and sends back the ones its agents renew.'}>
-              <Switch label={`Sync sign-ins to ${machineName(t)}`} disabled={busy} on={Boolean(machine(t.id))} onChange={(on) => void send({ action: 'machine', target_id: t.id, on })} />
+              <Switch label={`Sync sign-ins to ${machineName(t)}`} disabled={locked} on={Boolean(machine(t.id))} onChange={(on) => void send({ action: 'machine', target_id: t.id, on })} />
             </Row>
           ))}
         </Group>
