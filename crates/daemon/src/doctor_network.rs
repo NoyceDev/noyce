@@ -3,6 +3,7 @@
 //! Agents, the embedded browser and commands you run yourself use their own connections and are
 //! not listed. Keep this list in step with the privacy page (`web/app/privacy/page.tsx`).
 
+use crate::connections::Provider;
 use noyce_store::Database;
 use serde::Serialize;
 use std::path::Path;
@@ -98,13 +99,13 @@ pub struct Setup {
     pub claude_limits: bool,
     /// Exact Codex limits are enabled.
     pub codex_limits: bool,
-    /// A GitLab token is saved.
+    /// A GitLab sign-in or token is saved.
     pub gitlab: bool,
-    /// A Bitbucket token is saved.
+    /// A Bitbucket sign-in or token is saved.
     pub bitbucket: bool,
-    /// A Jira token is saved.
+    /// A Jira sign-in or token is saved.
     pub jira: bool,
-    /// `LINEAR_API_KEY` is set.
+    /// A Linear sign-in is saved or `LINEAR_API_KEY` is set.
     pub linear: bool,
     /// Slack is set up.
     pub slack: bool,
@@ -147,10 +148,12 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
         sign_in_sync: signed_in && crate::credential_sync::enabled_in(home),
         claude_limits: crate::vendor_limits::enabled_in(&home.join("vendor-limits.json"), "claude"),
         codex_limits: crate::vendor_limits::enabled_in(&home.join("vendor-limits.json"), "codex"),
-        gitlab: home.join("gitlab-forge.json").exists(),
-        bitbucket: home.join("bitbucket-forge.json").exists(),
-        jira: home.join("jira-credentials.json").exists(),
-        linear: std::env::var_os("LINEAR_API_KEY").is_some_and(|key| !key.is_empty()),
+        gitlab: home.join("gitlab-forge.json").exists() || signed_in_to(db, Provider::Gitlab),
+        bitbucket: home.join("bitbucket-forge.json").exists()
+            || signed_in_to(db, Provider::Bitbucket),
+        jira: home.join("jira-credentials.json").exists() || signed_in_to(db, Provider::Jira),
+        linear: std::env::var_os("LINEAR_API_KEY").is_some_and(|key| !key.is_empty())
+            || signed_in_to(db, Provider::Linear),
         slack: db.is_some_and(|db| {
             crate::bots::all_profile_ids(db).into_iter().any(|pid| {
                 db.get_profile_pref(&pid, "slack_settings")
@@ -187,6 +190,16 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
                     .unwrap_or(false)
             }),
     }
+}
+
+/// Whether any profile signed in to `provider` in Noyce (the connection record Settings lists;
+/// the token itself is never read).
+fn signed_in_to(db: Option<&Database>, provider: Provider) -> bool {
+    db.is_some_and(|db| {
+        crate::bots::all_profile_ids(db)
+            .iter()
+            .any(|profile| crate::connections::connection(db, profile, provider).is_some())
+    })
 }
 
 fn host(url: &str) -> String {
@@ -300,13 +313,13 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "GitHub",
             &["github.com", "api.github.com"],
-            "Pull requests and tasks through your sign-in or gh, and listing and cloning repositories when you start a chat from one.",
+            "Pull requests and tasks through your sign-in or gh, listing and cloning repositories when you start a chat from one, and the comments and new, closed or reopened issues your agents' GitHub tool makes (each one asks first unless you allow it).",
             Use::OnRequest,
         ),
         entry(
             "GitLab",
             &["gitlab.com or your GitLab host"],
-            "Merge requests and pipelines, and listing and cloning repositories for a new chat, with your sign-in or saved token.",
+            "Merge requests and pipelines, listing and cloning repositories for a new chat, and the comments and new, closed or reopened issues your agents' GitLab tool makes (each one asks first unless you allow it), with your sign-in or saved token.",
             Use::from(setup.gitlab),
         ),
         entry(
@@ -323,14 +336,14 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         ),
         entry(
             "Jira",
-            &["your-site.atlassian.net"],
-            "Linked issues, comments and status changes, with the token you saved.",
+            &["your-site.atlassian.net", "api.atlassian.com"],
+            "Linked issues, and the comments, status changes and new issues you or your agents' Jira tool make (each one asks first unless you allow it), with your Jira sign-in or saved token.",
             Use::from(setup.jira),
         ),
         entry(
             "Linear",
             &["api.linear.app"],
-            "Reads issues with the key in LINEAR_API_KEY.",
+            "Reads issues, and the comments, state changes and new issues your agents' Linear tool makes (each one asks first unless you allow it), with your Linear sign-in, a saved API key or LINEAR_API_KEY.",
             Use::from(setup.linear),
         ),
         entry(
@@ -360,7 +373,7 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "SSH hosts",
             &["hosts you add"],
-            "Workspaces and port forwards, through your own ssh command.",
+            "Chats, workspaces, port forwards and repository clones, scheduled tasks you run there, and sign-in sync copies for the machines you turn it on for, through your own ssh command.",
             Use::OnRequest,
         ),
     ]
@@ -420,6 +433,7 @@ mod tests {
             "gitlab.com or your GitLab host",
             "api.bitbucket.org",
             "your-site.atlassian.net",
+            "api.atlassian.com",
             "api.linear.app",
             "slack.com",
             "hooks.slack.com",
@@ -535,6 +549,66 @@ mod tests {
         assert!(setup_with_spotify.spotify);
         let dests = destinations(&endpoints(), &setup_with_spotify);
         assert_eq!(state(&dests, "Spotify"), Use::On);
+    }
+
+    /// A sign-in made in Settings (no token file, no LINEAR_API_KEY) turns its row on, and the
+    /// tracker rows say agents may write there.
+    #[test]
+    fn a_tracker_sign_in_turns_its_row_on() {
+        let home = tempfile::tempdir().expect("home");
+        let db = Database::open_in_memory().expect("db");
+        let before = read_setup(home.path(), Some(&db));
+        assert!(!before.gitlab && !before.bitbucket && !before.jira);
+        // A profile of its own: the test secret store is shared between tests.
+        let profile = "doctor-network-signin";
+        let mut record = noyce_core::profiles::Profile::default_personal("2026-12-18T00:00:00Z");
+        record.id = profile.to_owned();
+        record.is_default = false;
+        db.save_profile(&record).expect("profile");
+        for provider in [
+            Provider::Gitlab,
+            Provider::Bitbucket,
+            Provider::Jira,
+            Provider::Linear,
+        ] {
+            crate::connections::connect_for_test(
+                &db,
+                profile,
+                provider,
+                &format!("doctor-{}-token", provider.id()),
+                "ada",
+                None,
+            );
+        }
+        let setup = read_setup(home.path(), Some(&db));
+        assert!(setup.gitlab && setup.bitbucket && setup.jira && setup.linear);
+        let list = destinations(&endpoints(), &setup);
+        for name in ["GitLab", "Bitbucket", "Jira", "Linear"] {
+            assert_eq!(state(&list, name), Use::On, "{name}");
+        }
+        let purpose = |name: &str| {
+            list.iter()
+                .find(|d| d.name == name)
+                .map(|d| d.purpose.clone())
+                .expect("listed")
+        };
+        for name in ["GitHub", "GitLab", "Jira", "Linear"] {
+            assert!(purpose(name).contains("new"), "{name}: new issues");
+        }
+        assert!(purpose("SSH hosts").contains("scheduled tasks"));
+        assert!(purpose("SSH hosts").contains("sign-in sync"));
+        for provider in [
+            Provider::Gitlab,
+            Provider::Bitbucket,
+            Provider::Jira,
+            Provider::Linear,
+        ] {
+            let _ = crate::profiles::delete_profile_secret_with(
+                crate::profiles::integration_secrets(),
+                profile,
+                provider.secret_key(),
+            );
+        }
     }
 
     #[test]
