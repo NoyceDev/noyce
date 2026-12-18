@@ -343,9 +343,11 @@ async fn launch(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Result<()
             run.request.repo
         ));
     }
-    // A folder inside WSL runs the agent installed in that distro, as a chat would.
-    if let Err(crate::wsl_launch::Refusal::Missing(hint)) =
-        crate::wsl_launch::preflight(&run.request.agent, repo).await
+    // A folder inside WSL runs the agent installed in that distro, as a chat would. Every run
+    // gets its own worktree, so the folder must be a git repository.
+    if let Err(
+        crate::wsl_launch::Refusal::Missing(hint) | crate::wsl_launch::Refusal::Worktree(hint),
+    ) = crate::wsl_launch::preflight(&run.request.agent, repo, true).await
     {
         return Err(hint);
     }
@@ -652,7 +654,7 @@ async fn continue_chat(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Re
         .ok_or(ended)?;
     let cwd = Path::new(&worktree.cwd);
     if let Err(crate::wsl_launch::Refusal::Missing(hint)) =
-        crate::wsl_launch::preflight(&run.request.agent, cwd).await
+        crate::wsl_launch::preflight(&run.request.agent, cwd, false).await
     {
         return Err(hint);
     }

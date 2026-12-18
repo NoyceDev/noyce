@@ -143,7 +143,8 @@ pub(crate) async fn launch_with_db(
         |record| record.session_id.clone(),
     );
     let repo = std::path::Path::new(&payload.repo_path);
-    let starting = match crate::wsl_launch::preflight(&payload.agent, repo).await {
+    let wants_worktree = payload.worktree && payload.prepared.is_none();
+    let starting = match crate::wsl_launch::preflight(&payload.agent, repo, wants_worktree).await {
         Ok(starting) => starting,
         Err(crate::wsl_launch::Refusal::BadFolder) => {
             return Ok((
@@ -155,7 +156,10 @@ pub(crate) async fn launch_with_db(
             )
                 .into_response());
         }
-        Err(crate::wsl_launch::Refusal::Missing(message)) => {
+        Err(
+            crate::wsl_launch::Refusal::Missing(message)
+            | crate::wsl_launch::Refusal::Worktree(message),
+        ) => {
             return Ok((
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(json!({"ok":false,"message":message})),

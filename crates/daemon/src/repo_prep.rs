@@ -360,9 +360,12 @@ impl PrepHost for LiveHost {
         Box::pin(async move {
             let agent = spec.agent.as_str();
             if !agent.starts_with("generic-cli") {
-                match crate::wsl_launch::preflight(agent, root).await {
+                match crate::wsl_launch::preflight(agent, root, false).await {
                     Ok(_) => {}
-                    Err(crate::wsl_launch::Refusal::Missing(message)) => {
+                    Err(
+                        crate::wsl_launch::Refusal::Missing(message)
+                        | crate::wsl_launch::Refusal::Worktree(message),
+                    ) => {
                         return Err(format!(
                             "{message} Or pick another agent, then press Retry."
                         ));

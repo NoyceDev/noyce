@@ -11,18 +11,28 @@ pub(crate) enum Refusal {
     BadFolder,
     /// The agent is not installed in the distro; carries the install hint.
     Missing(String),
+    /// A worktree was asked for in a folder that cannot have one; carries why.
+    Worktree(String),
 }
 
 /// Returns `Some("Starting <distro>...")` when this launch boots a stopped distro. Refuses a
-/// folder that is not there, and an agent whose CLI is not installed where it would run (this
-/// computer or the folder's distro), with the install command for that place.
-pub(crate) async fn preflight(agent: &str, repo: &Path) -> Result<Option<String>, Refusal> {
+/// folder that is not there, a `worktree` launch outside a git repository, and an agent whose
+/// CLI is not installed where it would run (this computer or the folder's distro), with the
+/// install command for that place. The request's own folder is checked before the agent.
+pub(crate) async fn preflight(
+    agent: &str,
+    repo: &Path,
+    worktree: bool,
+) -> Result<Option<String>, Refusal> {
     let distro = noyce_pty::wsl::target(repo).map(|(distro, _)| distro);
     if distro.is_none() && !repo.is_dir() {
         return Err(Refusal::BadFolder);
     }
     if distro.is_some() && noyce_pty::launch_command(agent, repo, None).is_err() {
         return Err(Refusal::BadFolder);
+    }
+    if worktree && let Err(error) = crate::worktree_session::repo_top(repo).await {
+        return Err(Refusal::Worktree(error.to_string()));
     }
     let (agent, folder) = (agent.to_owned(), repo.to_owned());
     tokio::task::spawn_blocking(move || {
@@ -82,9 +92,9 @@ mod tests {
     #[tokio::test]
     async fn windows_folder_must_exist() {
         let dir = tempfile::tempdir().expect("dir");
-        assert_eq!(preflight("terminal", dir.path()).await, Ok(None));
+        assert_eq!(preflight("terminal", dir.path(), false).await, Ok(None));
         assert_eq!(
-            preflight("codex", &dir.path().join("missing")).await,
+            preflight("codex", &dir.path().join("missing"), true).await,
             Err(Refusal::BadFolder)
         );
     }
@@ -143,8 +153,18 @@ mod repro_707 {
         };
         let repo = tempfile::tempdir().expect("repo");
         for cli in &noyce_core::agent_cli::AGENT_CLIS {
-            let result = super::preflight(cli.agent, repo.path()).await;
+            let result = super::preflight(cli.agent, repo.path(), false).await;
             if installed.is_empty() {
+                // A worktree launch outside a git repository is refused for that first, whatever
+                // is installed (git is off this PATH too, which refuses it the same way).
+                assert!(
+                    matches!(
+                        super::preflight(cli.agent, repo.path(), true).await,
+                        Err(super::Refusal::Worktree(_))
+                    ),
+                    "{}",
+                    cli.agent
+                );
                 let command = cli.install_command(noyce_platform::executables::current_os());
                 assert!(
                     matches!(&result, Err(super::Refusal::Missing(message))

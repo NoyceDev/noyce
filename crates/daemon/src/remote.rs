@@ -1844,12 +1844,16 @@ async fn dispatch_request(
             };
             let model = request.get("model").and_then(Value::as_str);
             let repo = Path::new(repo_path);
-            let starting = match crate::wsl_launch::preflight(agent, repo).await {
+            let worktree = request.get("worktree").and_then(Value::as_bool) == Some(true);
+            let starting = match crate::wsl_launch::preflight(agent, repo, worktree).await {
                 Ok(starting) => starting,
                 Err(crate::wsl_launch::Refusal::BadFolder) => {
                     return json!({"type":"error","message":"Invalid workspace directory"});
                 }
-                Err(crate::wsl_launch::Refusal::Missing(message)) => {
+                Err(
+                    crate::wsl_launch::Refusal::Missing(message)
+                    | crate::wsl_launch::Refusal::Worktree(message),
+                ) => {
                     return json!({"type":"error","message":message});
                 }
             };
@@ -1878,7 +1882,7 @@ async fn dispatch_request(
             let isolated = match crate::worktree_api::prepare_launch(
                 repo,
                 &session_id,
-                request.get("worktree").and_then(Value::as_bool) == Some(true),
+                worktree,
                 request.get("worktree_branch").and_then(Value::as_str),
             )
             .await
