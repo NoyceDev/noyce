@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-const { assertManifestInstallers, assertNpmUnchanged, assertSignedManifest, buildMuslTarGz, writeReproducibleZip } = await import('./finish-cross-platform-release.mjs');
+const { assertManifestInstallers, assertNpmUnchanged, assertSignedManifest } = await import('./finish-cross-platform-release.mjs');
 const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
 
 test('assertSignedManifest requires version_signature plus signature and asset_signature on every platform', () => {
@@ -77,34 +76,6 @@ test('assertNpmUnchanged refuses an npm/ that changed after the tag', () => {
     assert.throws(() => assertNpmUnchanged(tag, repo), /npm\/ changed after the tag/);
   } finally {
     rmSync(repo, { recursive: true, force: true });
-  }
-});
-
-const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
-
-test('the arm64 CLI zip and the musl tarball are byte-identical when rebuilt', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-repro-'));
-  try {
-    const stage = path.join(dir, 'stage');
-    mkdirSync(path.join(stage, 'fonts'), { recursive: true });
-    const files = { noyce: 'binary', 'noyce.exe': 'MZ binary', 'Open noyce.command': '#!/bin/sh\n', LICENSE: 'license', 'THIRD_PARTY_NOTICES.html': '<p>notices</p>', 'noyce.png': 'png', 'fonts/b.woff2': 'b', 'fonts/a.woff2': 'a' };
-    const build = (n, when) => {
-      for (const [name, body] of Object.entries(files)) {
-        writeFileSync(path.join(stage, name), body);
-        utimesSync(path.join(stage, name), when, when);
-      }
-      utimesSync(path.join(stage, 'fonts'), when, when);
-      const zip = path.join(dir, `${n}.zip`);
-      writeReproducibleZip(zip, ['noyce.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.html'].map((name) => path.join(stage, name)));
-      const tar = path.join(dir, `${n}.tar`);
-      buildMuslTarGz(stage, tar);
-      return [sha(zip), sha(`${tar}.gz`)];
-    };
-    const first = build(1, new Date('2026-01-01T00:00:00Z'));
-    assert.deepEqual(build(2, new Date('2026-06-01T12:34:56Z')), first);
-    assert.equal(readFileSync(path.join(dir, '1.zip')).subarray(0, 4).toString('hex'), '504b0304');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -41,6 +41,14 @@ export function assertEmbedsKey(file, key) {
   }
 }
 
+/** A run that finished with a failed job; `gh run rerun <runId> --failed` can retry it in place. */
+export class RunFailedError extends Error {
+  constructor(runId, message) {
+    super(message);
+    this.runId = String(runId);
+  }
+}
+
 /** The run's gating jobs that finished without passing (a skipped job counts: it did not run). */
 export function failedJobs(jobs) {
   return jobs.filter((job) => !NON_GATING_JOB.test(job.name) && job.status === 'completed' && job.conclusion !== 'success');
@@ -62,6 +70,11 @@ export function assertBuiltCommit(run, commit) {
   if (run?.headSha !== commit) throw new Error(`Run ${run?.databaseId} built ${run?.headSha}, not the release commit ${commit}.`);
 }
 
+/** The run id in `gh workflow run` output (`.../actions/runs/<id>`), or '' when gh printed none. */
+export function runIdFromDispatch(output) {
+  return /\/actions\/runs\/(\d+)/.exec(output)?.[1] ?? '';
+}
+
 /** The run in `after` that is not in `before`, newest first as gh lists them. */
 export function newRun(before, after) {
   const known = new Set(before.map((run) => run.databaseId));
@@ -81,10 +94,11 @@ export function pollForRun(find, what, attempts = 30, wait = sleep) {
 /** Starts `workflow` on `ref`, checks the new run builds `commit`, and returns its id and URL. */
 export function startRun(workflow, ref, commit, fields = []) {
   const before = dispatchedRuns(workflow, ref);
-  gh(['workflow', 'run', workflow, '--ref', ref, ...fields.flatMap((field) => ['-f', field])]);
+  const id = runIdFromDispatch(gh(['workflow', 'run', workflow, '--ref', ref, ...fields.flatMap((field) => ['-f', field])]));
   let run;
   try {
-    run = pollForRun(() => newRun(before, dispatchedRuns(workflow, ref)), `${workflow} on ${ref}`);
+    // gh 2.87+ prints the new run's URL; GitHub can still answer without it, so fall back to the run list.
+    run = id ? JSON.parse(gh(['run', 'view', id, '--json', 'databaseId,headSha,url'])) : pollForRun(() => newRun(before, dispatchedRuns(workflow, ref)), `${workflow} on ${ref}`);
   } catch {
     throw new Error(`Started ${workflow} on ${ref}, but no run appeared within a minute. Find it with: gh run list --workflow ${workflow} --branch ${ref} --event workflow_dispatch`);
   }
@@ -122,7 +136,8 @@ export function waitForReleaseRun(runId, attempts = 240, wait = sleep, view = ()
     if (state === 'done') return;
     if (state === 'failed') {
       const failed = failedJobs(run.jobs).map((job) => `${job.name} (${job.conclusion})`).join(', ');
-      throw new Error(`Run ${runId} did not pass: ${failed || `it ended as ${run.conclusion || run.status} without the package jobs; start it with package=true`}`);
+      if (!failed) throw new Error(`Run ${runId} ended as ${run.conclusion || run.status} without the package jobs; start it with package=true.`);
+      throw new RunFailedError(runId, `Run ${runId} did not pass: ${failed}`);
     }
     wait(30_000);
   }
@@ -131,5 +146,11 @@ export function waitForReleaseRun(runId, attempts = 240, wait = sleep, view = ()
 
 /** Waits for a run and throws unless it succeeded. */
 export function waitForRun(runId) {
-  execFileSync('gh', ['run', 'watch', String(runId), '--exit-status'], { stdio: 'inherit' });
+  try {
+    execFileSync('gh', ['run', 'watch', String(runId), '--exit-status'], { stdio: 'inherit' });
+  } catch (error) {
+    const { conclusion } = JSON.parse(gh(['run', 'view', String(runId), '--json', 'conclusion']));
+    if (conclusion && conclusion !== 'success') throw new RunFailedError(runId, `Run ${runId} ended as ${conclusion}.`);
+    throw error;
+  }
 }

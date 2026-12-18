@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { assertBuiltCommit, assertEmbedsKey, newRun, pollForRun, releaseRunState, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
+import { assertBuiltCommit, assertEmbedsKey, newRun, pollForRun, releaseRunState, RunFailedError, runIdFromDispatch, tagCommitFromLsRemote, updatePublicKey, waitForReleaseRun } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 const packaged = [
@@ -42,8 +42,8 @@ test('waitForReleaseRun polls until done and names the failed job', () => {
   waitForReleaseRun(1, 5, () => waits++, () => views.shift());
   assert.equal(waits, 1);
   const failed = { status: 'in_progress', conclusion: '', jobs: [job('web lint, typecheck and tests', 'completed', 'failure'), job('native archive (x86_64-apple-darwin)', 'in_progress', '')] };
-  assert.throws(() => waitForReleaseRun(2, 5, () => {}, () => failed), /Run 2 did not pass: web lint, typecheck and tests \(failure\)$/);
-  assert.throws(() => waitForReleaseRun(3, 5, () => {}, () => ({ status: 'completed', conclusion: 'success', jobs: [job('rustfmt')] })), /ended as success without the package jobs/);
+  assert.throws(() => waitForReleaseRun(2, 5, () => {}, () => failed), (error) => error instanceof RunFailedError && error.runId === '2' && /Run 2 did not pass: web lint, typecheck and tests \(failure\)$/.test(error.message));
+  assert.throws(() => waitForReleaseRun(3, 5, () => {}, () => ({ status: 'completed', conclusion: 'success', jobs: [job('rustfmt')] })), (error) => !(error instanceof RunFailedError) && /ended as success without the package jobs/.test(error.message));
   assert.throws(() => waitForReleaseRun(4, 2, () => {}, () => ({ status: 'in_progress', jobs: packaged.slice(0, 4) })), /had not finished after 2 hours; check it with: gh run view 4/);
 });
 
@@ -97,4 +97,11 @@ test('tagCommitFromLsRemote returns the commit for lightweight, annotated and ab
   assert.equal(tagCommitFromLsRemote(`${commit}\trefs/tags/v1.0.1\n`), commit);
   assert.equal(tagCommitFromLsRemote(`${tagObject}\trefs/tags/v1.0.1\n${commit}\trefs/tags/v1.0.1^{}\n`), commit);
   assert.equal(tagCommitFromLsRemote(''), '');
+});
+
+test('runIdFromDispatch reads the run gh workflow run printed', () => {
+  assert.equal(runIdFromDispatch('https://github.com/NoyceDev/noyce/actions/runs/50229968867\n'), '50229968867');
+  assert.equal(runIdFromDispatch('Created workflow_dispatch event for ci.yml at main\nhttps://github.com/NoyceDev/noyce/actions/runs/7\n'), '7');
+  // GitHub can still answer 204 with no run details; gh then prints nothing.
+  assert.equal(runIdFromDispatch(''), '');
 });

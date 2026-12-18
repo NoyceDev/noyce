@@ -17,9 +17,8 @@
 //      npm-release-build.yml) and checks they built the commit the tag points at.
 //   2. Downloads every artifact, extracts the raw binaries, and assembles
 //      all 7 npm/platform/* packages (binary + LICENSE + THIRD_PARTY_NOTICES).
-//   3. Rebuilds the two supplementary assets that have no dedicated script
-//      (Noyce-vX.Y.Z-windows-arm64-cli.zip, noyce-vX.Y.Z-linux-x86_64-musl.tar.gz),
-//      matching scripts/package-artifacts.py's archive shape by hand.
+//   3. Takes the two command-line archives npm-release-build.yml built
+//      (Noyce-vX.Y.Z-windows-arm64-cli.zip, noyce-vX.Y.Z-linux-x86_64-musl.tar.gz).
 //   4. Stages every asset into web/public/downloads, regenerates SHA256SUMS
 //      and SHA256SUMS-vX.Y.Z.txt over the complete set, and runs the repo's
 //      own gates (a local site build, check-release-versions.mjs --artifacts, npm/check-release.cjs,
@@ -39,16 +38,18 @@
 //
 // Usage: node scripts/release/finish-cross-platform-release.mjs --package-run <id> --npm-run <id> [--android-apk <file>] [--no-publish] [--dry-run]
 //
-// Safe to re-run: every step checks what already exists/was already done
-// (published versions, existing PRs/releases/deployments) before acting, so
-// a retry after a transient failure does not duplicate work.
+// Re-running after a failure: steps 1-4 start again in a fresh temporary folder. Step 5 is skipped
+// once its files are on main, pushes onto an open checksums PR for this version rather than opening
+// a second one, and on failure returns to main and closes its PR. Step 6 uploads every asset again
+// over the existing release (they are byte-identical on a re-run). Step 7 skips the deploy when the
+// site already serves this release's latest.json and SHA256SUMS, and the Scoop, Homebrew and npm
+// steps skip what is already at this version.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, existsSync, readdirSync, chmodSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { crc32, deflateRawSync } from 'node:zlib';
 import { consoleBundleAt } from './android-console-bundle.mjs';
 import { assertEmbedsKey, assertRunBuilt, updatePublicKey, waitForBranchCi, waitForReleaseRun, waitForRun } from './release-runs.mjs';
 
@@ -98,43 +99,6 @@ function restoreExecBit(tgzPath) {
     throw new Error(`${path.basename(tgzPath)} still lacks the execute bit on ${binary}:\n${listing}`);
   }
 }
-// The two archives finish builds itself must come out byte-identical on a re-run, or SHA256SUMS
-// changes and a second checksums PR replaces assets already published.
-
-/** Writes a zip of `files` (paths, stored under their base names) with fixed times and order. */
-export function writeReproducibleZip(dest, files) {
-  const u16 = (value) => { const b = Buffer.alloc(2); b.writeUInt16LE(value); return b; };
-  const u32 = (value) => { const b = Buffer.alloc(4); b.writeUInt32LE(value); return b; };
-  const DOS_TIME = u16(0);
-  const DOS_DATE = u16((0 << 9) | (1 << 5) | 1); // 1980-01-01, the earliest a zip can hold
-  const locals = [];
-  const central = [];
-  let offset = 0;
-  for (const file of [...files].sort((a, b) => path.basename(a).localeCompare(path.basename(b)))) {
-    const name = Buffer.from(path.basename(file));
-    const data = readFileSync(file);
-    const packed = deflateRawSync(data, { level: 9 });
-    const fields = [u16(8), DOS_TIME, DOS_DATE, u32(crc32(data)), u32(packed.length), u32(data.length), u16(name.length), u16(0)];
-    const local = Buffer.concat([u32(0x04034b50), u16(20), u16(0), ...fields, name, packed]);
-    central.push(Buffer.concat([u32(0x02014b50), u16(20), u16(20), u16(0), ...fields, u16(0), u16(0), u16(0), u32(0), u32(offset), name]));
-    locals.push(local);
-    offset += local.length;
-  }
-  const directory = Buffer.concat(central);
-  const end = Buffer.concat([u32(0x06054b50), u16(0), u16(0), u16(central.length), u16(central.length), u32(directory.length), u32(offset), u16(0)]);
-  writeFileSync(dest, Buffer.concat([...locals, directory, end]));
-}
-
-/** Builds `<tarPath>.gz` from the staged musl CLI folder with fixed times, owners and order. */
-export function buildMuslTarGz(muslStage, tarPath) {
-  const common = [...TAR_LOCAL, '--owner=0', '--group=0', '--numeric-owner', '--mtime=@0'];
-  const fonts = readdirSync(path.join(muslStage, 'fonts')).sort().map((name) => `fonts/${name}`);
-  run(TAR, [...common, '--mode=755', '-cf', tarPath, 'noyce', 'Open noyce.command'], { cwd: muslStage });
-  run(TAR, [...common, '--mode=755', '--no-recursion', '-rf', tarPath, 'fonts'], { cwd: muslStage });
-  run(TAR, [...common, '--mode=644', '-rf', tarPath, 'LICENSE', 'THIRD_PARTY_NOTICES.html', 'noyce.png', ...fonts], { cwd: muslStage });
-  run('gzip', ['-f', '-n', tarPath]);
-}
-
 // Git's tar runs gzip from its own folder for .tar.gz files.
 if (TAR === GIT_TAR) process.env.PATH = `C:/Program Files/Git/usr/bin;${process.env.PATH}`;
 
@@ -305,35 +269,6 @@ if (!dryRun) {
   cpSync(path.join(downloads, 'THIRD_PARTY_NOTICES.html'), path.join(root, 'npm/noyce/THIRD_PARTY_NOTICES.html'));
   log('assemble', 'all 7 npm/platform/* packages populated');
 
-  // --- Step 3: supplementary assets with no dedicated script ---
-  // Windows ARM64 CLI-only zip.
-  const armZipStage = path.join(stage, 'arm64-zip');
-  mkdirSync(armZipStage, { recursive: true });
-  cpSync(platformBins['win32-arm64'], path.join(armZipStage, 'noyce.exe'));
-  cpSync(path.join(root, 'LICENSE'), path.join(armZipStage, 'LICENSE'));
-  cpSync(path.join(downloads, 'THIRD_PARTY_NOTICES.html'), path.join(armZipStage, 'THIRD_PARTY_NOTICES.html'));
-  const armZipDest = path.join(final, `Noyce-v${version}-windows-arm64-cli.zip`);
-  writeReproducibleZip(armZipDest, ['noyce.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.html'].map((name) => path.join(armZipStage, name)));
-
-  // Standalone linux-x86_64-musl CLI tarball, matching package-artifacts.py's shape by hand
-  // (that script has no musl-specific flag; see its linux_x86_64 branch for the reference shape).
-  const muslStage = path.join(stage, 'musl-tar');
-  mkdirSync(path.join(muslStage, 'fonts'), { recursive: true });
-  cpSync(platformBins['linux-x64-musl'], path.join(muslStage, 'noyce'));
-  chmodSync(path.join(muslStage, 'noyce'), 0o755);
-  cpSync(path.join(root, 'LICENSE'), path.join(muslStage, 'LICENSE'));
-  cpSync(path.join(downloads, 'THIRD_PARTY_NOTICES.html'), path.join(muslStage, 'THIRD_PARTY_NOTICES.html'));
-  cpSync(path.join(root, 'web/public/fonts'), path.join(muslStage, 'fonts'), { recursive: true });
-  cpSync(path.join(root, 'web/public/icons/noyce-256.png'), path.join(muslStage, 'noyce.png'));
-  const launcherPath = path.join(muslStage, 'Open noyce.command');
-  writeFileSync(launcherPath, '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./noyce console\n');
-  chmodSync(launcherPath, 0o755);
-  const muslTarPath = path.join(final, `noyce-v${version}-linux-x86_64-musl.tar`);
-  const muslTarGz = `${muslTarPath}.gz`;
-  buildMuslTarGz(muslStage, muslTarPath);
-  if (!existsSync(muslTarGz)) throw new Error('musl tarball was not produced');
-  log('assemble', 'built the two hand-assembled supplementary assets');
-
   // --- Step 4: stage everything, checksums, gates ---
   const desktopArtifactDirs = {
     'desktop-ubuntu-22.04-x64': [
@@ -361,6 +296,10 @@ if (!dryRun) {
   }
   for (const [artifactDir, [, tarName]] of Object.entries(nativeTargets)) {
     cpSync(path.join(artifacts, artifactDir, tarName), path.join(final, tarName));
+  }
+  // --- Step 3: the command-line archives npm-release-build.yml built ---
+  for (const [platform, fileName] of [['win32-arm64', `Noyce-v${version}-windows-arm64-cli.zip`], ['linux-x64-musl', `noyce-v${version}-linux-x86_64-musl.tar.gz`]]) {
+    cpSync(path.join(artifacts, `cli-archive-${platform}`, fileName), path.join(final, fileName));
   }
   cpSync(windowsX64, final, { recursive: true }); // its Windows-only SHA256SUMS-vX.Y.Z.txt is rewritten below
   for (const name of ['latest.json', 'LICENSE']) cpSync(path.join(downloads, name), path.join(final, name));
@@ -405,20 +344,38 @@ if (!dryRun) {
   if (!run('git', ['status', '--porcelain', '--', ...recorded]).trim()) {
     log('release', 'checksums, notices and console bundle already on main (re-run)');
   } else {
-    // A unique name, so a re-run after a failed or closed checksums PR does not collide with its branch.
-    const branch = `chore/v${version}-checksums-${Date.now().toString(36)}`;
-    run('git', ['checkout', '-b', branch]);
-    run('git', ['add', ...recorded]);
-    run('git', ['commit', '-s', '-m', `chore(release): v${version} checksums\n\nRecord SHA-256 checksums for all release assets, the third-party notices and the Android console bundle.`], { mutates: true });
-    run('git', ['push', 'origin', branch], { mutates: true });
-    const prUrl = run('gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', `chore(release): v${version} checksums`,
-      '--body', 'Record SHA-256 checksums for all release assets.'], { mutates: true }).trim();
-    log('release', `checksums PR: ${prUrl}`);
-    const prNumber = prUrl.split('/').pop();
-    // Never merge without a watched, green CI run of this exact commit, and merge only that commit.
-    const checkedHead = run('git', ['rev-parse', 'HEAD']).trim();
-    waitForBranchCi(branch, checkedHead);
-    run('gh', ['pr', 'merge', prNumber, '--squash', '--delete-branch=false', '--match-head-commit', checkedHead], { mutates: true });
+    const title = `chore(release): v${version} checksums`;
+    // A run that was stopped mid-way can leave its PR open: push onto that branch instead of opening a second one.
+    const open = JSON.parse(run('gh', ['pr', 'list', '--state', 'open', '--base', 'main', '--json', 'number,title,headRefName,url']))
+      .find((pr) => pr.title === title);
+    // A fresh branch otherwise, named uniquely so it never collides with a closed PR's branch.
+    const branch = open?.headRefName ?? `chore/v${version}-checksums-${Date.now().toString(36)}`;
+    let prNumber = open ? String(open.number) : '';
+    try {
+      run('git', ['checkout', '-B', branch]);
+      run('git', ['add', ...recorded]);
+      run('git', ['commit', '-s', '-m', `${title}\n\nRecord SHA-256 checksums for all release assets, the third-party notices and the Android console bundle.`], { mutates: true });
+      run('git', ['push', '--force', 'origin', branch], { mutates: true });
+      if (open) {
+        log('release', `checksums PR (reused): ${open.url}`);
+      } else {
+        const prUrl = run('gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', title,
+          '--body', 'Record SHA-256 checksums for all release assets.'], { mutates: true }).trim();
+        log('release', `checksums PR: ${prUrl}`);
+        prNumber = prUrl.split('/').pop();
+      }
+      // Never merge without a watched, green CI run of this exact commit, and merge only that commit.
+      const checkedHead = run('git', ['rev-parse', 'HEAD']).trim();
+      waitForBranchCi(branch, checkedHead);
+      run('gh', ['pr', 'merge', prNumber, '--squash', '--delete-branch=false', '--match-head-commit', checkedHead], { mutates: true });
+    } catch (error) {
+      // Back to main, with the PR closed, so a re-run starts from the same place instead of stopping on this branch.
+      run('git', ['checkout', '-f', 'main']);
+      if (prNumber) {
+        try { run('gh', ['pr', 'close', prNumber, '--delete-branch'], { mutates: true }); } catch { log('release', `could not close checksums PR #${prNumber}; close it by hand`); }
+      }
+      throw error;
+    }
     run('git', ['checkout', 'main']);
     run('git', ['pull', '--ff-only', 'origin', 'main']);
     log('release', 'checksums PR merged');
@@ -446,8 +403,22 @@ if (!dryRun) {
   }
 
   // --- Step 7: website ---
-  run('npx', ['vercel@latest', 'deploy', '--prod', '--yes'], { cwd: root, mutates: true });
-  log('release', 'website deployed to production');
+  // A re-run skips the deploy when production already serves this release's signed manifest and checksums.
+  const { baseUrl } = JSON.parse(readFileSync(path.join(root, 'web/branding.json'), 'utf8'));
+  const siteServes = async (name) => {
+    try {
+      const response = await fetch(new URL(`/downloads/${name}`, baseUrl), { cache: 'no-store' });
+      return response.ok && Buffer.from(await response.arrayBuffer()).equals(readFileSync(path.join(downloads, name)));
+    } catch {
+      return false;
+    }
+  };
+  if (await siteServes('latest.json') && await siteServes('SHA256SUMS')) {
+    log('release', 'website already serves this release; skipping the deploy');
+  } else {
+    run('npx', ['vercel@latest', 'deploy', '--prod', '--yes'], { cwd: root, mutates: true });
+    log('release', 'website deployed to production');
+  }
   // Every README download link must resolve now that the assets and the site are live.
   if (!dryRun) {
     run('node', ['scripts/check-download-links.mjs']);

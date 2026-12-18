@@ -16,6 +16,8 @@ on:
 permissions:
   contents: read
 
+# Every upload-artifact step sets overwrite: re-running a failed job replaces what its earlier attempt uploaded.
+
 concurrency:
   # A release build (package=true) gets a group of its own, so a later push to the same branch cannot cancel it.
   group: ci-${{ inputs.package && format('package-{0}', github.run_id) || github.ref }}
@@ -188,6 +190,7 @@ jobs:
           { echo '### Handoff quality evals (estimated, synthetic cases)'; echo '```'; cat "$RUNNER_TEMP/handoff-evals.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
+          overwrite: true
           name: handoff-evals
           path: ${{ runner.temp }}/handoff-evals.json
 
@@ -252,7 +255,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.target }}
-          # A re-run of this job replaces the copy its failed attempt uploaded.
           overwrite: true
           path: target/release-assets/*.tar.gz
           if-no-files-found: error
@@ -291,6 +293,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
+          overwrite: true
           name: web-test-results
           path: web/web-test-results
           if-no-files-found: ignore
@@ -327,6 +330,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
+          overwrite: true
           name: console-e2e-traces-${{ matrix.os }}
           path: web/test-results
           if-no-files-found: ignore
@@ -426,11 +430,13 @@ jobs:
         with:
           python-version: '3.12'
       # The Windows x64 job also makes the release's Windows files (setup, noyce.exe, zip, checksums).
-      - name: Release checksum and tray icon regressions
+      - name: Release packaging, checksum and tray icon regressions
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
           python scripts/test-package-checksums.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-release-packaging.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-tray.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -458,7 +464,6 @@ jobs:
         if: failure() && matrix.os == 'windows-latest'
         with:
           name: console-e2e-traces-release-windows
-          # A re-run of this job replaces the copy its failed attempt uploaded.
           overwrite: true
           path: web/test-results
           if-no-files-found: ignore
@@ -544,7 +549,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.os }}-${{ matrix.arch }}
-          # A re-run of this job replaces the copy its failed attempt uploaded.
           overwrite: true
           path: apps/desktop/out/make/**/*
           if-no-files-found: error
@@ -553,7 +557,6 @@ jobs:
         if: matrix.os == 'windows-11-arm'
         with:
           name: release-windows-arm64
-          # A re-run of this job replaces the copy its failed attempt uploaded.
           overwrite: true
           path: target/release/noyce.exe
           if-no-files-found: error
@@ -573,7 +576,6 @@ jobs:
         if: matrix.os == 'windows-latest'
         with:
           name: release-windows-x64
-          # A re-run of this job replaces the copy its failed attempt uploaded.
           overwrite: true
           path: target/release-windows/*
           if-no-files-found: error
@@ -622,6 +624,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
+          overwrite: true
           name: desktop-mac-smoke-${{ matrix.arch }}
           path: smoke-shots
 
@@ -661,8 +664,6 @@ jobs:
     runs-on: ubuntu-latest
     needs: changes
     if: needs.changes.outputs.device == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    permissions:
-      contents: read
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -700,6 +701,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
+          overwrite: true
           name: device-android-artifacts
           path: device-artifacts
           if-no-files-found: warn
@@ -709,8 +711,6 @@ jobs:
     runs-on: macos-15
     needs: changes
     if: needs.changes.outputs.device == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    permissions:
-      contents: read
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -756,6 +756,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
+          overwrite: true
           name: device-ios-artifacts
           path: device-artifacts
           if-no-files-found: warn
@@ -765,8 +766,6 @@ jobs:
     runs-on: windows-latest
     needs: changes
     if: needs.changes.outputs.device == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    permissions:
-      contents: read
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -810,6 +809,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
+          overwrite: true
           name: device-windows-artifacts
           path: device-artifacts
           if-no-files-found: warn
