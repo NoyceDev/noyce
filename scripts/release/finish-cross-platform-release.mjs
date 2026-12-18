@@ -427,6 +427,17 @@ export function assertSignedManifest(manifest, expectedVersion) {
   }
 }
 
+/**
+ * Downloads the release and npm artifacts of `releaseRuns` (RUN_WORKFLOWS flag to run id) into `dir`, then checks again that
+ * each run built `tagCommit` on its attempt in `attempts`: a re-run started since the first check replaces its files as its
+ * jobs upload them, mid-download too.
+ */
+export function downloadRunFiles(releaseRuns, tagCommit, attempts, dir) {
+  run('gh', downloadArgs(releaseRuns['--package-run'], ARTIFACTS.release, dir));
+  run('gh', downloadArgs(releaseRuns['--npm-run'], ARTIFACTS.npm, dir));
+  assertRunsBuilt(releaseRuns, tagCommit, attempts);
+}
+
 async function main() {
 // --package-run <id>@<attempt> --npm-run <id>@<attempt>: the release-build.yml and npm-release-build.yml runs, and the
 // attempt each passed on, as prepare-windows-release.mjs printed them. It also required a ci.yml run of that commit to
@@ -518,10 +529,7 @@ mkdirSync(final);
 
 // --- Step 2: download and assemble npm platform packages ---
 try {
-  run('gh', downloadArgs(packageRunId, ARTIFACTS.release, artifacts));
-  run('gh', downloadArgs(npmRunId, ARTIFACTS.npm, artifacts));
-  // Again: a re-run started since the check above replaces its files as its jobs upload them, mid-download too.
-  assertRunsBuilt(releaseRuns, tagCommit, attempts);
+  downloadRunFiles(releaseRuns, tagCommit, attempts, artifacts);
 
   // The Windows x64 files come from this run too (release-build.yml lists them), and must be the installers the owner signed.
   const windowsX64 = path.join(artifacts, 'release-windows-x64');

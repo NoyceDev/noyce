@@ -8,7 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const { assertChecksums, assertListedSha256, assertUnlistedUnchanged, assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, ensureConsoleBundle, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, siteServes, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
+const { assertChecksums, assertListedSha256, assertUnlistedUnchanged, assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, downloadRunFiles, ensureConsoleBundle, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, siteServes, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
 const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
 
 test('assertSignedManifest requires this version and at least one platform', () => {
@@ -580,13 +580,31 @@ esac
   }
 });
 
-test('finish checks the runs were not re-run again once their files are downloaded', () => {
-  const source = readFileSync(new URL('./finish-cross-platform-release.mjs', import.meta.url), 'utf8');
-  const main = source.slice(source.indexOf('async function main()'));
-  // A re-run started after the first check can replace the files mid-download (its jobs overwrite their artifacts).
-  const downloaded = main.indexOf("run('gh', downloadArgs(npmRunId");
-  const checks = [...main.matchAll(/assertRunsBuilt\(releaseRuns, tagCommit, attempts\)/g)].map((match) => match.index);
-  assert.ok(downloaded > 0 && checks.length === 2);
-  assert.ok(checks[0] < main.indexOf("run('gh', downloadArgs(packageRunId"));
-  assert.ok(checks[1] > downloaded && checks[1] < main.indexOf('cpSync(windowsX64'));
+test('downloadRunFiles refuses the files when a run was re-run during the download', { skip: process.platform === 'win32' }, () => {
+  // A stand-in gh: runs 11 and 22 built the commit on attempt 1; a download bumps the attempt when RERUN is set.
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-gh-'));
+  const PATH = process.env.PATH;
+  const commit = 'a'.repeat(40);
+  try {
+    writeFileSync(path.join(dir, 'attempt'), '1');
+    writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+case "$1 $2 $3" in
+  "run view 11") echo '{"headSha":"${commit}","workflowName":"Release build","attempt":'$(cat "${dir}/attempt")'}' ;;
+  "run view 22") echo '{"headSha":"${commit}","workflowName":"Npm additional release targets","attempt":1}' ;;
+  "run download 11") [ -n "$RERUN" ] && echo 2 > "${dir}/attempt" ;;
+esac
+exit 0
+`);
+    chmodSync(path.join(dir, 'gh'), 0o755);
+    process.env.PATH = `${dir}${path.delimiter}${PATH}`;
+    const runs = { '--package-run': '11', '--npm-run': '22' };
+    const attempts = { '--package-run': '1', '--npm-run': '1' };
+    assert.doesNotThrow(() => downloadRunFiles(runs, commit, attempts, dir));
+    process.env.RERUN = '1';
+    assert.throws(() => downloadRunFiles(runs, commit, attempts, dir), /release-build\.yml run 11 was re-run \(attempt 2, not 1/);
+  } finally {
+    process.env.PATH = PATH;
+    delete process.env.RERUN;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
