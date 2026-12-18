@@ -44,7 +44,7 @@ export default function Page() {
         <h2>Run Noyce on Windows</h2>
         <ol>
           <li>Install the agents you use, such as Claude Code and Codex, and sign in to each. Noyce starts the official tools under your own accounts.</li>
-          <li>Download the Windows installer from the <Link href="/downloads">downloads page</Link>. It is not code-signed yet, so Windows shows a warning. <a href="/docs/install-unsigned">Opening an unsigned build</a> explains what you will see.</li>
+          <li>Download the Windows installer from the <Link href="/downloads">downloads page</Link>. It is not code-signed, so Windows shows a warning. <a href="/docs/install-unsigned">Opening an unsigned build</a> explains what you will see.</li>
           <li>Open a project folder and start a chat. To keep agents out of each other&apos;s way, start each chat in its own Git worktree.</li>
           <li>If your project lives in WSL, pick its folder under the distro. Noyce reads the WSL distros that are running and starts the agent inside the distro.</li>
         </ol>

@@ -50,7 +50,7 @@ Last verified: 2026-12-18 (main after v2.3.2)
 
 Every file is listed with its SHA-256 checksum on [noyce.dev/downloads](https://noyce.dev/downloads).
 
-The desktop installers are not yet signed with Apple or Microsoft certificates. Every release is built in public CI from tagged source with published checksums, and the install script and npm never show a warning. The first time you open a downloaded installer, macOS or Windows asks you to confirm once; [Open Noyce the first time](https://noyce.dev/docs/install-unsigned) shows how, and how to check the file first.
+The desktop installers are not signed with Apple or Microsoft certificates. Every release is built in public CI from tagged source with published checksums, and the install script and npm never show a warning. The first time you open a downloaded installer, macOS or Windows asks you to confirm once; [Open Noyce the first time](https://noyce.dev/docs/install-unsigned) shows how, and how to check the file first.
 
 <details>
 <summary>Silent install, checksums and WSL</summary>
@@ -493,7 +493,7 @@ Each agent gets its own worktree, branch and terminal, and you get diff review, 
 <details>
 <summary><b>Windows or macOS warns me when I install it.</b></summary>
 
-The Windows installers are not Authenticode-signed yet and the macOS app is not notarized. Each release publishes SHA-256 checksums so you can verify the files.
+The Windows installers are not Authenticode-signed and the macOS app is not notarized. Each release publishes SHA-256 checksums so you can verify the files.
 
 </details>
 

@@ -18,7 +18,7 @@ export default function Page() {
     >
       <section>
         <h2>{"What is project trust?"}</h2>
-        <p>{"Project trust is one setting for each project folder. It applies to the folder, its subfolders and its worktrees. You no longer choose per feature. Chats (new, resumed, after a model switch or a handoff), scheduled tasks, workers, bot runs, Compare and SSH remote chats all start with the project's trust. A chat reopened by auto-resume or started by an automatic switch in a project set to Skip all permissions starts at Trust fully instead, without the agent's skip flag."}</p>
+        <p>{"Project trust is one setting for each project folder. It applies to the folder, its subfolders and its worktrees. You no longer choose per feature. Chats (new, resumed, after a model switch or a handoff), scheduled tasks, workers, bot runs, Compare and SSH remote chats all start with the project's trust. A chat reopened by auto-resume, restarted after a crash or started by an automatic switch in a project set to Skip all permissions starts at Trust fully instead, without the agent's skip flag."}</p>
       </section>
       <section>
         <h2>{"What are the four levels?"}</h2>

@@ -28,7 +28,7 @@ const faq = [
   },
   {
     question: "Does resuming change the agent's permissions?",
-    answer: "Noyce reopens the session with the Project trust setting that project already has, except that a project set to Skip all permissions reopens at Trust fully, without the agent's skip flag. A chat still open at Skip all permissions is restarted at Trust fully before Noyce sends anything, and the chat says so; Restart agent in Project trust brings Skip all permissions back. In a project left on Ask, the agent follows its own permission settings and waits for your answer when it asks, which you can give from your phone.",
+    answer: "Noyce reopens the session with the Project trust setting that project already has, except that a project set to Skip all permissions reopens at Trust fully, without the agent's skip flag. A chat still open at Skip all permissions is restarted at Trust fully before Noyce sends anything, and the chat says so; Restart agent in Project trust brings Skip all permissions back. A chat that a scheduled task or bot run started comes back with that run's own access. In a project left on Ask, the agent follows its own permission settings and waits for your answer when it asks, which you can give from your phone.",
   },
   {
     question: "What can it not do?",

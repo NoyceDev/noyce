@@ -63,7 +63,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Los instaladores de Windows aún no tienen firma Authenticode, así que SmartScreen puede mostrar un aviso. Las apps de macOS no están notarizadas, así que Gatekeeper puede pedirte confirmación. Windows (x64 y ARM64) es la única plataforma cuya app de escritorio instala las actualizaciones por sí sola. La app de escritorio para Windows on ARM (Noyce-Setup-arm64.exe) está compilada de forma nativa para ARM64, así que funciona sin emulación x64. En Windows, Noyce lee las distribuciones WSL en ejecución y lanza los agentes dentro de ellas. Tus datos permanecen en `~/.noyce` al actualizar o reinstalar. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Los instaladores de Windows no tienen firma Authenticode, así que SmartScreen puede mostrar un aviso. Las apps de macOS no están notarizadas, así que Gatekeeper puede pedirte confirmación. Windows (x64 y ARM64) es la única plataforma cuya app de escritorio instala las actualizaciones por sí sola. La app de escritorio para Windows on ARM (Noyce-Setup-arm64.exe) está compilada de forma nativa para ARM64, así que funciona sin emulación x64. En Windows, Noyce lee las distribuciones WSL en ejecución y lanza los agentes dentro de ellas. Tus datos permanecen en `~/.noyce` al actualizar o reinstalar. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 
@@ -493,7 +493,7 @@ Cada agente tiene su propio worktree, rama y terminal, y obtienes revisión de d
 <details>
 <summary><b>Windows o macOS me muestra una advertencia al instalar.</b></summary>
 
-Los instaladores de Windows aún no tienen firma Authenticode y la app de macOS no está notarizada. Cada versión publica sumas SHA-256 para que puedas verificar los archivos.
+Los instaladores de Windows no tienen firma Authenticode y la app de macOS no está notarizada. Cada versión publica sumas SHA-256 para que puedas verificar los archivos.
 
 </details>
 
