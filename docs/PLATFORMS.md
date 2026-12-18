@@ -41,8 +41,18 @@ Windows (x64 and ARM64) is the only platform whose desktop app installs updates 
 - Agent history under `\\wsl.localhost\<distro>\home\<user>\` (`.claude`, `.codex`, `.gemini/antigravity*`) is ingested, with a slow-poll fallback when the 9P share delivers no events.
 - A workspace under `\\wsl.localhost\<distro>` launches as `wsl.exe -d <distro> --cd <linux path> --exec <agent>`. An explicit launch may start a stopped distro after saying so.
 - A new chat runs where its folder lives. When the most recent project is in a distro, the new chat screen picks that distro under Runs on, and the folder list shows only that distro's folders. A stopped distro stays picked and starts when you send. A distro that is no longer registered falls back to This computer with no folder chosen.
-- Onboarding checks each agent inside the distro and names it, with the command to run there.
+- Agent CLIs inside a distro are found once per distro (cached for 10 seconds) and every WSL caller uses that result: the distro user's login shell (`-lc`) runs `command -v` for `claude`, `codex`, `agy` and `opencode`, then looks in the folders installers use (`~/.local/bin`, `~/.claude/local`, `~/.bun/bin`, `~/.npm-global/bin`, `~/.gemini/bin`, `~/.opencode/bin`, `~/bin`, `/usr/local/bin`, Homebrew on Linux) and the default nvm Node folder. A Windows program reached through interop (`/mnt/<letter>/...`) does not count. The agent starts by its absolute path, with its folder first on PATH so an npm CLI finds the Node beside it.
+- Onboarding, the model list and New chat check each agent inside the distro and name it, with the command to run there. Terminal agents (Aider, Goose and others) run on this computer only, so they are not offered for a WSL folder; OpenCode is, when it is installed in the distro.
 - Known gaps: WSL 1 distros and distros without a `\\wsl.localhost` share are unverified. The Claude hook inside a distro needs `noyce integrate claude` run there; without it, sessions still ingest (fail open).
+
+## Finding agent CLIs
+
+One table in `crates/core/src/agent_cli.rs` names each agent's program, its install folders on each OS and its official install command for each target; every check and message reads it.
+
+- This computer: PATH first, then the install folders for the OS (Windows: `~\.local\bin`, `%APPDATA%\npm`, `%LOCALAPPDATA%\agy\bin`, `~\.gemini\bin`, `~\.opencode\bin`, `~\.bun\bin`, WinGet links, Scoop shims and others; macOS and Linux as for WSL, plus Homebrew), then the default nvm Node folder. A desktop app started from the Dock or a menu, with a short PATH, finds the same CLIs as a terminal. The Antigravity IDE alone does not count as the `agy` CLI.
+- The agent starts by its absolute path with its folder first on PATH. A CLI that is missing is refused before any session host starts, with its name and install command; a host that fails to start reports its own error at once instead of a timeout, and leaves no empty log or trust file behind.
+- SSH machines: the machine check runs the same folder and nvm scan in a login shell, and starts the agent with its folder first on PATH.
+- Setup opens by itself while it was never finished and no agent can start a chat (installed and not signed out) on this computer, in a WSL distro that holds a project, or on an SSH machine; a stopped distro counts as nothing found. A sign-in Noyce cannot read (OpenCode) counts as unknown, never as missing.
 
 ## New chat from a repository
 

@@ -87,10 +87,12 @@ export type GateMode = 'new' | 'returning' | 'existing' | 'unknown';
  * - Never saved and Noyce never used: a fresh install, so setup opens. History in the agents' own
  *   logs does not count as using Noyce.
  * - The desktop did not answer: never force setup on someone who may have data.
- * Separately, `noAgentsNudge` opens it when no agent is installed at all.
+ * Whatever came before, setup opens while it was never finished and the desktop says no agent can
+ * start a chat (`usable` false). Separately, `noAgentsNudge` opens it at most once a day after that.
  */
-export function decideGate(input: { saved: OnboardingState | null; noyceUsed: boolean | null; legacy: boolean }): { open: boolean; mode: GateMode } {
+export function decideGate(input: { saved: OnboardingState | null; noyceUsed: boolean | null; legacy: boolean; usable?: boolean | null }): { open: boolean; mode: GateMode } {
   const { saved, noyceUsed, legacy } = input;
+  if (input.usable === false && !saved?.finished) return { open: true, mode: saved ? 'returning' : 'new' };
   if (saved) return { open: !saved.finished && !saved.closed, mode: 'returning' };
   if (legacy || noyceUsed === true) return { open: false, mode: 'existing' };
   if (noyceUsed === false) return { open: true, mode: 'new' };
@@ -101,20 +103,13 @@ export function decideGate(input: { saved: OnboardingState | null; noyceUsed: bo
 export const NUDGE_EVERY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * True when setup should open on the agents step because no agent is installed anywhere chats
- * would run: none of the checked agents on this computer or in the WSL distros that hold projects,
- * and no terminal agent. Any check that did not answer, or an install Noyce could not check,
- * means no. At most once a day.
+ * True when setup should open on the agents step because the desktop says no agent can start a
+ * chat anywhere chats run (`agent_usable` false: installed and signed in counts, on this computer,
+ * in the WSL distros that hold projects and on SSH machines). Unknown never opens it. At most once a day.
  */
-export function noAgentsNudge(input: { lists: (ProviderStatus[] | null)[]; terminal: TerminalAgent[] | null; nudgedAt: number | null; now: number }): boolean {
-  const { lists, terminal, nudgedAt, now } = input;
-  if (lists.length === 0 || lists.some((list) => list === null) || terminal === null) return false;
-  const providerFound = (lists as ProviderStatus[][]).some((list) => list.some((p) => {
-    const installed = p.steps.find((s) => s.id === 'installed');
-    return !installed || installed.state !== 'todo';
-  }));
-  if (providerFound || terminal.some((t) => t.installed)) return false;
-  return nudgedAt === null || now - nudgedAt >= NUDGE_EVERY_MS;
+export function noAgentsNudge(input: { usable: boolean | null; nudgedAt: number | null; now: number }): boolean {
+  const { usable, nudgedAt, now } = input;
+  return usable === false && (nudgedAt === null || now - nudgedAt >= NUDGE_EVERY_MS);
 }
 
 /** The WSL distro a folder lives in (`\\wsl.localhost\<distro>\...` or `\\wsl$\...`), or null for this computer. */
@@ -258,6 +253,8 @@ export function checklistItems(input: {
   usedAgents: string[];
   notificationsOn: boolean | null;
   phone: PhoneStatus | null;
+  /** The desktop's word on whether any agent can start a chat (null: could not tell). */
+  usable?: boolean | null;
 }): ChecklistItem[] {
   const { mode, state, providers } = input;
   if (mode === 'unknown') return [];
@@ -272,11 +269,11 @@ export function checklistItems(input: {
     if (mode === 'existing' && v.missing.some((s) => s.id === 'installed')) continue;
     if (v.missing.length > 0) items.push({ id: `agent:${key}`, title: p.name, detail: missingDetail(v.missing[0]), step: 'agents' });
   }
-  if (mode === 'existing') return items.filter((item) => !(state?.dismissed || []).includes(item.id));
   const anyReady = (providers || []).some((p) => verdict(p).canStart);
-  if (providers && !anyReady && wanted.length === 0) {
+  if ((input.usable === false && items.length === 0) || (mode !== 'existing' && providers && !anyReady && wanted.length === 0)) {
     items.push({ id: 'agents', title: 'Set up an agent', detail: 'Noyce needs one installed, signed-in agent to start a chat.', step: 'agents' });
   }
+  if (mode === 'existing') return items.filter((item) => !(state?.dismissed || []).includes(item.id));
   if (input.trustChosen === false) {
     items.push({ id: 'project', title: 'Pick your first project', detail: 'Choose a folder and how much agents may do there.', step: 'project' });
   }

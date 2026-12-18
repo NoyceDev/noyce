@@ -1,0 +1,515 @@
+//! Where each agent's command-line tool lives and how it is installed. This is the one table
+//! that launch, detection, setup, the agent picker, WSL and SSH all read, so they agree on
+//! whether an agent is there and on the command that installs it.
+//!
+//! Pure: the folders are named relative to a base (the home folder, `%APPDATA%`, ...) and the
+//! platform layer resolves them; the WSL and SSH scan script is built from the same list.
+
+/// Operating system family of a place an agent runs (a WSL distro or an SSH machine is Linux
+/// or macOS, whatever this computer is).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetOs {
+    /// Windows.
+    Windows,
+    /// macOS.
+    MacOs,
+    /// Linux, including every WSL distro.
+    Linux,
+}
+
+impl TargetOs {
+    /// `windows`, `macos` or `linux`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::MacOs => "macos",
+            Self::Linux => "linux",
+        }
+    }
+
+    /// Reads `windows`, `macos` or `linux`; anything else is Linux (the shell-based installers).
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "windows" => Self::Windows,
+            "macos" => Self::MacOs,
+            _ => Self::Linux,
+        }
+    }
+}
+
+/// One supported agent's command-line tool.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AgentCli {
+    /// Setup key: `claude`, `codex`, `antigravity`, `opencode`.
+    pub provider: &'static str,
+    /// Chat agent id: `claude-code`, `codex`, `antigravity`, `opencode`.
+    pub agent: &'static str,
+    /// Program name: `claude`, `codex`, `agy`, `opencode`.
+    pub binary: &'static str,
+    /// Display name.
+    pub name: &'static str,
+    /// npm package whose `bin` entry is the CLI, for Windows npm shims (`<name>.cmd`).
+    pub npm_package: Option<&'static str>,
+    unix_install: &'static str,
+    windows_install: &'static str,
+}
+
+impl AgentCli {
+    /// The official install command on `os`, run by the person in their own terminal.
+    #[must_use]
+    pub const fn install_command(&self, os: TargetOs) -> &'static str {
+        match os {
+            TargetOs::Windows => self.windows_install,
+            TargetOs::MacOs | TargetOs::Linux => self.unix_install,
+        }
+    }
+
+    /// "<binary> is not installed <where>. To install it, run: <command>".
+    #[must_use]
+    pub fn missing_message(&self, place: &str, os: TargetOs) -> String {
+        format!(
+            "{} ({}) is not installed {place}. Install it with `{}`, then try again.",
+            self.name,
+            self.binary,
+            self.install_command(os)
+        )
+    }
+}
+
+/// Every supported agent CLI, in display order.
+pub const AGENT_CLIS: [AgentCli; 4] = [
+    AgentCli {
+        provider: "claude",
+        agent: "claude-code",
+        binary: "claude",
+        name: "Claude Code",
+        npm_package: Some("@anthropic-ai/claude-code"),
+        unix_install: "curl -fsSL https://claude.ai/install.sh | bash",
+        windows_install: "irm https://claude.ai/install.ps1 | iex",
+    },
+    AgentCli {
+        provider: "codex",
+        agent: "codex",
+        binary: "codex",
+        name: "Codex",
+        npm_package: Some("@openai/codex"),
+        unix_install: "npm install -g @openai/codex",
+        windows_install: "npm install -g @openai/codex",
+    },
+    AgentCli {
+        provider: "antigravity",
+        agent: "antigravity",
+        binary: "agy",
+        name: "Antigravity",
+        npm_package: None,
+        unix_install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        windows_install: "irm https://antigravity.google/cli/install.ps1 | iex",
+    },
+    AgentCli {
+        provider: "opencode",
+        agent: "opencode",
+        binary: "opencode",
+        name: "OpenCode",
+        npm_package: Some("opencode-ai"),
+        unix_install: "curl -fsSL https://opencode.ai/install | bash",
+        windows_install: "npm install -g opencode-ai",
+    },
+];
+
+/// The agent CLI named by a setup key, chat agent id or program name (`claude`,
+/// `claude-code`, `agy`, `antigravity`, ...).
+#[must_use]
+pub fn find(id: &str) -> Option<&'static AgentCli> {
+    AGENT_CLIS
+        .iter()
+        .find(|cli| cli.provider == id || cli.agent == id || cli.binary == id)
+}
+
+/// Program names of every agent CLI.
+#[must_use]
+pub fn binaries() -> [&'static str; 4] {
+    AGENT_CLIS.map(|cli| cli.binary)
+}
+
+/// What an install folder is relative to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Base {
+    /// The user's home folder (`$HOME`, `%USERPROFILE%`).
+    Home,
+    /// `%APPDATA%` (Windows).
+    AppData,
+    /// `%LOCALAPPDATA%` (Windows).
+    LocalAppData,
+    /// An absolute folder.
+    Root,
+}
+
+/// One folder an installer puts a CLI in. `path` uses `/`; `{binary}` stands for the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstallDir {
+    /// What `path` is relative to.
+    pub base: Base,
+    /// Relative (or, for [`Base::Root`], absolute) folder.
+    pub path: &'static str,
+}
+
+const fn dir(base: Base, path: &'static str) -> InstallDir {
+    InstallDir { base, path }
+}
+
+/// Per-user folders every Unix installer uses (native installers, bun, npm prefixes,
+/// Antigravity's and OpenCode's own folders).
+const UNIX_HOME: [InstallDir; 7] = [
+    dir(Base::Home, ".local/bin"),
+    dir(Base::Home, ".claude/local"),
+    dir(Base::Home, ".bun/bin"),
+    dir(Base::Home, ".npm-global/bin"),
+    dir(Base::Home, ".gemini/bin"),
+    dir(Base::Home, ".opencode/bin"),
+    dir(Base::Home, "bin"),
+];
+
+const LINUX_DIRS: [InstallDir; 9] = [
+    UNIX_HOME[0],
+    UNIX_HOME[1],
+    UNIX_HOME[2],
+    UNIX_HOME[3],
+    UNIX_HOME[4],
+    UNIX_HOME[5],
+    UNIX_HOME[6],
+    dir(Base::Root, "/usr/local/bin"),
+    dir(Base::Root, "/home/linuxbrew/.linuxbrew/bin"),
+];
+
+const MACOS_DIRS: [InstallDir; 9] = [
+    UNIX_HOME[0],
+    UNIX_HOME[1],
+    UNIX_HOME[2],
+    UNIX_HOME[3],
+    UNIX_HOME[4],
+    UNIX_HOME[5],
+    UNIX_HOME[6],
+    dir(Base::Root, "/opt/homebrew/bin"),
+    dir(Base::Root, "/usr/local/bin"),
+];
+
+const WINDOWS_DIRS: [InstallDir; 10] = [
+    dir(Base::Home, ".local/bin"),
+    dir(Base::AppData, "npm"),
+    dir(Base::LocalAppData, "agy/bin"),
+    dir(Base::Home, ".gemini/bin"),
+    dir(Base::Home, ".opencode/bin"),
+    dir(Base::Home, ".bun/bin"),
+    dir(Base::LocalAppData, "Microsoft/WinGet/Links"),
+    dir(Base::LocalAppData, "Programs/{binary}"),
+    dir(Base::Home, "scoop/shims"),
+    dir(Base::Home, ".npm-global/bin"),
+];
+
+/// Folders searched, in order, after PATH. The default nvm Node folder is searched last
+/// (see [`nvm_default_version`]).
+#[must_use]
+pub const fn install_dirs(os: TargetOs) -> &'static [InstallDir] {
+    match os {
+        TargetOs::Windows => &WINDOWS_DIRS,
+        TargetOs::MacOs => &MACOS_DIRS,
+        TargetOs::Linux => &LINUX_DIRS,
+    }
+}
+
+fn version_key(name: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = name.strip_prefix('v')?.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
+}
+
+/// Which `~/.nvm/versions/node/<version>` folder is nvm's default: the exact version the
+/// `alias/default` file names, else the newest one matching its prefix (`22` matches
+/// `v22.4.1`), else the newest installed. `None` when no version is installed.
+#[must_use]
+pub fn nvm_default_version(installed: &[String], alias: Option<&str>) -> Option<String> {
+    let newest = |filter: &dyn Fn(&str) -> bool| {
+        installed
+            .iter()
+            .filter(|name| filter(name))
+            .filter_map(|name| version_key(name).map(|key| (key, name)))
+            .max_by_key(|(key, _)| *key)
+            .map(|(_, name)| name.clone())
+    };
+    if let Some(alias) = alias.map(str::trim).filter(|a| !a.is_empty()) {
+        let wanted = format!("v{}", alias.trim_start_matches('v'));
+        if installed.contains(&wanted) {
+            return Some(wanted);
+        }
+        let prefix = format!("{wanted}.");
+        if let Some(found) = newest(&|name: &str| name.starts_with(&prefix)) {
+            return Some(found);
+        }
+    }
+    newest(&|_| true)
+}
+
+/// Whether `path` is a Windows drive seen from inside WSL (`/mnt/c/...`): the Windows copy of a
+/// CLI reached through interop, which is not an install in the distro. Other `/mnt` folders
+/// (a mounted data disk) are ordinary Linux folders.
+#[must_use]
+pub fn windows_drive_mount(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with("/mnt/")
+        && bytes.get(5).is_some_and(u8::is_ascii_alphabetic)
+        && matches!(bytes.get(6), Some(b'/') | None)
+}
+
+/// A POSIX `sh` function, `noyce_find <program>`, that prints where the program is: what the
+/// shell's PATH finds (never a Windows drive reached through WSL interop), else the first
+/// install folder holding it, else nvm's default Node folder. Prints nothing when absent.
+#[must_use]
+pub fn unix_find_function() -> String {
+    let mut folders: Vec<String> = Vec::new();
+    for entry in LINUX_DIRS.iter().chain(MACOS_DIRS.iter()) {
+        let spelled = match entry.base {
+            Base::Home => format!("\"$HOME/{}\"", entry.path),
+            _ => format!("'{}'", entry.path),
+        };
+        if !folders.contains(&spelled) {
+            folders.push(spelled);
+        }
+    }
+    format!(
+        r#"noyce_find() {{
+  _np=$(command -v "$1" 2>/dev/null)
+  case "$_np" in /mnt/[A-Za-z]/*|/mnt/[A-Za-z]) _np= ;; /*) ;; *) _np= ;; esac
+  if [ -z "$_np" ]; then
+    for _nd in {folders}; do
+      if [ -f "$_nd/$1" ] && [ -x "$_nd/$1" ]; then _np="$_nd/$1"; break; fi
+    done
+  fi
+  if [ -z "$_np" ]; then
+    _nn="${{NVM_DIR:-$HOME/.nvm}}"; _nv=$(cat "$_nn/alias/default" 2>/dev/null); _nv=${{_nv#v}}
+    for _nd in "$_nn/versions/node/v$_nv/bin" "$_nn"/versions/node/v"$_nv".*/bin "$_nn"/versions/node/*/bin; do
+      if [ -f "$_nd/$1" ] && [ -x "$_nd/$1" ]; then _np="$_nd/$1"; break; fi
+    done
+  fi
+  [ -n "$_np" ] && printf '%s\n' "$_np"
+}}"#,
+        folders = folders.join(" ")
+    )
+}
+
+/// Marker the scan prints before its results, so anything a login profile prints is skipped.
+pub const SCAN_MARKER: &str = "\u{1e}NOYCE-CLI\u{1e}";
+
+/// The scan run in a login shell: the marker, then `cli=<program>=<path>` for each program
+/// (`$@`) that is there, then `path=<the login PATH>`.
+#[must_use]
+pub fn unix_scan_script() -> String {
+    format!(
+        "{}\nprintf '\\036NOYCE-CLI\\036\\n'\nfor b in \"$@\"; do f=$(noyce_find \"$b\") && printf 'cli=%s=%s\\n' \"$b\" \"$f\"; done\nprintf 'path=%s\\n' \"$PATH\"\nexit 0",
+        unix_find_function()
+    )
+}
+
+/// What a scan found in one place.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CliScan {
+    /// `(program, absolute path)` for each program found.
+    pub found: Vec<(String, String)>,
+    /// The login shell's PATH, if it printed one.
+    pub path: Option<String>,
+}
+
+impl CliScan {
+    /// Absolute path of `binary`, when found.
+    #[must_use]
+    pub fn get(&self, binary: &str) -> Option<&str> {
+        self.found
+            .iter()
+            .find(|(name, _)| name == binary)
+            .map(|(_, path)| path.as_str())
+    }
+
+    /// The PATH to start `binary` with: its own folder first (so `#!/usr/bin/env node` finds
+    /// the Node beside it), then the login PATH (or a plain system PATH).
+    #[must_use]
+    pub fn path_for(&self, binary: &str) -> Option<String> {
+        let found = self.get(binary)?;
+        let folder = found.rsplit_once('/').map(|(dir, _)| dir)?;
+        let rest = self
+            .path
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .unwrap_or("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        Some(if folder.is_empty() {
+            rest.to_owned()
+        } else {
+            format!("{folder}:{rest}")
+        })
+    }
+}
+
+/// Reads [`unix_scan_script`] output. `None` when the marker is missing (the script did not
+/// run). Windows-drive hits and relative names are dropped.
+#[must_use]
+pub fn parse_scan(stdout: &str) -> Option<CliScan> {
+    let start = stdout.find(SCAN_MARKER)?;
+    let mut scan = CliScan::default();
+    for line in stdout[start + SCAN_MARKER.len()..].lines() {
+        let line = line.trim_end_matches('\r');
+        if let Some(rest) = line.strip_prefix("cli=")
+            && let Some((name, path)) = rest.split_once('=')
+            && path.starts_with('/')
+            && !windows_drive_mount(path)
+            && !scan.found.iter().any(|(n, _)| n == name)
+        {
+            scan.found.push((name.to_owned(), path.to_owned()));
+        } else if let Some(path) = line.strip_prefix("path=") {
+            scan.path = Some(path.to_owned());
+        }
+    }
+    Some(scan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_agent_has_one_entry_and_an_install_command_per_os() {
+        for cli in &AGENT_CLIS {
+            for id in [cli.provider, cli.agent, cli.binary] {
+                assert_eq!(find(id), Some(cli));
+            }
+            for os in [TargetOs::Windows, TargetOs::MacOs, TargetOs::Linux] {
+                let command = cli.install_command(os);
+                assert!(!command.is_empty() && !command.contains('\u{2014}'));
+            }
+        }
+        assert_eq!(find("agy").map(|c| c.provider), Some("antigravity"));
+        assert!(find("aider").is_none());
+        assert_eq!(
+            find("claude")
+                .expect("claude")
+                .install_command(TargetOs::Windows),
+            "irm https://claude.ai/install.ps1 | iex"
+        );
+    }
+
+    #[test]
+    fn install_folders_cover_every_installer() {
+        let has = |os, base, path: &str| {
+            install_dirs(os)
+                .iter()
+                .any(|d| d.base == base && d.path == path)
+        };
+        for os in [TargetOs::Linux, TargetOs::MacOs] {
+            for path in [
+                ".local/bin",
+                ".claude/local",
+                ".bun/bin",
+                ".npm-global/bin",
+                ".gemini/bin",
+                ".opencode/bin",
+            ] {
+                assert!(has(os, Base::Home, path), "{path} on {os:?}");
+            }
+            assert!(has(os, Base::Root, "/usr/local/bin"));
+        }
+        assert!(has(TargetOs::MacOs, Base::Root, "/opt/homebrew/bin"));
+        assert!(has(
+            TargetOs::Linux,
+            Base::Root,
+            "/home/linuxbrew/.linuxbrew/bin"
+        ));
+        assert!(has(TargetOs::Windows, Base::AppData, "npm"));
+        assert!(has(TargetOs::Windows, Base::LocalAppData, "agy/bin"));
+        assert!(has(TargetOs::Windows, Base::Home, ".gemini/bin"));
+        assert!(has(TargetOs::Windows, Base::Home, ".opencode/bin"));
+    }
+
+    #[test]
+    fn nvm_default_follows_the_alias_then_the_newest() {
+        let v = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let installed = v(&["v18.20.1", "v22.4.1", "v22.11.0", "v9.0.0"]);
+        assert_eq!(
+            nvm_default_version(&installed, Some("22\n")).as_deref(),
+            Some("v22.11.0")
+        );
+        assert_eq!(
+            nvm_default_version(&installed, Some("v18.20.1")).as_deref(),
+            Some("v18.20.1")
+        );
+        assert_eq!(
+            nvm_default_version(&installed, Some("lts/*")).as_deref(),
+            Some("v22.11.0")
+        );
+        assert_eq!(
+            nvm_default_version(&installed, None).as_deref(),
+            Some("v22.11.0")
+        );
+        assert_eq!(nvm_default_version(&[], Some("22")), None);
+    }
+
+    #[test]
+    fn only_windows_drives_count_as_interop() {
+        assert!(windows_drive_mount(
+            "/mnt/c/Users/a/AppData/Roaming/npm/codex"
+        ));
+        assert!(windows_drive_mount("/mnt/D/tools/claude"));
+        assert!(!windows_drive_mount("/mnt/data/bin/claude"));
+        assert!(!windows_drive_mount("/mnt/wsl/claude"));
+        assert!(!windows_drive_mount("/home/a/.local/bin/claude"));
+    }
+
+    #[test]
+    fn scan_output_is_read_after_the_marker_for_every_agent() {
+        let mut out = String::from("To run a command as administrator...\ncli=fake=/x\n");
+        out.push_str(SCAN_MARKER);
+        out.push('\n');
+        out.push_str("cli=claude=/home/a/.local/bin/claude\r\n");
+        out.push_str("cli=codex=/home/a/.nvm/versions/node/v22.4.1/bin/codex\n");
+        out.push_str("cli=agy=/mnt/c/Users/a/AppData/Local/agy/bin/agy\n");
+        out.push_str("cli=opencode=/mnt/data/opencode/bin/opencode\n");
+        out.push_str("path=/usr/bin:/bin\n");
+        let scan = parse_scan(&out).expect("marker");
+        assert_eq!(scan.get("claude"), Some("/home/a/.local/bin/claude"));
+        assert_eq!(
+            scan.get("codex"),
+            Some("/home/a/.nvm/versions/node/v22.4.1/bin/codex")
+        );
+        assert_eq!(scan.get("agy"), None);
+        assert_eq!(
+            scan.get("opencode"),
+            Some("/mnt/data/opencode/bin/opencode")
+        );
+        assert_eq!(scan.get("fake"), None);
+        assert_eq!(
+            scan.path_for("codex").as_deref(),
+            Some("/home/a/.nvm/versions/node/v22.4.1/bin:/usr/bin:/bin")
+        );
+        assert!(parse_scan("no marker").is_none());
+    }
+
+    #[test]
+    fn the_scan_script_names_every_install_folder_and_nvm() {
+        let script = unix_scan_script();
+        for folder in [
+            "$HOME/.local/bin",
+            "$HOME/.claude/local",
+            "$HOME/.bun/bin",
+            "$HOME/.npm-global/bin",
+            "$HOME/.gemini/bin",
+            "$HOME/.opencode/bin",
+            "/usr/local/bin",
+            "/opt/homebrew/bin",
+            "/home/linuxbrew/.linuxbrew/bin",
+            "NVM_DIR",
+        ] {
+            assert!(script.contains(folder), "{folder}");
+        }
+        assert!(script.contains("\\036NOYCE-CLI\\036"));
+    }
+}

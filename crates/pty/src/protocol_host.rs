@@ -1212,18 +1212,18 @@ mod tests {
                 .get_args()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
+            // On a machine where that distro is running, the agent starts by its absolute path
+            // with `env PATH=...` first; elsewhere by name.
             assert_eq!(
-                args,
-                [
-                    "-d",
-                    "Ubuntu-22.04",
-                    "--cd",
-                    "/home/a/p",
-                    "--exec",
-                    name,
-                    sub
-                ]
+                args[..5],
+                ["-d", "Ubuntu-22.04", "--cd", "/home/a/p", "--exec"]
             );
+            let program = &args[args.len() - 2];
+            assert!(
+                program == name || program.ends_with(&format!("/{name}")),
+                "{args:?}"
+            );
+            assert_eq!(args[args.len() - 1], sub);
             assert!(!args.join(" ").contains("dangerously") && !args.join(" ").contains("yolo"));
             assert!(command.get_current_dir().is_none());
         }

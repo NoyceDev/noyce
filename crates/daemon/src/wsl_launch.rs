@@ -13,48 +13,42 @@ pub(crate) enum Refusal {
     Missing(String),
 }
 
-/// Returns `Some("Starting <distro>...")` when this launch boots a stopped distro.
+/// Returns `Some("Starting <distro>...")` when this launch boots a stopped distro. Refuses a
+/// folder that is not there, and an agent whose CLI is not installed where it would run (this
+/// computer or the folder's distro), with the install command for that place.
 pub(crate) async fn preflight(agent: &str, repo: &Path) -> Result<Option<String>, Refusal> {
-    let Some((distro, _)) = noyce_pty::wsl::target(repo) else {
-        return if repo.is_dir() {
-            Ok(None)
-        } else {
-            Err(Refusal::BadFolder)
-        };
-    };
-    let Ok(inner) = noyce_pty::launch_command(agent, repo, None) else {
+    let distro = noyce_pty::wsl::target(repo).map(|(distro, _)| distro);
+    if distro.is_none() && !repo.is_dir() {
         return Err(Refusal::BadFolder);
-    };
-    let probe =
-        noyce_pty::wsl::probe(&distro, &inner.executable).map_err(|_| Refusal::BadFolder)?;
-    let exe = inner.executable.clone();
-    tokio::task::spawn_blocking(move || {
-        let running = noyce_platform::wsl::running_distros()
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(&distro));
-        // Explicit launch: this call may start the distro (allowed by ADR 0060).
-        let output = run_hidden(&probe.executable, &probe.arguments);
-        if !output.is_some_and(|out| noyce_pty::wsl::probe_found(&out)) {
-            return Err(Refusal::Missing(noyce_pty::wsl::install_hint(
-                &exe, &distro,
+    }
+    if let Some(distro) = &distro {
+        if noyce_pty::launch_command(agent, repo, None).is_err() {
+            return Err(Refusal::BadFolder);
+        }
+        // Terminal agents are found and run on this computer only.
+        if agent.starts_with("generic-cli") {
+            return Err(Refusal::Missing(format!(
+                "Terminal agents run on this computer only. To work in {distro}, choose Claude Code, Codex, Antigravity or OpenCode."
             )));
         }
-        Ok((!running).then(|| noyce_pty::wsl::starting_message(&distro)))
+    }
+    let (agent, folder) = (agent.to_owned(), repo.to_owned());
+    tokio::task::spawn_blocking(move || {
+        // Explicit launch: checking may start the distro (allowed by ADR 0060).
+        let running = distro.as_ref().is_none_or(|distro| {
+            noyce_platform::wsl::running_distros()
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(distro))
+        });
+        if let Some(message) = noyce_pty::missing_cli(&agent, &folder) {
+            return Err(Refusal::Missing(message));
+        }
+        Ok(distro
+            .filter(|_| !running)
+            .map(|distro| noyce_pty::wsl::starting_message(&distro)))
     })
     .await
     .map_err(|_| Refusal::BadFolder)?
-}
-
-fn run_hidden(program: &str, args: &[String]) -> Option<String> {
-    let mut command = std::process::Command::new(program);
-    command.args(args).stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        command.creation_flags(0x0800_0000);
-    }
-    let out = command.output().ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Adds `wsl_distro` (and `starting` while a distro boots) to a launch reply.
@@ -96,10 +90,79 @@ mod tests {
     #[tokio::test]
     async fn windows_folder_must_exist() {
         let dir = tempfile::tempdir().expect("dir");
-        assert_eq!(preflight("codex", dir.path()).await, Ok(None));
+        assert_eq!(preflight("terminal", dir.path()).await, Ok(None));
         assert_eq!(
             preflight("codex", &dir.path().join("missing")).await,
             Err(Refusal::BadFolder)
         );
+    }
+}
+
+#[cfg(test)]
+mod repro_707 {
+    /// #707: a launch of an agent whose CLI is missing is refused with its install command
+    /// before any session host starts, for every agent; once the CLI is in an install folder
+    /// (not on PATH) the same launch goes ahead.
+    #[tokio::test]
+    async fn a_missing_local_cli_is_refused_before_launch_for_every_agent() {
+        const CHILD: &str = "NOYCE_TEST_REPRO_707";
+        let Some(installed) = std::env::var_os(CHILD) else {
+            for installed in ["", "1"] {
+                let root = tempfile::tempdir().expect("root");
+                let empty = tempfile::tempdir().expect("empty path");
+                if installed == "1" {
+                    let bin = root.path().join(".local").join("bin");
+                    std::fs::create_dir_all(&bin).expect("bin");
+                    for cli in &noyce_core::agent_cli::AGENT_CLIS {
+                        let file = bin.join(if cfg!(windows) {
+                            format!("{}.exe", cli.binary)
+                        } else {
+                            cli.binary.to_owned()
+                        });
+                        std::fs::write(&file, "fixture").expect("cli");
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+                                .expect("mode");
+                        }
+                    }
+                }
+                let out = std::process::Command::new(std::env::current_exe().expect("exe"))
+                    .args([
+                        "--exact",
+                        "wsl_launch::repro_707::a_missing_local_cli_is_refused_before_launch_for_every_agent",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, installed)
+                    .env("HOME", root.path())
+                    .env("USERPROFILE", root.path())
+                    .env("APPDATA", root.path())
+                    .env("LOCALAPPDATA", root.path())
+                    .env_remove("NVM_DIR")
+                    .env("PATH", empty.path())
+                    .output()
+                    .expect("child");
+                let text = String::from_utf8_lossy(&out.stdout).into_owned()
+                    + &String::from_utf8_lossy(&out.stderr);
+                assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            }
+            return;
+        };
+        let repo = tempfile::tempdir().expect("repo");
+        for cli in &noyce_core::agent_cli::AGENT_CLIS {
+            let result = super::preflight(cli.agent, repo.path()).await;
+            if installed.is_empty() {
+                let command = cli.install_command(noyce_platform::executables::current_os());
+                assert!(
+                    matches!(&result, Err(super::Refusal::Missing(message))
+                        if message.contains(cli.name) && message.contains(command)),
+                    "{}: {result:?}",
+                    cli.agent
+                );
+            } else {
+                assert_eq!(result, Ok(None), "{}", cli.agent);
+            }
+        }
     }
 }

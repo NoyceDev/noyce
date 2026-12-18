@@ -1560,6 +1560,9 @@ async fn dispatch_request(
             }
         }
         Some("models") => {
+            if request.get("refresh").and_then(Value::as_bool) == Some(true) {
+                crate::model_catalog::forget(request.get("origin").and_then(Value::as_str));
+            }
             let mut providers =
                 crate::model_catalog::discover_for(request.get("origin").and_then(Value::as_str))
                     .await;

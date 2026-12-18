@@ -1,6 +1,6 @@
 //! WSL discovery on Windows (ADR 0060). Distros come from the `Lxss` registry key and
-//! only running ones are read; nothing here ever boots a distro. Any failure fails open
-//! to "no WSL roots".
+//! only running ones are read; nothing here boots a distro, except [`agent_clis`] when an
+//! explicit launch asks it to. Any failure fails open to "no WSL roots".
 
 use crate::AgentRoot;
 use noyce_core::AgentId;
@@ -340,88 +340,136 @@ pub fn windows_to_wsl_path(path: &str) -> Option<String> {
     Some(format!("/mnt/{}{rest}", drive.to_ascii_lowercase()))
 }
 
-/// Where a CLI agent is installed inside a distro, searched on that distro's share. Covers the
-/// paths the official installers and the usual npm prefixes use.
-#[cfg(windows)]
-fn distro_cli_paths(home: &Path, binary: &str) -> Vec<PathBuf> {
-    vec![
-        home.join(".local").join("bin").join(binary),
-        home.join(".claude").join("local").join(binary),
-        home.join(".npm-global").join("bin").join(binary),
-        home.join(".nvm").join("versions"),
-        home.join("bin").join(binary),
-    ]
-}
-
-/// Where an agent installed for the whole distro sits, read from the distro's share root. A
-/// package manager, a `curl | sh` installer run with `sudo` and a snap all put the binary
-/// outside any home folder, so a distro whose only copy is one of these is missed entirely
-/// when just the homes are searched.
-#[cfg(windows)]
-fn distro_system_cli_paths(share: &Path, binary: &str) -> Vec<PathBuf> {
-    vec![
-        share.join("usr").join("bin").join(binary),
-        share.join("usr").join("local").join("bin").join(binary),
-        share.join("bin").join(binary),
-        share.join("snap").join("bin").join(binary),
-        share.join("usr").join("lib").join(binary).join(binary),
-        share.join("opt").join(binary).join("bin").join(binary),
-    ]
-}
-
-/// Whether `path` names an installed CLI. An `.nvm/versions` entry names a folder of versions,
-/// so it is searched one level in for a `bin/<binary>` rather than expected to be the file.
-#[cfg(windows)]
-fn cli_at(path: &Path, binary: &str) -> bool {
-    if path.ends_with("versions") {
-        return std::fs::read_dir(path)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|entry| {
-                std::fs::read_dir(entry.path())
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .any(|v| v.path().join("bin").join(binary).is_file())
-            });
+/// The `wsl.exe` arguments of the shared agent scan (`noyce_core::agent_cli::unix_scan_script`)
+/// in `distro`: run in the user's own login shell (bash, zsh or another POSIX shell; `sh`
+/// otherwise), so PATH is what they get in a terminal there, plus the install folders and nvm.
+/// `None` for an unsafe distro name.
+#[must_use]
+pub fn agent_scan_args(distro: &str) -> Option<Vec<String>> {
+    let safe = !distro.is_empty()
+        && !distro.starts_with('-')
+        && distro
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    if !safe {
+        return None;
     }
-    path.is_file()
+    const LOGIN: &str = r#"S=$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7); case "$S" in */bash|*/zsh|*/sh|*/dash|*/ksh|*/mksh|*/ash) ;; *) S=/bin/sh ;; esac; [ -x "$S" ] || S=/bin/sh; exec "$S" -lc "$0" noyce "$@""#;
+    let mut args: Vec<String> = ["-d", distro, "--exec", "sh", "-c", LOGIN]
+        .map(str::to_owned)
+        .to_vec();
+    args.push(noyce_core::agent_cli::unix_scan_script());
+    args.extend(noyce_core::agent_cli::binaries().map(str::to_owned));
+    Some(args)
 }
 
-/// Running distros that have `binary` installed, found by reading each distro's share. Never
-/// boots a distro: a distro that is not already running is not reported, because starting one
-/// to answer a picker would be a surprising thing for opening a menu to do.
+/// How long one scan answers for a distro. Short, so installing an agent shows up quickly.
+const SCAN_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+/// A login shell that does not answer in time (a profile waiting for input) counts as no answer.
+const SCAN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+type ScanCache = Vec<(
+    String,
+    std::time::Instant,
+    Option<std::sync::Arc<noyce_core::agent_cli::CliScan>>,
+)>;
+static SCANS: std::sync::Mutex<ScanCache> = std::sync::Mutex::new(Vec::new());
+static SCAN_RUN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Where each agent CLI is inside `distro`, the one detection every WSL caller uses (launch,
+/// setup, the picker, model lists, sign-in checks). Cached for a few seconds. A stopped distro
+/// is scanned only when `boot` is set (an explicit launch); otherwise `None`, as when WSL does
+/// not answer. Blocking.
+#[must_use]
+pub fn agent_clis(
+    distro: &str,
+    boot: bool,
+) -> Option<std::sync::Arc<noyce_core::agent_cli::CliScan>> {
+    let cached = || {
+        SCANS
+            .lock()
+            .ok()?
+            .iter()
+            .find(|(name, at, _)| name.eq_ignore_ascii_case(distro) && at.elapsed() < SCAN_TTL)
+            .map(|(_, _, scan)| scan.clone())
+    };
+    if let Some(hit) = cached() {
+        return hit;
+    }
+    if !boot
+        && !running_distros()
+            .iter()
+            .any(|running| running.eq_ignore_ascii_case(distro))
+    {
+        return None;
+    }
+    let _one_at_a_time = SCAN_RUN.lock();
+    if let Some(hit) = cached() {
+        return hit;
+    }
+    let scan = run_scan(&agent_scan_args(distro)?).map(std::sync::Arc::new);
+    if let Ok(mut cache) = SCANS.lock() {
+        cache.retain(|(name, _, _)| !name.eq_ignore_ascii_case(distro));
+        cache.push((distro.to_owned(), std::time::Instant::now(), scan.clone()));
+    }
+    scan
+}
+
+/// Drops the cached scan of `distro`, so the next check looks again (a Refresh button).
+pub fn forget_agent_clis(distro: &str) {
+    if let Ok(mut cache) = SCANS.lock() {
+        cache.retain(|(name, _, _)| !name.eq_ignore_ascii_case(distro));
+    }
+}
+
+fn run_scan(args: &[String]) -> Option<noyce_core::agent_cli::CliScan> {
+    use std::io::Read as _;
+    let mut command = std::process::Command::new("wsl.exe");
+    command
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = (&mut stdout).take(256 * 1024).read_to_string(&mut text);
+        text
+    });
+    let deadline = std::time::Instant::now() + SCAN_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    noyce_core::agent_cli::parse_scan(&reader.join().ok()?)
+}
+
+/// Running distros that have `binary` installed, from the shared scan ([`agent_clis`]). Never
+/// boots a distro: one that is not already running is not reported.
 ///
 /// The host's own copy is not included; the caller checks that separately, so that the Windows
 /// install and each distro's install are offered as the separate things they are.
 #[must_use]
 pub fn distros_with_cli(binary: &str) -> Vec<String> {
-    #[cfg(windows)]
-    {
-        let mut found = Vec::new();
-        for distro in running_distros() {
-            let share = distro_share(&distro);
-            let in_home = distro_homes(&share).into_iter().any(|home| {
-                distro_cli_paths(&home, binary)
-                    .iter()
-                    .any(|path| cli_at(path, binary))
-            });
-            let installed = in_home
-                || distro_system_cli_paths(&share, binary)
-                    .iter()
-                    .any(|path| cli_at(path, binary));
-            if installed {
-                found.push(distro);
-            }
-        }
-        found
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = binary;
-        Vec::new()
-    }
+    running_distros()
+        .into_iter()
+        .filter(|distro| agent_clis(distro, false).is_some_and(|scan| scan.get(binary).is_some()))
+        .collect()
 }
 
 /// Claude config folders (`~/.claude`) of a running distro, with whether each has the
@@ -509,46 +557,121 @@ mod tests {
 
     const REG: &str = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\r\n    DefaultDistribution    REG_SZ    {8a}\r\n\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{8a}\r\n    State    REG_DWORD    0x1\r\n    DistributionName    REG_SZ    Ubuntu-22.04\r\n    BasePath    REG_SZ    C:\\x\r\n\r\nHKEY_CURRENT_USER\\Lxss\\{9b}\r\n    DistributionName    REG_SZ    Debian\r\n";
 
-    /// Issue: Workers offered no WSL Claude at all on a machine running it, because the
-    /// distro's only copy was `/usr/bin/claude`. A distro's agent is as often installed for
-    /// the whole system (a package, a `sudo` installer, a snap) as into a home folder, and
-    /// searching only the homes made those installs invisible.
-    #[cfg(windows)]
+    /// The scan runs the user's login shell with the shared script and every agent program as
+    /// separate arguments (never spliced into the script), and refuses unsafe distro names.
     #[test]
-    fn a_distro_agent_installed_for_the_whole_system_is_found() {
-        let share = tempfile::tempdir().expect("share");
-        let share = share.path();
-        std::fs::create_dir_all(share.join("home").join("dev")).expect("home");
-        std::fs::create_dir_all(share.join("root")).expect("root");
-        // No copy in any home folder yet.
-        assert!(!distro_homes(share).into_iter().any(|home| {
-            distro_cli_paths(&home, "claude")
-                .iter()
-                .any(|path| cli_at(path, "claude"))
-        }));
-        for dir in ["usr/bin", "usr/local/bin", "snap/bin"] {
-            let share2 = tempfile::tempdir().expect("share");
-            let binary = share2.path().join(dir).join("claude");
-            std::fs::create_dir_all(binary.parent().expect("parent")).expect("dirs");
-            std::fs::write(
-                &binary,
-                b"#!/bin/sh
-",
-            )
-            .expect("write");
-            assert!(
-                distro_system_cli_paths(share2.path(), "claude")
-                    .iter()
-                    .any(|path| cli_at(path, "claude")),
-                "{dir} should count as installed"
-            );
-        }
-        // A distro with the agent nowhere is still reported as not having it.
-        assert!(
-            !distro_system_cli_paths(share, "claude")
-                .iter()
-                .any(|path| cli_at(path, "claude"))
+    fn the_agent_scan_runs_a_login_shell_with_every_agent() {
+        let args = agent_scan_args("Ubuntu-22.04").expect("safe");
+        assert_eq!(args[..5], ["-d", "Ubuntu-22.04", "--exec", "sh", "-c"]);
+        assert!(args[5].contains("getent passwd") && args[5].contains("-lc"));
+        assert_eq!(args[6], noyce_core::agent_cli::unix_scan_script());
+        assert_eq!(args[7..], ["claude", "codex", "agy", "opencode"]);
+        assert!(agent_scan_args("-d").is_none());
+        assert!(agent_scan_args("Ub untu").is_none());
+    }
+
+    /// The scan script itself, run in a real login shell with a temporary home laid out like
+    /// Ubuntu (`~/.profile` adds `~/.local/bin`; nvm is set up only in `~/.bashrc`, which a
+    /// login shell does not read): every agent is found wherever it was installed.
+    #[cfg(unix)]
+    #[test]
+    fn the_scan_finds_local_bin_and_nvm_installs_in_a_login_shell() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("home");
+        let put = |dir: &Path, name: &str| {
+            std::fs::create_dir_all(dir).expect("dir");
+            std::fs::write(dir.join(name), "#!/bin/sh\n").expect("cli");
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755))
+                .expect("mode");
+        };
+        let local = home.path().join(".local").join("bin");
+        let nvm = home
+            .path()
+            .join(".nvm")
+            .join("versions")
+            .join("node")
+            .join("v22.4.1")
+            .join("bin");
+        put(&local, "claude");
+        put(&nvm, "codex");
+        put(&home.path().join(".gemini").join("bin"), "agy");
+        put(&home.path().join(".opencode").join("bin"), "opencode");
+        std::fs::create_dir_all(home.path().join(".nvm").join("alias")).expect("alias");
+        std::fs::write(home.path().join(".nvm").join("alias").join("default"), "22")
+            .expect("default");
+        std::fs::write(
+            home.path().join(".profile"),
+            "if [ -d \"$HOME/.local/bin\" ] ; then PATH=\"$HOME/.local/bin:$PATH\"; fi\necho profile noise\n",
+        )
+        .expect("profile");
+        std::fs::write(
+            home.path().join(".bashrc"),
+            "case $- in *i*) ;; *) return;; esac\nexport NVM_DIR=\"$HOME/.nvm\"\n",
+        )
+        .expect("bashrc");
+        let args = agent_scan_args("Ubuntu").expect("args");
+        let out = std::process::Command::new(&args[3])
+            .args(&args[4..])
+            .env("HOME", home.path())
+            .env_remove("NVM_DIR")
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("sh");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let scan = noyce_core::agent_cli::parse_scan(&text).expect("marker");
+        let at = |dir: &Path, name: &str| dir.join(name).to_string_lossy().into_owned();
+        assert_eq!(
+            scan.get("claude"),
+            Some(at(&local, "claude").as_str()),
+            "{text}"
         );
+        assert_eq!(
+            scan.get("codex"),
+            Some(at(&nvm, "codex").as_str()),
+            "{text}"
+        );
+        assert!(
+            scan.get("agy")
+                .is_some_and(|p| p.ends_with("/.gemini/bin/agy")),
+            "{text}"
+        );
+        assert!(
+            scan.get("opencode")
+                .is_some_and(|p| p.ends_with("/.opencode/bin/opencode")),
+            "{text}"
+        );
+        assert!(
+            scan.path
+                .as_deref()
+                .is_some_and(|p| p.contains("/.local/bin")),
+            "{text}"
+        );
+        // An empty home finds nothing.
+        let empty = tempfile::tempdir().expect("empty");
+        let out = std::process::Command::new(&args[3])
+            .args(&args[4..])
+            .env("HOME", empty.path())
+            .env_remove("NVM_DIR")
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("sh");
+        let scan = noyce_core::agent_cli::parse_scan(&String::from_utf8_lossy(&out.stdout))
+            .expect("marker");
+        assert!(
+            scan.found
+                .iter()
+                .all(|(_, p)| !p.starts_with(&*empty.path().to_string_lossy()))
+        );
+    }
+
+    /// Live, read-only: the real scan through `wsl.exe` in `NOYCE_LIVE_DISTRO`. Run by hand
+    /// (`--ignored`) on a machine with WSL.
+    #[test]
+    #[ignore = "needs a real WSL distro"]
+    fn live_agent_scan() {
+        let distro = std::env::var("NOYCE_LIVE_DISTRO").unwrap_or_else(|_| "Ubuntu-22.04".into());
+        let scan = agent_clis(&distro, true).expect("wsl.exe answered");
+        println!("{scan:?}");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -71,6 +71,8 @@ export async function startDaemon(options: {
   setup?: 'done' | 'fresh' | Record<string, unknown>;
   /** Run with a PATH holding no programs, so no agent CLI is found. */
   noAgents?: boolean;
+  /** With `noAgents`: stand-in CLIs on that PATH (`codex`, `aider`), each printing a version and exiting. */
+  standIns?: string[];
   /** Leave a `~/.gnomcode` folder behind, as carried-over Gnomcode data does. */
   gnomcodeHome?: boolean;
   /** A scratch folder put first on PATH, for stand-in agent CLIs. */
@@ -83,6 +85,11 @@ export async function startDaemon(options: {
   else if (options.seed !== false) await seed(home, options.desktopClaude === true);
   if (options.gnomcodeHome) await mkdir(path.join(home, '.gnomcode', 'worktrees', 'shop-1'), { recursive: true });
   const emptyBin = options.noAgents ? await mkdtemp(path.join(tmpdir(), 'noyce-e2e-bin-')) : null;
+  for (const name of emptyBin ? options.standIns ?? [] : []) {
+    const file = path.join(emptyBin!, process.platform === 'win32' ? `${name}.cmd` : name);
+    await writeFile(file, process.platform === 'win32' ? '@echo 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n');
+    await chmod(file, 0o755);
+  }
   // On Windows the daemon also finds agents and their settings under AppData and Program Files, so a test
   // daemon gets its own: it never reads or writes this machine's, and "no agents" really finds none.
   const windowsDirs: Record<string, string> = {};

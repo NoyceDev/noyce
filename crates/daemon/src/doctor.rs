@@ -957,13 +957,14 @@ pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // A file that cannot start (a broken or leftover install) is not an installed agent.
     let Ok(mut child) = command.spawn() else {
         return AgentCliStatus {
             agent: agent.to_owned(),
-            detected: true,
+            detected: false,
             binary: Some(binary),
             version: None,
-            error: Some("failed to spawn --version".to_owned()),
+            error: Some("found, but it could not be started".to_owned()),
         };
     };
     let mut out = Vec::new();
@@ -999,7 +1000,8 @@ pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
         }
         Ok(Ok(status)) => AgentCliStatus {
             agent: agent.to_owned(),
-            detected: true,
+            // 126 and 127: the shell could not run it (its interpreter, such as node, is missing).
+            detected: !matches!(status.code(), Some(126 | 127)),
             binary: Some(binary),
             version: None,
             error: Some(format!("exited with status {status}")),
@@ -1044,12 +1046,13 @@ async fn android_check(server_port: u16) -> String {
 }
 
 pub(crate) async fn probe_agent_clis() -> Vec<AgentCliStatus> {
-    let (claude, codex, agy) = tokio::join!(
+    let (claude, codex, agy, opencode) = tokio::join!(
         probe_one_cli("claude"),
         probe_one_cli("codex"),
         probe_one_cli("agy"),
+        probe_one_cli("opencode"),
     );
-    vec![claude, codex, agy]
+    vec![claude, codex, agy, opencode]
 }
 
 fn keep_awake_enabled_env() -> bool {

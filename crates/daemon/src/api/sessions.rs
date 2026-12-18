@@ -265,6 +265,9 @@ pub(crate) async fn launch_with_db(
                     StatusCode::BAD_REQUEST,
                     "That folder cannot be used for a session. Choose another one.".to_owned(),
                 ),
+                noyce_pty::Error::NotInstalled(message) => {
+                    (StatusCode::UNPROCESSABLE_ENTITY, message)
+                }
                 other => (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("The agent could not be started: {other}"),

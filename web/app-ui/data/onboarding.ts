@@ -15,8 +15,11 @@ export interface OnboardingBackend {
   projectPlaces(): Promise<(string | null)[]>;
   /** Calls `fn` when chats, projects or their messages change (history read late, say). */
   onProjectsMayChange(fn: () => void): () => void;
-  /** Saved progress, and whether Noyce itself was used here before (null when unknown). */
-  load(): Promise<{ state: OnboardingState | null; noyceUsed: boolean | null; legacy: boolean }>;
+  /**
+   * Saved progress, whether Noyce itself was used here before, and whether any agent can start a
+   * chat on this computer, in a WSL distro that holds a project or on an SSH machine (null when unknown).
+   */
+  load(): Promise<{ state: OnboardingState | null; noyceUsed: boolean | null; legacy: boolean; usable: boolean | null }>;
   save(state: OnboardingState): Promise<void>;
   phone(): Promise<PhoneStatus>;
   enablePhoneAccess(): Promise<PhoneStatus>;
@@ -79,12 +82,14 @@ export function desktopBackend(source: Source): OnboardingBackend | null {
     async load() {
       const legacy = legacyFlag();
       try {
-        const reply = await api.get<{ state?: unknown; noyce_used?: boolean; carried_over?: boolean }>('onboarding/state');
+        const reply = await api.get<{ state?: unknown; noyce_used?: boolean; carried_over?: boolean; agent_usable?: boolean | null }>('onboarding/state');
         const known = typeof reply.noyce_used === 'boolean';
-        return { state: parseState(reply.state) ?? localCopy(), noyceUsed: known ? Boolean(reply.noyce_used || reply.carried_over) : null, legacy };
+        const usable = typeof reply.agent_usable === 'boolean' ? reply.agent_usable : null;
+        // The desktop's saved state is the record; this browser's copy is only for when it does not answer.
+        return { state: parseState(reply.state), noyceUsed: known ? Boolean(reply.noyce_used || reply.carried_over) : null, legacy, usable };
       } catch {
         // An older desktop without saved setup: keep what this browser saved, and never force setup.
-        return { state: localCopy(), noyceUsed: null, legacy };
+        return { state: localCopy(), noyceUsed: null, legacy, usable: null };
       }
     },
     async save(state) {
@@ -137,11 +142,11 @@ export function demoBackend(source?: Source, options: { wsl?: boolean } = {}): O
             step('signed_in', 'Signed in', 'todo', 'No sign-in recorded', 'codex login'),
           ] },
           { provider: 'antigravity', name: 'Antigravity', distro: where, ready: false, steps: [
-            step('installed', 'Installed', 'todo', `Not installed in WSL: ${where}`, 'Download Antigravity from https://antigravity.google/download'),
+            step('installed', 'Installed', 'todo', `Not installed in WSL: ${where}`, 'curl -fsSL https://antigravity.google/cli/install.sh | bash'),
             step('signed_in', 'Signed in', 'todo', 'Antigravity has not run here yet', 'agy  (then finish sign-in in the browser)'),
           ] },
           { provider: 'opencode', name: 'OpenCode', distro: where, ready: false, steps: [
-            step('installed', 'Installed', 'todo', `Not installed in WSL: ${where}`, 'npm install -g opencode-ai'),
+            step('installed', 'Installed', 'todo', `Not installed in WSL: ${where}`, 'curl -fsSL https://opencode.ai/install | bash'),
             step('signed_in', 'Signed in', 'unknown', 'Noyce cannot check OpenCode sign-in. If OpenCode asks you to connect a provider, run this command.', 'opencode auth login'),
           ] },
         ];
@@ -157,7 +162,7 @@ export function demoBackend(source?: Source, options: { wsl?: boolean } = {}): O
           step('signed_in', 'Signed in', 'todo', 'No sign-in recorded', 'codex login'),
         ] },
         { provider: 'antigravity', name: 'Antigravity', ready: false, steps: [
-          step('installed', 'Installed', 'todo', 'Not found on PATH', 'Download Antigravity from https://antigravity.google/download'),
+          step('installed', 'Installed', 'todo', 'Not found on PATH', 'curl -fsSL https://antigravity.google/cli/install.sh | bash'),
           step('signed_in', 'Signed in', 'todo', 'Antigravity has not run here yet', 'agy  (then finish sign-in in the browser)'),
         ] },
         { provider: 'opencode', name: 'OpenCode', ready: false, version: '0.15.2', steps: [
@@ -176,7 +181,7 @@ export function demoBackend(source?: Source, options: { wsl?: boolean } = {}): O
       return () => undefined;
     },
     async load() {
-      return { state, noyceUsed: false, legacy: false };
+      return { state, noyceUsed: false, legacy: false, usable: null };
     },
     async save(next) {
       state = next;

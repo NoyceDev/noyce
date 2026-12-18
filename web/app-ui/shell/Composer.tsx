@@ -5,7 +5,7 @@ import { Select, SelectOption } from '../ui/Select';
 import { validateAttachmentFiles } from './sources';
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { limitsForOrigin, noLimitsText, originName, originOfDistro } from '../data/limits-origin';
-import type { Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
+import { pickerRow, type CatalogAgent, type Model, type ModelCatalog, type Project, type ProviderLimits, type ProviderProfile, type Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { leftTone, when, reason, shortModelName, claudeAliasLabel, claudeAliasOf, claudeModelName, rememberClaudeModel } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -258,6 +258,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [later, setLater] = useState('');
   const [models, setModels] = useState<Model[]>([]);
   const [modelNotes, setModelNotes] = useState<Record<string, string>>({});
+  const [catalogAgents, setCatalogAgents] = useState<Record<string, CatalogAgent> | null>(null);
+  const [agentsRevision, setAgentsRevision] = useState(0);
   const [modelsError, setModelsError] = useState('');
   const [genericClis, setGenericClis] = useState<{ id: string; label: string; binary: string; installed: boolean }[]>([]);
   const [profiles, setProfiles] = useState<ProviderProfile[]>([]);
@@ -289,8 +291,18 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const currentLeft = current ? leftText(current, model) : agentCard && !target?.ssh ? noLimitsText(agentCard.name, runWhere) : null;
   // One agent row per provider; extra accounts show only in the limits popover.
   const agentCards = (limits || []).filter((p, i, all) => all.findIndex((q) => q.provider === p.provider) === i);
+  // Only agents whose CLI is where the chat runs; an existing chat keeps its own, disabled with the reason.
+  const rowOf = (key: string) => pickerRow(target?.ssh ? target.ssh.agents.includes(key) : catalogAgents?.[key]?.installed, key === agent, Boolean(sessionId));
+  const shownCards = agentCards.filter((card) => rowOf(card.provider) !== 'hidden');
+  // Terminal agents run on this computer only; in a WSL distro only OpenCode, when it is there.
+  const terminalRows = target?.ssh ? [] : runOrigin.startsWith('wsl:')
+    ? (catalogAgents?.opencode?.installed ? [{ id: 'opencode', label: 'OpenCode', binary: 'opencode', installed: true }] : [])
+    : genericClis;
   // Agent presets from plugins that are on (Settings > Plugins); each starts its approved command.
   const pluginAgents = usePluginContributions(source).agents;
+  const noAgentFound = target?.ssh
+    ? target.ssh.agents.length === 0
+    : catalogAgents !== null && !shownCards.some((card) => rowOf(card.provider) === 'show') && terminalRows.length === 0 && !pluginAgents.some((a) => a.installed);
   // A chat records the full ID (`claude-opus-5-5`); the catalog may list it under an alias (`opus`).
   // Claude's CLI may list the alias without a version: match the family (`claude-opus-5` -> `opus`).
   useEffect(() => { if (agent === 'claude-code') rememberClaudeModel(model); }, [agent, model]);
@@ -411,11 +423,12 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     let active = true;
     // The CLIs and sign-ins of a WSL distro are its own, so its chats list that distro's models.
     const where = runOrigin.startsWith('wsl:') ? runOrigin : undefined;
-    const load = source.modelCatalog ? source.modelCatalog(where) : source.models(where).then((list) => ({ models: list, notes: {} }));
-    load.then((catalog) => { if (active) { setModels(catalog.models); setModelNotes(catalog.notes); } })
+    setCatalogAgents(null);
+    const load = source.modelCatalog ? source.modelCatalog(where, agentsRevision > 0) : source.models(where).then((list): ModelCatalog => ({ models: list, notes: {} }));
+    load.then((catalog) => { if (active) { setModels(catalog.models); setModelNotes(catalog.notes); setCatalogAgents(catalog.agents ?? null); } })
       .catch((error: Error) => { if (active) setModelsError(`Could not load the model list: ${reason(error, 'no answer')}. The agent's default model is used.`); });
     return () => { active = false; };
-  }, [source, connectionRevision, runOrigin]);
+  }, [source, connectionRevision, runOrigin, agentsRevision]);
   useEffect(() => {
     if (!connected) return;
     let active = true;
@@ -431,7 +444,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [source, connectionRevision]);
+  }, [source, connectionRevision, agentsRevision]);
   useEffect(() => {
     if (!connected || !chips) return;
     let active = true;
@@ -753,20 +766,20 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         <div className="menu agent-menu" role="menu" aria-label="Agent" style={{ ...menuStyle, width: 360 }}>
           <div className="label menu-head"><span className="grow">Agent</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); }}><Icon name="close" size={16} /></button></div>
           {switchOff ? <p className="model-list faint" role="note">{switchOff}</p> : <>
-          {agentCards.map((card) => {
+          {shownCards.map((card) => {
             const p = limitsForOrigin(limits, card.provider, runOrigin);
-            const missing = Boolean(target?.ssh && !target.ssh.agents.includes(card.provider));
-            const sub = missing ? `Not found on ${target?.label}` : p ? leftText(p) : noLimitsText(card.name, runWhere);
+            const missing = rowOf(card.provider) === 'disabled';
+            const sub = missing ? (target?.ssh ? `Not found on ${target?.label}` : 'Not installed') : p ? leftText(p) : noLimitsText(card.name, runWhere);
             return (
             <button key={card.provider} type="button" role="menuitemradio" aria-checked={card.provider === agent} className="menu-item" data-active={card.provider === agent} disabled={missing}
-              title={missing ? `Install it on ${target?.label}, then press Test for that machine in Settings, Machines.` : undefined} onClick={() => { onAgent(card.provider, null); if (card.provider === agent) setMenu(null); }}>
+              title={missing ? (target?.ssh ? `Install it on ${target?.label}, then press Test for that machine in Settings, Machines.` : catalogAgents?.[card.provider]?.message) : undefined} onClick={() => { onAgent(card.provider, null); if (card.provider === agent) setMenu(null); }}>
               <span className="grow">{card.name}{p?.plan && <span className="sub"> {p.plan}</span>}</span>
               {sub && <span className={`sub left ${leftTone(p?.headline?.leftPct ?? null)}`} title={sub}>{missing || /% left$/.test(sub) ? sub : 'No reading yet'}</span>}
               <span style={{ width: 16, color: 'var(--accent)' }}>{card.provider === agent && !model && <Icon name="check" />}</span>
             </button>
             );
           }).flatMap((row, i) => {
-            const p = agentCards[i];
+            const p = shownCards[i];
             if (p.provider !== agent) return [row];
             const list = models.filter((m) => m.agent === agent);
             // An agent with no models says why (signed out here, not installed in this distro).
@@ -818,11 +831,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               </>
             );
           })()}
-          {chips && !target?.ssh && genericClis.length > 0 && (
+          {chips && terminalRows.length > 0 && (
             <>
               <hr />
               <div className="label">Other agents (run in a terminal)</div>
-              {genericClis.map((g) => {
+              {terminalRows.map((g) => {
                 const agentId = g.id === 'opencode' ? 'opencode' : `generic-cli:${g.binary}`;
                 const picked = agent === agentId;
                 return (
@@ -834,6 +847,17 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                 );
               })}
             </>
+          )}
+          {noAgentFound && (
+            <div className="model-list" role="note">
+              <p className="faint">{target?.ssh
+                ? `No agent CLI found on ${target.label}. Install Claude Code, Codex, Antigravity or OpenCode there, then press Test for that machine in Settings, Machines.`
+                : 'No agent CLI found. Install Claude Code, Codex, Antigravity or OpenCode, then refresh.'}</p>
+              {!target?.ssh && Object.values(catalogAgents || {}).filter((a) => a.install).map((a) => (
+                <p key={a.name} className="faint">{a.name}: <code>{a.install}</code></p>
+              ))}
+              {!target?.ssh && <button type="button" className="menu-item" onClick={() => setAgentsRevision((n) => n + 1)}><span className="grow">Refresh</span></button>}
+            </div>
           )}
           </>}
           <hr />

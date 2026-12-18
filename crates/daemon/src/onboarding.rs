@@ -74,6 +74,9 @@ pub struct ProviderStatus {
     pub account: Option<String>,
     /// `true` when every required step is done.
     pub ready: bool,
+    /// Whether a chat can start: installed and not known to be signed out. `None` when Noyce
+    /// cannot tell (a distro it could not check, or a sign-in it cannot read).
+    pub can_start: Option<bool>,
     /// Ordered checklist.
     pub steps: Vec<Step>,
 }
@@ -117,16 +120,14 @@ fn name(provider: &str) -> &'static str {
     }
 }
 
-/// Official install command for `provider` on `os` (a distro always uses Linux).
+/// Official install command for `provider` on `os` (a distro always uses Linux), from the one
+/// table every surface reads (`noyce_core::agent_cli`).
 #[must_use]
 pub fn install_command(provider: &str, os: &str) -> String {
-    match (provider, os) {
-        ("claude", "windows") => "irm https://claude.ai/install.ps1 | iex".into(),
-        ("claude", _) => "curl -fsSL https://claude.ai/install.sh | bash".into(),
-        ("codex", _) => "npm install -g @openai/codex".into(),
-        ("opencode", _) => "npm install -g opencode-ai".into(),
-        _ => "Download Antigravity from https://antigravity.google/download".into(),
-    }
+    noyce_core::agent_cli::find(provider)
+        .unwrap_or(&noyce_core::agent_cli::AGENT_CLIS[2])
+        .install_command(noyce_core::agent_cli::TargetOs::parse(os))
+        .to_owned()
 }
 
 fn login_command(provider: &str) -> &'static str {
@@ -168,10 +169,15 @@ fn installed_step(inputs: &Inputs<'_>, os: &str) -> Step {
         Some(cli) if cli.detected => Step {
             state: StepState::Done,
             trust: Trust::Exact,
-            note: cli
-                .version
-                .clone()
-                .unwrap_or_else(|| "Found; version not reported".into()),
+            note: cli.version.clone().unwrap_or_else(|| {
+                match (
+                    inputs.distro,
+                    cli.binary.as_deref().and_then(|b| b.rsplit_once('/')),
+                ) {
+                    (Some(_), Some((folder, _))) => format!("Found in {folder}"),
+                    _ => "Found; version not reported".into(),
+                }
+            }),
             ..base
         },
         Some(_) => Step {
@@ -435,6 +441,13 @@ pub fn evaluate(inputs: &Inputs<'_>) -> ProviderStatus {
     let ready = steps
         .iter()
         .all(|s| s.optional || s.state == StepState::Done);
+    let state_of = |id: &str| steps.iter().find(|s| s.id == id).map(|s| s.state);
+    let can_start = match (state_of("installed"), state_of("signed_in")) {
+        (Some(StepState::Todo), _)
+        | (Some(StepState::Done), Some(StepState::Todo | StepState::Waiting)) => Some(false),
+        (Some(StepState::Done), Some(StepState::Done)) => Some(true),
+        _ => None,
+    };
     ProviderStatus {
         provider,
         name: name(provider),
@@ -442,6 +455,7 @@ pub fn evaluate(inputs: &Inputs<'_>) -> ProviderStatus {
         version: inputs.cli.as_ref().and_then(|c| c.version.clone()),
         account,
         ready,
+        can_start,
         steps,
     }
 }
@@ -476,7 +490,7 @@ static CLI_CACHE: std::sync::Mutex<Vec<(String, std::time::Instant, AgentCliStat
     std::sync::Mutex::new(Vec::new());
 const CLI_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(6);
 
-async fn probe_cli(
+pub(crate) async fn probe_cli(
     exe: &'static str,
     distro: Option<&str>,
     reachable: bool,
@@ -492,24 +506,18 @@ async fn probe_cli(
         None => crate::doctor::probe_one_cli(exe).await,
         Some(_) if !reachable => return None,
         Some(distro) => {
-            let probe = noyce_pty::wsl::probe(distro, exe).ok()?;
-            let mut command = tokio::process::Command::new(&probe.executable);
-            command
-                .args(&probe.arguments)
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true);
-            // The daemon has no console: without this flag Windows flashes a console window for wsl.exe.
-            #[cfg(windows)]
-            command.creation_flags(0x0800_0000);
-            let out = tokio::time::timeout(std::time::Duration::from_secs(4), command.output())
-                .await
-                .ok()?
-                .ok()?;
-            let found = noyce_pty::wsl::probe_found(&String::from_utf8_lossy(&out.stdout));
+            // The shared scan: the login shell's PATH, then the install folders and nvm.
+            let owned = distro.to_owned();
+            let scan =
+                tokio::task::spawn_blocking(move || noyce_platform::wsl::agent_clis(&owned, false))
+                    .await
+                    .ok()
+                    .flatten()?;
+            let found = scan.get(exe).map(str::to_owned);
             AgentCliStatus {
                 agent: exe.to_owned(),
-                detected: found,
-                binary: None,
+                detected: found.is_some(),
+                binary: found,
                 version: None,
                 error: None,
             }
@@ -553,6 +561,65 @@ pub fn carried_over(user_home: &std::path::Path, noyce_home: &std::path::Path) -
     let worktrees = std::fs::read_dir(noyce_home.join(noyce_platform::home_migration::WORKTREES))
         .is_ok_and(|mut entries| entries.next().is_some());
     legacy || worktrees
+}
+
+/// Whether any agent can start a chat anywhere chats run: this computer, every WSL distro that
+/// holds a project, and every SSH machine as its last Test found it. Terminal agents on this
+/// computer count. `Some(false)` when nothing can (a stopped distro counts as nothing),
+/// `None` when nothing surely can but an installed agent's sign-in could not be read.
+pub async fn agent_usable(
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
+) -> Option<bool> {
+    let terminal = tokio::task::spawn_blocking(|| {
+        noyce_pty::discover_generic_clis()
+            .iter()
+            .any(|cli| cli.installed)
+    })
+    .await
+    .unwrap_or(false);
+    if terminal {
+        return Some(true);
+    }
+    let (distros, ssh) = {
+        let guard = db.lock().await;
+        let mut distros: Vec<String> = Vec::new();
+        for project in guard.list_projects().unwrap_or_default() {
+            if let Some(distro) = noyce_core::wsl::distro_of(&project.repo_root)
+                && !distros.iter().any(|d| d.eq_ignore_ascii_case(distro))
+            {
+                distros.push(distro.to_owned());
+            }
+        }
+        (distros, crate::ssh_remote::load_checks(&guard))
+    };
+    let mut unknown = false;
+    for place in std::iter::once(None).chain(distros.iter().map(|d| Some(d.as_str()))) {
+        for provider in PROVIDERS {
+            let Some(status) = status(db, provider, place).await else {
+                continue;
+            };
+            match status.can_start {
+                Some(true) => return Some(true),
+                // Installed, but the sign-in cannot be read (OpenCode): cannot say no.
+                None if status
+                    .steps
+                    .first()
+                    .is_some_and(|s| s.state == StepState::Done) =>
+                {
+                    unknown = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    for agent in ssh.values().flat_map(|check| &check.agents) {
+        match agent.signed_in.as_deref() {
+            Some("yes") => return Some(true),
+            None | Some("timeout") => unknown = true,
+            _ => {}
+        }
+    }
+    (!unknown).then_some(false)
 }
 
 /// Live status for `provider`, optionally inside a running WSL distro.

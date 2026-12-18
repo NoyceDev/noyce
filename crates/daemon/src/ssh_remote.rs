@@ -272,10 +272,11 @@ pub(crate) const RESOLVE_DIR: &str =
 
 fn check_script() -> String {
     format!(
-        r#"printf '\036NOYCE-CHECK\036\n'
+        r#"{find}
+printf '\036NOYCE-CHECK\036\n'
 {RESOLVE_DIR}
 printf 'folder=%s\n' "$d"
-for a in {agents}; do p=$(command -v "$a" 2>/dev/null) && printf 'agent=%s=%s\n' "$a" "$p"; done
+for a in {agents}; do p=$(noyce_find "$a") && printf 'agent=%s=%s\n' "$a" "$p"; done
 t=; command -v timeout >/dev/null 2>&1 && t="timeout 10"
 {checks}
 p=$(command -v tmux 2>/dev/null) && printf 'tmux=%s\n' "$p"
@@ -283,6 +284,7 @@ command -v git >/dev/null 2>&1 && echo git=yes
 if [ -d "$d" ]; then echo folder_exists=yes; git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1 && echo git_repo=yes; fi
 printf 'system=%s\n' "$(uname -sm 2>/dev/null)"
 exit 0"#,
+        find = noyce_core::agent_cli::unix_find_function(),
         agents = AGENTS.iter().map(|a| a.cli).collect::<Vec<_>>().join(" "),
         checks = sign_in_checks(),
     )
@@ -295,8 +297,9 @@ fn sign_in_checks() -> String {
         .iter()
         .filter_map(|agent| agent_setup(agent.cli).status.map(|status| (agent.cli, status)))
         .map(|(cli, status)| {
+            let rest = status.strip_prefix(cli).unwrap_or(status);
             format!(
-                r#"if command -v {cli} >/dev/null 2>&1; then $t {status} </dev/null >/dev/null 2>&1; printf 'signin=%s=%s\n' {cli} $?; fi"#
+                r#"if p=$(noyce_find {cli}); then PATH="${{p%/*}}:$PATH" $t "$p"{rest} </dev/null >/dev/null 2>&1; printf 'signin=%s=%s\n' {cli} $?; fi"#
             )
         })
         .collect::<Vec<_>>()
@@ -467,25 +470,32 @@ pub(crate) struct AgentSetup {
     pub status: Option<&'static str>,
 }
 
+/// The shared (`noyce_core::agent_cli`) install command on a Linux or macOS machine.
+fn unix_install(cli: &str) -> &'static str {
+    noyce_core::agent_cli::find(cli).map_or("", |agent| {
+        agent.install_command(noyce_core::agent_cli::TargetOs::Linux)
+    })
+}
+
 pub(crate) fn agent_setup(cli: &str) -> AgentSetup {
     match cli {
         "claude" => AgentSetup {
-            install: "curl -fsSL https://claude.ai/install.sh | bash",
+            install: unix_install("claude"),
             sign_in: "claude auth login",
             status: Some("claude auth status"),
         },
         "codex" => AgentSetup {
-            install: "npm install -g @openai/codex",
+            install: unix_install("codex"),
             sign_in: "codex login --device-auth",
             status: Some("codex login status"),
         },
         "agy" => AgentSetup {
-            install: "Install the Antigravity CLI for Linux from https://antigravity.google/download",
+            install: unix_install("agy"),
             sign_in: "agy login --no-browser",
             status: Some("agy login --status"),
         },
         "opencode" => AgentSetup {
-            install: "curl -fsSL https://opencode.ai/install | bash",
+            install: unix_install("opencode"),
             sign_in: "opencode auth login",
             status: None,
         },
@@ -707,6 +717,16 @@ pub(crate) fn parse_worktrees(stdout: &str) -> Vec<WorktreeEntry> {
     out
 }
 
+/// The agent's command line for the launch script: its folder goes first on PATH, so an npm
+/// CLI found in an nvm folder starts with the Node beside it.
+fn launch_line(path: &str, args: &[String]) -> String {
+    let line = agent_command_line(path, args);
+    match path.rsplit_once('/') {
+        Some((dir, _)) if !dir.is_empty() => format!("env PATH={}:\"$PATH\" {line}", sh_quote(dir)),
+        _ => line,
+    }
+}
+
 /// The agent's command line on the host, as shell words.
 pub(crate) fn agent_command_line(path: &str, args: &[String]) -> String {
     std::iter::once(path)
@@ -742,17 +762,13 @@ pub(crate) fn workspace_label(target: &SshTarget, folder: &str) -> String {
 }
 
 fn install_hint(executable: &str, host: &str) -> String {
-    let how = match executable {
-        "claude" => "with `curl -fsSL https://claude.ai/install.sh | bash`",
-        "codex" => "with `npm install -g @openai/codex`",
-        "opencode" => "with `curl -fsSL https://opencode.ai/install | bash`",
-        "aider" => "with `python -m pip install aider-install && aider-install`",
-        "gemini" => "with `npm install -g @google/gemini-cli`",
-        "agy" => "with the Antigravity CLI for Linux",
-        _ => "by following its install guide",
+    let how = if AGENTS.iter().any(|agent| agent.cli == executable) {
+        format!("with `{}`", agent_setup(executable).install)
+    } else {
+        "by following its install guide".to_owned()
     };
     format!(
-        "{executable} was not found on {host}. Noyce looks on the PATH of a login shell there. Install it on {host} {how} (or add its folder to PATH in ~/.profile), then press Test in Devices and start the chat again."
+        "{executable} was not found on {host}. Noyce looks on the PATH of a login shell there and in the folders installers use (~/.local/bin, the default nvm Node folder and others). Install it on {host} {how}, then press Test in Devices and start the chat again."
     )
 }
 
@@ -1755,7 +1771,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         }
     }
     words.extend(launch_words(agent, model, prompt));
-    let line = agent_command_line(&agent_path, &words);
+    let line = launch_line(&agent_path, &words);
     let remote = remote_sh(
         &launch_script(),
         &[&run_in, tmux.as_deref().unwrap_or(""), &line],
@@ -2292,7 +2308,7 @@ async fn resume(db: &Db, id: &str) -> Value {
         &workspace_label(&target, project),
     ));
     words.extend(web_words(db, agent).await);
-    let line = agent_command_line(&agent_path, &words);
+    let line = launch_line(&agent_path, &words);
     let remote = remote_sh(
         &launch_script(),
         &[&session.folder, tmux.as_deref().unwrap_or(""), &line],
@@ -2964,6 +2980,83 @@ mod tests {
         assert_eq!(missing.status.code(), Some(97));
     }
 
+    /// #687 over SSH: a login shell whose PATH misses the agent still finds it in the folders
+    /// installers use, signs in and starts it with the Node of its nvm folder.
+    #[cfg(unix)]
+    #[test]
+    fn the_check_finds_agents_in_install_folders_and_nvm() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("home");
+        let write = |rel: &str, body: &str| {
+            let file = home.path().join(rel);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+            std::fs::write(&file, body).expect("write");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        };
+        // Like an npm CLI: it runs only when `node` is on PATH.
+        let npm = "#!/bin/sh\ncommand -v node >/dev/null || exit 9\necho started \"$@\"\n";
+        write(".nvm/alias/default", "22");
+        write(".nvm/versions/node/v22.4.1/bin/node", "#!/bin/sh\n");
+        write(".nvm/versions/node/v22.4.1/bin/codex", npm);
+        write(".local/bin/claude", "#!/bin/sh\nexit 1\n");
+        let run = |line: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", line])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .expect("sh")
+        };
+        let out = run(&remote_sh(&check_script(), &["~"]));
+        let check = parse_check(&String::from_utf8_lossy(&out.stdout), "now").expect("check");
+        let found = |id: &str| check.agents.iter().find(|agent| agent.id == id);
+        let codex = found("codex").expect("codex in nvm");
+        assert!(
+            codex.path.ends_with(".nvm/versions/node/v22.4.1/bin/codex"),
+            "{}",
+            codex.path
+        );
+        assert_eq!(codex.signed_in.as_deref(), Some("yes"));
+        let claude = found("claude").expect("claude in ~/.local/bin");
+        assert!(
+            claude.path.ends_with(".local/bin/claude"),
+            "{}",
+            claude.path
+        );
+        assert_eq!(claude.signed_in.as_deref(), Some("no"));
+        assert_eq!(
+            check.folder.as_deref(),
+            home.path().to_str(),
+            "the folder is kept"
+        );
+        let line = launch_line(&codex.path, &["go".to_owned()]);
+        let out = run(&remote_sh(&launch_script(), &["~", "", &line]));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "started go");
+    }
+
+    /// The machine check against a real host: `NOYCE_LIVE_SSH` (default `oracle-vm`) through
+    /// `NOYCE_LIVE_SSH_EXE` (default `ssh`). Run by hand (`--ignored`); prints paths and exit codes only.
+    #[test]
+    #[ignore = "needs a real SSH host"]
+    fn live_ssh_check() {
+        let host = std::env::var("NOYCE_LIVE_SSH").unwrap_or_else(|_| "oracle-vm".into());
+        let ssh = std::env::var("NOYCE_LIVE_SSH_EXE").unwrap_or_else(|_| "ssh".into());
+        let out = std::process::Command::new(ssh)
+            .args([
+                "-o",
+                "BatchMode=yes",
+                &host,
+                &remote_sh(&check_script(), &["~"]),
+            ])
+            .output()
+            .expect("ssh");
+        println!(
+            "{:?}",
+            parse_check(&String::from_utf8_lossy(&out.stdout), "now")
+        );
+    }
+
     fn line_for(id: &str, model: Option<&str>, prompt: Option<&str>) -> String {
         let agent = remote_agent(id).expect("known agent");
         agent_command_line(
@@ -3150,11 +3243,10 @@ mod tests {
     fn sign_in_checks_send_back_exit_codes_only() {
         let script = check_script();
         for cli in ["claude", "codex", "agy"] {
-            let status = agent_setup(cli).status.expect("status");
             let line = script
                 .lines()
-                .find(|line| line.contains(status))
-                .expect(status);
+                .find(|line| line.contains(&format!("noyce_find {cli})")))
+                .expect(cli);
             assert!(line.contains("</dev/null >/dev/null 2>&1"), "{line}");
             assert!(line.contains("$t "), "{line}");
         }
