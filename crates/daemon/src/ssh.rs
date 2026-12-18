@@ -607,6 +607,23 @@ pub(crate) fn hide_window(command: &mut Command) {
     let _ = command;
 }
 
+/// Shared by tests in other modules.
+#[cfg(all(test, unix))]
+pub(crate) mod test_ssh {
+    /// A PATH whose `ssh` runs the remote command on this computer instead (`sh -c` with the last
+    /// argument), so tests reach a "machine" without a network: `dir` first, then the system folders.
+    pub(crate) fn local_ssh_path(dir: &std::path::Path) -> std::io::Result<String> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let ssh = dir.join("ssh");
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\nfor a; do last=$a; done\nexec /bin/sh -c \"$last\"\n",
+        )?;
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755))?;
+        Ok(format!("{}:/usr/bin:/bin", dir.display()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
