@@ -48,6 +48,8 @@ import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, existsSync
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { crc32, deflateRawSync } from 'node:zlib';
+import { consoleBundleAt } from './android-console-bundle.mjs';
 import { assertEmbedsKey, assertRunBuilt, updatePublicKey, waitForBranchCi, waitForReleaseRun, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -96,6 +98,43 @@ function restoreExecBit(tgzPath) {
     throw new Error(`${path.basename(tgzPath)} still lacks the execute bit on ${binary}:\n${listing}`);
   }
 }
+// The two archives finish builds itself must come out byte-identical on a re-run, or SHA256SUMS
+// changes and a second checksums PR replaces assets already published.
+
+/** Writes a zip of `files` (paths, stored under their base names) with fixed times and order. */
+export function writeReproducibleZip(dest, files) {
+  const u16 = (value) => { const b = Buffer.alloc(2); b.writeUInt16LE(value); return b; };
+  const u32 = (value) => { const b = Buffer.alloc(4); b.writeUInt32LE(value); return b; };
+  const DOS_TIME = u16(0);
+  const DOS_DATE = u16((0 << 9) | (1 << 5) | 1); // 1980-01-01, the earliest a zip can hold
+  const locals = [];
+  const central = [];
+  let offset = 0;
+  for (const file of [...files].sort((a, b) => path.basename(a).localeCompare(path.basename(b)))) {
+    const name = Buffer.from(path.basename(file));
+    const data = readFileSync(file);
+    const packed = deflateRawSync(data, { level: 9 });
+    const fields = [u16(8), DOS_TIME, DOS_DATE, u32(crc32(data)), u32(packed.length), u32(data.length), u16(name.length), u16(0)];
+    const local = Buffer.concat([u32(0x04034b50), u16(20), u16(0), ...fields, name, packed]);
+    central.push(Buffer.concat([u32(0x02014b50), u16(20), u16(20), u16(0), ...fields, u16(0), u16(0), u16(0), u32(0), u32(offset), name]));
+    locals.push(local);
+    offset += local.length;
+  }
+  const directory = Buffer.concat(central);
+  const end = Buffer.concat([u32(0x06054b50), u16(0), u16(0), u16(central.length), u16(central.length), u32(directory.length), u32(offset), u16(0)]);
+  writeFileSync(dest, Buffer.concat([...locals, directory, end]));
+}
+
+/** Builds `<tarPath>.gz` from the staged musl CLI folder with fixed times, owners and order. */
+export function buildMuslTarGz(muslStage, tarPath) {
+  const common = [...TAR_LOCAL, '--owner=0', '--group=0', '--numeric-owner', '--mtime=@0'];
+  const fonts = readdirSync(path.join(muslStage, 'fonts')).sort().map((name) => `fonts/${name}`);
+  run(TAR, [...common, '--mode=755', '-cf', tarPath, 'noyce', 'Open noyce.command'], { cwd: muslStage });
+  run(TAR, [...common, '--mode=755', '--no-recursion', '-rf', tarPath, 'fonts'], { cwd: muslStage });
+  run(TAR, [...common, '--mode=644', '-rf', tarPath, 'LICENSE', 'THIRD_PARTY_NOTICES.html', 'noyce.png', ...fonts], { cwd: muslStage });
+  run('gzip', ['-f', '-n', tarPath]);
+}
+
 // Git's tar runs gzip from its own folder for .tar.gz files.
 if (TAR === GIT_TAR) process.env.PATH = `C:/Program Files/Git/usr/bin;${process.env.PATH}`;
 
@@ -170,7 +209,8 @@ if (!existsSync(path.join(downloads, 'latest.json'))) {
 const manifest = JSON.parse(readFileSync(path.join(downloads, 'latest.json'), 'utf8'));
 assertSignedManifest(manifest, version);
 // web/public/downloads holds the release files prepare-windows-release.mjs brought down; the checksums PR commits them.
-if (run('git', ['status', '--porcelain', '--untracked-files=no', '--', '.', ':!web/public/downloads']).trim()) {
+// Step 2 rewrites the npm shim's tracked notices copy, so a re-run after a later gate failed finds it changed.
+if (run('git', ['status', '--porcelain', '--untracked-files=no', '--', '.', ':!web/public/downloads', ':!npm/noyce/THIRD_PARTY_NOTICES.html']).trim()) {
   throw new Error('Working tree has uncommitted tracked changes. Commit or stash before running this.');
 }
 if (run('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim() !== 'main') {
@@ -219,7 +259,12 @@ if (!dryRun) {
   const crypto = await import('node:crypto');
   const sha256 = (file) => crypto.createHash('sha256').update(readFileSync(file)).digest('hex');
   const consoleBundle = path.join(downloads, `noyce-android-console-v${version}.json`);
-  if (!existsSync(consoleBundle)) throw new Error(`${path.basename(consoleBundle)} is missing from web/public/downloads; prepare-windows-release.mjs writes it.`);
+  // Untracked until the checksums PR merges, so leaving a failed checksums branch for main deletes it;
+  // rebuild it from the tag commit. The signed manifest's sha256 still has to match.
+  if (!existsSync(consoleBundle)) {
+    writeFileSync(consoleBundle, consoleBundleAt(tagCommit, version, root));
+    log('assemble', `rebuilt ${path.basename(consoleBundle)} from ${tagCommit}`);
+  }
   assertManifestInstallers(manifest, {
     'win32-x64': sha256(path.join(downloads, 'Noyce-Setup.exe')),
     'win32-arm64': sha256(path.join(artifacts, 'desktop-windows-11-arm-arm64', 'inno', 'arm64', 'Noyce-Setup-arm64.exe')),
@@ -268,11 +313,7 @@ if (!dryRun) {
   cpSync(path.join(root, 'LICENSE'), path.join(armZipStage, 'LICENSE'));
   cpSync(path.join(downloads, 'THIRD_PARTY_NOTICES.html'), path.join(armZipStage, 'THIRD_PARTY_NOTICES.html'));
   const armZipDest = path.join(final, `Noyce-v${version}-windows-arm64-cli.zip`);
-  if (process.platform === 'win32') {
-    run('powershell', ['-NoProfile', '-Command', `Compress-Archive -Path '${path.join(armZipStage, '*')}' -DestinationPath '${armZipDest}' -Force`]);
-  } else {
-    run('zip', ['-X', '-q', '-j', armZipDest, path.join(armZipStage, 'noyce.exe'), path.join(armZipStage, 'LICENSE'), path.join(armZipStage, 'THIRD_PARTY_NOTICES.html')]);
-  }
+  writeReproducibleZip(armZipDest, ['noyce.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.html'].map((name) => path.join(armZipStage, name)));
 
   // Standalone linux-x86_64-musl CLI tarball, matching package-artifacts.py's shape by hand
   // (that script has no musl-specific flag; see its linux_x86_64 branch for the reference shape).
@@ -289,11 +330,7 @@ if (!dryRun) {
   chmodSync(launcherPath, 0o755);
   const muslTarPath = path.join(final, `noyce-v${version}-linux-x86_64-musl.tar`);
   const muslTarGz = `${muslTarPath}.gz`;
-  run(TAR, [...TAR_LOCAL, '--owner=0', '--group=0', '--mode=755', '-cf', muslTarPath, 'noyce', 'Open noyce.command'], { cwd: muslStage });
-  run(TAR, [...TAR_LOCAL, '--owner=0', '--group=0', '--mode=755', '--no-recursion', '-rf', muslTarPath, 'fonts'], { cwd: muslStage });
-  run(TAR, [...TAR_LOCAL, '--owner=0', '--group=0', '--mode=644', '-rf', muslTarPath, 'LICENSE', 'THIRD_PARTY_NOTICES.html', 'noyce.png',
-    ...readdirSync(path.join(muslStage, 'fonts')).map((name) => `fonts/${name}`)], { cwd: muslStage });
-  run('gzip', ['-f', muslTarPath]);
+  buildMuslTarGz(muslStage, muslTarPath);
   if (!existsSync(muslTarGz)) throw new Error('musl tarball was not produced');
   log('assemble', 'built the two hand-assembled supplementary assets');
 

@@ -252,6 +252,8 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.target }}
+          # A re-run of this job replaces the copy its failed attempt uploaded.
+          overwrite: true
           path: target/release-assets/*.tar.gz
           if-no-files-found: error
 
@@ -456,6 +458,8 @@ jobs:
         if: failure() && matrix.os == 'windows-latest'
         with:
           name: console-e2e-traces-release-windows
+          # A re-run of this job replaces the copy its failed attempt uploaded.
+          overwrite: true
           path: web/test-results
           if-no-files-found: ignore
       - name: Stage desktop release inputs
@@ -540,6 +544,8 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.os }}-${{ matrix.arch }}
+          # A re-run of this job replaces the copy its failed attempt uploaded.
+          overwrite: true
           path: apps/desktop/out/make/**/*
           if-no-files-found: error
       # prepare-windows-release.mjs checks this binary (the one in Noyce-Setup-arm64.exe) embeds the update key.
@@ -547,6 +553,8 @@ jobs:
         if: matrix.os == 'windows-11-arm'
         with:
           name: release-windows-arm64
+          # A re-run of this job replaces the copy its failed attempt uploaded.
+          overwrite: true
           path: target/release/noyce.exe
           if-no-files-found: error
       # scripts/release/prepare-windows-release.mjs downloads these for the release and its update manifest.
@@ -565,6 +573,8 @@ jobs:
         if: matrix.os == 'windows-latest'
         with:
           name: release-windows-x64
+          # A re-run of this job replaces the copy its failed attempt uploaded.
+          overwrite: true
           path: target/release-windows/*
           if-no-files-found: error
 

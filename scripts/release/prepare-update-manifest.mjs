@@ -9,6 +9,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import path from 'node:path';
+import { consoleBundle } from './android-console-bundle.mjs';
 
 try {
   const [assetsDirectory, output] = process.argv.slice(2);
@@ -32,9 +33,8 @@ try {
 
   const consoleJs = readFileSync(new URL('../../crates/daemon/src/app-ui.js', import.meta.url), 'utf8');
   const consoleCss = readFileSync(new URL('../../web/app-ui/app.css', import.meta.url), 'utf8');
-  if (!consoleJs) throw new Error('Embedded console app-ui.js is empty.');
   const consoleFileName = `noyce-android-console-v${version}.json`;
-  const consoleBytes = Buffer.from(JSON.stringify({ version, js: consoleJs, css: consoleCss }));
+  const consoleBytes = consoleBundle(version, consoleJs, consoleCss);
   const consoleSha256 = createHash('sha256').update(consoleBytes).digest('hex');
   const consoleOutput = path.join(assetsDirectory, consoleFileName);
   const consoleTemp = `${consoleOutput}.prepared-part`;

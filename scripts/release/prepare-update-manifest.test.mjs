@@ -16,6 +16,7 @@ test('manifest uses package version, actual installer hash, Windows x64, and and
     mkdirSync(path.join(fixture, 'web/app-ui'), { recursive: true });
     mkdirSync(path.join(fixture, 'crates/daemon/src'), { recursive: true });
     cpSync(path.join(root, script), path.join(fixture, script));
+    cpSync(path.join(root, 'scripts/release/android-console-bundle.mjs'), path.join(fixture, 'scripts/release/android-console-bundle.mjs'));
     writeFileSync(path.join(fixture, 'web/package.json'), '{"version":"1.0.0"}');
     writeFileSync(
       path.join(fixture, 'web/branding.json'),
