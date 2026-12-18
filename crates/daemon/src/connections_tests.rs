@@ -446,18 +446,26 @@ fn the_finish_page_escapes_what_the_provider_sent() {
     assert!(html.contains("&lt;script&gt;"));
 }
 
+/// Opening Settings lists connections from what is saved here and contacts no service (only the
+/// update check is automatic). Sign in is offered until the sign-in service, asked when the person
+/// presses it, says a provider is not set up there.
 #[tokio::test]
-async fn every_settings_page_shares_one_answer_from_the_sign_in_service() {
+async fn settings_lists_connections_without_asking_the_sign_in_service() {
     let hits = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&hits);
+    let set_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let now_set_up = Arc::clone(&set_up);
     let app = Router::new().route(
-        "/api/oauth/config",
-        get(move || {
-            let counted = Arc::clone(&counted);
+        "/api/oauth/{p}/begin",
+        post(move || {
+            let (counted, set_up) = (Arc::clone(&counted), Arc::clone(&now_set_up));
             async move {
                 counted.fetch_add(1, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                AxJson(json!({"providers": {"github": true}}))
+                if set_up.load(Ordering::SeqCst) {
+                    (StatusCode::OK, AxJson(json!({"v":1,"authorize_url":"https://bitbucket.example/authorize?state=s-1","state":"s-1","expires_at":0})))
+                } else {
+                    (StatusCode::NOT_IMPLEMENTED, AxJson(json!({"v":1,"error":"not_configured"})))
+                }
             }
         }),
     );
@@ -472,17 +480,26 @@ async fn every_settings_page_shares_one_answer_from_the_sign_in_service() {
         broker,
         ..fake("ok").await.endpoints
     };
-    let expected = Some(BTreeMap::from([("github".to_owned(), true)]));
-    // Pages opened one after another while the first read is still out, then once more.
-    let (a, b, c) = tokio::join!(
-        broker_config(&endpoints),
-        broker_config(&endpoints),
-        broker_config(&endpoints)
-    );
-    assert_eq!(
-        [a, b, c],
-        [expected.clone(), expected.clone(), expected.clone()]
-    );
-    assert_eq!(broker_config(&endpoints).await, expected);
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let offered = |provider: &str| {
+        listing(&BTreeMap::new())
+            .into_iter()
+            .find(|item| item["provider"] == provider)
+            .map(|item| item["sign_in_available"].clone())
+    };
+    assert_eq!(offered("bitbucket"), Some(json!(true)));
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "listing asks no service");
+    let db = db_with_profile(&profile("not-set-up")).await;
+    let refused = start(&db, Provider::Bitbucket, 41738, &endpoints)
+        .await
+        .expect_err("not set up");
+    assert!(refused.contains("not set up"), "{refused}");
+    assert_eq!(offered("bitbucket"), Some(json!(false)));
+    assert_eq!(offered("github"), Some(json!(true)));
+    // Set up later: the next press works and Settings offers it again.
+    set_up.store(true, Ordering::SeqCst);
+    start(&db, Provider::Bitbucket, 41738, &endpoints)
+        .await
+        .expect("start");
+    assert_eq!(offered("bitbucket"), Some(json!(true)));
+    assert_eq!(hits.load(Ordering::SeqCst), 2, "one call per press");
 }

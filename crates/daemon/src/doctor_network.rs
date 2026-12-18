@@ -113,6 +113,9 @@ pub struct Setup {
     pub discord: bool,
     /// Spotify OAuth credentials are saved.
     pub spotify: bool,
+    /// A GitHub, GitLab, Linear, Jira or Bitbucket sign-in through Noyce's sign-in service is
+    /// saved, so the service renews it.
+    pub sign_in_service: bool,
 }
 
 /// Reads what is turned on from Noyce's data folder and database. Never reads token values.
@@ -176,6 +179,9 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
                 })
             })
         }),
+        sign_in_service: Provider::ALL
+            .into_iter()
+            .any(|provider| signed_in_to(db, provider)),
         spotify: home.join("spotify-credentials.json").exists()
             || home
                 .join("secrets")
@@ -309,6 +315,16 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             &["LAN (paired phone only)"],
             "Talks only to your own Android phone on your local network when you pair it over Wi-Fi.",
             Use::OnRequest,
+        ),
+        entry(
+            "Sign-in service",
+            &[&website],
+            "Only when you press Sign in with GitHub, GitLab, Linear, Jira or Bitbucket in Settings, then to renew that sign-in before it expires and to revoke it when you sign out. Opening Settings does not contact it.",
+            if setup.sign_in_service {
+                Use::On
+            } else {
+                Use::OnRequest
+            },
         ),
         entry(
             "GitHub",
@@ -460,6 +476,16 @@ mod tests {
             assert_eq!(state(&off, name), Use::Off, "{name}");
         }
         assert_eq!(state(&off, "Price list"), Use::OnRequest);
+        // Contacted only when you connect an account, then to renew that sign-in.
+        assert_eq!(state(&off, "Sign-in service"), Use::OnRequest);
+        let connected = Setup {
+            sign_in_service: true,
+            ..Setup::default()
+        };
+        assert_eq!(
+            state(&destinations(&endpoints(), &connected), "Sign-in service"),
+            Use::On
+        );
         let on = destinations(
             &endpoints(),
             &Setup {
