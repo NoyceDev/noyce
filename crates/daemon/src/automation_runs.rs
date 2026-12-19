@@ -469,7 +469,14 @@ async fn launch_on_machine(
         crate::ssh_host::scoped_write_task(cwd, MACHINE_REPORT, String::new()),
     )
     .await;
-    let renamed = db.lock().await.rename_chat(id, &run.request.name);
+    let renamed = {
+        let guard = db.lock().await;
+        // A bot's chat is shared with Remote, as on this computer.
+        if run.request.source == "bot" {
+            crate::remote::share_ssh_launch(&guard, &reply);
+        }
+        guard.rename_chat(id, &run.request.name)
+    };
     if let Some(Err(error)) = made {
         let _ = crate::ssh_host::end_remote(db, id).await;
         return Err(format!(

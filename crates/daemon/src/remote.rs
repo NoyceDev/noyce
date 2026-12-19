@@ -2615,7 +2615,13 @@ async fn dispatch_request(
             | "ssh_machine_terminal"
             | "ssh_machine_terminal_close"
             | "ssh_clone",
-        ) => crate::ssh::remote_command(db, &request).await,
+        ) => {
+            let reply = crate::ssh::remote_command(db, &request).await;
+            if origin == CommandOrigin::Remote {
+                share_ssh_launch(&*db.lock().await, &reply);
+            }
+            reply
+        }
         Some(
             "cloud_env_list"
             | "cloud_env_preview"
@@ -2974,6 +2980,18 @@ pub(crate) fn record_model_change(
         "Model switch requested. Activation is pending agent confirmation.",
     )?;
     Ok(())
+}
+
+/// A chat started from a paired phone on an SSH machine is shared with Remote, as one it starts
+/// on this computer is, so the phone can open it.
+pub(crate) fn share_ssh_launch(db: &Database, reply: &Value) {
+    if let Some(id) = reply["session_id"]
+        .as_str()
+        .filter(|_| reply["type"] == "ssh_launched")
+        && let Err(error) = db.set_conversation_remote_exposed(id, true)
+    {
+        tracing::warn!(%error, "could not share a remote chat with Remote");
+    }
 }
 
 pub(crate) fn needs_conversation_binding_sync(
@@ -7361,7 +7379,7 @@ mod stable_identity_tests {
 
 #[cfg(test)]
 mod remote_sharing_tests {
-    use super::{CommandOrigin, dispatch, dispatch_with_origin};
+    use super::{CommandOrigin, dispatch, dispatch_with_origin, share_ssh_launch};
     use crate::remote_scope::{
         NOT_SHARED, SHARE_FROM_REMOTE, SIGN_IN_SYNC_FROM_REMOTE, TOGGLE_FROM_REMOTE,
     };
@@ -7521,6 +7539,28 @@ mod remote_sharing_tests {
         )
         .await;
         assert!(refused(&unshare, NOT_SHARED), "{unshare}");
+    }
+
+    /// A chat a phone starts on an SSH machine is shared with Remote; a refused start shares
+    /// nothing (finding 21).
+    #[tokio::test]
+    async fn a_phone_ssh_launch_is_shared_with_remote() {
+        let db = fixture();
+        let guard = db.lock().await;
+        share_ssh_launch(
+            &guard,
+            &json!({"type":"error","session_id":"ssh-refused","message":"no"}),
+        );
+        share_ssh_launch(
+            &guard,
+            &json!({"type":"ssh_launched","session_id":"ssh-1","agent":"codex"}),
+        );
+        assert!(
+            !guard
+                .is_conversation_remote_exposed("ssh-refused")
+                .expect("read")
+        );
+        assert!(guard.is_conversation_remote_exposed("ssh-1").expect("read"));
     }
 
     #[tokio::test]
