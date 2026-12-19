@@ -19,8 +19,17 @@ const READ_ONLY = new Set([
   'conflicts', 'workers_list', 'workers_of', 'workers_settings', 'running', 'profiles', 'quick_actions', 'notification_settings',
   'project_trust_get', 'project_trust', 'schedules', 'terminal_shells', 'workspace_terminals', 'ssh_targets', 'generic_clis',
   'review_drafts', 'wsl_distros', 'worktree_ports', 'spending_limit_hits', 'side_chat_info', 'setup', 'browser_waiting', 'projects',
-  'remote_toggle_get', 'unified_profiles', 'unified_profile_resolve',
+  'remote_toggle_get', 'unified_profiles', 'unified_profile_resolve', 'workspaces', 'tasks', 'task_preview', 'jira_issues', 'models',
+  'agent_commands', 'agent_activity', 'agent_graph_session', 'activity_feed', 'habit_notices', 'chat_mcp_servers', 'orchestration_list',
+  'automation_jobs_list', 'automation_runs_list', 'bot_connectors_list', 'bot_memory_get', 'discord_settings', 'dictation_status',
+  'plugin_list', 'plugin_contributions', 'android_devices', 'ios_simulators', 'device_binding', 'device_readiness', 'local_ports',
+  'git_log', 'git_commit_diff', 'git_file_diff', 'git_conflict_details', 'git_force_push_preview', 'pr_review_view', 'pr_review_diff',
+  'pr_review_check_log', 'repo_sources', 'repo_list', 'repo_branches', 'repo_prep_status', 'ssh_sessions', 'ssh_worktrees',
+  'worktree_setup_status',
 ]);
+
+/** Reads the person is waiting on (a chat, the agent picker, the / menu): never queued behind bulk reads. */
+const INTERACTIVE = new Set(['chat', 'host_capabilities', 'approvals', 'sessions', 'models', 'agent_commands', 'workspaces']);
 
 const BULK = new Set(['insights', 'provider_usage', 'agent_graph', 'repo_files', 'artifacts', 'changes', 'git_stashes', 'git_branches', 'conflicts', 'workers_list', 'workers_of', 'workers_settings', 'schedules', 'review_drafts', 'quick_actions', 'notification_settings', 'generic_clis', 'ssh_targets', 'wsl_distros', 'worktree_ports', 'profiles']);
 
@@ -28,7 +37,7 @@ const BULK = new Set(['insights', 'provider_usage', 'agent_graph', 'repo_files',
 export function requestPriority(type: unknown): number {
   if (typeof type !== 'string') return NORMAL;
   if (BULK.has(type)) return LOW;
-  if (READ_ONLY.has(type)) return type === 'chat' || type === 'host_capabilities' || type === 'approvals' || type === 'sessions' ? HIGH : NORMAL;
+  if (READ_ONLY.has(type)) return INTERACTIVE.has(type) ? HIGH : NORMAL;
   return HIGH;
 }
 
