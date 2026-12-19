@@ -177,7 +177,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   approvals?: { managed?: boolean; onOpenTerminal: () => void; onEndSession: () => void };
   /** Plan mode toggle control rendered inside the composer toolbar when supported. */
   planModeControl?: ReactNode;
-  projects?: Project[];
+  /** Recent folders; null while they load, so the sheet keeps their space instead of saying there are none. */
+  projects?: Project[] | null;
   onProject?: (p: Project) => void;
   /** Opens the folder browser. */
   onBrowse?: () => void;
@@ -989,7 +990,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         </div>
       )}
       {menu === 'folder' && (() => {
-        const recentProjects = recentFolders(projects);
+        const recentProjects = recentFolders(projects ?? []);
         return (
           <div data-popover className="menu folder-menu-pop" style={{ ...menuStyle, width: 320, maxWidth: 'calc(100vw - 32px)' }} onKeyDown={menuKeys}>
             <div className="label menu-head"><span className="grow">Folder</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => setMenu(null)}><Icon name="close" size={16} /></button></div>
@@ -998,7 +999,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               {target?.ssh && <div className="foot">{recentProjects.length > 0
                 ? `Folders on ${target.label} that chats used before. For another folder there, change the machine's folder in Settings, Machines.`
                 : `On ${target.label} the agent runs in ${target.ssh.folder}, the folder saved for that machine. To use another folder, change it in Settings, Machines.`}</div>}
-              {!target?.ssh && recentProjects.length === 0 && <div className="foot">No recent project folders.</div>}
+              {projects === null
+                ? <div className="folder-loading" role="status"><span className="sr-only">Loading recent folders</span>{[0, 1, 2].map((i) => <span key={i} className="sk" aria-hidden="true" />)}</div>
+                : !target?.ssh && recentProjects.length === 0 && <div className="foot">No recent project folders.</div>}
               {recentProjects.map(({ project: p, hint }) => (
                 <button key={p.folder} type="button" role="menuitemradio" aria-checked={!repo && p.folder === project} className="menu-item" data-active={!repo && p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
                   <Icon name="folder" /><span className="grow ellipsis">{p.name}{hint && <span className="faint"> {hint}</span>}</span>
@@ -1144,7 +1147,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           // One chip for where the chat starts: the folder (or repository) and, away from this computer, where it lives.
           const place = target?.label || 'This computer';
           const away = Boolean(target?.distro || target?.ssh);
-          const shown = repo || projects.find((p) => p.folder === project)?.name || (project ? project.split(/[\\/]/).filter(Boolean).pop() : 'Choose a folder');
+          const shown = repo || projects?.find((p) => p.folder === project)?.name || (project ? project.split(/[\\/]/).filter(Boolean).pop() : 'Choose a folder');
           return (
             <div className="chips">
               <button type="button" ref={folderTrigger} className="chip" aria-haspopup="menu" aria-expanded={menu === 'folder'} aria-label={`${repo ? 'Repository' : 'Folder'}: ${shown} on ${place}`}

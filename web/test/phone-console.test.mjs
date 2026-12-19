@@ -33,3 +33,11 @@ test('the Running page speaks plainly and says why a phone may list no chats', (
     assert.deepEqual(shown.filter((text) => jargon.test(text)), [], String(jargon));
   }
 });
+
+// Live test: the folder sheet said "No recent project folders", then the list arrived and pushed the
+// rows down, so a tap picked the wrong folder.
+test('the folder sheet keeps space for recents while they load', () => {
+  const composer = src('shell/Composer.tsx');
+  assert.match(composer, /projects === null\s*\? <div className="folder-loading" role="status">/);
+  assert.match(src('screens/Home.tsx'), /projects=\{projectsLoaded \? foldersFor\(projects, target\) : null\}/);
+});

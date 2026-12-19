@@ -491,6 +491,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 /* Rows never touch: hovered and selected highlights keep a hairline gap between them. */
 .menu-item + .menu-item, .model-list + .menu-item { margin-top: 2px; }
 .menu-item { box-sizing: border-box; min-width: 0; }
+/* Recent folders still loading: rows the size of real ones, so nothing moves under a finger when they arrive. */
+.folder-loading { display: grid; gap: 2px; }
+.folder-loading .sk { height: 38px; border-radius: var(--r-sm); }
 .menu-item .grow { overflow-wrap: anywhere; }
 .menu-item .sub { color: var(--faint); }
 .menu hr { border: 0; height: 1px; background: var(--line); margin: 6px 4px; }
