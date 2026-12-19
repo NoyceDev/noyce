@@ -571,6 +571,70 @@ test('the package hint follows the app in front and never offers the home screen
   await expect(pane.getByRole('button', { name: /^Use com\./ })).toHaveCount(0, { timeout: 12000 });
 });
 
+test('a Wi-Fi device can be disconnected from Setup and the pane falls back to no device', async ({ page, openApp }) => {
+  await useWorktreeConsole(page);
+  let connected = true;
+  const phone = { serial: '192.168.1.5:42905', state: 'device', kind: 'device', model: 'Redmi', wireless: true };
+  const sent = await mockDevices(page, {
+    android_devices: () => ({ type: 'android_devices', devices: connected ? [phone] : [], default_serial: connected ? phone.serial : null }),
+    ios_simulators: NO_IOS,
+    device_readiness: READY,
+    device_bind: (body) => ({ type: 'device_binding', session_id: body.session_id }),
+    android_action: (body) => {
+      if (body.action === 'disconnect') {
+        connected = false;
+        return { type: 'android_action_ack', action: 'disconnect', output: `disconnected ${body.host}` };
+      }
+      return { ...SCREENSHOT, serial: body.serial };
+    },
+  });
+  const pane = await openDevicePane(page, openApp);
+  await expect(pane.getByRole('combobox', { name: 'Android device' })).toContainText('192.168.1.5:42905');
+  await pane.getByRole('button', { name: 'Setup', exact: true }).click();
+  const setup = pane.getByRole('complementary', { name: 'Device setup and readiness' });
+  const disconnect = setup.getByRole('button', { name: 'Disconnect' });
+  await expect(disconnect).toHaveAttribute('title', /stays paired/);
+  await disconnect.click();
+  await expect.poll(() => sent.find((c) => c.action === 'disconnect')).toMatchObject({ host: '192.168.1.5:42905' });
+  await expect(pane.getByText('No device connected', { exact: true })).toBeVisible();
+});
+
+test('a USB device offers no Disconnect', async ({ page, openApp }) => {
+  await useWorktreeConsole(page);
+  await mockDevices(page, {
+    android_devices: { type: 'android_devices', devices: [{ serial: 'R5CT12345', state: 'device', kind: 'device', model: 'Pixel 7', wireless: false }], default_serial: 'R5CT12345' },
+    ios_simulators: NO_IOS,
+    device_readiness: READY,
+    device_bind: (body) => ({ type: 'device_binding', session_id: body.session_id }),
+    android_action: (body) => ({ ...SCREENSHOT, serial: body.serial }),
+  });
+  const pane = await openDevicePane(page, openApp);
+  await expect(pane.getByRole('combobox', { name: 'Android device' })).toContainText('R5CT12345');
+  await pane.getByRole('button', { name: 'Setup', exact: true }).click();
+  await expect(pane.getByRole('complementary', { name: 'Device setup and readiness' })).toBeVisible();
+  await expect(pane.getByRole('button', { name: 'Disconnect' })).toHaveCount(0);
+});
+
+test('the package hint follows the app in front and never offers the home screen', async ({ page, openApp }) => {
+  await useWorktreeConsole(page);
+  let front: string | null = null;
+  await mockDevices(page, {
+    android_devices: { type: 'android_devices', devices: [{ serial: 'emulator-5554', state: 'device', kind: 'emulator', model: 'Pixel 7' }], default_serial: 'emulator-5554' },
+    ios_simulators: NO_IOS,
+    device_readiness: { ...READY, foreground_app: null },
+    device_bind: (body) => ({ type: 'device_binding', session_id: body.session_id }),
+    android_action: (body) => (body.action === 'foreground_app'
+      ? { type: 'android_action_ack', action: 'foreground_app', serial: body.serial, foreground_app: front }
+      : { ...SCREENSHOT, serial: body.serial }),
+  });
+  const pane = await openDevicePane(page, openApp);
+  await expect(pane.getByRole('combobox', { name: 'Android device' })).toContainText('emulator-5554');
+  front = 'com.letterboxd.letterboxd';
+  await expect(pane.getByRole('button', { name: 'Use com.letterboxd.letterboxd' })).toBeVisible({ timeout: 12000 });
+  front = null;
+  await expect(pane.getByRole('button', { name: /^Use com\./ })).toHaveCount(0, { timeout: 12000 });
+});
+
 test('Launch app sends the package on Android and the bundle ID on iOS, and Setup boots a simulator', async ({ page, openApp }) => {
   await useWorktreeConsole(page);
   const sent = await mockDevices(page, {

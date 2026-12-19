@@ -10,6 +10,8 @@ interface AndroidDevice {
   state: string;
   kind: string;
   model?: string | null;
+  /** Attached over wireless debugging, so it can be disconnected. */
+  wireless?: boolean;
 }
 
 interface IosSimulator {
@@ -506,6 +508,19 @@ export function DevicePane({
     }
   };
 
+  // adb disconnect: the phone stays paired, so next time it only reconnects.
+  const disconnectWifi = async (serial: string) => {
+    setError('');
+    try {
+      await source.command({ type: 'android_action', action: 'disconnect', host: serial }, 'android_action_ack', 15000);
+      onToast?.(`Disconnected ${serial}. It stays paired, so next time it only needs to reconnect.`);
+      setFrameSrc('');
+      setDeviceId('');
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Could not disconnect the device');
+    }
+  };
+
   const selectedSim = kind === 'ios' ? iosSims.find((sim) => sim.udid === deviceId) : undefined;
   const bootSimulator = async () => {
     if (!selectedSim) return;
@@ -830,6 +845,12 @@ export function DevicePane({
                   ))}
                 </ul>
               </details>
+            )}
+            {kind === 'android' && androidPick?.wireless && (
+              <div className="device-wifi-row">
+                <span className="grow">Connected over Wi-Fi as <code>{androidPick.serial}</code></span>
+                <button type="button" className="btn sm outline" title="Disconnect this device. It stays paired, so next time it only needs to reconnect." onClick={() => { void disconnectWifi(androidPick.serial); }}>Disconnect</button>
+              </div>
             )}
             <details className="device-connect" open={!connected}>
               <summary>{connected ? 'Connect another device' : 'Connect a device'}</summary>

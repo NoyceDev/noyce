@@ -15,6 +15,9 @@ pub struct AndroidDevice {
     pub kind: String,
     /// Optional model name from `model:...` token.
     pub model: Option<String>,
+    /// Attached over wireless debugging (`host:port` or mDNS), so `adb disconnect` applies.
+    #[serde(default)]
+    pub wireless: bool,
 }
 
 /// Discovered iOS Simulator from `xcrun simctl list devices -j`.
@@ -274,6 +277,7 @@ pub fn parse_adb_devices(stdout: &str) -> Vec<AndroidDevice> {
             state: state.to_owned(),
             kind: kind.to_owned(),
             model,
+            wireless: is_wireless_adb_serial(serial),
         });
     }
     devices
@@ -1264,6 +1268,8 @@ emulator-5554\toffline
         assert_eq!(devs[0].model.as_deref(), Some("Pixel 7"));
         assert_eq!(devs[1].state, "unauthorized");
         assert_eq!(devs[2].state, "offline");
+        let wireless: Vec<bool> = devs.iter().map(|d| d.wireless).collect();
+        assert_eq!(wireless, [true, true, false]);
         assert_eq!(
             default_android_serial(&devs).as_deref(),
             Some("adb-R5CT123-xYz._adb-tls-connect._tcp")
