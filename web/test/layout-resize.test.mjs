@@ -21,7 +21,8 @@ test('worker chat pane collapses Open as main chat label at <= 480px', () => {
 
 test('composer bar keeps right-alignment without dictate-btn, shrinks model-btn, and avoids 44px effort-btn inflation', () => {
   assert.doesNotMatch(css, /\.composer \.bar > \.grow\s*\{\s*display:\s*none;\s*\}/);
-  assert.match(css, /\.composer \.bar > \.model-btn\[aria-haspopup='menu'\]\s*\{\s*flex:\s*0 0 auto;/);
+  // A narrow composer shortens the model name before anything wraps (e2e/narrow-chat-pane.spec.ts).
+  assert.match(css, /\.composer \.bar > \.model-btn\[aria-haspopup='menu'\]\s*\{\s*flex:\s*1000 1 0;\s*min-width:\s*48px;\s*max-width:\s*max-content;/);
   assert.doesNotMatch(css, /\.composer \.bar > \.effort-btn\s*\{[^}]*44px/);
 });
 
@@ -35,4 +36,12 @@ test('WorkersPane grids use minmax(0, 1fr) to prevent horizontal overflow', () =
 test('global .app .row-actions > .btn { flex: 1 } is removed and .overview .ov-row > .grow can shrink', () => {
   assert.doesNotMatch(css, /\.app \.row-actions > \.btn\s*\{\s*flex:\s*1;/);
   assert.match(css, /\.overview \.ov-row > \.grow\s*\{\s*flex:\s*1 1 auto;\s*min-width:\s*0;/);
+});
+
+test('chat toast stays inside its pane: centred without a transform the .notice animation would override', () => {
+  const rule = css.match(/\.chat-composer > \.chat-toast\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.doesNotMatch(rule, /transform/);
+  assert.match(rule, /left:\s*0;\s*right:\s*0;/);
+  assert.match(rule, /margin:\s*0 auto/);
+  assert.match(rule, /max-width:\s*min\(560px,\s*calc\(100% - 32px\)\)/);
 });

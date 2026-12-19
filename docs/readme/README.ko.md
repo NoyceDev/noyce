@@ -31,6 +31,7 @@ Noyce, the open-source Agentic Development Environment(오픈 소스 에이전�
 - **내 머신에서.** 이 컴퓨터, WSL, SSH 머신에서 에이전트를 실행하고, 머신마다 완전한 터미널을 씁니다.
 - **검토는 한곳에서.** 줄 단위 댓글이 달린 diff, Git 패널, 풀 리퀘스트 검토가 채팅 옆에 있습니다.
 - **한도와 인수인계.** 에이전트별 사용량과 한도를 보고, 한도가 다 되면 짧은 요약으로 다른 에이전트가 작업을 이어받습니다.
+- **실제 기기에서 테스트.** 채팅 옆 Device 패널에서 에이전트가 Android 휴대폰이나 iOS 시뮬레이터를 조작하고, 모든 탭을 지켜볼 수 있습니다.
 - **휴대폰 원격 제어.** 종단간 암호화 연결로 휴대폰이나 브라우저에서 채팅을 보고, 승인 요청에 응답하고, 터미널을 씁니다.
 - **로컬 실행, 텔레메트리 없음.** 서버는 `127.0.0.1`에만 바인딩하며, `noyce doctor --network`로 Noyce가 만들 수 있는 모든 연결을 확인할 수 있습니다.
 
@@ -92,6 +93,22 @@ Claude Code가 한도에 가까워졌습니다. 한 번 누르면 목표와 변�
 <td width="60%">
 
 <picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="한도 알림에서 Switch to Codex를 누르면 채팅이 Codex로 이어지는 모습" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Device 패널</h3>
+
+에이전트가 실제 휴대폰에서 테스트합니다. USB나 Wi-Fi로 연결한 Android 휴대폰, 에뮬레이터, 또는 Mac의 iOS 시뮬레이터 화면이 채팅 옆에 실시간으로 보입니다. 에이전트는 `noyce_device` 도구로 화면 구조를 읽고, 탭하고, 입력하고, 로그와 비정상 종료를 확인합니다. 설치와 실행은 연결해 둔 앱에만 하며, 언제든 멈출 수 있습니다.
+
+<a href="https://noyce.dev/docs/devices-and-targets">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/devices.webp" type="image/webp"><img src="media/devices.poster.jpg" alt="Device 패널의 Android 휴대폰에서 에이전트가 데모 앱을 탭하며 진행하는 모습" width="100%"></picture>
 
 </td>
 </tr>
@@ -397,7 +414,7 @@ MCP 서버 목록을 하나만 관리하면, 어떤 에이전트가 실행하는
 - **Claude 모델 버전.** 모델 메뉴는 채팅이 실제로 실행한 버전(예: Opus 5.5)으로 Claude 모델을 표시합니다.
 - **Petrol & Copper.** 녹색빛 검정의 다크 테마와 따뜻한 라이트 테마에 구리색 강조. 배지는 아이콘으로 표시되고, 설명은 툴팁에 나옵니다.
 - **에이전트 습관.** 긴 작업 전에 한도를 확인하고 풀 리퀘스트 전에 증거를 첨부하도록 모든 에이전트에 요청합니다. 전체 또는 프로젝트별로 설정합니다.
-- **모든 제공자의 정확한 한도.** Settings > Agents > Exact limits에서 Claude, Codex, Antigravity마다 스위치가 하나씩 있습니다.
+- **모든 제공자의 정확한 한도.** Settings > Agents의 각 에이전트 카드에 Claude, Codex, Antigravity마다 스위치가 하나씩 있습니다.
 - **셸 선택.** 작업 공간 터미널을 PowerShell, 명령 프롬프트, Git Bash, WSL 배포판 또는 `/etc/shells`의 아무 셸로 엽니다.
 - **Discord 봇.** `/noyce` 명령과 Approve, Deny 버튼으로 Discord에서 요청을 받습니다. 두 컴퓨터가 봇 토큰을 공유하면 한 대만 응답합니다. 봇 역할을 멘션해도 되고, 응답하지 않은 메시지는 이유와 함께 기록됩니다.
 - **모든 봇의 기본값.** Default로 둔 모든 봇에 쓸 에이전트, 모델, 사고 수준을 하나로 정합니다.

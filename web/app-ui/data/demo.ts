@@ -3,6 +3,7 @@
 // limit on a checkout task, and one press moves the conversation to Codex.
 import { DemoAutomations } from './demoAutomations';
 import { DemoSpotify } from './demoSpotify';
+import { DEMO_DEVICE_MESSAGES, DemoDevice } from './demo-device';
 import { DemoPlugins } from './demo-plugins';
 import { demoAgentGraph, demoAgentGraphSession } from './demo-graph';
 import type { ActivityDismissRequest, ActivityFeedPage, ActivityFeedQuery, ActivityItem, Agent, Approval, Change, Chat, DeleteChatOptions, Insights, Message, Model, Project, ProviderLimits, Range, Reply, Source, SwitchResult, Today } from './source';
@@ -202,6 +203,7 @@ const SEED_MESSAGES: Record<string, Message[]> = {
     { id: 'p2', role: 'assistant', text: 'Split into `deploy-staging` and `deploy-production`, sharing one build artifact. Production still waits for a manual approval.', tool: null, at: ago(290) },
     { id: 'p3', role: 'assistant', text: 'Should production also wait for the staging smoke test to pass, or only for the manual approval?', tool: null, at: ago(286) },
   ],
+  device: DEMO_DEVICE_MESSAGES(ago),
 };
 
 const DEMO_NOTE = 'This is a demo. Download Noyce to do this with your own agents.';
@@ -286,10 +288,14 @@ function demoExport(chat: Chat | undefined, list: Message[], brief: boolean): Re
 
 export class DemoSource implements Source {
   readonly kind = 'local' as const;
+  readonly demo = true;
   readonly desktop = null;
   private automations = new DemoAutomations();
   private plugins = new DemoPlugins();
   private spotify = new DemoSpotify();
+  private device = new DemoDevice();
+  /** Views listening for news, so the device chat's steps show as they happen. */
+  private listeners = new Set<(change: { topics: string[]; chats?: string[] }) => void>();
   private list: Chat[] = [
     {
       ...chat('checkout', 'Build the checkout flow', 'claude-code', 'storefront', 'running', 1, 4.12),
@@ -301,6 +307,7 @@ export class DemoSource implements Source {
         chat('checkout-sub-4', 'Review CheckoutForm accessibility', 'claude-code', 'storefront', 'idle', 25, 0.14),
       ],
     },
+    chat('device', 'Test sign-in on the emulator', 'codex', 'notes-app', 'idle', 34, 0.46),
     chat('flaky', 'Fix flaky cart test', 'codex', 'storefront', 'idle', 120, 0.84),
     chat('pipeline', 'Clean up deploy pipeline', 'antigravity', 'infra', 'waiting', 286, 0.37),
     chat('docs', 'Write the API changelog', 'claude-code', 'docs-site', 'idle', 1500, 0.21),
@@ -360,10 +367,26 @@ export class DemoSource implements Source {
     const c = this.list.find((x) => x.id === chatId);
     // Answering a waiting chat resolves its Activity item, as on a real desktop.
     if (c?.state === 'waiting') { c.state = 'idle'; c.lastAt = new Date().toISOString(); }
+    // The device chat plays one agent turn that drives the demo emulator through noyce_device.
+    if (c && chatId === 'device' && this.device.play(list, () => this.announce(chatId), () => { c.state = 'idle'; c.lastAt = new Date().toISOString(); this.announce(chatId); })) {
+      c.state = 'running';
+      c.lastAt = new Date().toISOString();
+      this.announce(chatId);
+      return;
+    }
     setTimeout(() => {
       list.push({ id: `a${list.length}`, role: 'assistant', text: `On it. (${DEMO_NOTE})`, tool: null, at: new Date().toISOString() });
       if (c) c.lastAt = new Date().toISOString();
     }, 900);
+  }
+
+  onDataChanged(fn: (change: { topics: string[]; chats?: string[] }) => void): () => void {
+    this.listeners.add(fn);
+    return () => { this.listeners.delete(fn); };
+  }
+
+  private announce(chatId: string) {
+    for (const fn of this.listeners) fn({ topics: ['messages', 'chats'], chats: [chatId] });
   }
 
   async interrupt(chatId: string): Promise<void> {
@@ -604,6 +627,8 @@ export class DemoSource implements Source {
       case 'pr_review_check_log': return r({ log: 'FAIL src/checkout/checkout.test.tsx\n  checkout > picks a saved address with the keyboard\n    Expected: "12 Mall Road"\n    Received: null\n\nTests: 1 failed, 23 passed\n##[error]Process completed with exit code 1.' });
       case 'git_write_commit_message': return r({ message: 'Add keyboard navigation to the checkout form\n\nArrow keys move between saved addresses and Enter picks one.', written: { source: 'template', agent: null, note: `Template: ${DEMO_NOTE}` }, staged: false });
       default: {
+        const device = this.device.command(request);
+        if (device) return r(device);
         const plugin = this.plugins.command(request, DEMO_NOTE);
         if (plugin) return r(plugin);
         const automation = this.automations.command(request);

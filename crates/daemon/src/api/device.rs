@@ -30,9 +30,13 @@ pub(super) async fn device_stream_handler(
     State(state): State<AppState>,
     ws: WebSocketUpgrade,
 ) -> Result<impl IntoResponse, StatusCode> {
-    validate_pty_auth(&headers, query.token.as_deref(), &state.bearer_token)?;
-    let serial = noyce_core::device::validate_adb_serial(&query.serial)
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    validate_pty_auth(&headers, query.token.as_deref(), &state.bearer_token).inspect_err(
+        |status| tracing::warn!(%status, "device video socket refused: authentication failed"),
+    )?;
+    let serial = noyce_core::device::validate_adb_serial(&query.serial).map_err(|_| {
+        tracing::warn!("device video socket refused: invalid serial");
+        StatusCode::BAD_REQUEST
+    })?;
     Ok(ws.on_upgrade(move |socket| relay_scrcpy_ws(socket, serial)))
 }
 
@@ -49,6 +53,13 @@ fn packet(frame: &ScrcpyFrame) -> Vec<u8> {
 async fn send_fallback(socket: &mut WebSocket, reason: &str) {
     let msg = serde_json::json!({"type": "fallback", "reason": reason}).to_string();
     let _ = socket.send(Message::Text(msg.into())).await;
+}
+
+/// Tells the viewer the stream ended, with the recorded reason when there is one.
+async fn send_ended(socket: &mut WebSocket, serial: &str) {
+    let reason = crate::device::scrcpy::last_failure(serial)
+        .unwrap_or_else(|| "The device stream ended.".to_owned());
+    send_fallback(socket, &reason).await;
 }
 
 async fn relay_scrcpy_ws(mut socket: WebSocket, serial: String) {
@@ -97,13 +108,13 @@ async fn relay_scrcpy_ws(mut socket: WebSocket, serial: String) {
                     crate::device::scrcpy::request_keyframe(&serial).await;
                 }
                 Ok(Err(RecvError::Closed)) => {
-                    send_fallback(&mut socket, "Device stream ended").await;
+                    send_ended(&mut socket, &serial).await;
                     break;
                 }
                 Err(_) => {
                     // No frame: a static screen. Only a dead stream or viewer ends the relay.
                     if !crate::device::scrcpy::is_active(&serial).await {
-                        send_fallback(&mut socket, "Device stream ended").await;
+                        send_ended(&mut socket, &serial).await;
                         break;
                     }
                     if socket.send(Message::Ping(Vec::new().into())).await.is_err() {

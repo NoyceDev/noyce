@@ -31,6 +31,7 @@ Noyce, the open-source Agentic Development Environment(开源的智能体开发�
 - **你的机器。** 在这台电脑、WSL 或 SSH 机器上运行智能体,每台机器都有完整的终端。
 - **集中审查。** 带行评论的差异、Git 面板和拉取请求审查都在对话旁边。
 - **额度与交接。** 查看每个智能体的用量和额度,某个智能体额度用完时,用一份简短的说明让另一个智能体接手任务。
+- **在真机上测试。** 智能体在对话旁的 Device 窗格中操作 Android 手机或 iOS 模拟器,每一次点按你都看得到。
 - **手机遥控。** 通过端到端加密连接,在手机或浏览器上查看对话、回应审批并使用终端。
 - **本地运行,无遥测。** 服务只绑定 `127.0.0.1`,`noyce doctor --network` 会列出 Noyce 可能建立的每一个连接。
 
@@ -92,6 +93,22 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 <td width="60%">
 
 <picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="在额度提示上按下 Switch to Codex,对话随后由 Codex 继续" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Device 窗格</h3>
+
+让智能体在真机上测试。通过 USB 或 Wi-Fi 连接的 Android 手机、模拟器,或 Mac 上的 iOS 模拟器,其屏幕会实时显示在对话旁边。智能体通过 `noyce_device` 工具读取界面布局、点按、输入,并检查日志和崩溃。它只安装和启动你绑定的应用,你随时可以让它停下。
+
+<a href="https://noyce.dev/docs/devices-and-targets">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/devices.webp" type="image/webp"><img src="media/devices.poster.jpg" alt="智能体在 Device 窗格中的 Android 手机上点按一个演示应用" width="100%"></picture>
 
 </td>
 </tr>
@@ -397,7 +414,7 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 - **Claude 模型版本。** 模型菜单按对话实际运行的版本显示 Claude 模型,例如 Opus 5.5。
 - **Petrol & Copper。** 偏绿的近黑深色主题和温暖的浅色主题,配以铜色点缀。徽章以图标显示,文字在提示框中。
 - **智能体习惯。** 让每个智能体在长时间工作前检查用量限制、在提交拉取请求前附上证明,可全局设置,也可按项目设置。
-- **所有提供商的精确限额。** 在 Settings > Agents > Exact limits 中,Claude、Codex 和 Antigravity 各有一个开关。
+- **所有提供商的精确限额。** 在 Settings > Agents 中每个代理的卡片上,Claude、Codex 和 Antigravity 各有一个开关。
 - **Shell 选择。** 在 PowerShell、命令提示符、Git Bash、某个 WSL 发行版或 `/etc/shells` 中的任意 shell 里打开工作区终端。
 - **Discord 机器人。** 通过 `/noyce` 命令以及 Approve 和 Deny 按钮接收来自 Discord 的请求。两台电脑共用一个机器人令牌时,只有一台会回应。提及机器人的角色同样有效,它未回应的消息会连同原因一起记录。
 - **所有机器人的默认设置。** 为所有保持 Default 的机器人统一设置智能体、模型和思考强度。

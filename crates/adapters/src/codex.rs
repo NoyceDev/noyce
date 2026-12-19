@@ -339,6 +339,22 @@ impl SourceAdapter for CodexAdapter {
                     }
                 }
 
+                // A task or follow-up the lead chat sent this subagent shows as a message to it.
+                if line_type == "response_item"
+                    && let Some(text) = message_from_lead(payload)
+                {
+                    batch.chat_events.push(noyce_core::ChatEvent {
+                        event_id: format!("{}:{}", session_id, current_offset),
+                        session_id: session_id.clone(),
+                        turn_index: i64::try_from(current_offset).unwrap_or(i64::MAX),
+                        role: noyce_core::ChatRole::User,
+                        content: text,
+                        tool_name: None,
+                        status: None,
+                        created_at: ts,
+                    });
+                }
+
                 // What the agent called and the pictures its tools returned, one step each. Only a
                 // short redacted description is kept, never arguments in full or tool output.
                 if line_type == "response_item" {
@@ -614,6 +630,53 @@ impl SourceAdapter for CodexAdapter {
         crate::titles::apply_native_titles(&mut batch, AgentId::Codex, chunk);
         batch
     }
+}
+
+/// The text of a task or follow-up a subagent's lead chat sent it: an `agent_message` whose
+/// author is the agent one level above its recipient (`/root` to `/root/review`). Reports from
+/// the subagent's own children and its `FINAL_ANSWER` go up the tree, so they are not messages
+/// to it. Codex 0.177 stores the payload encrypted; that message is then named, not quoted.
+fn message_from_lead(payload: &serde_json::Map<String, Value>) -> Option<String> {
+    if payload.get("type").and_then(Value::as_str) != Some("agent_message") {
+        return None;
+    }
+    let author = payload.get("author").and_then(Value::as_str)?;
+    let recipient = payload.get("recipient").and_then(Value::as_str)?;
+    if recipient.rsplit_once('/').map(|(above, _)| above) != Some(author) {
+        return None;
+    }
+    let content = payload.get("content").and_then(Value::as_array)?;
+    let text = content
+        .iter()
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("");
+    let header = |name: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name).map(str::trim))
+    };
+    let kind = header("Message Type:");
+    if kind == Some("FINAL_ANSWER") {
+        return None;
+    }
+    let body = text
+        .split_once("Payload:\n")
+        .map_or(text.as_str(), |(_, body)| body);
+    let body = clean_user_message(body);
+    if !body.trim().is_empty() {
+        return Some(body.trim().to_owned());
+    }
+    let encrypted = content
+        .iter()
+        .any(|part| part.get("type").and_then(Value::as_str) == Some("encrypted_content"));
+    encrypted.then(|| {
+        let what = if kind == Some("NEW_TASK") {
+            "its task"
+        } else {
+            "a message"
+        };
+        format!("The lead chat sent this subagent {what}. Codex stores the text encrypted, so it cannot be shown.")
+    })
 }
 
 /// Hides injected Codex context in legacy rows without changing history or paging cursors.

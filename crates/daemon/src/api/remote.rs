@@ -115,8 +115,11 @@ pub(super) async fn remote_toggle_get_handler(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let db = state.db.lock().await;
-    Ok(Json(crate::remote_scope::status_json(&db)))
+    let status = crate::remote_scope::status_json(&*state.db.lock().await);
+    let access = state.remote.devices.account_access().await;
+    Ok(Json(crate::remote_scope::with_account_access(
+        status, access,
+    )))
 }
 
 pub(super) async fn remote_toggle_post_handler(
@@ -125,6 +128,41 @@ pub(super) async fn remote_toggle_post_handler(
     Json(payload): Json<Value>,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    // One switch: turning it (or its lock option) on also gives this computer phone access
+    // through the account, so nothing else needs turning on.
+    let mut payload = payload;
+    let turns_on = ["enabled", "auto_on_lock"]
+        .iter()
+        .any(|field| payload.get(*field).and_then(Value::as_bool) == Some(true));
+    if turns_on && !state.remote.devices.account_access().await {
+        let refuse = |status: StatusCode, error: &str| {
+            Ok((status, Json(json!({ "error": error }))).into_response())
+        };
+        let client = crate::loopback_http::client_builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let Ok(Some(auth)) = crate::sync::read_cloud_auth(&client, &session_file_path()).await
+        else {
+            return refuse(StatusCode::UNAUTHORIZED, NOT_SIGNED_IN);
+        };
+        if state
+            .remote
+            .devices
+            .set_account_access(&client, &auth, true)
+            .await
+            .is_err()
+        {
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "Phone access was not turned on. Noyce could not reach your account. Check your internet connection, then try again.",
+            );
+        }
+        // Only what this change turns on is on, not a switch an older version left saved.
+        if payload.get("enabled").is_none() {
+            payload["enabled"] = json!(false);
+        }
+    }
     let result = {
         let db = state.db.lock().await;
         crate::remote_scope::apply_update(&db, &payload)
@@ -139,6 +177,10 @@ pub(super) async fn remote_toggle_post_handler(
                 .into_response());
         }
     };
+    let status = crate::remote_scope::with_account_access(
+        status,
+        state.remote.devices.account_access().await,
+    );
     if status["effective_enabled"] == true {
         state.remote.devices.notify_changed();
     } else {
@@ -392,7 +434,7 @@ mod tests {
                 std::process::Command::new(std::env::current_exe().expect("test executable"))
                     .args([
                         "--exact",
-                        "api::tests::remote_pairing_status_and_revoke_endpoints",
+                        "api::remote::tests::remote_pairing_status_and_revoke_endpoints",
                     ])
                     .env("NOYCE_HOME", home.path())
                     .env("NOYCE_TEST_ISOLATED_REMOTE", "1")
@@ -443,41 +485,49 @@ mod tests {
         let res_rev = app.clone().oneshot(req_rev).await.expect("res");
         assert_eq!(res_rev.status(), StatusCode::OK);
 
-        // 4. GET / POST /api/v1/remote/toggle works without signing in
-        let res_toggle = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/remote/toggle")
-                    .header("Host", "127.0.0.1")
-                    .header("Authorization", "Bearer remote-token")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("res");
-        assert_eq!(res_toggle.status(), StatusCode::OK);
-
-        let res_set = app
-            .oneshot(
-                Request::builder()
+        // 4. The Remote switch is one switch: without phone access through the account it reads
+        // off, turning it on asks for an account first, and turning it off needs none.
+        let toggle = |body: Option<&'static str>| {
+            let builder = Request::builder()
+                .uri("/api/v1/remote/toggle")
+                .header("Host", "127.0.0.1")
+                .header("Authorization", "Bearer remote-token");
+            let request = match body {
+                Some(body) => builder
                     .method("POST")
-                    .uri("/api/v1/remote/toggle")
-                    .header("Host", "127.0.0.1")
-                    .header("Authorization", "Bearer remote-token")
                     .header("Content-Type", "application/json")
-                    .body(Body::from(r#"{"enabled":true,"auto_on_lock":false}"#))
-                    .expect("request"),
-            )
-            .await
-            .expect("res");
-        assert_eq!(res_set.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(res_set.into_body(), 16 * 1024)
-            .await
-            .expect("body");
-        let body: Value = serde_json::from_slice(&bytes).expect("json");
-        assert_eq!(body["enabled"], true);
-        assert_eq!(body["auto_on_lock"], false);
-        assert_eq!(body["effective_enabled"], true);
+                    .body(Body::from(body)),
+                None => builder.body(Body::empty()),
+            };
+            let app = app.clone();
+            async move {
+                let response = app.oneshot(request.expect("request")).await.expect("res");
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024)
+                    .await
+                    .expect("body");
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).expect("json"),
+                )
+            }
+        };
+        let (status, body) = toggle(None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["account_access"], false);
+        assert_eq!(body["effective_enabled"], false);
+        let (status, body) = toggle(Some(r#"{"enabled":true,"auto_on_lock":false}"#)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("Settings > Account"))
+        );
+        let (status, body) = toggle(Some(r#"{"auto_on_lock":true}"#)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        let (status, body) = toggle(Some(r#"{"enabled":false,"auto_on_lock":false}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["enabled"], false);
+        assert_eq!(body["effective_enabled"], false);
     }
 }

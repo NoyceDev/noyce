@@ -50,7 +50,7 @@
 
 /* ---------- capabilities: a plain spec grid ---------- */
 .pm-capabilities { padding-block: clamp(88px, 10vw, 144px); }
-.pm-specs { margin: 56px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 48px clamp(32px, 4vw, 64px); }
+.pm-specs { margin: 56px 0 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 44px clamp(24px, 3vw, 48px); }
 .pm-specs > div { padding-top: 22px; border-top: 1px solid var(--pm-line-2); }
 .pm-specs dt { font: 500 18px/1.3 var(--pm-display); letter-spacing: -.02em; color: var(--pm-text); }
 .pm-specs dd { margin: 10px 0 0; font-size: 15px; line-height: 1.65; color: var(--pm-text-2); text-wrap: pretty; }

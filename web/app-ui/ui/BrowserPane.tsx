@@ -528,10 +528,10 @@ export function BrowserPane({
           <button type="button" className="icon-btn browser-tab-close" aria-label={`Close tab: ${label(tab)}`} title="Close tab (Ctrl+W)" data-index={index + 1}
             onClick={() => { if (running?.tabId === tab.id) stopAgent(); close(tab.id); }}><Icon name="close" size={13} /></button>
         </div>)}
+        <button type="button" className="icon-btn browser-new-tab" aria-label="New tab" title="New tab (Ctrl+T)" onClick={add} disabled={model.tabs.length >= 9}>
+          <Icon name="plus" size={14} />
+        </button>
       </div>
-      <button type="button" className="icon-btn browser-new-tab" aria-label="New tab" title="New tab (Ctrl+T)" onClick={add} disabled={model.tabs.length >= 9}>
-        <Icon name="plus" size={14} />
-      </button>
     </div>
     {barOn && bookmarks.length > 0 && <div className="browser-toolbar browser-bookmarks" role="toolbar" aria-label="Bookmarks">
       {bookmarks.map((item) => <button key={item.url} type="button" className="btn sm browser-bookmark" title={item.url} onClick={() => openHere(item.url)}>
@@ -573,6 +573,8 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
   const findInput = useRef<HTMLInputElement>(null);
   const started = useRef(false);
   const [draft, setDraft] = useState(tab.url);
+  // True while the user has typed in the address bar and not yet submitted or left it: the page's address must not replace their words.
+  const editing = useRef(false);
   const [failure, setFailure] = useState('');
   const [note, setNote] = useState('');
   // An information notice (not a problem) shows in quiet text instead of the error colour.
@@ -719,10 +721,10 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
           && current.annotate?.revision === state.annotate?.revision ? current : state);
         reportInfo.current(state.title ?? '', state.favicon ?? '', state.loading);
         remember(state);
-        if (!state.error && !state.loading && allowedBrowserUrl(state.url)) {
-          reportUrl.current(state.url);
-          if (document.activeElement !== input.current) setDraft(state.url);
-        }
+        // A committed address shows at once, even while the page still loads; a failed load shows the address that failed.
+        if (!state.error && allowedBrowserUrl(state.url)) reportUrl.current(state.url);
+        const shown = state.error ? state.failedUrl || state.url : state.url;
+        if (!editing.current && allowedBrowserUrl(shown)) setDraft(shown);
       }).catch(() => {
         if (alive) setFailure('The tab stopped responding because its desktop view is unavailable. Close the tab and open it again.');
       });
@@ -748,6 +750,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
     setFailedUrl('');
     setDraft(url);
     setFocused(false);
+    editing.current = false;
     if (!bridge) { reportUrl.current(url); return url; }
     try {
       const opening = started.current ? bridge.navigate(url, nativeId)
@@ -763,6 +766,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       if (allowedBrowserUrl(result.url) && !result.error && !result.loading) {
         remember(result);
         reportUrl.current(result.url);
+        if (!editing.current) setDraft(result.url);
         return result.url;
       }
       return undefined;
@@ -883,13 +887,13 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       <div className="browser-address-wrap">
         <input ref={input} className="browser-address" type="text" aria-label="Address or search" placeholder="Search or enter an address" autoCapitalize="none" spellCheck={false} value={draft}
           aria-autocomplete="list" aria-controls={suggestions.length > 0 ? "browser-suggestions" : undefined} aria-activedescendant={activeHit >= 0 ? `browser-suggestion-${activeHit}` : undefined}
-          onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); setActiveHit(-1); }}
-          onChange={(event) => { setDraft(event.target.value); setActiveHit(-1); }}
+          onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); setActiveHit(-1); editing.current = false; }}
+          onChange={(event) => { editing.current = true; setDraft(event.target.value); setActiveHit(-1); }}
           onKeyDown={(event) => {
             if (event.key === 'ArrowDown' && suggestions.length) { event.preventDefault(); setActiveHit((activeHit + 1) % suggestions.length); }
             else if (event.key === 'ArrowUp' && suggestions.length) { event.preventDefault(); setActiveHit((activeHit - 1 + suggestions.length) % suggestions.length); }
             else if (event.key === 'Enter' && activeHit >= 0 && suggestions[activeHit]) { event.preventDefault(); choose(suggestions[activeHit].url); }
-            else if (event.key === 'Escape') { setActiveHit(-1); setFocused(false); }
+            else if (event.key === 'Escape') { setActiveHit(-1); setFocused(false); editing.current = false; }
           }} />
         <button type="submit" className="icon-btn browser-go" aria-label="Open" title="Open address (Enter)">
           <Icon name="forward" size={13} />
@@ -915,7 +919,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       <div className="browser-tools">
         <button type="button" className="icon-btn browser-tools-btn" aria-haspopup="menu" aria-expanded={menu} aria-label="Browser tools" title="Browser tools" onClick={() => setMenu(!menu)}>
           <Icon name="more" size={15} />{tools.activeDownloads > 0 && <span className="browser-badge" aria-label={`${tools.activeDownloads} downloading`}>{tools.activeDownloads}</span>}</button>
-        {menu && <div ref={menuRef} className="menu browser-menu" role="menu" aria-label="Browser tools" onKeyDown={(event) => { if (event.key === 'Escape') setMenu(false); else onMenuKey(event); }}>
+        {menu && <div ref={menuRef} className="menu browser-menu" role="menu" aria-label="Browser tools" onKeyDown={(event) => { if (event.key === 'Escape') setMenu(false); else onMenuKey(event, () => setMenu(false)); }}>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.find} title={desktopOnly('Find in page')} onClick={run(openFind)}><span className="grow">Find in page</span><span className="sub small">Ctrl+F</span></button>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.zoom} title={desktopOnly('Zoom')} onClick={run(() => zoom('in'))}><span className="grow">Zoom in</span><span className="sub small">Ctrl +</span></button>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.zoom} onClick={run(() => zoom('out'))}><span className="grow">Zoom out</span><span className="sub small">Ctrl -</span></button>

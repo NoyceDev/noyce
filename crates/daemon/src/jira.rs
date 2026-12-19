@@ -547,6 +547,12 @@ fn remove_secret_for_profile(profile_id: &str) -> Result<(), JiraError> {
         .map_err(|err| JiraError::storage(&err))
 }
 
+/// True when the profile has a Jira site and API token saved (not a sign-in). Never returns the token.
+pub(crate) fn token_saved(db: &Database, profile_id: &str) -> bool {
+    load_config_for_profile(db, profile_id).is_ok_and(|cfg| !cfg.site_url.trim().is_empty())
+        && read_secret_for_profile(profile_id).ok().flatten().is_some()
+}
+
 fn load_config_for_profile(db: &Database, profile_id: &str) -> Result<JiraConfig, JiraError> {
     match db
         .get_profile_pref(profile_id, CONFIG_PREF_KEY)

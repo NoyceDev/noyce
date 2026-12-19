@@ -84,6 +84,18 @@ pub enum Error {
     InvalidInput(String),
 }
 
+impl Error {
+    /// Whether another process holds the database (SQLite busy or locked), so a later try may
+    /// succeed.
+    #[must_use]
+    pub fn is_locked(&self) -> bool {
+        matches!(self, Self::Sqlite(error) if matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        ))
+    }
+}
+
 fn event_marker(id: &str) -> Vec<u8> {
     Sha256::digest(id.as_bytes()).to_vec()
 }

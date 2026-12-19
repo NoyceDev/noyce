@@ -13,6 +13,7 @@ import { highlightLines, isCode } from '../ui/highlight';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Chat, Reply, Source } from '../data/source';
 import { commandReply } from '../data/source';
+import { announceSshAttached, SSH_ATTACHED } from '../data/machines';
 import { canUseTerminalPush, startTerminalTransport } from '../data/terminal-push';
 import { Confirm } from '../ui/Confirm';
 import { useFocusTrap } from '../ui/focus-trap';
@@ -150,7 +151,8 @@ export function PlanModeToggle({ source, chat, on, onChanged, onError }: { sourc
 /* ---------- Agent terminal ---------- */
 
 type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string, callback?: () => void) => void; scrollToBottom: () => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean };
-  attachCustomKeyEventHandler: (fn: (e: KeyboardEvent) => boolean) => void; getSelection: () => string; hasSelection: () => boolean; clearSelection: () => void; paste: (text: string) => void };
+  attachCustomKeyEventHandler: (fn: (e: KeyboardEvent) => boolean) => void; getSelection: () => string; hasSelection: () => boolean; clearSelection: () => void; paste: (text: string) => void;
+  input: (data: string) => void; textarea?: HTMLTextAreaElement };
 
 /** Keys a phone keyboard lacks, with what each sends (arrows depend on the terminal's cursor mode). */
 const TERM_KEYS: { key: string; label: string; name: string }[] = [
@@ -302,7 +304,20 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
         if (!read) { setError('This browser does not let Noyce read the clipboard. Press Ctrl+V to paste.'); return; }
         read.then((text) => { if (text) term?.paste(text); }).catch(() => setError('Noyce could not read the clipboard. Press Ctrl+V to paste.'));
       };
+      // An Android keyboard sends each key as keydown 229 followed by the text in an input event.
+      // xterm compares the whole textarea before and after on a timer, so keys that arrive before
+      // the timer runs are sent again ("hello" became "hellellolloloo"). Send the input's own text.
+      let imeKey = false;
+      const onImeInput = (e: Event) => {
+        const ev = e as InputEvent;
+        if (!imeKey || ev.isComposing) return;
+        if (ev.inputType === 'insertText' && ev.data) term?.input(ev.data);
+        else if (ev.inputType === 'deleteContentBackward') term?.input('\x7f');
+      };
+      term.textarea?.addEventListener('input', onImeInput);
       term.attachCustomKeyEventHandler((e) => {
+        if (e.type === 'keyup') imeKey = false;
+        if (e.type === 'keydown' && e.keyCode === 229 && !e.isComposing) { imeKey = true; return false; }
         if (e.type !== 'keydown') return true;
         const key = e.key.toLowerCase();
         const mod = e.ctrlKey || e.metaKey;
@@ -347,13 +362,33 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
     }).catch((e: Error) => setError(e.message));
     return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; retryInput.current = () => undefined; transport?.stop(); observer.disconnect(); paneObserver.disconnect(); if (onContextMenu) hostEl?.removeEventListener('contextmenu', onContextMenu); term?.dispose(); };
   }, [source, terminalId, pushReady]);
+  // An SSH chat reattached from its chat card: connect again without another tap.
+  useEffect(() => {
+    const onAttached = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== terminalId) return;
+      setError('');
+      reattach.current();
+      retryInput.current();
+    };
+    window.addEventListener(SSH_ATTACHED, onAttached);
+    return () => window.removeEventListener(SSH_ATTACHED, onAttached);
+  }, [terminalId]);
+  // A detached SSH agent needs its machine reattached first; anything else only reconnects the stream.
+  const ssh = /^ssh-\d+$/.test(terminalId);
+  const reconnect = () => {
+    if (!ssh) { reattach.current(); retryInput.current(); return; }
+    setError('Reattaching...');
+    source.command({ type: 'ssh_reattach', session_id: terminalId }, 'ssh_reattached', 60000)
+      .then(() => announceSshAttached(terminalId))
+      .catch((e: Error) => setError(`Could not reattach: ${e.message}`));
+  };
 
   return (
     <>
       {error && (
         <p className="term-note" role="alert">
           <span className="grow">{error}</span>
-          <button type="button" className="btn sm" onClick={() => { reattach.current(); retryInput.current(); }}>Reattach</button>
+          <button type="button" className="btn sm" onClick={reconnect}>Reattach</button>
         </p>
       )}
       <div ref={host} className="term-host" />
@@ -1145,7 +1180,7 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
       })}
       {nativeItems.map((q) => (
         <div key={q.id} className="ov-queued ov-queued-native">
-          <p className="meta"><span className="ov-badge icon-badge" title="Typed in the agent terminal"><Icon name="terminal" size={13} /><span className="sr-only">In terminal</span></span></p>
+          <p className="meta"><span className="ov-badge icon-badge" aria-hidden="true"><Icon name="terminal" size={13} /></span> In the agent's own queue, until its next step</p>
           <p>{q.text}</p>
         </div>
       ))}

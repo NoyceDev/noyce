@@ -1,9 +1,11 @@
 //! Android ADB device discovery, actions, and scoped automation.
 
 use noyce_core::device::{
-    AndroidDevice, DisplayInfo, UiNode, UiSelector, default_android_serial, detect_crash_in_logs,
-    find_element_center, map_rotated_tap, parse_adb_devices, parse_display_info,
-    parse_uiautomator_xml, ui_tree_hash, validate_adb_serial, validate_package_name,
+    ADB_CONNECT_SERVICE, AndroidDevice, DisplayInfo, UiNode, UiSelector, adb_qr_pairing_payload,
+    default_android_serial, detect_crash_in_logs, find_connect_service, find_element_center,
+    find_qr_pairing_service, map_rotated_tap, parse_adb_devices, parse_adb_mdns_services,
+    parse_display_info, parse_uiautomator_xml, render_qr_svg, ui_tree_hash,
+    uiautomator_has_empty_webview, validate_adb_serial, validate_package_name,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -163,6 +165,259 @@ fn validate_device_ready<'a>(
     }
 }
 
+/// Reads the result of `adb pair`, `connect` or `disconnect`. adb exits 0 even when it prints
+/// "failed to connect" (and sometimes reports failures on stdout), so the text decides too.
+fn adb_host_result(ok: bool, out: &str, err: &str) -> Result<String, String> {
+    let out = out.trim();
+    let err = err.trim();
+    let lower = out.to_ascii_lowercase();
+    let failed = !ok
+        || lower.starts_with("failed")
+        || lower.contains("failed to connect")
+        || lower.contains("cannot connect")
+        || lower.contains("unable to connect")
+        || lower.starts_with("error");
+    if !failed {
+        return Ok(out.to_owned());
+    }
+    let msg = if err.is_empty() { out } else { err };
+    Err(if msg.is_empty() {
+        "adb reported a failure with no message.".to_owned()
+    } else {
+        msg.to_owned()
+    })
+}
+
+/// Puts a plain explanation before adb's own words for a failed `adb pair`. The pairing port and
+/// code change each time the phone's pairing screen opens and stop working when it closes, and adb
+/// reports that as a dropped connection or a protocol fault.
+fn pair_failure_message(adb: &str) -> String {
+    format!(
+        "Pairing failed. Keep Pair device with pairing code open on the phone and enter the \
+         IP:port and code it shows now; both change each time it opens. adb said: {adb}"
+    )
+}
+
+/// How long the phone has to scan the QR code, and then to advertise its connect address.
+const QR_SCAN_WINDOW: Duration = Duration::from_secs(90);
+const QR_CONNECT_WINDOW: Duration = Duration::from_secs(30);
+
+/// The one QR pairing in progress. The password lives only here and in the QR code, and is
+/// dropped once `adb pair` has run or the flow ends.
+struct QrPairing {
+    name: String,
+    password: Option<String>,
+    pair_address: Option<String>,
+    host: String,
+    deadline: tokio::time::Instant,
+}
+
+// shortcut: one QR pairing per daemon. A second console window that starts one replaces the
+// first, which then reads "no longer active"; two people pairing phones at the same moment on one
+// computer is rare enough not to key pairings by caller.
+static QR_PAIRING: LazyLock<Mutex<Option<QrPairing>>> = LazyLock::new(|| Mutex::new(None));
+
+const MDNS_BLOCKED: &str = "Make sure the phone and this computer are on the same Wi-Fi; some \
+     networks (guest or office Wi-Fi, VPNs, firewalls) block the discovery it needs. Use Pair \
+     device with pairing code instead.";
+
+/// `len` random characters from `[a-z0-9]` (and `[A-Z]` when `upper`).
+fn random_text(len: usize, upper: bool) -> Result<String, String> {
+    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let pool = if upper { CHARS } else { &CHARS[..36] };
+    let mut bytes = vec![0u8; len];
+    getrandom::fill(&mut bytes).map_err(|_| "Could not make a pairing password.".to_owned())?;
+    Ok(bytes
+        .iter()
+        .map(|b| pool[usize::from(*b) % pool.len()] as char)
+        .collect())
+}
+
+/// Reads `adb mdns services` into the services adb sees now.
+async fn mdns_services() -> Result<Vec<noyce_core::device::AdbMdnsService>, String> {
+    match run_adb_text(&["mdns", "services"]).await? {
+        (true, out, _) => Ok(parse_adb_mdns_services(&out)),
+        (false, _, err) => Err(format!("adb could not list mDNS services: {}", err.trim())),
+    }
+}
+
+/// Ends the QR pairing named `name`, if it is still the current one.
+async fn end_qr_pairing(name: &str) {
+    let mut st = QR_PAIRING.lock().await;
+    if st.as_ref().is_some_and(|p| p.name == name) {
+        *st = None;
+    }
+}
+
+/// Pair device with QR code (issue 759): `qr_pair_start` shows a code, `qr_pair_poll` moves the
+/// flow one step (`waiting`, `found`, `paired`, `connected`), `qr_pair_cancel` ends it.
+async fn qr_pair_command(action: &str, request: &Value) -> Value {
+    let name = request
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    match action {
+        "qr_pair_start" => {
+            let check = run_adb_text(&["mdns", "check"]).await;
+            let available = matches!(&check, Ok((true, out, _))
+                if !out.to_ascii_lowercase().contains("unavailable")
+                    && !out.trim_start().to_ascii_lowercase().starts_with("error"));
+            if !available {
+                let said = match check {
+                    Ok((_, out, err)) => format!("{} {}", out.trim(), err.trim()).trim().to_owned(),
+                    Err(msg) => msg,
+                };
+                return json!({"type":"error","message":format!(
+                    "adb's mDNS discovery is not running on this computer, so pairing with a QR \
+                     code cannot find the phone. Use Pair device with pairing code instead. adb said: {said}"
+                )});
+            }
+            let (name, password) = match (random_text(10, false), random_text(12, true)) {
+                (Ok(n), Ok(p)) => (format!("noyce-{n}"), p),
+                (Err(msg), _) | (_, Err(msg)) => return json!({"type":"error","message":msg}),
+            };
+            let svg = match render_qr_svg(&adb_qr_pairing_payload(&name, &password)) {
+                Ok(svg) => svg,
+                Err(msg) => return json!({"type":"error","message":msg}),
+            };
+            let deadline = tokio::time::Instant::now() + QR_SCAN_WINDOW;
+            *QR_PAIRING.lock().await = Some(QrPairing {
+                name: name.clone(),
+                password: Some(password),
+                pair_address: None,
+                host: String::new(),
+                deadline,
+            });
+            // Drop the password when the window ends, even if the console stops asking.
+            let expiring = name.clone();
+            tokio::spawn(async move {
+                loop {
+                    let deadline = match QR_PAIRING.lock().await.as_ref() {
+                        Some(p) if p.name == expiring => p.deadline,
+                        _ => return,
+                    };
+                    tokio::time::sleep_until(deadline + Duration::from_secs(5)).await;
+                    let mut st = QR_PAIRING.lock().await;
+                    if st.as_ref().is_some_and(|p| {
+                        p.name == expiring && p.deadline <= tokio::time::Instant::now()
+                    }) {
+                        *st = None;
+                        return;
+                    }
+                }
+            });
+            json!({"type":"android_action_ack","action":"qr_pair_start","name":name,"svg":svg,
+                   "expires_in_ms": QR_SCAN_WINDOW.as_millis() as u64})
+        }
+        "qr_pair_cancel" => {
+            end_qr_pairing(&name).await;
+            json!({"type":"android_action_ack","action":"qr_pair_cancel","name":name})
+        }
+        "qr_pair_poll" => {
+            let (password, pair_address, host) = {
+                let mut st = QR_PAIRING.lock().await;
+                let Some(p) = st.as_ref().filter(|p| p.name == name) else {
+                    return json!({"type":"error","message":"This QR code is no longer active. Show a new one."});
+                };
+                if tokio::time::Instant::now() >= p.deadline {
+                    let paired = p.password.is_none();
+                    *st = None;
+                    return json!({"type":"error","message": if paired {
+                        format!("The phone paired but did not announce its connect address. Enter the IP address and port from Wireless debugging in Connect IP:port below and select Pair and connect. {MDNS_BLOCKED}")
+                    } else {
+                        format!("The phone did not appear within {} seconds. Scan the code from Developer options > Wireless debugging > Pair device with QR code. {MDNS_BLOCKED}", QR_SCAN_WINDOW.as_secs())
+                    }});
+                }
+                (p.password.clone(), p.pair_address.clone(), p.host.clone())
+            };
+            let state = |state: &str| json!({"type":"android_action_ack","action":"qr_pair_poll","name":name,"state":state});
+            match (password, pair_address) {
+                (Some(password), Some(address)) => {
+                    let result = run_adb_text(&["pair", &address, &password])
+                        .await
+                        .and_then(|(ok, out, err)| adb_host_result(ok, &out, &err));
+                    let mut st = QR_PAIRING.lock().await;
+                    let Some(p) = st.as_mut().filter(|p| p.name == name) else {
+                        return state("cancelled");
+                    };
+                    match result {
+                        Ok(_) => {
+                            p.password = None;
+                            p.deadline = tokio::time::Instant::now() + QR_CONNECT_WINDOW;
+                            state("paired")
+                        }
+                        Err(msg) => {
+                            *st = None;
+                            tracing::warn!(action = "qr_pair", reason = ?msg, "adb Wi-Fi action failed");
+                            json!({"type":"error","message":format!("Pairing failed. Show a new QR code and scan it again. adb said: {msg}")})
+                        }
+                    }
+                }
+                (Some(_), None) => {
+                    let services = match mdns_services().await {
+                        Ok(s) => s,
+                        Err(msg) => {
+                            end_qr_pairing(&name).await;
+                            return json!({"type":"error","message":msg});
+                        }
+                    };
+                    let Some(found) = find_qr_pairing_service(&services, &name) else {
+                        return state("waiting");
+                    };
+                    let mut st = QR_PAIRING.lock().await;
+                    let Some(p) = st.as_mut().filter(|p| p.name == name) else {
+                        return state("cancelled");
+                    };
+                    p.pair_address = Some(found.address.clone());
+                    p.host = found.host().to_owned();
+                    state("found")
+                }
+                (None, _) => {
+                    let services = match mdns_services().await {
+                        Ok(s) => s,
+                        Err(msg) => {
+                            end_qr_pairing(&name).await;
+                            return json!({"type":"error","message":msg});
+                        }
+                    };
+                    let Some(found) = find_connect_service(&services, &host) else {
+                        return state("paired");
+                    };
+                    // adb may already have connected to the phone by its mDNS name.
+                    let mdns_serial = format!("{}.{ADB_CONNECT_SERVICE}", found.instance);
+                    let already =
+                        run_adb_text(&["devices", "-l"])
+                            .await
+                            .is_ok_and(|(_, out, _)| {
+                                parse_adb_devices(&out)
+                                    .iter()
+                                    .any(|d| d.serial == mdns_serial && d.state == "device")
+                            });
+                    let serial = if already {
+                        mdns_serial
+                    } else {
+                        let result = run_adb_text(&["connect", &found.address])
+                            .await
+                            .and_then(|(ok, out, err)| adb_host_result(ok, &out, &err));
+                        if let Err(msg) = result {
+                            end_qr_pairing(&name).await;
+                            tracing::warn!(action = "qr_connect", reason = ?msg, "adb Wi-Fi action failed");
+                            return json!({"type":"error","message":format!("Paired, but connecting failed. Enter the IP address and port from Wireless debugging in Connect IP:port below. adb said: {msg}")});
+                        }
+                        found.address.clone()
+                    };
+                    end_qr_pairing(&name).await;
+                    let mut ack = state("connected");
+                    ack["serial"] = json!(serial);
+                    ack
+                }
+            }
+        }
+        _ => json!({"type":"error","message":"Unsupported QR pairing action"}),
+    }
+}
+
 /// True only for `host:port` (IPv4 or hostname with a numeric port); mDNS serials and
 /// emulators are never reconnected with `adb connect`.
 fn is_wifi_serial(serial: &str) -> bool {
@@ -264,33 +519,29 @@ pub(crate) async fn query_display_info(serial: &str) -> DisplayInfo {
 }
 
 pub(crate) async fn query_foreground_package(serial: &str) -> Option<String> {
-    let (ok, out, _) = run_adb_text(&["-s", serial, "shell", "dumpsys", "window"])
-        .await
-        .ok()?;
-    if !ok {
-        return None;
+    match run_adb_text(&["-s", serial, "shell", "dumpsys", "window"]).await {
+        Ok((true, out, _)) => noyce_core::device::parse_foreground_package(&out),
+        _ => None,
     }
-    for line in out.lines() {
-        if (line.contains("mCurrentFocus") || line.contains("mFocusedApp"))
-            && let Some(slash) = line.find('/')
-        {
-            let before = &line[..slash];
-            let pkg = before.split_whitespace().last()?;
-            if pkg.contains('.') {
-                return Some(pkg.to_owned());
-            }
-        }
-    }
-    None
 }
 
 async fn fetch_ui_tree(serial: &str) -> Result<Vec<UiNode>, String> {
-    let (ok, stdout, stderr) =
-        run_adb_text(&["-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty"]).await?;
-    if !ok {
-        return Err(stderr.trim().to_owned());
+    let dump = || async {
+        let (ok, stdout, stderr) =
+            run_adb_text(&["-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty"]).await?;
+        if ok {
+            Ok(stdout)
+        } else {
+            Err(stderr.trim().to_owned())
+        }
+    };
+    let mut xml = dump().await?;
+    if uiautomator_has_empty_webview(&xml) {
+        // The first dump asked Android to build the WebView's tree; read it once more.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        xml = dump().await?;
     }
-    Ok(parse_uiautomator_xml(&stdout, MAX_UI_NODES))
+    Ok(parse_uiautomator_xml(&xml, MAX_UI_NODES))
 }
 
 fn parse_selector(request: &Value) -> UiSelector {
@@ -397,10 +648,15 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                         return json!({"type":"error","message":"Provide host:port and 6-digit pairing code."});
                     }
                     return match run_adb_text(&["pair", host, code]).await {
-                        Ok((true, out, _)) => {
-                            json!({"type":"android_action_ack","action":"pair","output":out.trim()})
-                        }
-                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Ok((ok, out, err)) => match adb_host_result(ok, &out, &err) {
+                            Ok(out) => {
+                                json!({"type":"android_action_ack","action":"pair","output":out})
+                            }
+                            Err(msg) => {
+                                tracing::warn!(action = "pair", reason = ?msg, "adb Wi-Fi action failed");
+                                json!({"type":"error","message":pair_failure_message(&msg)})
+                            }
+                        },
                         Err(msg) => json!({"type":"error","message":msg}),
                     };
                 }
@@ -414,10 +670,15 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                         return json!({"type":"error","message":"Invalid host:port for adb connect."});
                     }
                     return match run_adb_text(&["connect", host]).await {
-                        Ok((true, out, _)) => {
-                            json!({"type":"android_action_ack","action":"connect","output":out.trim()})
-                        }
-                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Ok((ok, out, err)) => match adb_host_result(ok, &out, &err) {
+                            Ok(out) => {
+                                json!({"type":"android_action_ack","action":"connect","output":out})
+                            }
+                            Err(msg) => {
+                                tracing::warn!(action = "connect", reason = ?msg, "adb Wi-Fi action failed");
+                                json!({"type":"error","message":msg})
+                            }
+                        },
                         Err(msg) => json!({"type":"error","message":msg}),
                     };
                 }
@@ -431,12 +692,20 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                         return json!({"type":"error","message":"Invalid host:port for adb disconnect."});
                     }
                     return match run_adb_text(&["disconnect", host]).await {
-                        Ok((true, out, _)) => {
-                            json!({"type":"android_action_ack","action":"disconnect","output":out.trim()})
-                        }
-                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Ok((ok, out, err)) => match adb_host_result(ok, &out, &err) {
+                            Ok(out) => {
+                                json!({"type":"android_action_ack","action":"disconnect","output":out})
+                            }
+                            Err(msg) => {
+                                tracing::warn!(action = "disconnect", reason = ?msg, "adb Wi-Fi action failed");
+                                json!({"type":"error","message":msg})
+                            }
+                        },
                         Err(msg) => json!({"type":"error","message":msg}),
                     };
+                }
+                "qr_pair_start" | "qr_pair_poll" | "qr_pair_cancel" => {
+                    return qr_pair_command(action, request).await;
                 }
                 "mdns_services" => {
                     return match run_adb_text(&["mdns", "services"]).await {
@@ -486,6 +755,13 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
             }
 
             match action {
+                // The package hint next to Package name: the app in front now, never a launcher.
+                "foreground_app" => {
+                    let app = query_foreground_package(&serial)
+                        .await
+                        .filter(|p| noyce_core::device::is_suggestable_app(p));
+                    json!({"type":"android_action_ack","serial":serial,"action":"foreground_app","foreground_app":app})
+                }
                 "screenshot" => {
                     let info = query_display_info(&serial).await;
                     match run_adb_timeout(
@@ -812,13 +1088,39 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                     }
                 }
                 "logs" => {
-                    let mut args = vec!["-s", serial.as_str(), "logcat", "-d", "-t", "80"];
-                    let pid_str = running_pid_arg(&serial, validated_pkg.as_deref()).await;
-                    if let Some(ref pid) = pid_str {
-                        args.push("--pid");
-                        args.push(pid);
-                    }
-                    match run_adb_text(&args).await {
+                    // Logs are only ever one app's: the picked app, else the app in front.
+                    // The whole phone's log is unrelated system noise and other apps' data.
+                    let (pkg, note) = match validated_pkg {
+                        Some(pkg) => (pkg, None),
+                        None => match query_foreground_package(&serial)
+                            .await
+                            .and_then(|fg| validate_package_name(&fg).ok())
+                        {
+                            Some(pkg) => {
+                                let note = format!(
+                                    "No app is picked, so these are the logs of the app in front ({pkg})."
+                                );
+                                (pkg, Some(note))
+                            }
+                            None => {
+                                return json!({"type":"error","message":"Pick the app to read logs from in the Device pane. Noyce does not read the whole device log."});
+                            }
+                        },
+                    };
+                    let Some(pid) = running_pid_arg(&serial, Some(&pkg)).await else {
+                        return json!({
+                            "type": "android_action_ack",
+                            "serial": serial,
+                            "action": "logs",
+                            "package": pkg,
+                            "lines": [],
+                            "crash_detected": false,
+                            "note": format!("{pkg} is not running, so it has no logs to show. Launch it and try again."),
+                        });
+                    };
+                    match run_adb_text(&["-s", &serial, "logcat", "-d", "-t", "80", "--pid", &pid])
+                        .await
+                    {
                         Ok((true, stdout, _)) => {
                             let lines = super::bounded_logcat(&stdout, 80);
                             let crash = detect_crash_in_logs(&lines);
@@ -826,9 +1128,11 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                                 "type": "android_action_ack",
                                 "serial": serial,
                                 "action": "logs",
+                                "package": pkg,
                                 "lines": lines,
                                 "crash_detected": crash.is_some(),
                                 "crash_line": crash,
+                                "note": note,
                             })
                         }
                         Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
@@ -898,6 +1202,51 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adb_wifi_results_read_failures_from_text_and_exit_code() {
+        assert_eq!(
+            adb_host_result(true, "connected to 192.168.1.42:41234\r\n", ""),
+            Ok("connected to 192.168.1.42:41234".to_owned())
+        );
+        assert_eq!(
+            adb_host_result(
+                true,
+                "Successfully paired to 192.168.1.42:37123 [guid=adb-x]",
+                ""
+            ),
+            Ok("Successfully paired to 192.168.1.42:37123 [guid=adb-x]".to_owned())
+        );
+        assert_eq!(
+            adb_host_result(
+                true,
+                "failed to connect to '192.168.1.42:5555': No connection could be made",
+                ""
+            ),
+            Err("failed to connect to '192.168.1.42:5555': No connection could be made".to_owned())
+        );
+        assert_eq!(
+            adb_host_result(
+                false,
+                "Failed: Wrong password or connection was dropped.",
+                ""
+            ),
+            Err("Failed: Wrong password or connection was dropped.".to_owned())
+        );
+        assert_eq!(
+            adb_host_result(true, "cannot connect to 10.0.0.2:5555: timed out", ""),
+            Err("cannot connect to 10.0.0.2:5555: timed out".to_owned())
+        );
+        assert!(adb_host_result(false, "", "").is_err());
+        let msg =
+            pair_failure_message("error: protocol fault (couldn't read status message): No error");
+        assert!(msg.starts_with("Pairing failed. Keep Pair device with pairing code open"));
+        assert!(
+            msg.ends_with(
+                "adb said: error: protocol fault (couldn't read status message): No error"
+            )
+        );
+    }
 
     #[tokio::test]
     async fn handles_unplug_unauthorized_and_cancellation() {
@@ -1115,6 +1464,35 @@ mod tests {
         );
     }
 
+    /// A QR pairing ends when its window runs out, and its password is dropped with it.
+    #[tokio::test]
+    async fn qr_pairing_expires_and_refuses_unknown_names() {
+        let poll = |name: &str| json!({"type":"android_action","action":"qr_pair_poll","op_id":format!("qr-{name}"),"name":name});
+        *QR_PAIRING.lock().await = Some(QrPairing {
+            name: "noyce-test1".into(),
+            password: Some("secret".into()),
+            pair_address: None,
+            host: String::new(),
+            deadline: tokio::time::Instant::now(),
+        });
+        let other = remote_command(&poll("noyce-other")).await;
+        assert!(
+            other["message"]
+                .as_str()
+                .unwrap()
+                .contains("no longer active"),
+            "{other}"
+        );
+        let expired = remote_command(&poll("noyce-test1")).await;
+        let msg = expired["message"].as_str().unwrap();
+        assert!(msg.contains("did not appear within 90 seconds"), "{msg}");
+        assert!(msg.contains("pairing code"), "{msg}");
+        assert!(!msg.contains("secret"), "{msg}");
+        assert!(QR_PAIRING.lock().await.is_none());
+        let again = remote_command(&poll("noyce-test1")).await;
+        assert_eq!(again["type"], "error", "{again}");
+    }
+
     #[tokio::test]
     async fn fake_adb_end_to_end_actions_and_crash_detection() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1150,6 +1528,10 @@ mod tests {
                    echo Physical size: 1080x2340\r\n\
                    exit /b 0\r\n\
                  )\r\n\
+                 if \"%3\"==\"shell\" if \"%4\"==\"pidof\" if \"%6\"==\"com.example.app\" (\r\n\
+                   echo 4242\r\n\
+                   exit /b 0\r\n\
+                 )\r\n\
                  if \"%3\"==\"logcat\" (\r\n\
                    echo I/SystemNoise: noisy radio line\r\n\
                    echo E/AndroidRuntime: FATAL EXCEPTION: main\r\n\
@@ -1180,6 +1562,10 @@ mod tests {
                  fi\n\
                  if [ \"$3\" = \"shell\" ] && [ \"$4\" = \"wm\" ] && [ \"$5\" = \"size\" ]; then\n\
                    printf 'Physical size: 1080x2340\\n'\n\
+                   exit 0\n\
+                 fi\n\
+                 if [ \"$3\" = \"shell\" ] && [ \"$4\" = \"pidof\" ] && [ \"$6\" = \"com.example.app\" ]; then\n\
+                   printf '4242\\n'\n\
                    exit 0\n\
                  fi\n\
                  if [ \"$3\" = \"logcat\" ]; then\n\
@@ -1217,6 +1603,20 @@ mod tests {
                 )
                 .await;
                 assert_eq!(logs["crash_detected"], true);
+
+                // Issue: with no app picked, logs returned the whole phone's logcat.
+                let no_app = remote_command(
+                    &json!({"type": "android_action", "serial": serial, "action": "logs"}),
+                )
+                .await;
+                assert_eq!(no_app["type"], "error");
+                assert!(no_app["message"].as_str().unwrap().contains("Pick the app"));
+                let not_running = remote_command(
+                    &json!({"type": "android_action", "serial": serial, "action": "logs", "package": "com.other.app"}),
+                )
+                .await;
+                assert_eq!(not_running["lines"], json!([]));
+                assert!(not_running["note"].as_str().unwrap().contains("not running"));
 
                 let crash = remote_command(
                     &json!({"type": "android_action", "serial": serial, "action": "crash_check", "package": "com.example.app"}),

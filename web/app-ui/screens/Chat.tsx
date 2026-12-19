@@ -65,7 +65,7 @@ import { GitPane } from '../ui/GitPane';
 import { DockTargets, layoutText, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, paneTitles, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
 import { SelectionToolbar } from '../ui/SelectionToolbar';
-import { ownWords, quoteBlocked, sideChatTitle, splitSideContext } from '../ui/side-chat';
+import { ownWords, quoteBlocked, sideChatTitle, splitSideContext, watchOnly as isWatchOnly } from '../ui/side-chat';
 import { quoteIntoBox, SideChatBanner, SideChatStatus, SideContextChip, useSideChats } from '../ui/SideChat';
 import { McpSection } from '../shell/McpSection';
 import { DeviceSection } from '../shell/DeviceSection';
@@ -202,8 +202,9 @@ function describeStep(messages: Message[]): string | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m.role === 'user') return null;
-    // Plain words only: markdown marks, links and code fences are dropped.
-    const first = m.text.replace(/```[\s\S]*?```/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`#>~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    // Plain words only: markdown marks, links and code fences are dropped. An underscore inside a
+    // word stays (tap_element, my_file.ts); only one used as emphasis goes.
+    const first = m.text.replace(/```[\s\S]*?```/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*`#>~]+/g, '').replace(/(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
     if (m.role === 'tool' && m.tool !== 'image') {
       const verb = STEP.find(([re]) => re.test(m.tool || ''))?.[1];
       return `${verb || (m.tool ? `Using ${m.tool}` : 'Working')}${first ? `: ${first}` : ''}`;
@@ -782,7 +783,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   const emptyNow = messages !== null && messages.length === 0;
   noMessages.current = emptyNow;
   // A chat that cannot be sent to stays that way when a network wobble reloads its row without the flag.
-  const watchOnly = (chat.managed ?? KNOWN_MANAGED.get(chat.id)) === false;
+  const watchOnly = isWatchOnly(chat, KNOWN_MANAGED.get(chat.id));
   useEffect(() => { if (chat.managed !== undefined) KNOWN_MANAGED.set(chat.id, chat.managed); }, [chat.id, chat.managed]);
   const chatOrigin = originOfWorkspace(chat.workspace);
   const agentLimits = limitsForOrigin(limits, chat.agent, chatOrigin);
@@ -1110,7 +1111,10 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         ) : watchOnly ? (
           <div className="watch-bar" role="status">
             <Icon name="external" size={16} />
-            {chat.canContinueHere === false ? (
+            {chat.parentSessionId ? (
+              // A subagent takes its instructions from the agent that started it, for every agent.
+              <span className="grow">This subagent is run by its parent chat, so it takes no messages of its own. You can follow it here; to change what it does, reply in the parent chat.</span>
+            ) : chat.canContinueHere === false ? (
               // Only chats started in a terminal can move; the daemon refuses the rest, so offer no button.
               <span className="grow">This chat runs in {chat.surface || 'another app'}, so only that app can send it messages. You can follow it here. To keep working from Noyce, start a new chat in this project.</span>
             ) : <>

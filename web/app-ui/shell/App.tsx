@@ -54,11 +54,12 @@ import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
 import { ProfileSwitcher } from '../ui/ProfileSwitcher';
 import { activateUnifiedProfile, listUnifiedProfiles, type UnifiedProfile } from '../data/profiles';
 import { Tasks } from '../screens/Tasks';
+import { activeTab } from './active-tab';
 import { Running } from '../ui/Running';
 import { MobileHosts } from '../screens/MobileHosts';
 import { Switch } from '../screens/Settings';
 import type { RemoteToggleState } from '../data/source';
-import { remoteToggleError } from '../ui/remote-toggle';
+import { REMOTE_ON_LOCK, REMOTE_SWITCH, remoteToggleError } from '../ui/remote-toggle';
 import { usePref } from '../ui/prefs';
 import { usePopoverFocus } from '../ui/popover-focus';
 
@@ -125,7 +126,7 @@ function DesktopRemotePill({
         aria-expanded={open}
         title={remoteToggle.effective_enabled
           ? `${label}. Your phone can reach the chats you share with it.`
-          : `${label}. Paused: no phone access and no push notifications.`}
+          : `${label}. No phone access and no push notifications.`}
         onClick={() => setOpen((v) => !v)}
       >
         <Icon name={!remoteToggle.effective_enabled ? 'cloud-off' : remoteToggle.screen_locked && !remoteToggle.enabled ? 'lock' : 'cloud'} size={16} />
@@ -136,29 +137,28 @@ function DesktopRemotePill({
         <div className="menu desktop-remote-popover" role="dialog" aria-label="Remote access">
           <div className="desktop-remote-row">
             <div className="grow">
-              <strong>Remote access</strong>
+              <strong>{REMOTE_SWITCH}</strong>
               <div className="set-desc">
                 {remoteToggle.effective_enabled
-                  ? 'Phone & web can reach exposed chats.'
-                  : 'Paused - zero phone pushes or remote access.'}
+                  ? 'Your phone can reach the chats you share with Remote.'
+                  : 'Off: no phone access and no push notifications.'}
               </div>
             </div>
             <Switch
               on={remoteToggle.enabled}
               disabled={busy}
-              label="Enable Remote access"
+              label={REMOTE_SWITCH}
               onChange={(enabled) => void update({ enabled })}
             />
           </div>
           <div className="desktop-remote-row">
             <div className="grow">
-              <strong>Auto on lock</strong>
-              <div className="set-desc">Temporarily enable Remote when you lock your screen.</div>
+              <strong>{REMOTE_ON_LOCK}</strong>
             </div>
             <Switch
               on={remoteToggle.auto_on_lock}
               disabled={busy}
-              label="Auto-enable Remote on screen lock"
+              label={REMOTE_ON_LOCK}
               onChange={(auto_on_lock) => void update({ auto_on_lock })}
             />
           </div>
@@ -170,7 +170,7 @@ function DesktopRemotePill({
             onClick={() => { setOpen(false); onOpenSettings(); }}
           >
             <Icon name="settings" size={14} />
-            <span className="grow">Devices &amp; Remote settings...</span>
+            <span className="grow">Devices and phone settings...</span>
           </button>
         </div>
       )}
@@ -506,6 +506,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     });
   };
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const tab = activeTab(route.view, sidebarOpen, settingsOpen);
   // Which source the Tasks page opens on when something asks for one (Settings > Jira).
   const [tasksProvider, setTasksProvider] = useState<'github' | 'linear' | 'jira' | ''>('');
   const [settingsInitial, setSettingsInitial] = useState<SettingsSection | undefined>(undefined);
@@ -815,13 +816,16 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   };
   const phoneOverviewOpen = isPhone && Boolean(current) && route.view === 'chat' && panelOpen && !sidebarOpen;
   const backToChats = isPhone && Boolean(current) && route.view === 'chat' && !sidebarOpen && !panelOpen;
+  // Icon-only bar buttons also carry their name as text: Android's WebView reported some of them
+  // with no name from aria-label alone.
+  const sidebarLabel = phoneOverviewOpen ? 'Back to chat' : backToChats ? 'Back to chats' : isPhone ? (sidebarOpen ? 'Hide sidebar' : 'Show sidebar') : (sidebarOpen ? 'Unpin sidebar' : 'Pin sidebar open');
   return (
     <div className="app">
       {/* On a phone with a chat open the bar keeps the sidebar, the title, the overview and one
           overflow menu; search and the computer move into that menu (see .titlebar[data-chat]). */}
       <header className="titlebar" data-chat={Boolean(current && route.view === 'chat')} data-settings={settingsOpen ? 'true' : undefined}>
         <Mark />
-        {!settingsOpen && <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={phoneOverviewOpen ? 'Back to chat' : backToChats ? 'Back to chats' : isPhone ? (sidebarOpen ? 'Hide sidebar' : 'Show sidebar') : (sidebarOpen ? 'Unpin sidebar' : 'Pin sidebar open')} title={isPhone ? undefined : sidebarOpen ? 'Unpin sidebar: it opens when you point at it' : 'Pin sidebar open'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /></button>}
+        {!settingsOpen && <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={sidebarLabel} title={isPhone ? sidebarLabel : sidebarOpen ? 'Unpin sidebar: it opens when you point at it' : 'Pin sidebar open'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /><span className="sr-only">{sidebarLabel}</span></button>}
         <button type="button" className="icon-btn history-button" style={settingsOpen ? { marginLeft: 12 } : undefined} aria-label={settingsOpen ? 'Close settings' : 'Back'} onClick={() => (settingsOpen ? closeSettings() : embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && !settingsOpen && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
@@ -900,11 +904,12 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           onClick={toggleActivity}
         >
           <Icon name="activity" size={18} />
+          <span className="sr-only">{activityButtonLabel(activityOpen, activityCount)}</span>
           {activityBadge(activityCount) && <span className="activity-toggle-count" aria-hidden="true" data-testid="activity-toggle-count">{activityBadge(activityCount)!.text}</span>}
         </button>
         {/* The Overview button keeps its place when there is no chat open, so Activity never moves. */}
         {route.view === 'chat' && current ? (
-          <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPhonePanel((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /></button>
+          <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} title={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPhonePanel((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /><span className="sr-only">{panelOpen ? 'Hide overview' : 'Show overview'}</span></button>
         ) : <span className="icon-btn titlebar-slot" aria-hidden="true" />}
       </header>
 
@@ -1090,7 +1095,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             onRemoteToggleUpdated={setRemoteToggle}
           />
         )}
-        {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}
+        {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} onOpenLimitsSettings={source.kind === 'local' ? () => openSettings('Agents') : undefined} />}
         {route.view === 'automations' && <Automations source={source} />}
         {route.view === 'running' && <Running source={source} onOpenChat={(id) => go('chat', id)} />}
         {route.view === 'browser' && (
@@ -1130,10 +1135,10 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
 
       {/* Inside a chat the phone gives the tabs' height to the conversation; Show sidebar brings them back. */}
       <nav className="tabs" aria-label="Main" data-in-chat={route.view === 'chat' && !sidebarOpen && !settingsOpen ? 'true' : undefined}>
-        <button type="button" className="tab" aria-current={(route.view === 'home' || route.view === 'chat' || sidebarOpen) && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setPanelOpen(false); setActivityOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
-        <button type="button" className="tab" aria-current={route.view === 'tasks' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('tasks'); }}><Icon name="issue" size={21} />Tasks</button>
-        <button type="button" className="tab" aria-current={route.view === 'hosts' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
-        <button type="button" className="tab" aria-current={settingsOpen || route.view === 'insights' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
+        <button type="button" className="tab" aria-current={tab === 'chats' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setPanelOpen(false); setActivityOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
+        <button type="button" className="tab" aria-current={tab === 'tasks' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('tasks'); }}><Icon name="issue" size={21} />Tasks</button>
+        <button type="button" className="tab" aria-current={tab === 'hosts' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
+        <button type="button" className="tab" aria-current={tab === 'settings' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
       {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setTasksProvider('jira'); go('tasks'); }} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
       <ProjectTrustHost source={source} chats={chats} />

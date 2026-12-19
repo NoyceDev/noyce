@@ -1,12 +1,13 @@
 // Settings: a modal over the app on desktop and web, a pushed screen on phone. Each row is a
 // title, one line of description and one control. Risky actions sit at the end, never first.
 import { ConnectionSignIn } from './ConnectionSignIn';
-import { AgentToolsRow } from './AgentToolsRow';
+import { AgentToolsRow, type AgentToolProvider } from './AgentToolsRow';
 import { onRovingKey } from '../ui/roving';
 import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import type { DesktopApi, Source } from '../data/source';
+import type { DesktopApi, RemoteToggleState, Source } from '../data/source';
+import { REMOTE_ON_LOCK, REMOTE_SWITCH } from '../ui/remote-toggle';
 import { ProjectTrustList } from '../ui/ProjectTrust';
 import { openSetup } from '../ui/Onboarding';
 import { Icon } from '../ui/Icon';
@@ -28,11 +29,11 @@ import {
   type OfflineStorageBreakdown,
 } from '../data/offline-history';
 import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
-import { bytes, reason } from '../ui/format';
+import { ago, bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton } from '../ui/Copy';
-import { checkRank, checkStatus, codeSegments, stepAction, stepState, type SetupStep } from '../ui/setup-steps';
+import { checkRank, checkStatus, codeSegments, limitsRow, limitsStatus, placeLines, stepAction, stepState, type LimitsOverviewRow, type LimitsSource, type SetupStep } from '../ui/setup-steps';
 import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-status';
 import { remoteTiming } from '../data/remote-timing';
 import { GenericCliSettings } from './GenericCliSettings';
@@ -47,7 +48,6 @@ import { DiscordSettings } from './DiscordSettings';
 import { ProfilesSettings } from './ProfilesSettings';
 import { McpServersSettings } from './McpServersSettings';
 import { ClaudeTokenSettings } from './ClaudeTokenSettings';
-import { LimitsSettings } from './LimitsSettings';
 import { useDataChanged, type ChangeFeed } from '../data/changes';
 import { deleteAccount, exportAccountData } from '../data/account-privacy';
 import { saveToDevice } from '../ui/save';
@@ -72,7 +72,9 @@ export type SettingsSection = (typeof GROUPS)[number]['sections'][number];
 type Section = SettingsSection;
 const SECTIONS: readonly Section[] = GROUPS.flatMap((g) => g.sections);
 /** What the website and phone can change; the rest is set on the desktop itself. */
-const ACCOUNT_SECTIONS: Section[] = ['Account', 'Profiles', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'Discord', 'About'];
+const ACCOUNT_SECTIONS: Section[] = ['Account', 'Profiles', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'About'];
+/** Integrations the phone shows read-only (whether connected, and Agent tools); they are connected on the desktop. */
+const PHONE_INTEGRATIONS: Partial<Record<Section, AgentToolProvider>> = { GitHub: 'github', GitLab: 'gitlab', Bitbucket: 'bitbucket', Jira: 'jira', Linear: 'linear', Slack: 'slack' };
 /** Words each page answers to in the settings search, besides its own and its group's name. */
 const SECTION_TERMS: Record<Section, string> = {
   General: 'phone model models limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary long chat switching agents ai summary tokens',
@@ -234,6 +236,18 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
     source.command({ type: 'discord_settings' }, 'discord_settings')
       .then((r) => { if (live) setStatus((prev) => ({ ...prev, Discord: (r as { token_saved?: boolean }).token_saved ? 'Connected' : 'Not connected' })); })
       .catch(() => undefined);
+    // The phone has no desktop settings API: the desktop says which integrations are connected.
+    if (source.kind === 'account') {
+      source.command({ type: 'integrations' }, 'integrations')
+        .then((r) => {
+          const connected = (r as { connected?: Record<string, boolean> }).connected;
+          if (!live || !connected) return;
+          const next: Partial<Record<Section, string>> = {};
+          for (const [s, id] of Object.entries(PHONE_INTEGRATIONS) as [Section, string][]) if (id in connected) next[s] = connected[id] ? 'Connected' : 'Not connected';
+          setStatus((prev) => ({ ...prev, ...next }));
+        })
+        .catch(() => undefined);
+    }
     return () => { live = false; };
   }, [source, section]);
   const setLinearConnected = (connected: boolean) => {
@@ -406,7 +420,11 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
           {section === 'Plugins' && <PluginsPanel source={source} />}
           {section === 'Discord' && <><DiscordSettings source={source} /><AgentToolsRow source={source} provider="discord" name="Discord" /></>}
           {section === 'Notifications' && <Notifications source={source} />}
-          {['Security', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord', 'Machines'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
+          {remote && PHONE_INTEGRATIONS[section] && <>
+            <p className="set-desc">{integrations[section] === 'Connected' ? `${section} is connected on your desktop.` : integrations[section] === 'Not connected' ? `${section} is not connected on your desktop.` : `Could not read whether ${section} is connected on your desktop.`} To sign in or change it, open Noyce on your desktop, then Settings, {section}.</p>
+            <AgentToolsRow source={source} provider={PHONE_INTEGRATIONS[section]!} name={section} />
+          </>}
+          {(remote && PHONE_INTEGRATIONS[section]) || ['Security', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord', 'Machines'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
@@ -675,6 +693,22 @@ function Agents({ api }: { api: DesktopApi }) {
   const status = useSetting<{ providers: ProviderStatus[] }>(api, 'onboarding/status');
   const approvals = useSetting<{ projects: string[] }>(api, 'approvals');
   const features = useSetting<Record<string, boolean>>(api, 'settings/features');
+  const exact = useSetting<{ providers: LimitsSource[] }>(api, 'limits');
+  const overview = useSetting<LimitsOverviewRow[]>(api, 'providers/overview');
+  const [limitsBusy, setLimitsBusy] = useState('');
+  const [limitsError, setLimitsError] = useState('');
+  const setExact = async (id: string, on: boolean) => {
+    setLimitsBusy(id); setLimitsError('');
+    try {
+      exact.setValue(await api.post<{ providers: LimitsSource[] }>(`limits/${id}`, { enabled: on }));
+      overview.reload();
+    } catch (e) {
+      setLimitsError(`Could not change exact limits: ${reason(e, 'the desktop did not answer')}. Try again.`);
+      exact.reload();
+    } finally {
+      setLimitsBusy('');
+    }
+  };
   if (status.value === null) return <LoadingState loading={!status.error} error={status.loadReason} what="agent settings" onRetry={status.reload} skeleton={<SkSettings rows={3} />} />;
   return (
     <>
@@ -683,9 +717,12 @@ function Agents({ api }: { api: DesktopApi }) {
           <button type="button" className="btn outline" onClick={() => openSetup()}>Run setup again</button>
         </Row>
       </Group>
-      {(status.value?.providers || []).map((p) => (
+      {(status.value?.providers || []).map((p) => {
+        const limits = limitsRow(p.provider, p.name, overview.value || [], exact.value?.providers || []);
+        return (
         <Group key={p.provider} title={p.name}>
-          {p.steps.map((s) => {
+          {/* Exact limits have their own Limits row below, with the switch, its terms and each place's state. */}
+          {p.steps.filter((s) => s.id !== 'limits').map((s) => {
             const action = stepAction(s, p.name);
             const state = stepState(s);
             return (
@@ -710,8 +747,25 @@ function Agents({ api }: { api: DesktopApi }) {
               </Row>
             );
           })}
+          {overview.value && exact.value && (() => {
+            const src = exact.value.providers.find((x) => x.id === p.provider);
+            const state = src && limitsStatus(src, ago);
+            return (
+              <Row title="Limits" desc={<>
+                <span className="desc-line" data-testid={`agent-limits-${p.provider}`}>{limits.text}</span>
+                {src?.enabled && placeLines(src.places).map((line) => <span key={line.text} className="desc-line">{line.text}</span>)}
+                {src?.enabled && src.issue && !src.places?.length && <span className="desc-line" role="status" data-testid={`limits-issue-${src.id}`}>{src.issue}</span>}
+                {src && <span className="desc-line" data-testid={`limits-terms-${src.id}`}>Exact limits: your {src.name} sign-in is used by Noyce, not by {src.name}&apos;s own app, to read your limits every minute, even when no {src.name} agent runs. Never a model request. The provider may not allow that, and it could affect your account. Without this, Noyce estimates your limits.</span>}
+                {limitsError && limitsBusy === '' && src && <span className="desc-line error" role="alert">{limitsError}</span>}
+              </>}>
+                {state && <span className={`status ${state.tone}`}>{state.text}</span>}
+                {src && <Switch label={`Exact ${src.name} limits`} on={src.enabled} disabled={limitsBusy !== ''} onChange={(on) => void setExact(src.id, on)} />}
+              </Row>
+            );
+          })()}
         </Group>
-      ))}
+        );
+      })}
       <ClaudeTokenSettings api={api} />
       {(status.value?.providers || []).some((p) => !p.ready || p.steps.some((s) => s.state !== 'done')) && (
         <Group>
@@ -756,9 +810,6 @@ function Agents({ api }: { api: DesktopApi }) {
         {approvals.error && <p className="error" role="alert">{approvals.error}</p>}
       </Group>
       {status.error && <p className="error">{status.error}</p>}
-      <AdvancedArea>
-        <LimitsSettings api={api} />
-      </AdvancedArea>
     </>
   );
 }
@@ -1092,6 +1143,13 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: Cha
   // A phone that pairs, connects or is removed (here, on the phone or on the account) shows at once.
   useDataChanged(source, ['devices'], () => d.reload());
   const account = useSetting<{ paired: boolean }>(api, 'auth/session');
+  // The one Remote switch; the title-bar cloud and the tray show and change the same setting.
+  const toggle = useSetting<RemoteToggleState>(api, 'remote/toggle');
+  const setToggle = (patch: { enabled?: boolean; auto_on_lock?: boolean }) => toggle.save(async () => {
+    toggle.setValue(await api.post<RemoteToggleState>('remote/toggle', patch));
+    d.reload();
+  });
+  useDataChanged(source, ['devices'], () => toggle.reload());
   const [removing, setRemoving] = useState('');
   // The answer is the list after the change: show it at once, before the confirming reload.
   const act = (body: Record<string, unknown>) => d.save(async () => d.setValue(await api.post<DevicesView>('remote/devices', body)));
@@ -1099,7 +1157,8 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: Cha
   useEffect(() => onDesktopAccountChanged(() => {
     account.reload();
     d.reload();
-  }), [account.reload, d.reload]);
+    toggle.reload();
+  }), [account.reload, d.reload, toggle.reload]);
   if (d.value === null) return <LoadingState loading={!d.error} error={d.loadReason} what="device settings" onRetry={d.reload} skeleton={<SkSettings rows={3} />} />;
   return (
     <>
@@ -1113,9 +1172,13 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: Cha
         </section>
       )}
       <Group>
-        <Row title="Use this desktop from your phone" desc={account.value?.paired ? 'When on, any device signed in to your account can open its chats. Signing in does not turn this on.' : 'Sign in under Account first.'}>
-          <Switch label="Use this desktop from your phone" disabled={!account.value?.paired} on={Boolean(d.value?.account_access)} onChange={(on) => act({ type: on ? 'enable_account_access' : 'disable_account_access', remote_access_confirmed: on })} />
+        <Row title={REMOTE_SWITCH} desc={account.value?.paired ? 'When on, any device signed in to your account can open the chats you share with Remote. Only shared chats appear there: open a chat\'s menu and choose Share with Remote. Signing in does not turn this on.' : 'Sign in under Account first.'}>
+          <Switch label={REMOTE_SWITCH} disabled={!account.value?.paired || toggle.value === null} on={Boolean(toggle.value?.enabled)} onChange={(enabled) => setToggle({ enabled })} />
         </Row>
+        <Row title={REMOTE_ON_LOCK} desc="While the switch is off, phones can reach this desktop whenever its screen is locked.">
+          <Switch label={REMOTE_ON_LOCK} disabled={!account.value?.paired || toggle.value === null} on={Boolean(toggle.value?.auto_on_lock)} onChange={(auto_on_lock) => setToggle({ auto_on_lock })} />
+        </Row>
+        {toggle.error && <p className="error" role="alert">{toggle.error}</p>}
       </Group>
       <Group title="Signed-in devices">
         {(d.value?.devices || []).length === 0 && <EmptyState title="No other devices yet" reason="Sign in on your phone with the same account." />}
@@ -1267,11 +1330,11 @@ function Appearance({ source }: { source?: Source }) {
           <Switch label="Show archived projects" on={showArchived} onChange={setShowArchived} />
         </Row>
       </Group>
-      <Group title="Status bar">
+      {source?.kind !== 'account' && <Group title="Status bar">
         <Row title="Show what is playing" desc="Song, artist and play controls from your computer's media controls, when something is playing. Nothing is saved or sent anywhere.">
           <Switch label="Show what is playing" on={media} onChange={setMedia} />
         </Row>
-      </Group>
+      </Group>}
     </>
   );
 }

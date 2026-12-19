@@ -1105,7 +1105,7 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
             "claude-code" | "claude" | "codex" | "antigravity" | "agy" | "terminal" | "generic-cli"
         )
     }) else {
-        return json!({"type":"error","message":"The terminal is available while the agent runs in Noyce. Use Continue in Noyce to start it here."});
+        return json!({"type":"error","message":crate::remote_terminal::no_terminal_message(id)});
     };
     if request["type"] == "terminal_input" {
         let Some(input) = request
@@ -1458,7 +1458,15 @@ async fn dispatch_request(
                 let Some(value) = value.as_str() else {
                     return json!({"type":"error","message":"Choose a supported thinking effort."});
                 };
-                if !crate::api::allows_effort(agent, Some(model), value).await {
+                // Checked against the catalog where the chat runs (a WSL distro has its own).
+                let repo = db
+                    .lock()
+                    .await
+                    .conversation_launch(id)
+                    .ok()
+                    .flatten()
+                    .map(|launch| launch.repo);
+                if !crate::api::allows_effort(agent, Some(model), repo.as_deref(), value).await {
                     return json!({"type":"error","message":noyce_core::effort::unsupported_message(agent, value, noyce_core::effort::EffortPlace::Chat)});
                 }
             }
@@ -1652,6 +1660,30 @@ async fn dispatch_request(
                 }),
             }
         }
+        // OS media controls (footer player) are desktop only: a phone or browser must not play,
+        // skip or read what the desktop is playing.
+        Some("media") if origin == CommandOrigin::Remote => json!({
+            "type": "error",
+            "message": "Media controls work only in Noyce on your desktop."
+        }),
+        Some("insights") => {
+            let range = request
+                .get("range")
+                .and_then(Value::as_str)
+                .unwrap_or("30d");
+            if !["today", "7d", "30d", "month", "all"].contains(&range) {
+                return json!({"type":"error","message":"Choose today, 7d, 30d, month or all."});
+            }
+            let range = range.to_owned();
+            match crate::reads::read(db, move |guard| crate::sync::remote_insights(guard, &range))
+                .await
+            {
+                Some(Ok(reply)) => reply,
+                _ => {
+                    json!({"type":"error","message":"Could not read usage on this computer. Try again."})
+                }
+            }
+        }
         // OS media controls (footer player). Track names go to the console only, never to logs.
         Some("media") => {
             let player = request["player"]
@@ -1816,51 +1848,63 @@ async fn dispatch_request(
         Some("sessions") => {
             let since = request.get("since").and_then(Value::as_str);
             let cursor = crate::changes::current_cursor();
-            if let Some((changed_ids, deleted_ids)) =
-                since.and_then(crate::changes::sessions_delta_since)
+            let delta = since.and_then(crate::changes::sessions_delta_since);
+            if let Some((changed_ids, deleted_ids)) = &delta
                 && changed_ids.is_empty()
             {
                 return json!({"type":"sessions","sessions":[],"deleted":deleted_ids,"cursor":cursor,"delta":true});
             }
-            let since_owned = since.map(str::to_owned);
-            let cursor_owned = cursor.clone();
-            let request_for_page = request.clone();
-            let result = crate::reads::read(db, move |guard| {
-                let sessions = guard.list_active_sessions(usize::MAX)?;
-                let hosted = noyce_pty::list_active_sessions();
-                if needs_conversation_binding_sync(guard, &sessions, &hosted) {
-                    return Ok::<_, noyce_store::Error>(None);
-                }
-                build_sessions_page(
-                    guard,
-                    &sessions,
-                    &hosted,
-                    &request_for_page,
-                    since_owned.as_deref(),
-                    &cursor_owned,
-                    false,
-                    origin,
-                )
-                .map(Some)
-            })
-            .await;
-            match result {
-                Some(Ok(Some(page))) => page,
-                Some(Ok(None)) => {
-                    let db = db.lock().await;
-                    let page = db.list_active_sessions(usize::MAX).and_then(|sessions| {
-                        let hosted = noyce_pty::list_active_sessions();
-                        build_sessions_page(
-                            &db, &sessions, &hosted, &request, since, &cursor, true, origin,
-                        )
-                    });
-                    match page {
-                        Ok(page) => page,
-                        Err(_) => json!({"type":"error","message":"Could not load conversations."}),
+            let read_page = |after_sync: bool| {
+                let delta = delta.clone();
+                let cursor = cursor.clone();
+                let request = request.clone();
+                crate::reads::read(db, move |guard| {
+                    let sessions = guard.list_active_sessions(usize::MAX)?;
+                    let hosted = noyce_pty::list_active_sessions();
+                    if !after_sync && needs_conversation_binding_sync(guard, &sessions, &hosted) {
+                        return Ok::<_, noyce_store::Error>(None);
                     }
+                    build_sessions_page(
+                        guard,
+                        &sessions,
+                        &hosted,
+                        &request,
+                        delta.as_ref(),
+                        &cursor,
+                        origin,
+                    )
+                    .map(Some)
+                })
+            };
+            let key = format!(
+                "{:p}|{origin:?}|{}",
+                Arc::as_ptr(db),
+                json!(
+                    [
+                        "since",
+                        "page",
+                        "limit",
+                        "search",
+                        "agent",
+                        "project",
+                        "status",
+                        "source",
+                        "include_subagents"
+                    ]
+                    .map(|field| &request[field])
+                )
+            );
+            coalesced(key, async {
+                let mut result = read_page(false).await;
+                if matches!(result, Some(Ok(None))) && sync_bindings(db).await {
+                    result = read_page(true).await;
                 }
-                _ => json!({"type":"error","message":"Could not load conversations."}),
-            }
+                match result {
+                    Some(Ok(Some(page))) => page,
+                    _ => json!({"type":"error","message":"Could not load conversations."}),
+                }
+            })
+            .await
         }
         Some("launch") => {
             let Some(agent) = request.get("agent").and_then(Value::as_str) else {
@@ -1893,7 +1937,7 @@ async fn dispatch_request(
             };
             let effort = request.get("effort").and_then(Value::as_str);
             if let Some(effort) = effort
-                && !crate::api::allows_effort(agent, model, effort).await
+                && !crate::api::allows_effort(agent, model, Some(repo_path), effort).await
             {
                 return json!({"type":"error","message":noyce_core::effort::unsupported_message(agent, effort, noyce_core::effort::EffortPlace::Chat)});
             }
@@ -2571,7 +2615,13 @@ async fn dispatch_request(
             | "ssh_machine_terminal"
             | "ssh_machine_terminal_close"
             | "ssh_clone",
-        ) => crate::ssh::remote_command(db, &request).await,
+        ) => {
+            let reply = crate::ssh::remote_command(db, &request).await;
+            if origin == CommandOrigin::Remote {
+                share_ssh_launch(&*db.lock().await, &reply);
+            }
+            reply
+        }
         Some(
             "cloud_env_list"
             | "cloud_env_preview"
@@ -2680,6 +2730,7 @@ async fn dispatch_request(
         Some("agent_tool_policy" | "agent_tool_policy_set") => {
             crate::integration_tools::remote_command(db, &request).await
         }
+        Some("integrations") => crate::integration_tools::connected_command(db, &request).await,
         Some("dictation_status" | "dictation_configure" | "dictation_transcribe") => {
             crate::dictation::remote_command(db, &request).await
         }
@@ -2931,6 +2982,18 @@ pub(crate) fn record_model_change(
     Ok(())
 }
 
+/// A chat started from a paired phone on an SSH machine is shared with Remote, as one it starts
+/// on this computer is, so the phone can open it.
+pub(crate) fn share_ssh_launch(db: &Database, reply: &Value) {
+    if let Some(id) = reply["session_id"]
+        .as_str()
+        .filter(|_| reply["type"] == "ssh_launched")
+        && let Err(error) = db.set_conversation_remote_exposed(id, true)
+    {
+        tracing::warn!(%error, "could not share a remote chat with Remote");
+    }
+}
+
 pub(crate) fn needs_conversation_binding_sync(
     db: &Database,
     sessions: &[Session],
@@ -2958,6 +3021,47 @@ pub(crate) fn needs_conversation_binding_sync(
                 .as_deref()
                 != Some(session.id.as_str())
         })
+}
+
+type SharedBuild = Arc<tokio::sync::OnceCell<Value>>;
+
+static BUILDS: std::sync::LazyLock<
+    std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Weak<tokio::sync::OnceCell<Value>>>,
+    >,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Runs `build` once for every request with the same `key` that arrives while it runs: a phone
+/// that asks again after a timeout joins the build under way instead of stacking another.
+async fn coalesced(key: String, build: impl std::future::Future<Output = Value>) -> Value {
+    let cell: SharedBuild = {
+        let mut builds = BUILDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        builds.retain(|_, build| build.strong_count() > 0);
+        if let Some(cell) = builds.get(&key).and_then(std::sync::Weak::upgrade) {
+            cell
+        } else {
+            let cell = SharedBuild::default();
+            builds.insert(key, Arc::downgrade(&cell));
+            cell
+        }
+    };
+    cell.get_or_init(|| build).await.clone()
+}
+
+/// Saves new host bindings in one short write on a worker thread, so a list is then built on a
+/// read connection and never while holding the shared lock that every writer waits for.
+pub(crate) async fn sync_bindings(db: &Arc<Mutex<Database>>) -> bool {
+    let db = Arc::clone(db);
+    tokio::task::spawn_blocking(move || {
+        let sessions =
+            crate::reads::read_blocking(&db, |read| read.list_active_sessions(usize::MAX))?;
+        let hosted = noyce_pty::list_active_sessions();
+        sync_conversation_bindings(&db.blocking_lock(), &sessions, &hosted)
+    })
+    .await
+    .is_ok_and(|synced| synced.is_ok())
 }
 
 pub(crate) fn sync_conversation_bindings(
@@ -3315,7 +3419,8 @@ fn legacy_tool_session(id: &str) -> bool {
 /// Nests each subagent row under its parent as `subagents`, `subagent_count` and
 /// `subagents_ongoing`. A subagent is ongoing while its displayed state is a running one.
 /// Each child gets a Rust-derived `name`, and a parent that is not itself busy reports
-/// `state: "thinking"` with a `state_label` such as `Working · 5 subagents running`.
+/// `state: "thinking"` with a `state_label` such as `Working · 5 subagents running`, unless
+/// its own turn ended (`turn_ended`): then it stays idle, labelled `Idle · 5 subagents running`.
 pub(crate) fn nest_subagents(rows: &mut [Value]) {
     let mut children: std::collections::HashMap<String, Vec<Value>> =
         std::collections::HashMap::new();
@@ -3363,7 +3468,10 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
             .count();
         row["subagent_count"] = json!(nested.len());
         row["subagents_ongoing"] = json!(running);
-        if running > 0 && row["state"] != "awaiting_approval" {
+        if running > 0 && row["turn_ended"] == true && row["state"] != "awaiting_approval" {
+            // The agent ended its turn and waits at its prompt while background subagents run.
+            row["state_label"] = json!(noyce_core::subagent::idle_label(running));
+        } else if running > 0 && row["state"] != "awaiting_approval" {
             row["state"] = json!("thinking");
             row["state_label"] = json!(noyce_core::subagent::working_label(running));
             // Inferred from subagent activity: the parent's own log is quiet.
@@ -3550,12 +3658,16 @@ fn name_subagents_by_task(db: &Database, rows: &mut [Value]) {
     }
 }
 
+/// The list after saving new host bindings. The daemon saves them with [`sync_bindings`] and
+/// builds the list on a read connection; tests use this in one step.
+#[cfg(test)]
 pub(crate) fn conversation_sessions(
     db: &Database,
     sessions: &[Session],
     hosted: &[noyce_pty::SessionRecord],
 ) -> Result<Vec<Value>, noyce_store::Error> {
-    conversation_sessions_inner(db, sessions, hosted, true)
+    conversation_sessions_inner(db, sessions, hosted, true, &RowScope::default())
+        .map(|(rows, _)| rows)
 }
 
 pub(crate) fn conversation_sessions_readonly(
@@ -3563,21 +3675,25 @@ pub(crate) fn conversation_sessions_readonly(
     sessions: &[Session],
     hosted: &[noyce_pty::SessionRecord],
 ) -> Result<Vec<Value>, noyce_store::Error> {
-    conversation_sessions_inner(db, sessions, hosted, false)
+    conversation_sessions_inner(db, sessions, hosted, false, &RowScope::default())
+        .map(|(rows, _)| rows)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_sessions_page(
     db: &Database,
     sessions: &[Session],
     hosted: &[noyce_pty::SessionRecord],
     request: &Value,
-    since: Option<&str>,
+    delta: Option<&(Vec<String>, Vec<String>)>,
     cursor: &str,
-    sync: bool,
     origin: CommandOrigin,
 ) -> Result<Value, noyce_store::Error> {
-    let mut visible = conversation_sessions_inner(db, sessions, hosted, sync)?;
+    let scope = RowScope {
+        // How many chats exist but are not shared, so a phone can say why its list is short.
+        remote_only: origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode(),
+        changed: delta.map(|(changed, _)| changed.as_slice()),
+    };
+    let (mut visible, unshared) = conversation_sessions_inner(db, sessions, hosted, false, &scope)?;
     for row in &mut visible {
         if row["title"].as_str().is_none_or(str::is_empty) {
             let id = row["id"].as_str().unwrap_or_default();
@@ -3600,30 +3716,10 @@ fn build_sessions_page(
         }
     }
     nest_subagents(&mut visible);
-    // How many chats exist but are not shared, so a phone can say why its list is short.
-    let mut unshared = None;
-    if origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode() {
-        unshared = Some(
-            visible
-                .iter()
-                .filter(|row| row["parent_session_id"].as_str().is_none_or(str::is_empty))
-                .filter(|row| row["remote_exposed"] != true)
-                .count(),
-        );
-        let exposed_parents: std::collections::HashSet<String> = visible
-            .iter()
-            .filter(|row| row["remote_exposed"] == true)
-            .filter_map(|row| row["id"].as_str().map(str::to_owned))
-            .collect();
-        visible.retain(|row| {
-            row["remote_exposed"] == true
-                || row["parent_session_id"]
-                    .as_str()
-                    .is_some_and(|parent| exposed_parents.contains(parent))
-        });
-    }
-    if let Some((changed_ids, deleted_ids)) = since.and_then(crate::changes::sessions_delta_since) {
-        let changed_parents: Vec<String> = visible
+    if let Some((changed_ids, _)) = delta {
+        // The build kept the parents' subagents for nesting; the delta lists only the changed
+        // chats and their parents.
+        let changed_parents: std::collections::HashSet<String> = visible
             .iter()
             .filter(|row| {
                 row["id"]
@@ -3634,28 +3730,31 @@ fn build_sessions_page(
             .collect();
         visible.retain(|row| {
             row["id"].as_str().is_some_and(|id| {
-                changed_ids.iter().any(|c| c == id) || changed_parents.iter().any(|p| p == id)
+                changed_ids.iter().any(|c| c == id) || changed_parents.contains(id)
             })
         });
-        let mut page = conversation_page(visible, request);
-        page["type"] = json!("sessions");
-        page["deleted"] = json!(deleted_ids);
-        page["cursor"] = json!(cursor);
-        page["delta"] = json!(true);
-        if let Some(count) = unshared {
-            page["unshared_count"] = json!(count);
-        }
-        Ok(page)
-    } else {
-        let mut page = conversation_page(visible, request);
-        page["type"] = json!("sessions");
-        page["cursor"] = json!(cursor);
-        page["delta"] = json!(false);
-        if let Some(count) = unshared {
-            page["unshared_count"] = json!(count);
-        }
-        Ok(page)
     }
+    let mut page = conversation_page(visible, request);
+    page["type"] = json!("sessions");
+    page["cursor"] = json!(cursor);
+    page["delta"] = json!(delta.is_some());
+    if let Some((_, deleted_ids)) = delta {
+        page["deleted"] = json!(deleted_ids);
+    }
+    if let Some(count) = unshared {
+        page["unshared_count"] = json!(count);
+    }
+    Ok(page)
+}
+
+/// Narrows a list build before the per-row work, so a phone asking for its few shared chats
+/// does not pay for every chat on the computer.
+#[derive(Default)]
+struct RowScope<'a> {
+    /// Only chats shared with Remote and their subagents; counts the unshared top-level chats.
+    remote_only: bool,
+    /// Only these chats, their parents and the parents' subagents (a `since` delta).
+    changed: Option<&'a [String]>,
 }
 
 fn conversation_sessions_inner(
@@ -3663,7 +3762,8 @@ fn conversation_sessions_inner(
     sessions: &[Session],
     hosted: &[noyce_pty::SessionRecord],
     sync: bool,
-) -> Result<Vec<Value>, noyce_store::Error> {
+    scope: &RowScope<'_>,
+) -> Result<(Vec<Value>, Option<usize>), noyce_store::Error> {
     if sync {
         sync_conversation_bindings(db, sessions, hosted)?;
     }
@@ -3686,18 +3786,32 @@ fn conversation_sessions_inner(
     let mut visible = Vec::new();
     let hidden = db.hidden_conversations()?;
     let remote_exposed = db.list_remote_exposed_conversations()?;
+    // Every lookup by id goes through a map: a scan per row made 1,440 chats take 40 s.
+    let by_id: std::collections::HashMap<&str, &Session> = sessions
+        .iter()
+        .map(|session| (session.id.as_str(), session))
+        .collect();
     let mut candidates = remote_sessions(sessions, hosted);
+    let mut candidate_ids: std::collections::HashSet<String> = candidates
+        .iter()
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect();
     for root in db.conversation_ids()? {
         let target = db.conversation_target(&root)?;
         if let Some((host, None, _)) = target {
-            if candidates.iter().any(|row| row["id"] == host) {
+            if candidate_ids.contains(&host) {
                 continue;
             }
             if let Some(launch) = db.conversation_launch(&root)? {
                 candidates.push(json!({"id":host,"agent":launch.agent,"title":crate::conversation_title(db,&root),"state":"ended","can_prompt":false,"hosted":false}));
+                candidate_ids.insert(host);
             }
         }
     }
+    // First the few lookups that decide whether a row is listed at all, so the scope can drop
+    // rows before the costly part below.
+    let mut listed = std::collections::HashSet::new();
+    let mut rows = Vec::new();
     for mut row in candidates {
         let row_id = row["id"].as_str().unwrap_or_default().to_owned();
         let id = row_id.as_str();
@@ -3718,25 +3832,69 @@ fn conversation_sessions_inner(
         {
             continue;
         }
-        if let Some(source) = sessions.iter().find(|session| {
-            session.id == db.conversation_source(id).unwrap_or_else(|_| id.to_owned())
-        }) {
+        // One row per conversation: the first candidate for it wins.
+        if !listed.insert(root.clone()) {
+            continue;
+        }
+        let source = db.conversation_source(id).unwrap_or_else(|_| id.to_owned());
+        if let Some(source) = by_id.get(source.as_str()) {
             row["parent_session_id"] = json!(source.parent_session_id);
             row["project_id"] = json!(source.project_id);
         }
+        rows.push((row, row_id, mapping, root));
+    }
+    let parent_of = |row: &Value| {
+        row["parent_session_id"]
+            .as_str()
+            .filter(|parent| !parent.is_empty())
+            .map(str::to_owned)
+    };
+    let mut unshared = None;
+    if scope.remote_only {
+        unshared = Some(
+            rows.iter()
+                .filter(|(row, _, _, root)| {
+                    parent_of(row).is_none() && !remote_exposed.contains(root)
+                })
+                .count(),
+        );
+        let shared: std::collections::HashSet<String> = rows
+            .iter()
+            .filter(|(_, _, _, root)| remote_exposed.contains(root))
+            .map(|(_, _, _, root)| root.clone())
+            .collect();
+        rows.retain(|(row, _, _, root)| {
+            shared.contains(root) || parent_of(row).is_some_and(|parent| shared.contains(&parent))
+        });
+    }
+    if let Some(changed) = scope.changed {
+        // A changed chat comes with its parent, and a listed parent with its subagents, so the
+        // phone's row keeps its nested list; the page then keeps only the changed and parents.
+        let mut keep: std::collections::HashSet<String> = changed.iter().cloned().collect();
+        keep.extend(
+            rows.iter()
+                .filter(|(_, _, _, root)| changed.contains(root))
+                .filter_map(|(row, _, _, _)| parent_of(row)),
+        );
+        rows.retain(|(row, _, _, root)| {
+            keep.contains(root) || parent_of(row).is_some_and(|parent| keep.contains(&parent))
+        });
+    }
+    for (mut row, row_id, mapping, root) in rows {
+        let id = row_id.as_str();
         let host = conversation_host_in(db, id, hosted, || bindings.clone())?;
         // The session the host is on now (a later turn may have started a new one), else the
         // first one recorded for the conversation.
         let native = host
             .and_then(|record| record.native_id.as_deref())
-            .filter(|current| sessions.iter().any(|session| session.id == *current))
+            .filter(|current| by_id.contains_key(current))
             .or_else(|| {
                 mapping
                     .as_ref()
                     .and_then(|(_, native, _)| native.as_deref())
             })
             .unwrap_or(id);
-        let observed = sessions.iter().find(|session| session.id == native);
+        let observed = by_id.get(native).copied();
         let launch = db.conversation_launch(id)?;
         // Always the stored id: a host records the launch slug (`claude`, `agy`), and a row
         // carrying that would be filtered out and shown as an unsupported agent.
@@ -3806,6 +3964,8 @@ fn conversation_sessions_inner(
         row["can_switch_model"] = json!(crate::agent_for_model("@default", Some(agent)).is_some());
         if let Some(session) = observed {
             row["state"] = json!(displayed_state(session, host.is_some()));
+            // The agent's own end-of-turn signal, which a settled stale turn does not give.
+            row["turn_ended"] = json!(session.state == noyce_core::SessionState::Idle);
         }
         row["id"] = json!(root);
         row["conversation_id"] = json!(root);
@@ -4055,15 +4215,10 @@ fn conversation_sessions_inner(
                 row["profile_label"] = json!(profile.label);
             }
         }
-        if !visible
-            .iter()
-            .any(|existing: &Value| existing["id"] == row["id"])
-        {
-            visible.push(row);
-        }
+        visible.push(row);
     }
     name_subagents_by_task(db, &mut visible);
-    Ok(visible)
+    Ok((visible, unshared))
 }
 
 pub(crate) fn conversation_session_id(
@@ -4351,6 +4506,93 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn identical_builds_in_flight_share_one_result() {
+        let builds = Arc::new(AtomicU64::new(0));
+        let build = |builds: Arc<AtomicU64>| async move {
+            builds.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            json!({"type":"sessions"})
+        };
+        let key = "coalesce-test".to_owned();
+        let (first, second) = tokio::join!(
+            coalesced(key.clone(), build(Arc::clone(&builds))),
+            coalesced(key.clone(), build(Arc::clone(&builds))),
+        );
+        assert_eq!(first, second);
+        assert_eq!(builds.load(Ordering::SeqCst), 1, "the second request joins");
+        coalesced(key, build(Arc::clone(&builds))).await;
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            2,
+            "a finished build is not reused"
+        );
+    }
+
+    /// The fastest of `runs` builds of the chat list over `count` sessions.
+    fn sessions_page_time(count: usize, runs: usize) -> std::time::Duration {
+        let mut db = Database::open_in_memory().expect("db");
+        let project = Project::from_origin(None, "/repo/many", None);
+        let now = chrono::Utc::now();
+        let sessions: Vec<Session> = (0..count)
+            .map(|index| Session {
+                id: format!("codex:many-{index}"),
+                agent: noyce_core::AgentId::Codex,
+                surface: noyce_core::Surface::Cli,
+                project_id: project.id.clone(),
+                parent_session_id: None,
+                model: None,
+                title: Some(format!("Chat {index}")),
+                state: noyce_core::SessionState::Idle,
+                pid: None,
+                started_at: now,
+                last_event_at: now - chrono::Duration::seconds(index as i64),
+            })
+            .collect();
+        let checkpoint = noyce_store::SourceCheckpoint {
+            file_path: "fixture-many".into(),
+            last_read_offset: 1,
+            file_size: 1,
+            fingerprint: "fp-many".into(),
+            last_ingested_at: now,
+        };
+        db.commit_batch(&[project], &sessions, &[], &[], &[], &checkpoint)
+            .expect("commit");
+        let sessions = db.list_active_sessions(usize::MAX).expect("sessions");
+        assert_eq!(sessions.len(), count);
+        (0..runs)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let page = build_sessions_page(
+                    &db,
+                    &sessions,
+                    &[],
+                    &json!({"limit":200,"include_subagents":true}),
+                    None,
+                    "0:0",
+                    CommandOrigin::Local,
+                )
+                .expect("page");
+                assert_eq!(page["total_count"], count, "every chat is listed");
+                started.elapsed()
+            })
+            .min()
+            .expect("at least one run")
+    }
+
+    /// 1,440 chats once took 40 s because every row ran a query per session. The build must grow
+    /// with the number of chats, not with its square: eight times the chats, far less than
+    /// sixty-four times the time.
+    #[test]
+    fn sessions_page_build_grows_linearly_with_the_chat_count() {
+        let small = sessions_page_time(200, 3);
+        let large = sessions_page_time(1_600, 2);
+        assert!(
+            large < small * 30,
+            "200 chats took {small:?}, 1,600 took {large:?}"
+        );
+    }
+
     #[test]
     fn agent_exit_reports_the_latest_host_and_hides_it_while_a_host_runs() {
         let db = Database::open_in_memory().expect("db");
@@ -4396,6 +4638,18 @@ mod tests {
             agent_exit_info(&db, "exit-chat", hosted, |_| Some(resumed.clone())),
             Some(resumed)
         );
+    }
+
+    #[tokio::test]
+    async fn insights_answers_over_remote_without_the_published_snapshot() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let reply = dispatch(&db, json!({"type": "insights", "range": "30d"})).await;
+        assert_eq!(reply["type"], "insights", "{reply}");
+        assert!(reply["timeline"]["total_tokens"].is_number(), "{reply}");
+        assert!(reply["activity_heatmap"]["days"].is_array(), "{reply}");
+        assert!(reply["projects"].is_array(), "{reply}");
+        let bad = dispatch(&db, json!({"type": "insights", "range": "1y"})).await;
+        assert_eq!(bad["type"], "error", "{bad}");
     }
 
     #[tokio::test]
@@ -6282,6 +6536,27 @@ mod tests {
         assert!(parent["subagents"].is_array());
     }
 
+    /// Claude Code, Codex and Antigravity can end a turn while background subagents keep
+    /// running. The parent's own turn end wins over the rollup: idle, ready for messages.
+    #[test]
+    fn a_parent_whose_turn_ended_is_not_working_for_its_background_subagents() {
+        for agent in ["claude-code", "codex", "antigravity", "opencode"] {
+            let mut rows = vec![
+                json!({"id":"p","agent":agent,"state":"idle","turn_ended":true,"live":{"state":"idle","basis":"exact","step":""},"parent_session_id":null,"last_event_at":"2026-11-13T05:00:00Z"}),
+                json!({"id":"a","agent":agent,"state":"tool","parent_session_id":"p","last_event_at":"2026-11-13T05:10:00Z"}),
+                json!({"id":"b","agent":agent,"state":"thinking","parent_session_id":"p","last_event_at":"2026-11-13T05:05:00Z"}),
+            ];
+            nest_subagents(&mut rows);
+            assert_eq!(rows[0]["state"], "idle", "{agent}");
+            assert_eq!(rows[0]["live"]["state"], "idle", "{agent}");
+            assert_eq!(
+                rows[0]["state_label"], "Idle · 2 subagents running",
+                "{agent}"
+            );
+            assert_eq!(rows[0]["subagents_ongoing"], 2, "{agent}");
+        }
+    }
+
     #[test]
     fn subagents_nest_under_their_parent_and_keep_it_in_the_ongoing_filter() {
         let mut rows = vec![
@@ -6962,6 +7237,24 @@ mod stable_identity_tests {
     }
 
     #[tokio::test]
+    async fn remote_origin_media_is_refused() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        for action in ["status", "play_pause"] {
+            let resp = dispatch_with_origin(
+                &db,
+                json!({ "type": "media", "action": action }),
+                CommandOrigin::Remote,
+            )
+            .await;
+            assert_eq!(resp["type"], "error", "{action}: {resp}");
+            assert_eq!(
+                resp["message"],
+                "Media controls work only in Noyce on your desktop."
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn remote_media_volume_is_unsupported() {
         let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
         let resp = dispatch(
@@ -7113,7 +7406,7 @@ mod stable_identity_tests {
 
 #[cfg(test)]
 mod remote_sharing_tests {
-    use super::{CommandOrigin, dispatch, dispatch_with_origin};
+    use super::{CommandOrigin, dispatch, dispatch_with_origin, share_ssh_launch};
     use crate::remote_scope::{
         NOT_SHARED, SHARE_FROM_REMOTE, SIGN_IN_SYNC_FROM_REMOTE, TOGGLE_FROM_REMOTE,
     };
@@ -7273,6 +7566,28 @@ mod remote_sharing_tests {
         )
         .await;
         assert!(refused(&unshare, NOT_SHARED), "{unshare}");
+    }
+
+    /// A chat a phone starts on an SSH machine is shared with Remote; a refused start shares
+    /// nothing (finding 21).
+    #[tokio::test]
+    async fn a_phone_ssh_launch_is_shared_with_remote() {
+        let db = fixture();
+        let guard = db.lock().await;
+        share_ssh_launch(
+            &guard,
+            &json!({"type":"error","session_id":"ssh-refused","message":"no"}),
+        );
+        share_ssh_launch(
+            &guard,
+            &json!({"type":"ssh_launched","session_id":"ssh-1","agent":"codex"}),
+        );
+        assert!(
+            !guard
+                .is_conversation_remote_exposed("ssh-refused")
+                .expect("read")
+        );
+        assert!(guard.is_conversation_remote_exposed("ssh-1").expect("read"));
     }
 
     #[tokio::test]
@@ -7497,6 +7812,22 @@ mod remote_sharing_tests {
         let local_list = dispatch(&db, json!({"type":"sessions","limit":50})).await;
         assert!(local_list.get("unshared_count").is_none(), "{local_list}");
     }
+
+    /// Live ingest announces a burst over 256 chats as "*" (every chat). A phone asking for the
+    /// changes since its cursor must then get the whole list, not an empty delta that keeps its
+    /// old rows for good.
+    #[tokio::test]
+    async fn every_chat_notice_sends_the_whole_list() {
+        let db = fixture();
+        let req = json!({"type":"sessions","page":1,"limit":200,"include_subagents":true});
+        let full = remote(&db, req.clone()).await;
+        let mut since = req;
+        since["since"] = full["cursor"].clone();
+        crate::changes::notify_messages(vec!["*".into()]);
+        let after = remote(&db, since).await;
+        assert_eq!(after["delta"], false, "{after}");
+        assert_eq!(after["sessions"][0]["id"], "codex:shared", "{after}");
+    }
 }
 
 #[cfg(test)]
@@ -7511,6 +7842,10 @@ mod device_remote_tests {
             ("android_action", "text"),
             ("android_action", "pair"),
             ("android_action", "connect"),
+            ("android_action", "disconnect"),
+            ("android_action", "qr_pair_start"),
+            ("android_action", "qr_pair_poll"),
+            ("android_action", "qr_pair_cancel"),
             ("android_action", "install"),
             ("android_action", "clear_data"),
             ("ios_action", "tap"),

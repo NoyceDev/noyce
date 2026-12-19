@@ -9,7 +9,7 @@ const require=createRequire(import.meta.url), ts=require('typescript');
 const source=ts.transpileModule(readFileSync(new URL('../app-ui/ui/side-chat.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const module={exports:{}};
 vm.runInNewContext(source,{module,exports:module.exports,Math,Error,Date});
-const {quoteMarkdown,insertQuote,selectionShortcut,shortcutHint,toolbarPosition,quoteBlocked,sideChatError,sideChatTitle,provisionalSideChat,sideChatRequests,isMacLike,splitSideContext,ownWords}=module.exports;
+const {quoteMarkdown,insertQuote,selectionShortcut,shortcutHint,toolbarPosition,quoteBlocked,watchOnly,sideChatError,sideChatTitle,provisionalSideChat,sideChatRequests,isMacLike,splitSideContext,ownWords}=module.exports;
 
 test('quotes every line with > and ends with a blank line',()=>{
   assert.equal(quoteMarkdown('one line'),'> one line\n\n');
@@ -70,6 +70,18 @@ test('Quote is not offered where the chat has no message box, and says why',()=>
   assert.match(quoteBlocked({agent:'claude-code',managed:false},false),/Continue it in Noyce first, or ask in a side chat\./);
   assert.match(quoteBlocked({agent:'generic-cli',managed:true},false),/runs in its terminal/);
   assert.match(quoteBlocked({agent:'generic-cli',managed:true},true),/runs in its terminal/);
+  assert.match(quoteBlocked({agent:'codex',parentSessionId:'p'},false),/run by its parent chat/);
+});
+
+test('subagents and chats Noyce did not start are watch-only, whatever the agent',()=>{
+  for (const agent of ['claude-code','codex','antigravity','opencode']) {
+    assert.equal(watchOnly({agent,parentSessionId:'parent'}),true,`${agent} subagent with no managed flag`);
+    assert.equal(watchOnly({agent,parentSessionId:'parent',managed:true}),true,`${agent} subagent of a managed chat`);
+  }
+  assert.equal(watchOnly({managed:false}),true);
+  assert.equal(watchOnly({},false),true,'a chat once seen as observed stays watch-only');
+  assert.equal(watchOnly({managed:true}),false);
+  assert.equal(watchOnly({}),false);
 });
 
 test('a side chat that cannot start says what happened and what to do',()=>{

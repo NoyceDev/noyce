@@ -13,7 +13,7 @@ const rows: Array<[string, string, string]> = [
   ["What it is", "In its README's words, \"A Ghostty-based macOS terminal with vertical tabs and notifications for AI coding agents\".", "A desktop app with chats, an editor, diff review, a Git pane, terminals and a browser pane."],
   ["Platforms", "Its README says \"macOS only, for now\".", "Windows, macOS and Linux."],
   ["Licence", "GPL-3.0-or-later. Its server software is under the Business Source License 1.1.", "Apache-2.0."],
-  ["Agents", "Its README says \"any agent that runs in a terminal works out of the box\".", "Claude Code, Codex and Antigravity in full. Other CLIs as plain terminal agents."],
+  ["Agents", "Its README says \"any agent that runs in a terminal works out of the box\".", "Claude Code, Codex and Antigravity in full. OpenCode with history and a launcher. Other CLIs as plain terminal agents."],
   ["Phone", "An iOS app in beta. Its README says early access is included with cmux Pro.", "An Android app or a phone browser, included. It needs a Noyce account, and the desktop must be online."],
   ["Price", "A free plan for the local terminal. Paid plans on its pricing page add cloud machines and the iOS app.", "Free. There is no paid plan."],
 ];

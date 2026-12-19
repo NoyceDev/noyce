@@ -96,6 +96,68 @@ pub fn is_own_status_line(command: &str) -> bool {
     status_line_program(command).is_some_and(|(program, _)| own_program_name(program).is_some())
 }
 
+/// Program paths Noyce's own hook handlers and status line in Claude `settings` run, as written.
+/// A path that no longer exists means Noyce moved since it was set up.
+#[must_use]
+pub fn own_program_paths(settings: &Value) -> Vec<&str> {
+    let mut paths: Vec<&str> = settings
+        .get("hooks")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|hooks| hooks.values())
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|group| group.get("hooks").and_then(Value::as_array))
+        .flatten()
+        .filter(|handler| is_own_hook_handler(handler))
+        .filter_map(|handler| handler.get("command").and_then(Value::as_str))
+        .collect();
+    if let Some((program, _)) = settings
+        .pointer("/statusLine/command")
+        .and_then(Value::as_str)
+        .and_then(status_line_program)
+        .filter(|(program, _)| own_program_name(program).is_some())
+    {
+        paths.push(program);
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+/// Noyce's status-line command running `program`, for one Claude launch whose settings (user and
+/// project, in `settings`) set no status line of their own; `origin` tags a WSL distro's readings.
+/// `None` when the person has their own, so it is never hidden. Noyce's own line, which may have
+/// moved, does not count as theirs.
+#[must_use]
+pub fn launch_status_line(
+    settings: &[Value],
+    program: &str,
+    origin: Option<&str>,
+) -> Option<String> {
+    let custom = settings.iter().any(|settings| {
+        settings.get("statusLine").is_some_and(|line| {
+            !line
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(is_own_status_line)
+        })
+    });
+    let origin = origin.map(|o| format!(" --origin {o}")).unwrap_or_default();
+    (!custom).then(|| format!("\"{program}\" statusline{origin}"))
+}
+
+/// Whether a program path is in a folder that goes away: a macOS app run from where it was
+/// downloaded (App Translocation), an AppImage mount, or the npx cache. Hooks written with such
+/// a path stop working once it is gone.
+#[must_use]
+pub fn is_transient_program(path: &str) -> bool {
+    let path = path.replace('\\', "/");
+    ["/AppTranslocation/", "/tmp/.mount_", "/_npx/"]
+        .iter()
+        .any(|part| path.contains(part))
+}
+
 /// Swaps a Gnomcode-era program path for its renamed sibling when `exists` says it is there.
 /// When there is no sibling (an npm install puts Noyce in a different package folder), the renamed
 /// program in `fallback_dir`, the folder of the running Noyce, is used instead.
@@ -352,6 +414,66 @@ mod tests {
             exists,
             Some(&running)
         ));
+    }
+
+    #[test]
+    fn own_program_paths_lists_hook_and_status_line_programs_only() {
+        let old = "/mnt/c/Users/u/AppData/Local/Gnomcode/desktop/resources/bin/noyce.exe";
+        let settings = json!({
+            "hooks": {
+                "PreToolUse": [{"hooks": [
+                    {"type": "command", "command": old, "args": ["hook"]},
+                    {"type": "command", "command": "/usr/bin/other", "args": ["hook"]}
+                ]}],
+                "Notification": [{"matcher": "permission_prompt", "hooks": [
+                    {"type": "command", "command": old, "args": ["hook"]}
+                ]}]
+            },
+            "statusLine": {"type": "command", "command": "\"C:\\N\\noyce-hook.exe\" statusline --origin wsl:U"}
+        });
+        assert_eq!(own_program_paths(&settings), [old, "C:\\N\\noyce-hook.exe"]);
+        let custom = json!({"statusLine": {"command": "my-line"}, "hooks": "bad"});
+        assert!(own_program_paths(&custom).is_empty());
+    }
+
+    #[test]
+    fn launch_status_line_only_when_no_custom_one_is_set() {
+        let none = [json!({}), json!({"theme": "dark"})];
+        assert_eq!(
+            launch_status_line(&none, "/n/noyce", None).as_deref(),
+            Some("\"/n/noyce\" statusline")
+        );
+        assert_eq!(
+            launch_status_line(&none, "/mnt/c/N/noyce.exe", Some("wsl:Ubuntu")).as_deref(),
+            Some("\"/mnt/c/N/noyce.exe\" statusline --origin wsl:Ubuntu")
+        );
+        let custom = [
+            json!({}),
+            json!({"statusLine": {"type": "command", "command": "my-line"}}),
+        ];
+        assert_eq!(launch_status_line(&custom, "/n/noyce", None), None);
+        // Noyce's own (perhaps moved) line is not the person's: this run gets a working one.
+        let own = [json!({"statusLine": {"command": "\"/gone/noyce\" statusline"}})];
+        assert!(launch_status_line(&own, "/n/noyce", None).is_some());
+    }
+
+    #[test]
+    fn transient_program_folders_are_recognised() {
+        for path in [
+            "/private/var/folders/x/T/AppTranslocation/ABC/d/Noyce.app/Contents/Resources/bin/noyce",
+            "/tmp/.mount_NoyceX1/resources/bin/noyce",
+            "/home/u/.npm/_npx/1a2b/node_modules/@noycedev/cli-linux-x64/bin/noyce",
+            "C:\\Users\\u\\AppData\\Local\\npm-cache\\_npx\\1a2b\\noyce.exe",
+        ] {
+            assert!(is_transient_program(path), "{path}");
+        }
+        for path in [
+            "/Applications/Noyce.app/Contents/Resources/bin/noyce",
+            "C:\\Users\\u\\AppData\\Local\\Programs\\Noyce\\resources\\bin\\noyce-hook.exe",
+            "/mnt/c/Users/u/AppData/Local/Programs/Noyce/resources/bin/noyce.exe",
+        ] {
+            assert!(!is_transient_program(path), "{path}");
+        }
     }
 
     #[test]

@@ -69,6 +69,18 @@ test('terminal resources allow only the daemon PTY WebSocket while navigation st
   ]) assert.equal(isAllowedResource(url, 41738), false, url);
 });
 
+test('the Device pane video WebSocket is allowed, so live video is not cancelled into screenshots', () => {
+  const { isAllowedResource } = require('../dist/security.js');
+  const stream = 'ws://127.0.0.1:41738/api/v1/device/stream?serial=cd0e1313&token=test';
+  assert.equal(isAllowedResource(stream, 41738), true);
+  assert.equal(isDaemonNavigation(stream, 41738), false);
+  for (const url of [
+    stream.replace('41738', '1234'), stream.replace('127.0.0.1', 'localhost'),
+    stream.replace('ws:', 'wss:'), stream.replace('/device/stream', '/device/streams'),
+    stream.replace('127.0.0.1', 'user@127.0.0.1'), `${stream}#fragment`,
+  ]) assert.equal(isAllowedResource(url, 41738), false, url);
+});
+
 test('external links open only approved product pages without embedded credentials or query data', () => {
   const { isAllowedExternalUrl } = require('../dist/security.js');
   assert.equal(isAllowedExternalUrl('https://noyce.dev/docs'), true);

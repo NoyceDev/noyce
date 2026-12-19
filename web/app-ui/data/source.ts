@@ -171,8 +171,10 @@ export interface ProviderLimits {
   plan: string | null;
   headline: LimitWindow | null;
   windows: LimitWindow[];
-  /** Plain reason when limits are not tracked, e.g. "Limits are off". */
+  /** Plain reason when limits are not tracked, e.g. "Limits are off for Antigravity.". */
   note: string | null;
+  /** No reading because exact limits are off for this provider; Settings turns them on. */
+  limitsOff?: boolean;
   /** Account label, set only when the provider has more than one signed-in account. */
   account?: string;
   /** Quota origins this card covers: "" for this computer, "wsl:<distro>" for a distro. */
@@ -374,6 +376,21 @@ export function catalogAgents(providers: ProviderModels[] = []): Record<string, 
   return agents;
 }
 
+const OFFICIAL_AGENTS: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+
+/**
+ * The agent picker's rows, one per agent: those with limits, plus every official agent the model
+ * catalog knows where the chat runs. Limits only decorate a row, so an agent with no limit
+ * reading (a phone without the published snapshot) is still offered.
+ */
+export function agentRows(limits: readonly { provider: string; name: string }[] | null, catalog: Record<string, CatalogAgent> | null): { provider: string; name: string }[] {
+  const rows = [
+    ...(limits || []).map((p) => ({ provider: p.provider, name: p.name })),
+    ...Object.keys(catalog ?? {}).filter((key) => key in OFFICIAL_AGENTS).map((key) => ({ provider: key, name: OFFICIAL_AGENTS[key] })),
+  ];
+  return rows.filter((r, i) => rows.findIndex((q) => q.provider === r.provider) === i);
+}
+
 /**
  * The catalog's reply in the console's terms. `agentFound` is the desktop's answer to whether any
  * agent can start where the chat runs (Rust: model_catalog::agent_found); an older desktop sends
@@ -499,6 +516,8 @@ export interface Connection {
   reconnect?(): void;
   /** Switches to another paired desktop host. */
   selectHost?(desktopId: string): void;
+  /** Removes a desktop from the account (one that is gone or was set up again). */
+  forgetHost?(desktopId: string): Promise<void>;
   onChange(fn: () => void): () => void;
 }
 
@@ -571,6 +590,8 @@ export interface Source {
   readonly kind: 'local' | 'account';
   /** The signed-in account; only on the website and phone. */
   readonly account?: AccountInfo;
+  /** The website demo on made-up data: panes show as on the desktop, with nothing to connect to. */
+  readonly demo?: boolean;
   chats(): Promise<Chat[]>;
   limits(): Promise<ProviderLimits[]>;
   today(): Promise<Today>;
@@ -645,8 +666,8 @@ export interface Source {
   setRemoteToggle?(patch: { enabled?: boolean; auto_on_lock?: boolean }): Promise<RemoteToggleState>;
   /** Marks or unmarks a chat as exposed to paired Remote/mobile devices. */
   setChatRemote?(id: string, exposed: boolean): Promise<boolean>;
-  /** Over Remote: how many chats on the computer are not shared with it, once known. */
-  remoteSharing?(): { unshared: number } | null;
+  /** Over Remote: how many chats on the computer are not shared with it, once known, and whether the last list request failed. */
+  remoteSharing?(): { unshared: number; failed?: boolean } | null;
   /** Why a chat's latest messages (or, without one, any chat's) are not saved for offline reading. */
   offlineSaveProblem?(chatId?: string): string | undefined;
   /** Null when the desktop is not reachable from here. */
@@ -661,7 +682,7 @@ export interface Source {
 }
 
 // Scratch and agent work folders, temp folders and home-level folders are not projects.
-const NOT_A_PROJECT = /^(scratch-|scratchpad$|agent-a[0-9a-f]{6,}|Temporary folders$|Codex chats$|unknown$|te?mp$|tmp[-_.]|downloads$|desktop$|documents$|appdata$|system32$|onedrive$|\.)/i;
+const NOT_A_PROJECT = /^(scratch-|scratchpad$|agent-a[0-9a-f]{6,}|antigravity-[0-9a-f-]{6,}$|codex-cwd$|Temporary folders$|Codex chats$|unknown$|te?mp$|tmp[-_.]|downloads$|desktop$|documents$|appdata$|system32$|onedrive$|\.)/i;
 
 /** Scratch, temp and per-agent folders are hidden from the project tree by default. */
 export function isHiddenProject(name: string): boolean {

@@ -955,6 +955,18 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
             .to_string_lossy()
             .into_owned(),
     };
+    // Hooks that name a program in a folder that goes away fail silently once it is gone.
+    anyhow::ensure!(
+        remove || !noyce_core::integration::is_transient_program(&exe),
+        "This Noyce runs from a temporary folder ({exe}), so hooks set up from it would stop working when it goes away. Install Noyce first (move Noyce to Applications, or install it with npm), then run this again."
+    );
+    // Gnomcode-era MCP tool choices keep applying under the new name. Only setting up changes
+    // agent settings; Noyce starting never does (invariant 2).
+    noyce_core::integration::rewrite_legacy_claude_settings(
+        &mut settings,
+        |_: &std::path::Path| false,
+        None,
+    );
     integrate::apply_hooks(&mut settings, &exe, remove, approvals)?;
     let mcp_change = if mcp {
         // Older versions wrote the entry into settings.json, which Claude Code never reads
@@ -1543,7 +1555,6 @@ async fn cmd_daemon(
         tracing::warn!("{note}");
     }
 
-    noyce_daemon::legacy_settings::upgrade_agent_settings();
     let orchestrator =
         noyce_daemon::DaemonOrchestrator::new(db_path, std::time::Duration::from_secs(2))
             .context("failed to initialize daemon orchestrator")?;

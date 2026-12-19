@@ -3,13 +3,15 @@ import type { Chat, Source } from '../data/source';
 import { Icon } from './Icon';
 import { Select, SelectOption } from './Select';
 import { SectionHelp } from './SectionHelp';
-import { mapSurfacePointer, selectStreamMode, summarizeReadiness } from './device-pane.mjs';
+import { createVideoChunker, mapSurfacePointer, streamFallbackNote, streamFallbackReason, selectStreamMode, summarizeReadiness } from './device-pane.mjs';
 
 interface AndroidDevice {
   serial: string;
   state: string;
   kind: string;
   model?: string | null;
+  /** Attached over wireless debugging, so it can be disconnected. */
+  wireless?: boolean;
 }
 
 interface IosSimulator {
@@ -67,6 +69,11 @@ export function DevicePane({
   const [foregroundApp, setForegroundApp] = useState<string | null>(null);
   const [live, setLive] = useState(true);
   const [streamFailed, setStreamFailed] = useState(false);
+  // Why live video fell back to screenshots, in plain words.
+  const [streamNote, setStreamNote] = useState('');
+  // Read by the readiness request, so the daemon logs the reason without re-creating callbacks.
+  const streamNoteRef = useRef('');
+  streamNoteRef.current = streamNote;
   const [fps, setFps] = useState(0);
   const [frameSrc, setFrameSrc] = useState('');
   const [dims, setDims] = useState({ width: 1080, height: 2340, rotation: 0 });
@@ -81,9 +88,17 @@ export function DevicePane({
   const [pairHost, setPairHost] = useState('');
   const [pairCode, setPairCode] = useState('');
   const [connectHost, setConnectHost] = useState('');
+  const [wifiMethod, setWifiMethod] = useState<'qr' | 'code'>('qr');
+  // Pair device with QR code: the daemon's code and where the flow is, in plain words.
+  const [qr, setQr] = useState<{ name: string; svg: string } | null>(null);
+  const [qrStatus, setQrStatus] = useState('');
+  const qrRun = useRef(0);
+  const qrNameRef = useRef('');
+  qrNameRef.current = qr?.name ?? '';
 
   const [drawer, setDrawer] = useState<'none' | 'logs' | 'tree'>('none');
   const [logs, setLogs] = useState<string[]>([]);
+  const [logsNote, setLogsNote] = useState('');
   const [crashLine, setCrashLine] = useState<string | null>(null);
   const [uiNodes, setUiNodes] = useState<UiNode[]>([]);
   const [agentActivity, setAgentActivity] = useState<AgentActivity | null>(null);
@@ -95,8 +110,9 @@ export function DevicePane({
 
   // A phone or browser over Remote may only watch the screen and take screenshots; the desktop
   // refuses every other device command from it (remote_device_refusal in the daemon).
-  const isRemote = source.kind === 'account' || (typeof window !== 'undefined' && window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost');
-  const hasWebCodecs = typeof window !== 'undefined' && 'VideoDecoder' in window;
+  // The website demo shows the desktop's pane, with screenshots for frames (it has no video stream).
+  const isRemote = !source.demo && (source.kind === 'account' || (typeof window !== 'undefined' && window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost'));
+  const hasWebCodecs = !source.demo && typeof window !== 'undefined' && 'VideoDecoder' in window;
   const mode = selectStreamMode({ kind, isRemote, hasWebCodecs, streamFailed });
 
   // Only the newest read lands: an older answer (a slow refresh) is dropped.
@@ -149,6 +165,7 @@ export function DevicePane({
         kind,
         device_id: deviceId || undefined,
         target_app: app || undefined,
+        stream_error: kind === 'android' && streamNoteRef.current ? streamNoteRef.current : undefined,
       }, 'device_readiness', 12000);
       const items = Array.isArray(res.items) ? (res.items as ReadinessItem[]) : [];
       setReadiness(items);
@@ -191,6 +208,28 @@ export function DevicePane({
     }, delay);
     return () => window.clearTimeout(timer);
   }, [kind, deviceId, targetApp, bindToChat, refreshReadiness]);
+
+  // The app in front changes as the user moves around the phone: keep the package hint current.
+  useEffect(() => {
+    if (kind !== 'android' || !deviceId || targetApp.trim() || isRemote) return;
+    let live = true;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      source.command({ type: 'android_action', serial: deviceId, action: 'foreground_app' }, 'android_action_ack', 5000)
+        .then((res) => {
+          if (live && 'foreground_app' in res) setForegroundApp(typeof res.foreground_app === 'string' && res.foreground_app ? res.foreground_app : null);
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [source, kind, deviceId, targetApp, isRemote]);
+
+  // Tell the daemon why video fell back (it logs the reason) and show it in the checklist.
+  useEffect(() => {
+    if (streamNote && !isRemote) void refreshReadiness();
+    // Only a new reason triggers this; refreshReadiness reads the latest one through a ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streamNote]);
 
   // Poll agent activity for the "Agent is using this device" bar and tap ripple.
   // One request at a time, none while the window is hidden, and no reply applied after the pane
@@ -272,6 +311,14 @@ export function DevicePane({
     let closed = false;
     let frames = 0;
     let lastSec = performance.now();
+    let failed = false;
+    // The first reason wins: a socket that closes after the daemon's fallback message keeps it.
+    const failStream = (reason: string) => {
+      if (failed) return;
+      failed = true;
+      setStreamNote(reason);
+      setStreamFailed(true);
+    };
 
     try {
       decoder = new VideoDecoder({
@@ -295,39 +342,37 @@ export function DevicePane({
             lastSec = now;
           }
         },
-        error: () => {
-          if (!closed) setStreamFailed(true);
+        error: (e) => {
+          if (!closed) failStream(`The video decoder stopped: ${e.message}`);
         },
       });
-      decoder.configure({ codec: 'avc1.42E01E', optimizeForLatency: true });
+      const nextChunk = createVideoChunker();
 
       ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
       ws.onmessage = (ev) => {
         if (typeof ev.data === 'string') {
-          try {
-            const msg = JSON.parse(ev.data) as { type?: string };
-            if (msg.type === 'fallback') setStreamFailed(true);
-          } catch { /* ignore */ }
+          const reason = streamFallbackReason(ev.data);
+          if (reason) failStream(reason);
           return;
         }
-        if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength <= 17 || !decoder) return;
-        const view = new DataView(ev.data);
-        const flags = view.getUint8(0);
-        const isKeyframe = (flags & 2) !== 0;
-        const pts = Number(view.getBigUint64(9, true));
-        const payload = new Uint8Array(ev.data, 17);
-        if (decoder.state === 'configured') {
-          decoder.decode(new EncodedVideoChunk({
-            type: isKeyframe ? 'key' : 'delta',
-            timestamp: pts,
-            data: payload,
-          }));
+        const out = nextChunk(ev.data);
+        if (!out || !decoder || decoder.state === 'closed') return;
+        try {
+          if ('codec' in out) {
+            if (out.codec) decoder.configure({ codec: out.codec, optimizeForLatency: true });
+            else failStream('The phone sent a video format Noyce cannot read.');
+          } else if (decoder.state === 'configured') {
+            decoder.decode(new EncodedVideoChunk(out.chunk));
+          }
+        } catch (e: unknown) {
+          if (!closed) failStream(`The video decoder stopped: ${e instanceof Error ? e.message : String(e)}`);
         }
       };
-      ws.onerror = () => { if (!closed) setStreamFailed(true); };
-    } catch {
-      setStreamFailed(true);
+      ws.onerror = () => { if (!closed) failStream('The connection to the video stream failed.'); };
+      ws.onclose = (ev) => { if (!closed) failStream(`The video stream closed (code ${ev.code}).`); };
+    } catch (e: unknown) {
+      failStream(e instanceof Error ? e.message : 'Video could not start.');
     }
 
     return () => {
@@ -432,9 +477,12 @@ export function DevicePane({
         ? await source.command({ type: 'android_action', serial: deviceId, package: targetApp.trim() || undefined, action: 'logs' }, 'android_action_ack', 12000)
         : await source.command({ type: 'ios_action', udid: deviceId, bundle_id: targetApp.trim() || undefined, action: 'logs' }, 'ios_action_ack', 12000);
       setLogs(Array.isArray(res.lines) ? (res.lines as string[]) : []);
+      setLogsNote(typeof res.note === 'string' ? res.note : '');
       setCrashLine(typeof res.crash_line === 'string' ? res.crash_line : null);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Could not read logs');
+      setLogs([]);
+      setCrashLine(null);
+      setLogsNote(e instanceof Error ? e.message : 'Could not read logs.');
     }
   };
 
@@ -467,6 +515,73 @@ export function DevicePane({
     }
   };
 
+  const cancelQrPairing = useCallback((name: string) => {
+    qrRun.current += 1;
+    setQr(null);
+    setQrStatus('');
+    if (name) void source.command({ type: 'android_action', action: 'qr_pair_cancel', name }, 'android_action_ack', 5000).catch(() => {});
+  }, [source]);
+
+  // The daemon moves the flow one step per poll; the password lives only in the daemon and the QR code.
+  const startQrPairing = async () => {
+    setError('');
+    const run = ++qrRun.current;
+    const steps: Record<string, string> = { waiting: 'Waiting for the phone to scan...', found: 'Pairing...', paired: 'Paired. Connecting...' };
+    try {
+      const res = await source.command({ type: 'android_action', action: 'qr_pair_start' }, 'android_action_ack', 15000);
+      const name = typeof res.name === 'string' ? res.name : '';
+      if (run !== qrRun.current) {
+        cancelQrPairing(name);
+        return;
+      }
+      setQr({ name, svg: typeof res.svg === 'string' ? res.svg : '' });
+      setQrStatus(steps.waiting);
+      while (run === qrRun.current) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        if (run !== qrRun.current) return;
+        const step = await source.command({ type: 'android_action', action: 'qr_pair_poll', name, op_id: `qr-${name}` }, 'android_action_ack', 20000);
+        if (run !== qrRun.current || step.state === 'cancelled') return;
+        if (step.state === 'connected') {
+          qrRun.current += 1;
+          setQr(null);
+          setQrStatus('');
+          onToast?.('Connected over Wi-Fi.');
+          if (typeof step.serial === 'string') {
+            setKind('android');
+            setDeviceId(step.serial);
+          }
+          await refreshDevices();
+          return;
+        }
+        setQrStatus(steps[String(step.state)] ?? steps.waiting);
+      }
+    } catch (e: unknown) {
+      if (run !== qrRun.current) return;
+      qrRun.current += 1;
+      setQr(null);
+      setQrStatus('');
+      setError(e instanceof Error ? e.message : 'Pairing with a QR code failed');
+    }
+  };
+
+  // Leaving the pane ends a QR pairing, so its password does not outlive the code on screen.
+  useEffect(() => () => {
+    if (qrNameRef.current) cancelQrPairing(qrNameRef.current);
+  }, [cancelQrPairing]);
+
+  // adb disconnect: the phone stays paired, so next time it only reconnects.
+  const disconnectWifi = async (serial: string) => {
+    setError('');
+    try {
+      await source.command({ type: 'android_action', action: 'disconnect', host: serial }, 'android_action_ack', 15000);
+      onToast?.(`Disconnected ${serial}. It stays paired, so next time it only needs to reconnect.`);
+      setFrameSrc('');
+      setDeviceId('');
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Could not disconnect the device');
+    }
+  };
+
   const selectedSim = kind === 'ios' ? iosSims.find((sim) => sim.udid === deviceId) : undefined;
   const bootSimulator = async () => {
     if (!selectedSim) return;
@@ -482,6 +597,7 @@ export function DevicePane({
     setFrameSrc('');
     setManualRotation(0);
     setStreamFailed(false);
+    setStreamNote('');
     setError('');
   }, []);
 
@@ -498,6 +614,12 @@ export function DevicePane({
   const connected = Boolean(deviceId) && readiness.some((item) => (item.id === 'device_authorized' || item.id === 'simulator_booted') && item.state === 'ok');
   const stateWord = (state: ReadinessItem['state']) => ({ ok: 'OK', missing: 'Missing', failed: 'Failed', fallback: 'Fallback' })[state];
   const setupLabel = readinessSummary.pendingCount > 0 ? `Setup (${readinessSummary.pendingCount})` : 'Setup';
+  const androidPick = androidDevices.find((d) => d.serial === deviceId);
+  const simPick = iosSims.find((sim) => sim.udid === deviceId);
+  // The full name, for the tooltip when the toolbar cuts it short.
+  const deviceLabel = kind === 'android'
+    ? (androidPick ? `${androidPick.model ? `${androidPick.model} · ` : ''}${androidPick.serial} (${androidPick.state})` : '')
+    : (simPick ? `${simPick.name} (${simPick.state})` : '');
   const statusTone = !deviceId ? 'offline' : live ? (blackFrame ? 'warn' : 'live') : 'paused';
   const streamTitle = `${live ? 'Pause stream' : 'Resume stream'} (${mode === 'video' ? 'H.264' : 'Frames'}${live ? `, ${fps} fps` : ', paused'})`;
 
@@ -511,14 +633,14 @@ export function DevicePane({
           </div>
           <span className="device-status-dot" data-state={statusTone} aria-hidden="true" title={statusTone} />
           {kind === 'android' ? (
-            <Select id={`${uid}-dev`} aria-label="Android device" value={deviceId} onValueChange={(v) => selectDevice('android', v)}>
+            <Select id={`${uid}-dev`} aria-label="Android device" title={deviceLabel || undefined} value={deviceId} onValueChange={(v) => selectDevice('android', v)}>
               {androidDevices.length === 0 && <SelectOption value="">No Android devices</SelectOption>}
               {androidDevices.map((d) => (
                 <SelectOption key={d.serial} value={d.serial}>{d.model ? `${d.model} · ` : ''}{d.serial} ({d.state})</SelectOption>
               ))}
             </Select>
           ) : (
-            <Select id={`${uid}-sim`} aria-label="iOS Simulator" value={deviceId} onValueChange={(v) => selectDevice('ios', v)}>
+            <Select id={`${uid}-sim`} aria-label="iOS Simulator" title={deviceLabel || undefined} value={deviceId} onValueChange={(v) => selectDevice('ios', v)}>
               {iosSims.length === 0 && <SelectOption value="">No simulators</SelectOption>}
               {iosSims.map((s) => (
                 <SelectOption key={s.udid} value={s.udid}>{s.name} ({s.state})</SelectOption>
@@ -694,6 +816,13 @@ export function DevicePane({
             </div>
           )}
 
+          {kind === 'android' && streamFailed && streamNote && !isRemote && (
+            <p className="device-stream-note" role="status">
+              {streamFallbackNote(streamNote)}{' '}
+              <button type="button" className="btn sm outline" onClick={() => { setStreamFailed(false); setStreamNote(''); }}>Try video again</button>
+            </p>
+          )}
+
           <div className="device-nav-dock" role="toolbar" aria-label="Device controls">
             {kind === 'android' && !isRemote && (
               <>
@@ -745,6 +874,7 @@ export function DevicePane({
                     <div className="device-check-body">
                       <div className="device-check-label">{item.label}</div>
                       {item.fix && <div className="device-check-fix">{item.fix}</div>}
+                      {item.id === 'stream_ok' && streamNote && <div className="device-check-fix">Reason: {streamNote}</div>}
                       {item.id === 'simulator_booted' && selectedSim && (
                         <button type="button" className="btn sm outline" onClick={() => { void bootSimulator(); }}>Boot {selectedSim.name}</button>
                       )}
@@ -777,6 +907,12 @@ export function DevicePane({
                 </ul>
               </details>
             )}
+            {kind === 'android' && androidPick?.wireless && (
+              <div className="device-wifi-row">
+                <span className="grow">Connected over Wi-Fi as <code>{androidPick.serial}</code></span>
+                <button type="button" className="btn sm outline" title="Disconnect this device. It stays paired, so next time it only needs to reconnect." onClick={() => { void disconnectWifi(androidPick.serial); }}>Disconnect</button>
+              </div>
+            )}
             <details className="device-connect" open={!connected}>
               <summary>{connected ? 'Connect another device' : 'Connect a device'}</summary>
             {kind === 'android' ? (
@@ -793,11 +929,33 @@ export function DevicePane({
                   </ol>
                 ) : (
                   <div className="device-wifi-form">
-                    <p className="device-check-fix">Developer options &gt; Wireless debugging &gt; Pair device with pairing code:</p>
-                    <input type="text" aria-label="Pairing address" placeholder="IP:pairing-port (e.g. 192.168.1.42:37123)" value={pairHost} onChange={(e) => setPairHost(e.target.value)} />
-                    <input type="text" inputMode="numeric" aria-label="Pairing code" placeholder="6-digit pairing code" value={pairCode} onChange={(e) => setPairCode(e.target.value)} />
-                    <input type="text" aria-label="Connect address" placeholder="Connect IP:port (from Wireless debugging)" value={connectHost} onChange={(e) => setConnectHost(e.target.value)} />
-                    <button type="button" className="btn sm" disabled={!pairHost.trim() || !pairCode.trim()} onClick={() => { void handlePairWifi(); }}>Pair and connect</button>
+                    <div className="dev-tabs" role="tablist" aria-label="Wi-Fi pairing method">
+                      <button type="button" role="tab" className="dev-tab" aria-selected={wifiMethod === 'qr'} onClick={() => setWifiMethod('qr')}>QR code</button>
+                      <button type="button" role="tab" className="dev-tab" aria-selected={wifiMethod === 'code'} onClick={() => { cancelQrPairing(qr?.name ?? ''); setWifiMethod('code'); }}>Pairing code</button>
+                    </div>
+                    {wifiMethod === 'qr' ? (
+                      qr ? (
+                        <div className="device-qr">
+                          <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qr.svg)}`} alt="QR code to scan with Pair device with QR code on the phone" width={180} height={180} />
+                          <p className="device-check-fix">On the phone: Developer options &gt; Wireless debugging &gt; Pair device with QR code, then scan this code. The phone and this computer must be on the same Wi-Fi.</p>
+                          <p role="status" className="device-qr-status">{qrStatus}</p>
+                          <button type="button" className="btn sm outline" onClick={() => cancelQrPairing(qr.name)}>Cancel</button>
+                        </div>
+                      ) : (
+                        <>
+                          <p className="device-check-fix">Show a code here, then scan it from Developer options &gt; Wireless debugging &gt; Pair device with QR code. If it cannot find the phone, use Pairing code.</p>
+                          <button type="button" className="btn sm" onClick={() => { void startQrPairing(); }}>Show QR code</button>
+                        </>
+                      )
+                    ) : (
+                      <>
+                        <p className="device-check-fix">Developer options &gt; Wireless debugging &gt; Pair device with pairing code:</p>
+                        <input type="text" aria-label="Pairing address" placeholder="IP:pairing-port (e.g. 192.168.1.42:37123)" value={pairHost} onChange={(e) => setPairHost(e.target.value)} />
+                        <input type="text" inputMode="numeric" aria-label="Pairing code" placeholder="6-digit pairing code" value={pairCode} onChange={(e) => setPairCode(e.target.value)} />
+                        <input type="text" aria-label="Connect address" placeholder="Connect IP:port (from Wireless debugging)" value={connectHost} onChange={(e) => setConnectHost(e.target.value)} />
+                        <button type="button" className="btn sm" disabled={!pairHost.trim() || !pairCode.trim()} onClick={() => { void handlePairWifi(); }}>Pair and connect</button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -825,6 +983,7 @@ export function DevicePane({
                 <Icon name="close" size={14} />
               </button>
             </div>
+            {logsNote && <div className="device-check-fix">{logsNote}</div>}
             {crashLine && <div className="device-crash-banner">Crash detected: {crashLine}</div>}
             <pre className="device-pre">{logs.length > 0 ? logs.join('\n') : 'No log lines.'}</pre>
           </aside>

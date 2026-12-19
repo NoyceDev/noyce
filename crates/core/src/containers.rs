@@ -700,14 +700,22 @@ pub fn kubectl_failure_notice(detail: &str) -> String {
         "kubectl has no cluster set up, so there are no pods to show.".to_owned()
     } else if lower.contains("forbidden") {
         "Your Kubernetes account is not allowed to list pods in this context.".to_owned()
-    } else if lower.contains("unable to connect")
-        || lower.contains("connection refused")
-        || lower.contains("no such host")
-        || lower.contains("timeout")
+    } else if [
+        "unable to connect",
+        "connection refused",
+        "actively refused",
+        "no such host",
+        "timeout",
+        "dial tcp",
+        "server api group list",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
     {
         "The Kubernetes cluster in kubectl's current context did not answer. Start it or switch context, then refresh.".to_owned()
     } else {
-        format!("kubectl could not list pods: {detail}")
+        // kubectl's own lines are log records, not words for people: never shown as they are.
+        "kubectl could not list pods. Run kubectl get pods to see why.".to_owned()
     }
 }
 
@@ -1095,6 +1103,12 @@ mod tests {
         );
         assert!(kubectl_failure_notice("The connection to the server localhost:8080 was refused - did you specify the right host or port?").contains("no cluster"));
         assert!(kubectl_failure_notice("Unable to connect to the server: dial tcp 127.0.0.1:41235: connect: connection refused").contains("did not answer"));
+        // Windows kubectl with a stopped kind cluster: a log record, read as plain words.
+        let windows = r#"E1219 21:41:28.620538 34604 memcache.go:265] "Unhandled Error" err="couldn't get current server API group list: Get \"https://127.0.0.1:4271/api?timeout=3s\": dial tcp 127.0.0.1:4271: connectex: No connection could be made because the target machine actively refused it.""#;
+        assert!(kubectl_failure_notice(windows).contains("did not answer"));
+        let odd =
+            kubectl_failure_notice(r#"E1219 21:41:28.620538 memcache.go:265] "Unhandled Error""#);
+        assert!(!odd.contains("memcache") && !odd.contains("E1219"), "{odd}");
         let now = chrono::DateTime::parse_from_rfc3339("2026-12-18T02:00:00Z")
             .unwrap()
             .to_utc();

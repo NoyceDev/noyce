@@ -30,7 +30,7 @@ function trustChip(w: ProviderLimits['windows'][number]): string | null {
   return w.stale ? 'Last reading may be out of date' : null;
 }
 
-function Limits({ limits, error, onRetry, children }: { limits: ProviderLimits[] | null; error?: string; onRetry?: () => void; children?: ReactNode }) {
+function Limits({ limits, error, onRetry, onOpenLimitsSettings, children }: { limits: ProviderLimits[] | null; error?: string; onRetry?: () => void; onOpenLimitsSettings?: () => void; children?: ReactNode }) {
   return (
     <aside className="limits-col" aria-labelledby="limits-title">
       <h2 id="limits-title">Limits</h2>
@@ -45,7 +45,8 @@ function Limits({ limits, error, onRetry, children }: { limits: ProviderLimits[]
       {limits?.map((p) => (
         <section key={`${p.provider}:${p.account ?? ''}`} className="limit-card" aria-label={p.account ? `${p.name} ${p.account}` : p.name}>
           <div className="limit-head"><b>{p.name}</b>{p.account && <span className="faint small">{p.account}</span>}{p.plan && <span className="faint small">{p.plan}</span>}{p.authState && <span className="status warn">{p.authState === 'expired' ? 'Expired' : 'Auth required'}</span>}</div>
-          {p.windows.length === 0 && <p className="faint small">{p.sourceIssue || (p.note === 'No reading yet' ? 'No reading yet. Run the agent once, or turn on its limits source in Settings > Agents.' : p.note || 'No limits reported yet.')}</p>}
+          {p.windows.length === 0 && <p className="faint small">{p.sourceIssue || (p.note === 'No reading yet' ? 'No reading yet. Run the agent once, or turn on its limits source in Settings > Agents.' : p.note || 'No limits reported yet.')}{p.limitsOff && (onOpenLimitsSettings ? ` Turn them on in Settings > Agents > ${p.name}.` : ` Turn them on in Noyce on your computer, in Settings > Agents > ${p.name}.`)}</p>}
+          {p.windows.length === 0 && p.limitsOff && onOpenLimitsSettings && <button type="button" className="btn sm" onClick={onOpenLimitsSettings}>Open {p.name} settings</button>}
           {p.windows.map((w, i) => (
             <div key={i} className="limit-row">
               <div className="limit-line"><span className="grow">{w.label}</span><span className={`left ${usedTone(w.leftPct == null ? null : usedPct(w.leftPct))}`}>{w.leftPct == null ? 'Not reported' : `${usedPct(w.leftPct)}% used`}</span></div>
@@ -57,7 +58,8 @@ function Limits({ limits, error, onRetry, children }: { limits: ProviderLimits[]
           ))}
         </section>
       ))}
-      {limits && <p className="faint small">Run-out times are estimates at your current pace.</p>}
+      {limits?.length === 0 && <p className="faint small">No limit readings are available.</p>}
+      {limits && limits.length > 0 && <p className="faint small">Run-out times are estimates at your current pace.</p>}
       {children}
     </aside>
   );
@@ -66,7 +68,7 @@ function Limits({ limits, error, onRetry, children }: { limits: ProviderLimits[]
 /** Share of a limit used, 0-100: the meter fills as the limit is used, like the status bar. */
 const usedPct = (leftPct: number) => Math.round(Math.max(0, Math.min(100, 100 - leftPct)));
 
-export function Insights({ source, limits, limitsError, onRetryLimits }: { source: Source; limits: ProviderLimits[] | null; limitsError?: string; onRetryLimits?: () => void }) {
+export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLimitsSettings }: { source: Source; limits: ProviderLimits[] | null; limitsError?: string; onRetryLimits?: () => void; onOpenLimitsSettings?: () => void }) {
   const [range, setRange] = useState<Range>(() => {
     try { const v = localStorage.getItem('noyce-app-range'); return (RANGES.some(([r]) => r === v) ? v : '30d') as Range; } catch { return '30d'; }
   });
@@ -167,7 +169,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
           </>
         )}
         </div>
-        <Limits limits={limits} error={limitsError} onRetry={onRetryLimits}>{source.desktop && <SpendingRules api={source.desktop} />}</Limits>
+        <Limits limits={limits} error={limitsError} onRetry={onRetryLimits} onOpenLimitsSettings={onOpenLimitsSettings}>{source.desktop && <SpendingRules api={source.desktop} />}</Limits>
         </div>
       </div>
     </main>

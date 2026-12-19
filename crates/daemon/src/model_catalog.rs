@@ -189,16 +189,26 @@ fn claude_effort(agent: &str, row: &Value) -> Option<crate::api::ReasoningEffort
     })
 }
 
-pub(crate) async fn claude_effort_levels(model: &str) -> Option<Vec<String>> {
-    discover()
-        .await
-        .into_iter()
-        .find(|provider| provider.agent == "claude")?
+/// Effort levels `providers` report for this agent's model (or a full ID one of its aliases
+/// stands for), or `None` when the catalog does not list the model or says nothing of its effort.
+pub(crate) fn effort_levels_in(
+    providers: &[ProviderCatalog],
+    agent: &str,
+    model: &str,
+) -> Option<Vec<String>> {
+    let agent = if agent == "claude-code" {
+        "claude"
+    } else {
+        agent
+    };
+    providers
+        .iter()
+        .find(|provider| provider.agent == agent)?
         .models
-        .into_iter()
+        .iter()
         .find(|entry| entry.model == model || entry.aliases.iter().any(|alias| alias == model))
-        .and_then(|entry| entry.reasoning_effort)
-        .map(|choices| choices.levels)
+        .and_then(|entry| entry.reasoning_effort.as_ref())
+        .map(|choices| choices.levels.clone())
 }
 
 /// Where a catalog's CLIs run: this computer, or a WSL distro (with its own sign-ins).
@@ -697,6 +707,44 @@ mod tests {
 
     /// Issue: no thinking-effort control for a Claude chat. The chat records `claude-opus-5-5`,
     /// the CLI lists that model as the alias `opus` ("Opus 5.5"), and nothing matched the two.
+    #[test]
+    fn effort_levels_come_from_the_catalog_entry_or_its_aliases() {
+        let effort = |levels: &[&str]| crate::api::ReasoningEffort {
+            levels: levels.iter().map(|l| (*l).to_owned()).collect(),
+            default: None,
+        };
+        let choice =
+            |agent: &str, model: &str, aliases: &[&str], levels: Option<&[&str]>| ModelChoice {
+                agent: agent.into(),
+                model: model.into(),
+                display_name: model.into(),
+                reasoning_effort: levels.map(effort),
+                availability_source: "test".into(),
+                aliases: aliases.iter().map(|a| (*a).to_owned()).collect(),
+            };
+        let mut claude = ProviderCatalog::new("claude", "Claude Code");
+        claude.models = vec![
+            choice(
+                "claude",
+                "opus",
+                &["claude-opus-5-5"],
+                Some(&["low", "high"]),
+            ),
+            choice("claude", "haiku", &[], None),
+        ];
+        let mut codex = ProviderCatalog::new("codex", "OpenAI Codex");
+        codex.models = vec![choice("codex", "gpt-x", &[], Some(&["medium"]))];
+        let providers = [claude, codex];
+        let levels = |agent: &str, model: &str| effort_levels_in(&providers, agent, model);
+        let low_high = Some(vec!["low".to_owned(), "high".to_owned()]);
+        assert_eq!(levels("claude", "opus"), low_high);
+        assert_eq!(levels("claude-code", "claude-opus-5-5"), low_high);
+        assert_eq!(levels("codex", "gpt-x"), Some(vec!["medium".to_owned()]));
+        assert_eq!(levels("claude", "haiku"), None);
+        assert_eq!(levels("claude", "gpt-x"), None);
+        assert_eq!(levels("antigravity", "opus"), None);
+    }
+
     #[test]
     fn a_wsl_origin_selects_that_distros_catalog() {
         assert_eq!(Host::parse(None), Host::Local);

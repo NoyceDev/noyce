@@ -19,10 +19,9 @@ export function linkWord(link: string, remoteOff = false): string {
   }
 }
 
-/** Formats a host availability badge distinguishing unreachable hosts from Remote-OFF desktops. */
-export function hostOfflineStatus(hostName: string, remoteEnabled?: boolean): string {
-  const host = hostName.trim() || 'Desktop';
-  return remoteEnabled === false ? `${host} Offline (Remote Off)` : `${host} Offline`;
+/** A host's availability under its name (which the row already shows): unreachable, or Remote off too. */
+export function hostOfflineStatus(remoteEnabled?: boolean): string {
+  return remoteEnabled === false ? 'Offline (Remote Off)' : 'Offline';
 }
 
 /** One stepped banner while connecting; offline copy only after a real failure. */
@@ -66,7 +65,8 @@ export function cachedChatBanner(link: string, offlineStamp = ''): { badge: stri
  * What an empty chat list says. Over Remote only shared chats are listed and sharing starts off,
  * so a computer with chats can list none here: say so, and how to share one.
  */
-export function emptyChatListText(unshared: number): string {
+export function emptyChatListText(unshared: number, failed = false): string {
+  if (failed) return 'Could not load the chat list from your computer. It did not answer in time.';
   if (unshared > 0) {
     const count = unshared === 1 ? '1 chat on your computer is' : `${unshared} chats on your computer are`;
     return `No chats are shared with Remote yet. ${count} not shared. To open one here, open its menu in Noyce on the computer and choose Share with Remote.`;

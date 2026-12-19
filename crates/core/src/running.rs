@@ -25,7 +25,7 @@ pub struct BackgroundTask {
 }
 
 /// Projects explicit agent job records without retaining tool output.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct TaskMonitor {
     jobs: BTreeMap<String, BackgroundTask>,
     /// Descriptions of background tool calls by tool-use ID, so a launch can name its job.
@@ -57,6 +57,21 @@ pub fn lifecycle_gap(agent: &str) -> Option<&'static str> {
     (agent == "antigravity").then_some(
         "Antigravity records when a command moves to the background but not when it ends. A job shows as running while a process of the chat started when it did is alive (estimated), and as unknown otherwise.",
     )
+}
+
+/// How long a log may stay quiet before a job it saw start is no longer called running. An agent
+/// writes to its log while it works, and its background jobs mostly end with it, so a job in a
+/// log this quiet has most likely ended without the log saying so.
+pub const QUIET_LOG_SECS: i64 = 2 * 3600;
+
+/// Marks the running jobs read from a log last written at `written` as unknown once that log
+/// has been quiet for longer than [`QUIET_LOG_SECS`] at `now`.
+pub fn settle_quiet_log(tasks: &mut [BackgroundTask], written: &str, now: &str) {
+    if elapsed(Some(written), Some(now)).is_some_and(|quiet| quiet > QUIET_LOG_SECS) {
+        for task in tasks.iter_mut().filter(|task| task.state == "running") {
+            task.state = "unknown".into();
+        }
+    }
 }
 
 /// Seconds a command may run before Antigravity moves it to the background
@@ -190,6 +205,7 @@ fn antigravity_exit_state(content: &str) -> &'static str {
     "completed"
 }
 
+#[derive(Clone)]
 enum CodexCall {
     /// A new command, named by its command line.
     Start(String),
@@ -1205,6 +1221,26 @@ mod tests {
         let mut tasks = done.at(now);
         confirm_by_process(&mut tasks, &[start(0)], now);
         assert_eq!(tasks[0].state, "completed");
+    }
+
+    #[test]
+    fn a_job_in_a_quiet_log_is_no_longer_running() {
+        let mut jobs = TaskMonitor::default();
+        jobs.observe("claude-code", &json!({"timestamp":"2026-12-06T10:00:00Z","toolUseResult":{"isAsync":true,"backgroundTaskId":"j","description":"dev server"}}));
+        let mut fresh = jobs.at("2026-12-06T11:00:00Z");
+        settle_quiet_log(
+            &mut fresh,
+            "2026-12-06T10:00:00.5+00:00",
+            "2026-12-06T11:00:00Z",
+        );
+        assert_eq!(fresh[0].state, "running");
+        let mut quiet = jobs.at("2026-12-06T12:30:00Z");
+        settle_quiet_log(
+            &mut quiet,
+            "2026-12-06T10:00:00.5+00:00",
+            "2026-12-06T12:30:00Z",
+        );
+        assert_eq!(quiet[0].state, "unknown");
     }
 
     #[test]

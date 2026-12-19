@@ -99,11 +99,54 @@ test('an answer from the previous computer that arrives after a switch is droppe
   }
 });
 
+test('list reads while one is outstanding join it instead of asking the desktop again', async () => {
+  const { source, restore } = harness();
+  try {
+    source.link.state = 'ready';
+    source.link.desktopId = 'dA';
+    let asked = 0;
+    let answer;
+    source.link.request = (req) => { if (req.type !== 'sessions') return new Promise(() => {}); asked += 1; return new Promise((r) => { answer = r; }); };
+    const reads = [source.chats(), source.chats()];
+    await new Promise((r) => setTimeout(r, 0));
+    // A write marks the link's in-flight reads stale; the list must still not be asked twice.
+    source.link.inflightReads.forEach((entry) => { entry.stale = true; });
+    reads.push(source.chats());
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(asked, 1);
+    answer({ type: 'sessions', sessions: [row('c1', 'Shared')], cursor: 'A:1' });
+    for (const chats of await Promise.all(reads)) assert.deepEqual(chats.map((c) => c.title), ['Shared']);
+    source.link.request = async (req) => { if (req.type === 'sessions') asked += 1; return { type: 'sessions', sessions: [], cursor: 'A:2', delta: true, deleted: [] }; };
+    await source.chats();
+    assert.equal(asked, 2, 'a read after the answer asks again');
+  } finally {
+    restore();
+  }
+});
+
 test('a phone with only unshared chats explains how to share one', () => {
   assert.equal(emptyChatListText(0), 'No chats yet. Start one with New chat.');
   assert.match(emptyChatListText(1), /1 chat on your computer is not shared/);
   assert.match(emptyChatListText(4), /4 chats on your computer are not shared/);
   assert.match(emptyChatListText(4), /Share with Remote/);
+  assert.match(emptyChatListText(0, true), /Could not load the chat list/);
+  assert.doesNotMatch(emptyChatListText(3, true), /No chats yet/);
+});
+
+test('a chat list that did not load is not reported as no chats', async () => {
+  const { source, restore } = harness();
+  try {
+    source.link.state = 'ready';
+    source.link.desktopId = 'dA';
+    source.link.request = async () => { throw new Error('Your desktop did not answer.'); };
+    assert.deepEqual(await source.chats(), []);
+    assert.deepEqual(source.remoteSharing(), { unshared: 0, failed: true });
+    source.link.request = async () => ({ type: 'sessions', sessions: [], cursor: 'A:1', unshared_count: 2 });
+    await source.chats();
+    assert.deepEqual(source.remoteSharing(), { unshared: 2 });
+  } finally {
+    restore();
+  }
 });
 
 async function openChat(save) {
@@ -205,4 +248,31 @@ after(async () => {
   for (const source of sources) { source.link.epoch += 1; clearTimeout(source.link.retry); }
   void supabase.auth.stopAutoRefresh();
   setTimeout(() => process.exit(0), 200).unref();
+});
+
+test('phone Insights and Limits read the desktop over the link and never show a missing reading as zero', async () => {
+  const { source, restore } = harness();
+  try {
+    source.link.state = 'ready';
+    source.link.desktopId = 'dA';
+    const asked = [];
+    source.link.request = async (req) => {
+      asked.push(req.type);
+      if (req.type === 'insights') return { type: 'insights', timeline: { total_tokens: 1234, providers: [] }, roi_by_provider: [], activity_heatmap: { days: [], stats: { active_days: 3, current_streak: 1 } }, projects: [] };
+      if (req.type === 'provider_usage') return { type: 'provider_usage', providers: [{ provider: 'codex', display_name: 'Codex', plan: null, windows: [], headline_window: null, enable_hint: null }] };
+      throw new Error('unexpected');
+    };
+    const live = await source.insights('30d');
+    assert.equal(live.tokens, 1234);
+    assert.equal(live.activeDays, 3);
+    assert.deepEqual((await source.limits()).map((p) => p.provider), ['codex']);
+    assert.ok(asked.includes('insights') && asked.includes('provider_usage'));
+
+    // The desktop does not answer and publishes no usage: say so, never 0 tokens.
+    source.link.request = async () => { throw new Error('Your desktop did not answer.'); };
+    await assert.rejects(source.insights('30d'), /not available/);
+    await assert.rejects(source.today(), /not available/);
+  } finally {
+    restore();
+  }
 });

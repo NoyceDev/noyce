@@ -268,12 +268,17 @@ pub(crate) async fn resolve_terminal_host(
             "claude-code" | "claude" | "codex" | "antigravity" | "agy" | "terminal" | "generic-cli"
         )
     })
-    .ok_or_else(|| {
-        json!({
-            "type": "error",
-            "message": "The terminal is available while the agent runs in Noyce. Use Continue in Noyce to start it here."
-        })
-    })
+    .ok_or_else(|| json!({"type": "error", "message": no_terminal_message(id)}))
+}
+
+/// Why a chat has no terminal to show: an SSH agent that is detached keeps running on its
+/// machine and comes back with Reattach; any other agent is not running in Noyce.
+pub(crate) fn no_terminal_message(id: &str) -> &'static str {
+    if crate::ssh_remote::is_ssh_session_id(id) {
+        "This agent is detached from its machine. It keeps running there. Press Reattach to see its terminal."
+    } else {
+        "The terminal is available while the agent runs in Noyce. Use Continue in Noyce to start it here."
+    }
 }
 
 /// A terminal stream connected off the connection loop, ready to be installed on it.
@@ -933,5 +938,17 @@ mod tests {
         assert!(r3.await.expect("r3").is_ok());
         let recorded = seen.lock().await.clone();
         assert_eq!(recorded, vec![b"1".to_vec(), b"2".to_vec(), b"3".to_vec()]);
+    }
+}
+
+#[cfg(test)]
+mod no_terminal_tests {
+    use super::no_terminal_message;
+
+    #[test]
+    fn a_detached_ssh_chat_is_told_to_reattach() {
+        assert!(no_terminal_message("ssh-1797679501006961200").contains("Press Reattach"));
+        assert!(no_terminal_message("codex-123").contains("Continue in Noyce"));
+        assert!(no_terminal_message("ssh-abc").contains("Continue in Noyce"));
     }
 }

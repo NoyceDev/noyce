@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/devices-and-targets"
+      updated="2026-12-19"
       published="2026-12-05"
       title="Test on Devices: Android, iOS and SSH"
       answer="The Device pane, opened from the Device row in a chat's Overview, shows a live Android phone or emulator or an iOS Simulator beside the chat, with its logs, screen layout and setup. Machines you reach over SSH are in Settings, under Machines."
@@ -24,6 +25,8 @@ export default function Page() {
         <h2>{"Android"}</h2>
         <p>{"Needs adb (Android platform tools) on your PATH or in your Android SDK folder, and a phone with USB debugging turned on, or a running emulator. The pane shows the screen live; click to tap, drag to swipe, and type to send keys. Back, Home and Recents are in the bar under the screen, with Screenshot, Logs (the recent log lines, with a note when the app crashed) and UI tree (the on-screen layout)."}</p>
         <p>{"When nothing is connected the pane says No device connected. Select Open setup guide: it lists what is missing, such as adb or an authorized device, and shows how to connect a phone over USB or pair one over Wi-Fi."}</p>
+        <p>{"To pair over Wi-Fi with a QR code, open Setup, choose Wi-Fi, then QR code, and select Show QR code. On the phone open Developer options > Wireless debugging > Pair device with QR code and scan it. The pane says Waiting for the phone to scan, then Pairing, and connects the phone; the phone and the computer must be on the same Wi-Fi. The code works for 90 seconds and its password stays on your computer. Some networks, such as guest or office Wi-Fi and VPNs, block the discovery this needs; then choose Pairing code and type the address and code the phone shows under Pair device with pairing code."}</p>
+        <p>{"A phone on Wi-Fi shows a Disconnect button in Setup. It stays paired, so next time it only needs to reconnect. The Use button next to the package name offers the app open on the phone, never the home screen or Settings."}</p>
       </section>
       <section>
         <h2>{"iOS"}</h2>
@@ -31,7 +34,9 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Can the agent use the phone itself?"}</h2>
-        <p>{"Yes. The agent in a chat can drive the device picked in that chat's Device pane with the noyce_device tool: read the screen layout, take screenshots, tap, swipe, type, and install, launch or stop the chat's app. You see every action in the pane. Turn it off in Settings with Let agents control devices. The full list is in Noyce tools for agents."}</p>
+        <p>{"Yes. The agent in a chat can drive the device picked in that chat's Device pane with the noyce_device tool: read the screen layout, take screenshots, tap, long-press, swipe, type, press Back or Home, wait for an element, install, launch, stop or clear the data of the chat's app, and read logs and check for crashes. The full list is in Noyce tools for agents."}</p>
+        <p>{"The agent works only on what you picked. The device, the app and the project folder come from the pane, never from the agent: install, launch, stop and clear data act only on the bound package name or bundle ID, and an install file must be inside the chat's project folder. Text the agent types is never echoed back to it."}</p>
+        <p>{"While the agent uses the device, a bar at the top of the pane says Agent is using this device with the current action, and Stop agent ends it. Turn control off in Settings > Agents with Let agents control devices; the agent can then still list devices, take screenshots and read the UI tree and logs, but cannot change anything."}</p>
       </section>
       <section>
         <h2>{"Can the agent see or use other app windows?"}</h2>

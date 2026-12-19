@@ -484,11 +484,18 @@ pub fn agent_document_roots() -> Vec<PathBuf> {
 }
 
 /// Resolves the current machine's hostname, or returns "local" if unknown.
+///
+/// `HOSTNAME` is a shell variable that is rarely exported, so a daemon started by the desktop app
+/// on macOS or Linux asks the system for the name instead.
 #[must_use]
 pub fn hostname() -> String {
     env::var("COMPUTERNAME")
         .or_else(|_| env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "local".to_owned())
+        .ok()
+        .or_else(sysinfo::System::host_name)
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "local".to_owned())
 }
 
 /// Returns the Antigravity artifact brain directories
@@ -1395,6 +1402,18 @@ pub fn reap_in_background(mut child: std::process::Child) {
 
 #[cfg(test)]
 mod tests {
+    /// A daemon the desktop app starts rarely has `HOSTNAME` exported: it still reports the
+    /// computer's name (phones list it by that name), not "local".
+    #[test]
+    fn hostname_asks_the_system_when_the_shell_variable_is_not_exported() {
+        if std::env::var_os("COMPUTERNAME").is_none()
+            && std::env::var_os("HOSTNAME").is_none()
+            && let Some(name) = sysinfo::System::host_name().filter(|n| !n.trim().is_empty())
+        {
+            assert_eq!(super::hostname(), name.trim());
+        }
+    }
+
     /// After a session host is up its startup log is deleted, so what it (or a program it starts)
     /// writes to stderr afterwards must go nowhere instead of filling that hidden file.
     #[test]

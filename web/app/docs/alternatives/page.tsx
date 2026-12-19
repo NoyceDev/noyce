@@ -113,7 +113,7 @@ export default function Page() {
 
       <section>
         <h2>Where Noyce is weaker</h2>
-        <p>Noyce is newer than most of these, and its phone connection and handoff have had less real-world use. Hands-on testing of the desktop app on macOS and Linux has been limited. The desktop installers are not code-signed, so Windows and macOS show a warning when you open it. Agents other than Claude Code, Codex and Antigravity run as plain terminal agents, without a structured chat, usage or limits. There is an Android app but no iOS app, so an iPhone uses the browser.</p>
+        <p>Noyce is newer than most of these, and its phone connection and handoff have had less real-world use. Hands-on testing of the desktop app on macOS and Linux has been limited. The desktop installers are not code-signed, so Windows and macOS show a warning when you open it. OpenCode has history and usage from its logs but no limits, and any other agent runs as a plain terminal agent, without a structured chat, usage or limits. There is an Android app but no iOS app, so an iPhone uses the browser.</p>
       </section>
 
       <section>

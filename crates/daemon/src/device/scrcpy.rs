@@ -130,6 +130,9 @@ impl Drop for Subscription {
 
 static STREAMS: LazyLock<Mutex<HashMap<String, Arc<ActiveStream>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Why live video last stopped or failed to start, per device, for the readiness checklist.
+static LAST_FAILURE: LazyLock<std::sync::Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 /// Serializes stream starts so two viewers never start two servers for one device.
 static START_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
@@ -248,9 +251,31 @@ pub(crate) async fn acquire(serial: &str) -> Result<Subscription, String> {
     if let Some(existing) = STREAMS.lock().await.get(&serial).cloned() {
         return Ok(join(&existing));
     }
-    let stream = start_server(&serial).await?;
+    let stream = start_server(&serial)
+        .await
+        .inspect_err(|error| record_failure(&serial, "daemon", error))?;
+    if let Ok(mut map) = LAST_FAILURE.lock() {
+        map.remove(&serial);
+    }
+    tracing::info!("device video stream started");
     STREAMS.lock().await.insert(serial, stream.clone());
     Ok(join(&stream))
+}
+
+/// Logs why live video failed for `serial` and keeps the reason for the readiness checklist.
+/// `origin` says who saw it: the daemon, or the console (decoder, blocked socket).
+pub(crate) fn record_failure(serial: &str, origin: &str, reason: &str) {
+    // Debug formatting escapes newlines, so a reason cannot forge extra log lines.
+    let reason: String = reason.chars().take(300).collect();
+    tracing::warn!(origin, reason = ?reason, "device live video unavailable; the Device pane uses screenshots");
+    if let Ok(mut map) = LAST_FAILURE.lock() {
+        map.insert(serial.to_owned(), reason);
+    }
+}
+
+/// The last recorded live-video failure for `serial`, if any.
+pub(crate) fn last_failure(serial: &str) -> Option<String> {
+    LAST_FAILURE.lock().ok()?.get(serial).cloned()
 }
 
 fn join(stream: &Arc<ActiveStream>) -> Subscription {
@@ -520,28 +545,44 @@ fn spawn_reader(stream: Arc<ActiveStream>, mut video: TcpStream) {
         let width = stream.header.width;
         let height = stream.header.height;
         let mut fhdr = [0u8; 12];
+        let mut ended: Option<String> = None;
         loop {
             // No idle timeout: a static screen sends no frames. The socket closing (device
             // unplugged, server died) or an explicit shutdown ends this loop.
             tokio::select! {
                 r = video.read_exact(&mut fhdr) => {
-                    if r.is_err() {
+                    if let Err(e) = r {
+                        ended = Some(format!("The phone closed the video connection ({e})."));
                         break;
                     }
                 }
                 _ = shutdown.changed() => break,
             }
-            let Ok(meta) = parse_scrcpy_frame_header(&fhdr) else {
-                break;
+            let meta = match parse_scrcpy_frame_header(&fhdr) {
+                Ok(meta) => meta,
+                Err(e) => {
+                    ended = Some(format!("The phone sent an unreadable video packet ({e})."));
+                    break;
+                }
             };
             let size = meta.size as usize;
             if size > MAX_FRAME_BYTES {
+                ended = Some(format!(
+                    "The phone sent a video packet of {size} bytes, over the limit."
+                ));
                 break;
             }
             let mut payload = vec![0u8; size];
             match tokio::time::timeout(PAYLOAD_TIMEOUT, video.read_exact(&mut payload)).await {
                 Ok(Ok(_)) => {}
-                _ => break,
+                Ok(Err(e)) => {
+                    ended = Some(format!("The phone closed the video connection ({e})."));
+                    break;
+                }
+                Err(_) => {
+                    ended = Some("A video packet from the phone stopped arriving.".to_owned());
+                    break;
+                }
             }
             let frame = ScrcpyFrame {
                 is_config: meta.is_config,
@@ -557,6 +598,9 @@ fn spawn_reader(stream: Arc<ActiveStream>, mut video: TcpStream) {
                 *cfg = Some(frame.clone());
             }
             let _ = stream.tx.send(frame);
+        }
+        if let Some(reason) = ended {
+            record_failure(&stream.serial, "daemon", &reason);
         }
         stop_if_current(&stream).await;
     });
@@ -576,6 +620,11 @@ fn spawn_child_watch(stream: Arc<ActiveStream>) {
                 None => true,
             };
             if exited {
+                record_failure(
+                    &stream.serial,
+                    "daemon",
+                    "scrcpy-server on the phone stopped.",
+                );
                 stop_if_current(&stream).await;
                 return;
             }
@@ -677,6 +726,18 @@ mod tests {
     /// The stream registry is process-global; stream tests must not overlap.
     #[cfg(unix)]
     static SERIAL: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+    #[test]
+    fn a_recorded_failure_is_kept_per_device_and_capped() {
+        record_failure("failure-test-a", "console", &"x".repeat(400));
+        record_failure("failure-test-b", "daemon", "line one\nline two");
+        assert_eq!(last_failure("failure-test-a").map(|r| r.len()), Some(300));
+        assert_eq!(
+            last_failure("failure-test-b").as_deref(),
+            Some("line one\nline two")
+        );
+        assert_eq!(last_failure("failure-test-none"), None);
+    }
 
     fn frame(is_config: bool, is_keyframe: bool) -> ScrcpyFrame {
         ScrcpyFrame {

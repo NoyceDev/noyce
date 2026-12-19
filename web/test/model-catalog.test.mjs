@@ -36,3 +36,14 @@ test('the picker lists only agents whose CLI is where the chat runs, and keeps a
   assert.equal(source.modelCatalogOf([{ agent: 'codex', installed: false }], false).agentFound, false);
   assert.equal(source.modelCatalogOf([{ agent: 'codex', installed: true }], false).agentFound, true);
 });
+
+test('the agent picker lists catalog agents with no limit readings; limits only decorate them', () => {
+  const catalog = source.catalogAgents([
+    { agent: 'claude', name: 'Claude Code', installed: true, models: [] },
+    { agent: 'codex', name: 'OpenAI Codex', installed: false, models: [] },
+    { agent: 'opencode', name: 'OpenCode', installed: true, models: [] },
+  ]);
+  assert.deepEqual(source.agentRows(null, catalog), [{ provider: 'claude-code', name: 'Claude Code' }, { provider: 'codex', name: 'Codex' }]);
+  assert.deepEqual(source.agentRows([{ provider: 'codex', name: 'Codex' }, { provider: 'codex', name: 'Codex' }], catalog).map((r) => r.provider), ['codex', 'claude-code']);
+  assert.deepEqual(source.agentRows([], null), []);
+});

@@ -39,10 +39,12 @@ fn terminal_owner(id: &str) -> Option<Option<String>> {
     TERMINAL_OWNERS.lock().ok()?.get(id).cloned()
 }
 
-/// Persisted Desktop Remote access toggles.
+/// Persisted Desktop Remote access toggles: the one Remote switch (Settings > Devices and phone,
+/// mirrored by the title-bar cloud and the tray) and its lock-screen option.
 ///
-/// Interactive desktops default to `enabled: false` (manual tray/topbar toggle or lock-screen
-/// auto-enable), whereas headless BYOVM daemons default to `enabled: true`.
+/// Both count only once the computer has phone access through the account, which turning either
+/// on grants (see [`with_account_access`]). Interactive desktops default to `enabled: false`,
+/// whereas headless BYOVM daemons default to `enabled: true` and get access from `noyce host enroll`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DesktopRemoteSettings {
     pub enabled: bool,
@@ -119,7 +121,7 @@ pub(crate) fn chat_visible_to_remote(db: &Database, conversation_or_session_id: 
 /// Said to a phone that names a chat the computer has not shared.
 pub(crate) const NOT_SHARED: &str = "This chat is not shared with Remote. To open it here, share it from Noyce on your computer: open the chat there and turn on Share with Remote.";
 /// Said to a phone that tries to turn Remote access on or off.
-pub(crate) const TOGGLE_FROM_REMOTE: &str = "Remote access can only be turned on or off on the computer. Use the Remote switch in Noyce there.";
+pub(crate) const TOGGLE_FROM_REMOTE: &str = "Remote access can only be turned on or off on the computer. In Noyce there, use Settings > Devices and phone > Use this desktop from your phone.";
 /// Said to a phone that tries to share a chat.
 pub(crate) const SHARE_FROM_REMOTE: &str = "Chats can only be shared from Noyce on the computer. Open the chat there and turn on Share with Remote.";
 
@@ -822,6 +824,20 @@ pub(crate) fn status_json(db: &Database) -> Value {
     })
 }
 
+/// The Remote status as this computer's own screens show it. Phones reach the computer only
+/// through the account, so without account access the switch and its lock option read off,
+/// whatever an older version saved: there is one switch, never a second one hidden behind it.
+#[must_use]
+pub(crate) fn with_account_access(mut status: Value, account_access: bool) -> Value {
+    if !account_access {
+        for field in ["enabled", "auto_on_lock", "effective_enabled"] {
+            status[field] = json!(false);
+        }
+    }
+    status["account_access"] = json!(account_access);
+    status
+}
+
 /// Applies optional `enabled`, `auto_on_lock`, and `screen_locked` fields and returns updated JSON.
 pub(crate) fn apply_update(db: &Database, payload: &Value) -> Result<Value, String> {
     let mut settings = load_settings(db);
@@ -922,6 +938,22 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn without_account_access_the_switch_reads_off_whatever_was_saved() {
+        let db = Database::open_in_memory().expect("db");
+        apply_update(&db, &json!({ "enabled": true, "auto_on_lock": true })).expect("save");
+        let off = with_account_access(status_json(&db), false);
+        assert_eq!(off["enabled"], false);
+        assert_eq!(off["auto_on_lock"], false);
+        assert_eq!(off["effective_enabled"], false);
+        assert_eq!(off["account_access"], false);
+        let on = with_account_access(status_json(&db), true);
+        assert_eq!(on["enabled"], true);
+        assert_eq!(on["auto_on_lock"], true);
+        assert_eq!(on["effective_enabled"], true);
+        assert_eq!(on["account_access"], true);
     }
 
     #[test]

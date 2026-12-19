@@ -162,3 +162,34 @@ impl Database {
         Ok(changed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Live test: Antigravity holding its conversation database flooded the log with warnings.
+    /// The error says the file is held, so ingest can wait quietly and try again.
+    #[test]
+    fn a_held_trajectory_reads_as_locked_and_a_broken_one_does_not() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("a.db");
+        let writer = Connection::open(&path).expect("open");
+        writer
+            .execute_batch(
+                "CREATE TABLE gen_metadata(idx INTEGER, data BLOB);
+                 CREATE TABLE steps(metadata BLOB);
+                 BEGIN EXCLUSIVE; INSERT INTO gen_metadata VALUES (1, x'00');",
+            )
+            .expect("hold");
+        let error = read_trajectory(&path, -1).expect_err("held");
+        assert!(error.is_locked(), "{error}");
+        writer.execute_batch("COMMIT").expect("release");
+        assert_eq!(
+            read_trajectory(&path, -1).expect("read").generations.len(),
+            1
+        );
+        writer.execute_batch("DROP TABLE steps").expect("drop");
+        let other = read_trajectory(&path, -1).expect_err("no steps table");
+        assert!(!other.is_locked(), "{other}");
+    }
+}

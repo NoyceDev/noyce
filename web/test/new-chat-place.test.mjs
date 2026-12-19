@@ -5,14 +5,14 @@ import { register } from 'node:module';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
 const {
-  THIS_COMPUTER, belongsTo, foldersFor, isRemoteProject, pickFolder, pickTarget, placeBlock, placeOf, projectHere, projectsChanged,
-  projectsFromRows, seedPlace, settlePlace, stoppedDistro, targetFor, trustFolder,
+  THIS_COMPUTER, belongsTo, browseStart, foldersFor, isRemoteProject, pickFolder, pickTarget, placeBlock, placeOf, projectHere, projectsChanged,
+  projectsFromRows, recentFolders, seedPlace, settlePlace, stoppedDistro, targetFor, trustFolder,
 } = await import(new URL('../app-ui/data/new-chat-place.ts', import.meta.url));
 
 const UNC = '\\\\wsl.localhost\\Ubuntu-22.04\\home\\a\\shop';
 const ssh = (id, folder, machine = id) => ({ kind: 'ssh', machine_id: id, machine, folder, workspace: `ssh://dev@${id}${folder}` });
 const project = (id, folder, place) => ({ id, name: id, folder, archived: false, ...(place ? { place } : {}) });
-const machine = (id, over = {}) => ({ id, kind: 'ssh', name: id, address: `dev@${id}`, folder: `/home/dev`, status: 'online', statusText: 'Online', checkedAt: null, agents: ['claude-code', 'codex'], blocked: null, ...over });
+const machine = (id, over = {}) => ({ id, kind: 'ssh', name: id, address: `dev@${id}`, folder: `/home/dev`, status: 'online', statusText: 'Online', checkedAt: null, agents: ['claude-code', 'codex'], signedOut: [], blocked: null, ...over });
 
 const local = project('site', 'C:\\work\\site', { kind: 'local' });
 const wsl = project('shop', UNC, { kind: 'wsl', distro: 'Ubuntu-22.04' });
@@ -68,7 +68,7 @@ test('the last project picks the place it lives in, for every place', () => {
   assert.deepEqual(seedPlace(wsl).target, { distro: 'Ubuntu-22.04', label: 'WSL: Ubuntu-22.04' });
   // Before the machine list is read, what the machine has is not known (never "none found").
   assert.deepEqual(seedPlace(remote).target, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev/api', agents: null } });
-  assert.deepEqual(seedPlace(remote, distros, machines).target, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev', agents: ['claude-code', 'codex'] } });
+  assert.deepEqual(seedPlace(remote, distros, machines).target, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev', agents: ['claude-code', 'codex'], signedOut: [] } });
   assert.deepEqual(seedPlace(null), { target: THIS_COMPUTER, folder: null, touched: false });
 });
 
@@ -153,4 +153,36 @@ test('the newest project on a machine that cannot take a chat gives way to the n
   // Nothing chosen yet: a folder here that shows up later still fills in.
   const later = projectsChanged(seedPlace(blocked, distros, machines, [blocked]), [blocked, local], distros, machines);
   assert.equal(later.folder, local);
+});
+
+// Live test: the folder sheet listed "repo" twice with nothing to tell them apart, and temp folders.
+
+const folderRow = (folder, archived = false) => ({ folder, name: folder.split(/[\\/]/).filter(Boolean).pop(), archived });
+const rows = (list) => recentFolders(list).map(({ project, hint }) => [project.folder, hint]);
+
+test('one row per folder, whichever slash or Windows case it was written with', () => {
+  assert.deepEqual(rows([folderRow('C:\\code\\noyce'), folderRow('c:/code/noyce/'), folderRow('/home/u/app'), folderRow('/home/u/app')]), [
+    ['C:\\code\\noyce', ''], ['/home/u/app', ''],
+  ]);
+  // Linux folders differing in case are different folders.
+  assert.equal(recentFolders([folderRow('/home/u/App'), folderRow('/home/u/app')]).length, 2);
+});
+
+test('folders sharing a name get the parent folders that tell them apart', () => {
+  assert.deepEqual(rows([folderRow('/home/u/work/repo'), folderRow('/home/u/play/repo'), folderRow('/srv/x/work/repo'), folderRow('/home/u/noyce')]), [
+    ['/home/u/work/repo', 'u/work'], ['/home/u/play/repo', 'play'], ['/srv/x/work/repo', 'x/work'], ['/home/u/noyce', ''],
+  ]);
+});
+
+test('scratch, temp, agent and archived folders are left out, and at most eight are kept', () => {
+  const temp = ['C:\\Users\\u\\antigravity-3f9a2c1b7d', '/tmp/codex-cwd', '/home/u/scratch-1', '/home/u/agent-a1b2c3d4'].map((f) => folderRow(f));
+  assert.deepEqual(rows([...temp, folderRow('/home/u/old', true), folderRow('/home/u/antigravity-cli')]), [['/home/u/antigravity-cli', '']]);
+  assert.equal(recentFolders(Array.from({ length: 12 }, (_, i) => folderRow(`/home/u/p${i}`))).length, 8);
+});
+
+test('Browse starts at the WSL share root on this computer and at the project list over Remote', () => {
+  assert.equal(browseStart('local', 'Ubuntu-22.04'), '\\\\wsl.localhost\\Ubuntu-22.04\\');
+  assert.equal(browseStart('local', null), undefined);
+  // A phone may browse only inside known projects; the distro root is refused there.
+  assert.equal(browseStart('account', 'Ubuntu-22.04'), undefined);
 });

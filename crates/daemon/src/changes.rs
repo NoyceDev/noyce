@@ -130,6 +130,10 @@ pub(crate) fn sessions_delta_since(since: &str) -> Option<(Vec<String>, Vec<Stri
     }
     let mut changed = Vec::new();
     for (rev, id, _) in &log.message_chats {
+        // "*" names every chat (a burst too big to list): only the whole list is up to date.
+        if *rev > since_rev && id == "*" {
+            return None;
+        }
         if *rev > since_rev && !changed.contains(id) {
             changed.push(id.clone());
         }

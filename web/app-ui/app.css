@@ -369,7 +369,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, white); }
 .btn.outline { border: 1px solid var(--line-strong); }
 .btn.lg { padding: 0 var(--s4); }
-.btn:disabled { opacity: 0.45; cursor: default; }
+.btn:disabled, .btn[aria-disabled='true'] { opacity: 0.45; cursor: default; }
 .btn.primary:disabled, .btn.primary[aria-disabled='true'] { background: var(--selected); color: var(--muted); opacity: 1; box-shadow: inset 0 0 0 1px var(--line-strong); }
 
 /* Sidebar */
@@ -439,6 +439,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 .chip:hover { background: var(--hover); color: var(--text); }
 .composer textarea { width: 100%; min-height: 44px; max-height: 240px; resize: none; border: 0; background: transparent; font-size: var(--t-read); line-height: 1.5; padding: 10px 0; outline: none; }
 .composer textarea::placeholder { color: var(--faint); }
+/* One line, cut with an ellipsis: a wrapped placeholder clips mid-word and puts a scrollbar in an empty box. */
+.composer textarea:placeholder-shown { overflow: hidden; text-overflow: ellipsis; }
+.composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer .bar { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; }
 .composer .bar .grow { flex: 1 1 0; min-width: 0; }
 .composer .bar > * { flex-shrink: 0; }
@@ -466,14 +469,29 @@ a.btn { text-decoration: none; cursor: pointer; }
 .composer .plan-toggle { height: 32px; padding: 0 10px; border-radius: 999px; font-size: var(--t-small); color: var(--muted); gap: 5px; background: transparent; border: 0; }
 .composer .plan-toggle:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .composer .plan-toggle[aria-pressed='true'] { background: color-mix(in srgb, var(--attention) 16%, transparent); color: var(--text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--attention) 42%, transparent); }
+/* A narrow composer folds Compact, Dictate and Send later into More, shortens the model name, and
+   wraps to a second row before Send could leave the box. */
+.composer .bar > .bar-more { display: none; }
+.composer .bar > .model-btn > :is(svg, .agent-mark) { flex: none; }
 @container (max-width: 520px) {
   .composer .plan-toggle { width: 32px; padding: 0; justify-content: center; }
   .composer .plan-toggle-label { display: none; }
+  .composer .dictate-btn { width: 34px; padding: 0; justify-content: center; }
+  .composer .dictate-label { display: none; }
+  .composer .bar > .bar-extra { display: none; }
+  .composer .bar > .bar-more { display: grid; }
+  .composer .bar { flex-wrap: wrap; row-gap: 4px; }
+  /* The model name gives way before anything wraps: it grows from zero up to its own width. */
+  .composer .bar > .model-btn[aria-haspopup='menu'] { flex: 1000 1 0; min-width: 48px; max-width: max-content; }
+  .composer .bar > .send { margin-inline-start: auto; }
+}
+/* The narrowest box keeps the agent mark; the model name stays in the button's label and menu. */
+@container (max-width: 300px) {
+  .composer .bar > .model-btn[aria-haspopup='menu'] > .ellipsis { display: none; }
 }
 @container (max-width: 380px) {
   .composer .bar { gap: 2px; }
-  .composer .bar > .model-btn[aria-haspopup='menu'] { flex: 0 0 auto; padding: 0 6px; }
-  .composer:has(.plan-toggle) .bar > .model-btn[aria-haspopup='menu'] { max-width: 122px; }
+  .composer .bar > .model-btn[aria-haspopup='menu'] { padding: 0 6px; }
   .composer .bar > .model-btn[aria-haspopup='dialog'] { padding: 0 6px; }
   .composer .bar > .icon-btn, .composer .bar > .plan-toggle, .composer .bar > .effort-btn, .composer .bar > .send { width: 30px; height: 30px; }
   .dictate-btn, .profile-btn { width: 34px; padding: 0; justify-content: center; }
@@ -491,6 +509,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 /* Rows never touch: hovered and selected highlights keep a hairline gap between them. */
 .menu-item + .menu-item, .model-list + .menu-item { margin-top: 2px; }
 .menu-item { box-sizing: border-box; min-width: 0; }
+/* Recent folders still loading: rows the size of real ones, so nothing moves under a finger when they arrive. */
+.folder-loading { display: grid; gap: 2px; }
+.folder-loading .sk { height: 38px; border-radius: var(--r-sm); }
 .menu-item .grow { overflow-wrap: anywhere; }
 .menu-item .sub { color: var(--faint); }
 .menu hr { border: 0; height: 1px; background: var(--line); margin: 6px 4px; }
@@ -624,7 +645,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 }
 .chat-composer > div { max-width: 780px; margin: 0 auto; }
 /* Floats above the composer so a routine confirmation never pushes the transcript or the box. */
-.chat-composer > .chat-toast { position: absolute; left: 50%; bottom: calc(100% + var(--s2)); transform: translateX(-50%); z-index: 3; display: flex; align-items: center; width: max-content; max-width: min(560px, calc(100% - 32px)); margin: 0; padding: 6px 12px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-floating); box-shadow: var(--shadow-float); color: var(--text); font-size: var(--t-small); }
+/* Centred by margins, not transform: the shared .notice entrance animation ends on transform: none, which
+   would drop a translateX(-50%) and push a warning toast past the pane's right edge. */
+.chat-composer > .chat-toast { position: absolute; left: 0; right: 0; bottom: calc(100% + var(--s2)); z-index: 3; display: flex; align-items: center; width: fit-content; max-width: min(560px, calc(100% - 32px)); margin: 0 auto; overflow-wrap: anywhere; padding: 6px 12px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-floating); box-shadow: var(--shadow-float); color: var(--text); font-size: var(--t-small); }
 .chat-composer > .chat-toast.notice { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
 .chat-toast-close { flex: none; width: 24px; height: 24px; margin: -3px -6px -3px var(--s2); color: inherit; }
 @media (pointer: coarse) { .chat-toast-close { width: 44px; height: 44px; margin: -13px -12px -13px 0; } }
@@ -934,6 +957,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 .browser-tabs { gap: 4px; padding: 4px var(--s2); }
 .browser-tab-strip { display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .browser-tab-strip::-webkit-scrollbar { display: none; }
+/* New tab follows the last tab; when the tabs overflow it stays pinned at the strip's visible end. */
+.browser-tab-strip > .browser-new-tab { position: sticky; right: 0; z-index: 1; }
+.browser-tab-strip > .browser-new-tab:not(:hover) { background: var(--panel); }
 .browser-tab, .browser-nav { display: flex; align-items: center; gap: 2px; }
 .browser-tab { position: relative; border-radius: var(--r-sm); transition: opacity var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out); }
 .browser-tab[data-dragging='true'] { opacity: 0.45; }
@@ -1045,6 +1071,10 @@ a.btn { text-decoration: none; cursor: pointer; }
   .chat-workspace .pane-actions, .chat-workspace .add-pane, .titlebar .history-button { display: none; }
   /* In an open chat the tabs are hidden; Show sidebar opens the chat list, where they return. */
   .tabs[data-in-chat='true'] { display: none; }
+  /* While the message box has focus on a touch screen the keyboard is open; the tabs step aside so the
+     composer sits right above it. A composer button opens no keyboard, and hiding the tabs as it takes
+     focus would move it from under the pointer before the click lands. */
+  @media (pointer: coarse) { .app:has(.composer textarea:focus) > .tabs { display: none; } }
   /* Compact composer: one row when idle (attach, input, send); expands on focus. */
   .composer[data-compact='true']:not([data-expanded='true']) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 8px; }
   .composer[data-compact='true']:not([data-expanded='true']) textarea { order: 2; flex: 1 1 0; min-width: 0; width: auto; min-height: 44px; padding: 10px 4px; }
@@ -1523,6 +1553,13 @@ span.diff-ln { cursor: default; }
 .ask-peek { display: none; position: fixed; transform: translate(calc(-100% - 28px), -50%); max-width: 320px; padding: 8px 12px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow); color: var(--text); font-size: var(--t-small); text-align: left; white-space: normal; pointer-events: none; }
 .ask-tick:hover .ask-peek, .ask-tick:focus-visible .ask-peek { display: block; }
 @media (max-width: 720px) { .ask-rail { display: none; } }
+/* A narrow pane keeps its width for the messages; the rail would sit on the text and the scrollbar. */
+.panel.chat { container-type: inline-size; }
+@container (max-width: 560px) { .ask-rail { display: none; } }
+@container (max-width: 480px) {
+  .panel.chat :is(.chat-scroll, .chat-composer) { padding-inline: var(--s3); }
+  .panel.chat .composer { padding-left: var(--s3); }
+}
 .file-md { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s4) var(--s5); }
 .bubble-wrap { align-self: flex-end; max-width: 80%; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; animation: gc-fade-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .bubble-wrap .bubble { max-width: 100%; align-self: auto; animation: none; }
@@ -2023,7 +2060,9 @@ button.tool-line:hover { color: var(--text-2); }
   .titlebar .host-pill > .control-select.host-select { border-color: transparent; background: transparent; padding-inline: var(--s1); }
   .titlebar .profile-switcher-wrap { flex: 0 0 auto; }
   .titlebar .profile-trigger { width: 44px; height: 44px; max-width: none; padding: 0; justify-content: center; }
-  .titlebar .profile-trigger > .ellipsis, .titlebar .profile-trigger > svg { display: none; }
+  .titlebar .profile-trigger > svg { display: none; }
+  /* Hidden from sight only: the profile's name stays the button's text for screen readers. */
+  .titlebar .profile-trigger > .ellipsis { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   .titlebar .profile-trigger .profile-dot { width: 12px; height: 12px; }
   /* The mark and the empty Overview slot (kept on a desktop so Activity never moves) cost the
      computer's name its room on a phone, where the mark was being squeezed to a sliver. */
@@ -2977,7 +3016,7 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .sp-row-text .sub { font-size: var(--t-small); }
 .sp-row-meta { flex: none; font-variant-numeric: tabular-nums; font-size: var(--t-small); }
 @media (hover: none) { .sp-row .icon-btn { opacity: 1; } }
-/* Phones hide the status bar but keep the player, which controls the connected computer. */
+/* A narrow desktop window hides the status bar but keeps the player. Remote clients have no player. */
 @media (max-width: 760px) {
   .status-bar:has(.media) { display: flex; }
   .status-bar:has(.media) > .status-usage, .status-bar:has(.media) > .status-hosts { display: none; }
@@ -3817,20 +3856,47 @@ html[data-resizing='true'] body { user-select: none; }
 .command-limits li { display: flex; gap: var(--s2); }
 .slash-tag { flex: none; margin-left: var(--s2); }
 /* Running page: flat reporting rows, same on desktop and phone. */
+.running-page { gap: var(--s5); }
 .running-page .page-head > div { flex: 1 1 320px; }
-.running-page h2 { font-size: 16px; margin: 0 0 var(--s2); }
-.running-page h3, .running-page h4 { font-size: 13px; font-weight: 600; margin: var(--s4) 0 var(--s1); color: var(--muted); }
-.running-page h3.running-sub { font-size: 14px; color: inherit; margin: var(--s3) 0 0; }
 .running-page p { margin: 0; }
 .running-page ul { list-style: none; margin: 0; padding: 0; }
-.running-page li, .running-row { display: flex; align-items: center; gap: var(--s3); padding: 10px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.running-page li > :last-child:not(:first-child) { margin-left: auto; }
-.running-what { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; }
-.running-name { font-weight: 500; }
-.running-meta { display: flex; flex-wrap: wrap; gap: 4px var(--s3); flex: 2 1 260px; }
-.running-section { display: flex; flex-direction: column; gap: var(--s2); }
-.running-chat + .running-chat { margin-top: var(--s3); }
-@media (max-width: 899px), (pointer: coarse) { .running-page li { flex-wrap: wrap; } .running-page .btn.sm { min-height: 44px; } }
+.run-place h2 { font-size: var(--t-small); font-weight: 600; color: var(--muted); margin: 0 0 var(--s1); }
+.run-place > p { margin-top: var(--s2); }
+.run-items { border-top: 1px solid var(--line); }
+.run-items:empty { display: none; }
+.run-item { border-bottom: 1px solid var(--line); }
+.run-row { display: flex; align-items: center; gap: var(--s2); min-height: 48px; }
+.run-toggle { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--s3); padding: 10px var(--s2) 10px 0; border: 0; background: transparent; color: var(--text); text-align: left; font: inherit; cursor: pointer; border-radius: var(--r-sm); }
+.run-toggle:hover .run-name { color: var(--text); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.run-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.run-chevron { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--faint); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform 160ms ease-out; }
+.run-toggle[aria-expanded='true'] .run-chevron { transform: rotate(90deg); }
+.run-name { flex: 0 1 auto; min-width: 0; max-width: 45%; font-weight: 500; }
+.run-summary { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--s3); overflow: hidden; white-space: nowrap; color: var(--text-2); font-size: var(--t-small); font-variant-numeric: tabular-nums; }
+.run-summary > * { flex: none; }
+.run-summary > .ellipsis { flex: 0 1 auto; min-width: 0; }
+.run-port { font-family: var(--mono); font-size: 12px; color: var(--code); }
+.run-failed { color: var(--attention); }
+.run-actions { flex: none; display: flex; gap: var(--s2); }
+.run-details { padding: 0 0 var(--s3) 26px; display: flex; flex-direction: column; gap: var(--s2); }
+.run-details[hidden] { display: none; }
+.run-list li { display: flex; align-items: baseline; gap: var(--s3); padding: 6px 0; font-size: var(--t-small); font-variant-numeric: tabular-nums; min-width: 0; }
+.run-list li + li { border-top: 1px solid var(--hairline); }
+.run-list li > :first-child { flex: 1 1 auto; min-width: 0; }
+.run-list li > span:last-child:not(:first-child), .run-list li > .btn { flex: none; margin-left: auto; }
+.run-what { display: flex; flex-direction: column; gap: 2px; }
+.run-meta { display: flex; flex-wrap: wrap; gap: 2px var(--s3); flex: 2 1 240px; }
+.run-unchecked summary { cursor: pointer; width: max-content; }
+.run-unchecked p { margin-top: var(--s1); }
+@media (max-width: 760px) {
+  .run-row { align-items: flex-start; }
+  .run-toggle { flex-wrap: wrap; row-gap: 2px; }
+  .run-name { max-width: calc(100% - 26px); }
+  .run-summary { flex-basis: 100%; flex-wrap: wrap; row-gap: 2px; white-space: normal; padding-left: 26px; }
+  .run-actions { padding-top: 4px; }
+  .run-details { padding-left: 0; }
+  .run-list li { flex-wrap: wrap; }
+}
 
 .home > .composer-wrap { flex-shrink: 0; }
 /* In a desktop window the hero gives up its height first and scrolls on its own, so the panel never
@@ -3885,12 +3951,13 @@ html[data-resizing='true'] body { user-select: none; }
 .saved-note:empty { margin: 0; }
 
 /* Redesigned Device pane & genuine Android/iOS hardware frames */
-.device-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--canvas); }
+.device-pane { display: flex; flex-direction: column; flex: 1; width: 100%; height: 100%; min-width: 0; min-height: 0; background: var(--canvas); }
 .device-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-height: 40px; padding: 4px var(--s2) 4px var(--s3); border-bottom: 1px solid var(--hairline); background: var(--panel); }
 .device-toolbar-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .device-toolbar-target { flex: 1 1 auto; min-width: 0; }
 .device-toolbar-target .select { flex: 1 1 120px; min-width: 0; max-width: 240px; }
-.device-toolbar-target .control-select { height: 28px; min-height: 28px; border-color: transparent; background: transparent; padding-inline: 6px; }
+.device-toolbar-target .control-select { flex: 0 1 auto; max-width: 240px; overflow: hidden; height: 28px; min-height: 28px; border-color: transparent; background: transparent; padding-inline: 6px; }
+.device-toolbar-target .control-select-value { min-width: 0; }
 .device-toolbar-target .control-select:hover { background: var(--hover); }
 .device-toolbar-actions { flex: none; gap: 2px; }
 .device-toolbar-actions .icon-btn { width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; border-radius: 6px; position: relative; }
@@ -4053,6 +4120,7 @@ html[data-resizing='true'] body { user-select: none; }
 .device-canvas, .device-img { width: 100%; height: 100%; object-fit: contain; display: block; user-select: none; }
 .device-screen-placeholder { color: var(--muted); font-size: 13px; padding: var(--s3); text-align: center; }
 .device-secure-note { position: absolute; inset: auto 8px 8px 8px; padding: 6px 8px; border-radius: 6px; background: rgba(0, 0, 0, 0.82); color: #fff; font-size: 12px; text-align: center; z-index: 3; }
+.device-stream-note { margin: 8px auto 0; max-width: 360px; color: var(--muted); font-size: 12px; line-height: 1.4; text-align: center; }
 .device-tap-ripple { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 999px; border: 2px solid var(--accent); pointer-events: none; z-index: 3; animation: device-ripple 0.45s ease-out forwards; }
 @keyframes device-ripple { from { transform: scale(0.4); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .device-bezel { transition: none; } .device-tap-ripple { animation: none; } }
@@ -4092,6 +4160,11 @@ html[data-resizing='true'] body { user-select: none; }
 .device-steps { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--text-2); display: flex; flex-direction: column; gap: 6px; }
 .device-wifi-form { display: flex; flex-direction: column; gap: 6px; }
 .device-wifi-form input { height: 30px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--canvas); color: var(--text); font-size: 12px; }
+.device-qr { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.device-qr img { background: #fff; border-radius: 6px; image-rendering: pixelated; }
+.device-qr-status { margin: 0; font-size: var(--t-small); color: var(--text); }
+.device-wifi-row { display: flex; align-items: center; gap: var(--s2); font-size: var(--t-small); color: var(--muted); border-top: 1px solid var(--line); padding-top: var(--s2); }
+.device-wifi-row code { overflow-wrap: anywhere; }
 .device-crash-banner { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); color: var(--danger); font-size: 12px; font-weight: 600; }
 .device-pre { margin: 0; font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: var(--text-2); }
 @media (max-width: 760px) {

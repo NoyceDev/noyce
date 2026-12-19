@@ -656,3 +656,90 @@ pub fn prefer_origin(snapshots: &[QuotaSnapshot], origin: &str) -> Vec<QuotaSnap
         .cloned()
         .collect()
 }
+
+/// How one place (this computer, a WSL distro) reads a provider's exact limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceState {
+    /// The last poll read limits there.
+    Ok,
+    /// No reading, but nothing there used the agent lately (never signed in, or a sign-in left
+    /// to lapse): neutral, not a problem, and not worth retrying.
+    Idle,
+    /// The agent is used there and its limits cannot be read: the person can fix it.
+    NeedsAttention,
+}
+
+/// The state of one place from its last poll: `failure` is why it gave no reading, `in_use`
+/// whether the agent ran there lately.
+#[must_use]
+pub fn place_state(failure: Option<&str>, in_use: bool) -> PlaceState {
+    match failure {
+        None => PlaceState::Ok,
+        Some(_) if !in_use => PlaceState::Idle,
+        Some(_) => PlaceState::NeedsAttention,
+    }
+}
+
+/// A place in words that follow "on" or "in": "this computer", "WSL Ubuntu".
+#[must_use]
+pub fn place_name(origin: &str) -> String {
+    origin.strip_prefix("wsl:").map_or_else(
+        || "this computer".to_owned(),
+        |distro| format!("WSL {distro}"),
+    )
+}
+
+/// The provider-wide issue from its places: only places that need attention, each named, so a
+/// place that was never signed in does not mark a working provider as broken.
+#[must_use]
+pub fn places_issue(name: &str, places: &[(String, PlaceState, String)]) -> Option<String> {
+    let broken: Vec<String> = places
+        .iter()
+        .filter(|(_, state, _)| *state == PlaceState::NeedsAttention)
+        .map(|(origin, _, reason)| {
+            let on = if origin.is_empty() { "on" } else { "in" };
+            format!("{name} {on} {}: {reason}", place_name(origin))
+        })
+        .collect();
+    (!broken.is_empty()).then(|| broken.join(". "))
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn a_place_nobody_uses_is_neutral_and_a_used_one_needs_attention() {
+        assert_eq!(place_state(None, false), PlaceState::Ok);
+        assert_eq!(place_state(Some("expired"), false), PlaceState::Idle);
+        assert_eq!(
+            place_state(Some("expired"), true),
+            PlaceState::NeedsAttention
+        );
+    }
+
+    #[test]
+    fn the_issue_names_only_broken_places() {
+        let ok = ("wsl:Ubuntu".to_owned(), PlaceState::Ok, String::new());
+        let idle = (String::new(), PlaceState::Idle, "expired".to_owned());
+        assert_eq!(places_issue("Claude", &[ok.clone(), idle.clone()]), None);
+        let broken = (
+            "wsl:Ubuntu".to_owned(),
+            PlaceState::NeedsAttention,
+            "signed out".to_owned(),
+        );
+        assert_eq!(
+            places_issue("Claude", &[idle, broken]).as_deref(),
+            Some("Claude in WSL Ubuntu: signed out")
+        );
+        assert_eq!(
+            places_issue(
+                "Codex",
+                &[(String::new(), PlaceState::NeedsAttention, "HTTP 500".into())]
+            )
+            .as_deref(),
+            Some("Codex on this computer: HTTP 500")
+        );
+    }
+}

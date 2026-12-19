@@ -11,7 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/mcp-tools"
-      updated="2026-12-18"
+      updated="2026-12-19"
       published="2026-12-05"
       title="Noyce Tools for Agents (MCP Server)"
       answer="Noyce gives agents a small set of tools through a local MCP server, noyce mcp-server. With them an agent can read session state and limits, attach proof, drive the browser pane or a connected phone, and propose a handoff. The tools cannot approve anything, read chat text, start agents or change files. Agents started from Noyce get them automatically."
@@ -19,7 +19,7 @@ export default function Page() {
       <section>
         <h2>{"How do agents get the tools?"}</h2>
         <p>{"Settings > Agents > Give agents Noyce tools is on by default. Claude Code, Codex and Antigravity (in protocol mode) chats started from Noyce then get the tools for that launch only. Noyce does not edit the agents' own settings files: Claude Code reads a config file kept in Noyce's data folder, alongside your own MCP servers, and Codex gets command-line overrides. If the noyce program cannot be found, the agent starts without the tools. In a Codex protocol chat, Codex asks before each MCP tool call; Noyce shows that as an approval card (MCP: noyce and the tool name) in the app and on your phone, and the tool runs only after you choose Allow."}</p>
-        <p>{"For a Claude Code you start yourself, run noyce integrate claude --mcp. It adds a noyce entry under mcpServers in Claude Code's user config, ~/.claude.json (or .claude.json in CLAUDE_CONFIG_DIR), and says whether it was added or already there. Restart Claude Code to load it. In Claude Code, run /mcp to check that the noyce server is listed. Devices > MCP > Show setup command prints the same command."}</p>
+        <p>{"For a Claude Code you start yourself, run noyce integrate claude --mcp. It adds a noyce entry under mcpServers in Claude Code's user config, ~/.claude.json (or .claude.json in CLAUDE_CONFIG_DIR), and says whether it was added or already there. Restart Claude Code to load it. In Claude Code, run /mcp to check that the noyce server is listed."}</p>
       </section>
       <section>
         <h2>{"Which tools are there?"}</h2>
@@ -30,7 +30,7 @@ export default function Page() {
           <li>{"noyce_proof_list: proof items and review counts for a session_id."}</li>
           <li>{"noyce_browser: uses the browser pane of the agent's own chat in the desktop app, never your own browser. It can open a url, list tabs, read a tab's text, list its buttons, links and fields (snapshot), take a screenshot of the view, the whole page or one element, read recent page errors, and click, type, press keys, scroll, choose options and wait for something to appear. Everything the page wrote is returned marked as data, not instructions. A screenshot returns a local file path."}</li>
           <li>{"noyce_workspace: sees and arranges the panes of the agent's own chat in the desktop app. It reports what is open and where, opens or brings forward the browser, the agent terminal, a diff, a file, Overview or Git, and sets how much of its split a pane takes."}</li>
-          <li>{"noyce_device: sees and drives the Android phone, emulator or iOS Simulator picked in the chat's Device pane. It can list devices, read the on-screen layout (ui_tree), take a screenshot, tap an element or a point, long-press, swipe, type text, press keys such as back and home, wait for the screen to settle or for an element, install, launch, stop or clear the chat's app, and read logs and crashes. install, launch, stop and clear_data only touch the app picked for that chat, and an install file must be inside the chat's project folder. Typed text is never echoed back. Settings > Let agents control devices turns it off."}</li>
+          <li>{"noyce_device: sees and drives the Android phone, emulator or iOS Simulator picked in the chat's Device pane. It can list devices, read the on-screen layout (ui_tree), take a screenshot, tap an element or a point, long-press, swipe, type text, press keys such as back and home, wait for the screen to settle or for an element, install, launch, stop or clear the chat's app, and read logs and crashes. install, launch, stop and clear_data only touch the app picked for that chat, and an install file must be inside the chat's project folder. Typed text is never echoed back. Settings > Agents > Let agents control devices turns off everything that changes the device; list, status, screenshot, ui_tree, logs and crash_check still work. See Test on devices for the pane itself."}</li>
           <li>{"noyce_propose_handoff: proposes moving a session to target_agent and target_model, with an optional reason of up to 300 characters and an idempotency_key of up to 64. The proposal shows with your other approvals. It never switches by itself: if you allow it, Noyce switches the chat once the agent finishes its turn."}</li>
         </ul>
       </section>

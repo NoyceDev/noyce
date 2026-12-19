@@ -17,7 +17,7 @@ export interface Target {
   label: string;
   /** An SSH target: its project folder there, and the agents its last Test found (null until the
    * machine list is read, so nothing says "no agent found" before it is known). */
-  ssh?: { id: string; folder: string; agents: string[] | null };
+  ssh?: { id: string; folder: string; agents: string[] | null; signedOut?: string[] };
 }
 
 /** A WSL distribution as `wsl_distros` lists it. `running` is absent from older desktops. */
@@ -96,6 +96,39 @@ function findMachine(machines: readonly Machine[] | null, id: string): Machine |
   return machines?.find((m) => m.kind === 'ssh' && m.id === id);
 }
 
+/** A folder as one key: either slash, no trailing one, and any case on Windows. */
+function folderKey(folder: string): string {
+  const key = folder.replace(/\\/g, '/').replace(/\/+$/, '');
+  return /^([a-z]:|\/\/)/i.test(key) ? key.toLowerCase() : key;
+}
+
+/**
+ * The folder sheet's recent folders: one row per folder, scratch, temp and agent folders left out,
+ * at most `limit`. Where two rows share a name, each gets the parent folders that tell them apart.
+ */
+export function recentFolders<T extends { folder: string; name: string; archived?: boolean }>(projects: readonly T[], limit = 8): { project: T; hint: string }[] {
+  const seen = new Set<string>();
+  const kept: T[] = [];
+  for (const p of projects) {
+    const key = folderKey(p.folder);
+    if (p.archived || isHiddenProject(p.name) || seen.has(key)) continue;
+    seen.add(key);
+    kept.push(p);
+    if (kept.length === limit) break;
+  }
+  const parents = (p: T) => p.folder.split(/[\\/]/).filter(Boolean).slice(0, -1);
+  return kept.map((p) => {
+    const twins = kept.filter((o) => o !== p && o.name.toLowerCase() === p.name.toLowerCase());
+    if (twins.length === 0) return { project: p, hint: '' };
+    const mine = parents(p);
+    for (let n = 1; n <= mine.length; n++) {
+      const hint = mine.slice(-n).join('/');
+      if (twins.every((o) => parents(o).slice(-n).join('/') !== hint)) return { project: p, hint };
+    }
+    return { project: p, hint: mine.join('/') };
+  });
+}
+
 /** The target a place runs in, whether or not it can take a chat now. What a machine has is
  * known only once its list is read and it can take a chat (null otherwise, never "none"). */
 function targetOf(place: Place, distros: readonly Distro[] | null, machines: readonly Machine[] | null): Target {
@@ -106,7 +139,7 @@ function targetOf(place: Place, distros: readonly Distro[] | null, machines: rea
   }
   const found = findMachine(machines, place.machine_id);
   if (!found) return { distro: null, label: place.machine, ssh: { id: place.machine_id, folder: place.folder, agents: null } };
-  return { distro: null, label: found.name, ssh: { id: found.id, folder: found.folder || '', agents: found.blocked ? null : found.agents } };
+  return { distro: null, label: found.name, ssh: { id: found.id, folder: found.folder || '', agents: found.blocked ? null : found.agents, signedOut: found.signedOut } };
 }
 
 /**
@@ -193,4 +226,10 @@ export function pickTarget(state: NewChatPlace, target: Target, projects: readon
 export function projectsChanged(state: NewChatPlace, projects: readonly Project[], distros: readonly Distro[] | null, machines: readonly Machine[] | null): NewChatPlace {
   if (state.folder || state.touched || !projects[0]) return state;
   return seedPlace(projects[0], distros, machines, projects);
+}
+
+/** Where Browse folders starts: the WSL share root while a distro is chosen on this computer. Over
+ * Remote it starts at the project list, because a phone may browse only inside known projects. */
+export function browseStart(kind: 'local' | 'account', distro: string | null | undefined): string | undefined {
+  return distro && kind === 'local' ? `\\\\wsl.localhost\\${distro}\\` : undefined;
 }

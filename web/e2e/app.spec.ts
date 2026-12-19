@@ -703,6 +703,48 @@ test.describe('on a touch phone', () => {
     await keys.getByRole('button', { name: 'Escape' }).tap();
     await expect.poll(() => sent.join('')).toBe('\x1b[A\x1b');
   });
+
+  test('fast typing on an Android keyboard reaches the agent once, in order', async ({ page, openApp }) => {
+    await managedTerminalFixture(page);
+    const sent: string[] = [];
+    await page.route('**/api/v1/command', (route) => {
+      const body = route.request().postDataJSON?.() ?? {};
+      if (body.type === 'terminal_screen') return route.fulfill({ json: { type: 'terminal_screen', session_id: body.session_id, terminal_data: [], cursor: 1, reset: false } });
+      if (body.type === 'terminal_input') { sent.push(body.text); return route.fulfill({ json: { type: 'terminal_input_ack', session_id: body.session_id, request_id: body.request_id } }); }
+      return route.continue();
+    });
+    await openApp();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+    await page.getByRole('button', { name: 'Show overview' }).click();
+    await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Agent terminal' }).click();
+    const box = page.locator('.term-host .xterm-helper-textarea');
+    await expect(box).toBeAttached();
+    // Gboard sends every key as keydown 229 and an insertText input. Keys that land before the page
+    // runs its timers (fast typing, a busy phone, adb input text) used to be sent again, so
+    // "hello" reached the agent as "hellellolloloo".
+    await box.evaluate((el: HTMLTextAreaElement, text) => {
+      el.focus();
+      const key = (type: string) => {
+        const e = new KeyboardEvent(type, { key: 'Unidentified', bubbles: true, cancelable: true, composed: true });
+        Object.defineProperty(e, 'keyCode', { get: () => 229 });
+        el.dispatchEvent(e);
+      };
+      for (const ch of text) {
+        key('keydown');
+        el.value += ch;
+        el.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true, composed: true }));
+        key('keyup');
+      }
+      key('keydown');
+      el.value = el.value.slice(0, -1);
+      el.dispatchEvent(new InputEvent('input', { inputType: 'deleteContentBackward', bubbles: true, composed: true }));
+      key('keyup');
+    }, 'hello');
+    await expect.poll(() => sent.join('')).toBe('hello\x7f');
+    await page.waitForTimeout(300);
+    expect(sent.join('')).toBe('hello\x7f');
+  });
 });
 
 test('the terminal pastes with Ctrl+V and right-click, and Ctrl+C with nothing selected interrupts', async ({ page, context, openApp }) => {
@@ -2649,6 +2691,39 @@ test('terminal continuity: capability note, dropped stream reattach, scrollback 
   expect(axe.violations).toEqual([]);
 });
 
+test('a detached SSH chat reattaches its machine from the terminal pane, then shows the terminal', async ({ page, openApp }) => {
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const session of body.sessions || []) { session.managed = true; session.hosted_id = 'ssh-1797679501006961200'; }
+    await route.fulfill({ response, json: body });
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let attached = false;
+  const sent: string[] = [];
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'ssh_reattach') {
+      sent.push(body.session_id);
+      attached = true;
+      return route.fulfill({ json: { type: 'ssh_reattached', session_id: body.session_id } });
+    }
+    if (body.type === 'terminal_screen') {
+      if (!attached) return route.fulfill({ json: { type: 'error', message: 'This agent is detached from its machine. It keeps running there. Press Reattach to see its terminal.' } });
+      return route.fulfill({ json: { type: 'terminal_screen', session_id: body.session_id, cols: 80, rows: 24, cursor: 9, reset: true, terminal_data: Array.from(Buffer.from('ready> ok')) } });
+    }
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Agent terminal', exact: true }).click();
+  const termPane = page.locator('[data-pane="terminal"]');
+  await expect(termPane.getByRole('alert')).toContainText('Press Reattach');
+  await termPane.getByRole('button', { name: 'Reattach' }).click();
+  await expect.poll(() => sent).toEqual(['ssh-1797679501006961200']);
+  await expect(termPane.getByRole('alert')).toHaveCount(0);
+});
+
 test('bento grid: every panel and split has zero overlap after layout settles', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -3115,8 +3190,8 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
     const window_ = (pct: number) => ({ label: 'Session', remaining_pct: pct, resets_at: null, stale: false, basis: 'official' });
     const card = (provider: string, name: string, pct: number, origins?: string[]) => ({ provider, display_name: name, plan: null, windows: [window_(pct)], headline_window: 0, enable_hint: null, ...(origins ? { account: `${name} account`, origins } : {}) });
     await page.route('**/api/v1/providers/overview', (route) => route.fulfill({ json: [
-      card('claude', 'Claude Code', 0, ['']),
-      card('claude', 'Claude Code', 64, ['wsl:Ubuntu-22.04']),
+      card('claude-code', 'Claude Code', 0, ['']),
+      card('claude-code', 'Claude Code', 64, ['wsl:Ubuntu-22.04']),
       card('codex', 'Codex', 41),
     ] }));
     await page.route('**/api/v1/command', (route) => {
@@ -3156,6 +3231,9 @@ test('a subagent chat names its parent and opens it; the parent lists its subage
   ], total: 2 } }));
   await page.setViewportSize({ width: 1280, height: 800 });
   await openApp('#/chat/c1');
+  // A subagent is driven by its parent, so it offers no message box, only words saying so.
+  await expect(page.locator('.watch-bar')).toContainText('This subagent is run by its parent chat');
+  await expect(page.locator('.chat-composer textarea')).toHaveCount(0);
   const lineage = page.getByRole('region', { name: 'Parent chat' });
   await expect(lineage).toContainText('Plan the release');
   await expect(lineage).not.toContainText('Review the tests');

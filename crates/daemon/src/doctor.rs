@@ -136,6 +136,8 @@ pub struct DoctorInputs<'a> {
     pub headless: bool,
     /// Headless probes collected when `headless` is true.
     pub headless_probes: Option<HeadlessProbes>,
+    /// Claude settings folders of running WSL distros, with each distro's name.
+    pub wsl_claude_dirs: Vec<(String, PathBuf)>,
 }
 
 /// Classifies free disk bytes (`fail` < 100 MiB, `warn` < 5 GiB, `ok` >= 5 GiB).
@@ -166,7 +168,7 @@ pub fn evaluate(inputs: &DoctorInputs<'_>) -> DoctorReport {
         check_agent_clis(&inputs.agent_clis),
         check_claude_signin(&inputs.claude_config_dir, inputs.now),
         check_limit_sources(inputs),
-        check_claude_integration(&inputs.claude_config_dir),
+        check_claude_integration(&inputs.claude_config_dir, None),
         check_daemon(inputs),
         check_disk_space_with(&inputs.noyce_home, inputs.repo_dir.as_deref(), fail_below),
         check_keep_awake(
@@ -181,6 +183,7 @@ pub fn evaluate(inputs: &DoctorInputs<'_>) -> DoctorReport {
         checks.extend(check_headless_probes(probes));
     }
     checks.extend(check_legacy_data_folder(&inputs.noyce_home));
+    checks.extend(check_wsl_claude_integrations(&inputs.wsl_claude_dirs));
     let status = checks
         .iter()
         .map(|c| c.status)
@@ -518,7 +521,61 @@ fn check_limit_sources(inputs: &DoctorInputs<'_>) -> DoctorCheck {
     }
 }
 
-pub(crate) fn check_claude_integration(claude_dir: &Path) -> DoctorCheck {
+/// Where a program path from Claude settings is on this computer: inside `distro` when the
+/// settings belong to one (`/mnt/c/x` is `C:\x`), else the path itself. `None` for a bare
+/// program name found on PATH, which cannot be checked.
+fn program_location(program: &str, distro: Option<&str>) -> Option<PathBuf> {
+    match distro {
+        Some(distro) => noyce_platform::wsl::distro_program_path(
+            &noyce_platform::wsl::distro_share(distro),
+            program,
+        ),
+        None => Some(PathBuf::from(program)).filter(|path| path.is_absolute()),
+    }
+}
+
+/// Claude Code settings folders of every running WSL distro, with the distro's name.
+/// Empty off Windows; never starts a distro.
+fn wsl_claude_dirs() -> Vec<(String, PathBuf)> {
+    noyce_platform::wsl::running_distros()
+        .into_iter()
+        .flat_map(|distro| {
+            noyce_platform::wsl::claude_hook_states(&distro)
+                .into_iter()
+                .map(move |(dir, _)| (distro.clone(), dir))
+        })
+        .collect()
+}
+
+/// Claude integration checks for WSL distros whose Noyce entries run a program that moved.
+/// A distro that was never set up adds nothing here; Settings offers to set it up.
+fn check_wsl_claude_integrations(dirs: &[(String, PathBuf)]) -> Vec<DoctorCheck> {
+    dirs.iter()
+        .map(|(distro, dir)| (distro, check_claude_integration(dir, Some(distro))))
+        .filter(|(_, check)| check_moved(check))
+        .map(|(distro, check)| DoctorCheck {
+            id: format!("claude_integration_wsl:{distro}"),
+            label: format!("Claude integration in {distro}"),
+            fix: Some(format!(
+                "Open Settings, then set up {distro} again under WSL."
+            )),
+            ..check
+        })
+        .collect()
+}
+
+/// Whether a Claude integration check found Noyce entries that run a program that moved.
+pub(crate) fn check_moved(check: &DoctorCheck) -> bool {
+    check
+        .details
+        .as_ref()
+        .and_then(|d| d.get("moved"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Claude integration in `claude_dir`, which belongs to `distro` when it is a WSL distro's.
+pub(crate) fn check_claude_integration(claude_dir: &Path, distro: Option<&str>) -> DoctorCheck {
     let path = claude_dir.join("settings.json");
     if !path.exists() {
         return DoctorCheck {
@@ -590,11 +647,30 @@ pub(crate) fn check_claude_integration(claude_dir: &Path) -> DoctorCheck {
         noyce_core::integration::is_own_status_line(cmd) && cmd.ends_with(" statusline")
     });
     let custom_status_line = status_line_cmd.is_some() && !status_line_installed;
+    // A Noyce entry whose program is gone fails every call (open, so Claude keeps working) and
+    // Noyce silently gets no limits, approvals or activity from it.
+    let moved = noyce_core::integration::own_program_paths(&settings)
+        .into_iter()
+        .filter_map(|program| program_location(program, distro))
+        .any(|path| !path.is_file());
     let details = Some(serde_json::json!({
         "hook_installed": hook_installed,
         "status_line_installed": status_line_installed,
         "custom_status_line": custom_status_line,
+        "moved": moved,
     }));
+    if moved {
+        return DoctorCheck {
+            id: "claude_integration".into(),
+            label: "Claude integration".into(),
+            status: CheckStatus::Warn,
+            summary:
+                "Noyce moved since this was set up. Set it up again to get limits and approvals."
+                    .into(),
+            fix: Some("Run `noyce integrate claude` to point it at this Noyce.".into()),
+            details,
+        };
+    }
 
     match (hook_installed, status_line_installed) {
         (true, true) => DoctorCheck {
@@ -1145,6 +1221,9 @@ pub async fn run_for_daemon_with_options(
     } else {
         None
     };
+    let wsl_claude_dirs = tokio::task::spawn_blocking(wsl_claude_dirs)
+        .await
+        .unwrap_or_default();
     let provider_issues = crate::vendor_limits::PROVIDERS
         .iter()
         .filter_map(|p| crate::vendor_limits::issue(p).map(|msg| ((*p).to_owned(), msg)))
@@ -1169,6 +1248,7 @@ pub async fn run_for_daemon_with_options(
             provider_issues,
             headless,
             headless_probes,
+            wsl_claude_dirs,
         };
         evaluate(&inputs)
     };
@@ -1282,6 +1362,9 @@ pub async fn run_for_cli_with_options(
     } else {
         None
     };
+    let wsl_claude_dirs = tokio::task::spawn_blocking(wsl_claude_dirs)
+        .await
+        .unwrap_or_default();
     let (db_handle, db_error) = if db_path.exists() {
         match Database::open(db_path) {
             Ok(db) => (Some(db), None),
@@ -1307,6 +1390,7 @@ pub async fn run_for_cli_with_options(
         provider_issues: Vec::new(),
         headless,
         headless_probes,
+        wsl_claude_dirs,
     };
     let mut report = evaluate(&inputs);
     drop(db_handle);
@@ -1375,6 +1459,7 @@ mod tests {
             provider_issues: Vec::new(),
             headless: false,
             headless_probes: None,
+            wsl_claude_dirs: Vec::new(),
         }
     }
 
@@ -1512,23 +1597,43 @@ mod tests {
             CheckStatus::Warn
         );
 
-        std::fs::write(
-            claude.join("settings.json"),
+        let program = dir.path().join("noyce");
+        std::fs::write(&program, "").expect("write program");
+        let settings = |program: &Path| {
             serde_json::json!({
                 "hooks": {
                     "PreToolUse": [{
                         "hooks": [{"type": "command", "command": "noyce", "args": ["hook"]}]
                     }]
                 },
-                "statusLine": {"type": "command", "command": "\"/usr/bin/noyce\" statusline"}
+                "statusLine": {"type": "command", "command": format!("\"{}\" statusline", program.display())}
             })
-            .to_string(),
-        )
-        .expect("write");
-        assert_eq!(
-            check(&evaluate(&inputs), "claude_integration").status,
-            CheckStatus::Ok
+            .to_string()
+        };
+        std::fs::write(claude.join("settings.json"), settings(&program)).expect("write");
+        let ok = evaluate(&inputs);
+        assert_eq!(check(&ok, "claude_integration").status, CheckStatus::Ok);
+        assert!(!check_moved(check(&ok, "claude_integration")));
+
+        // An install that moved since setup: the status line's program is gone.
+        let gone = dir.path().join("old-install").join("noyce");
+        std::fs::write(claude.join("settings.json"), settings(&gone)).expect("write");
+        let moved = evaluate(&inputs);
+        let c = check(&moved, "claude_integration");
+        assert_eq!(c.status, CheckStatus::Warn);
+        assert!(check_moved(c));
+        assert!(c.summary.starts_with("Noyce moved"), "{}", c.summary);
+        assert!(
+            c.fix
+                .as_deref()
+                .is_some_and(|f| f.contains("noyce integrate claude"))
         );
+
+        // A moved program in a WSL distro's settings is reported per distro.
+        let wsl = check_wsl_claude_integrations(&[("Ubuntu".into(), claude.clone())]);
+        assert_eq!(wsl.len(), 1);
+        assert_eq!(wsl[0].id, "claude_integration_wsl:Ubuntu");
+        assert_eq!(wsl[0].status, CheckStatus::Warn);
 
         std::fs::write(claude.join("settings.json"), "{bad json").expect("write");
         assert_eq!(

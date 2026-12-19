@@ -40,3 +40,10 @@ test('GenericCliSettings, WorkersSettings, and DiscordSettings fix error class, 
   assert.match(workers, /SkRows/, 'WorkersSettings shows loading skeleton');
   assert.match(discord, /SkRows|SkSettings/, 'DiscordSettings shows loading skeleton');
 });
+
+test('the phone lists every connected integration, read from the desktop', () => {
+  const settings = readUi('app-ui/screens/Settings.tsx');
+  const phone = settings.match(/const ACCOUNT_SECTIONS: Section\[\] = \[([^\]]*)\]/)?.[1] ?? '';
+  for (const name of ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord']) assert.match(phone, new RegExp(`'${name}'`), name);
+  assert.match(settings, /source\.command\(\{ type: 'integrations' \}, 'integrations'\)/);
+});

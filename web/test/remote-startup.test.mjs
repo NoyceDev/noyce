@@ -202,3 +202,43 @@ test('a notice storm asks for each chat tail once while one is in flight, and a 
     void chat;
   } finally { teardown(); }
 });
+
+test('removing a stale desktop deletes its account row and drops it from the list', async () => {
+  setup();
+  try {
+    const calls = [];
+    const chain = { delete: () => { calls.push(['delete']); return chain; }, eq: (k, v) => { calls.push([k, v]); return chain; }, then: (ok, bad) => Promise.resolve({ error: null }).then(ok, bad) };
+    const forgotten = [];
+    const link = new RemoteLink({
+      supabase: { auth: { getSession: async () => ({ data: { session: { user: { id: 'u1' } } } }) }, from: (name) => { calls.push(['from', name]); return chain; } },
+      forgetDevice: async (owner, desktop) => { forgotten.push([owner, desktop]); },
+    });
+    link.hosts = [
+      { id: 'd1', name: 'LAPTOP', lastSeenAt: '', online: true, remoteEnabled: true, accepting: true },
+      { id: 'd2', name: 'Desktop d3e7', lastSeenAt: '', online: false, remoteEnabled: false, accepting: null },
+    ];
+    link.desktopId = 'd1';
+    let notified = 0;
+    link.onChange(() => { notified++; });
+    await link.forgetHost('d2');
+    assert.deepEqual(calls, [['from', 'spawnt_desktops'], ['delete'], ['user_id', 'u1'], ['id', 'd2']]);
+    assert.deepEqual(forgotten, [['u1', 'd2']]);
+    assert.deepEqual(link.hosts.map((h) => h.id), ['d1']);
+    assert.equal(link.desktopId, 'd1');
+    assert.ok(notified > 0);
+  } finally { teardown(); }
+});
+
+test('a desktop the account refuses to remove stays listed and says why', async () => {
+  setup();
+  try {
+    const chain = { delete: () => chain, eq: () => chain, then: (ok, bad) => Promise.resolve({ error: { message: 'denied' } }).then(ok, bad) };
+    const link = new RemoteLink({
+      supabase: { auth: { getSession: async () => ({ data: { session: { user: { id: 'u1' } } } }) }, from: () => chain },
+      forgetDevice: async () => undefined,
+    });
+    link.hosts = [{ id: 'd2', name: 'Desktop d3e7', lastSeenAt: '', online: false, remoteEnabled: false, accepting: null }];
+    await assert.rejects(link.forgetHost('d2'), /refused/);
+    assert.equal(link.hosts.length, 1);
+  } finally { teardown(); }
+});

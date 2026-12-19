@@ -721,8 +721,13 @@ pub(crate) async fn scoped_launch(
 /// chat on this computer.
 pub(crate) async fn type_task(db: &Db, session_id: &str, text: &str) -> Option<Result<(), String>> {
     find_session(db, session_id).await?;
-    crate::ssh_remote::type_first_message(session_id.to_owned(), text.to_owned()).await;
-    Some(Ok(()))
+    Some(
+        if crate::ssh_remote::type_first_message(db, session_id, text).await {
+            Ok(())
+        } else {
+            Err("The task did not reach the agent on the machine: it was still starting or waiting on a question in its terminal. Open the agent terminal, answer any question there, then send the task again.".to_owned())
+        },
+    )
 }
 
 /// Ends a remote chat's agent and its tmux session; `None` for a chat on this computer.
@@ -1296,7 +1301,7 @@ const ATTACH_SCRIPT: &str = r#"d=$HOME/.noyce/attachments/$1
 mkdir -p "$d" && chmod 700 "$d" || exit 94
 f=$2; n=2
 while [ -e "$d/$f" ]; do f=$n-$2; n=$((n+1)); done
-cat > "$d/$f" || exit 95
+cat > "$d/$f" || { rm -f "$d/$f"; exit 95; }
 printf '%s' "$d/$f""#;
 
 /// Most files and bytes one remote start takes.
@@ -1335,7 +1340,18 @@ pub(crate) async fn upload_attachments(
     }
     let mut paths = Vec::new();
     for (name, bytes) in files {
-        paths.push(copy_attachment(target, session_id, &name, bytes).await?);
+        match copy_attachment(target, session_id, &name, bytes).await {
+            Ok(path) => paths.push(path),
+            Err(message) => {
+                // The files this call copied go too; earlier ones of the chat stay.
+                if !paths.is_empty() {
+                    let copied: Vec<&str> = paths.iter().map(String::as_str).collect();
+                    let script = r#"rm -f -- "$@""#;
+                    let _ = run_raw(target, script, &copied, None, Duration::from_secs(30)).await;
+                }
+                return Err(message);
+            }
+        }
     }
     Ok(paths)
 }

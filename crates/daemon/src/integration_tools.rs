@@ -2725,6 +2725,76 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     })
 }
 
+/// `integrations`: which integrations have a working sign-in, or a token or key saved, for the
+/// active profile (or `profile_id`), so a phone can list them as the desktop's Settings does.
+/// Discord answers through `discord_settings`. Never returns a token value.
+pub(crate) async fn connected_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    let (profile, mut connected) = {
+        let guard = db.lock().await;
+        let profile = match crate::profiles::effective_profile_id(
+            &guard,
+            request.get("profile_id").and_then(Value::as_str),
+        ) {
+            Ok(profile) => profile,
+            Err(message) => return json!({ "type": "error", "message": message }),
+        };
+        let mut connected: BTreeMap<&'static str, bool> = Provider::ALL
+            .into_iter()
+            .map(|p| {
+                let ok =
+                    connections::connection(&guard, &profile, p).is_some_and(|c| c.status == "ok");
+                (p.id(), ok)
+            })
+            .collect();
+        *connected.entry("jira").or_default() |= crate::jira::token_saved(&guard, &profile);
+        (profile, connected)
+    };
+    let pid = profile.clone();
+    // The Linear key lives in the OS store (as Settings saves it); tests never reach the keyring.
+    let linear_store: &'static dyn crate::profiles::ProfileSecretStore = if cfg!(test) {
+        crate::profiles::integration_secrets()
+    } else {
+        &crate::profiles::OsProfileSecretStore
+    };
+    let saved = tokio::task::spawn_blocking(move || {
+        let secret = |store: &dyn crate::profiles::ProfileSecretStore, key: &str| {
+            crate::profiles::load_profile_secret_with(store, &pid, key)
+                .ok()
+                .flatten()
+                .is_some_and(|value| !value.trim().is_empty())
+        };
+        [
+            (
+                "gitlab",
+                crate::forge::gitlab_config_status_for_profile(&pid).configured,
+            ),
+            (
+                "bitbucket",
+                crate::forge::bitbucket_config_status_for_profile(&pid).configured,
+            ),
+            (
+                "slack",
+                secret(
+                    crate::profiles::integration_secrets(),
+                    crate::slack::SLACK_SECRET_KEY,
+                ),
+            ),
+            (
+                "linear",
+                secret(linear_store, crate::bot_inbound::LINEAR_KEY)
+                    || (pid == DEFAULT_PROFILE_ID
+                        && std::env::var("LINEAR_API_KEY").is_ok_and(|key| !key.trim().is_empty())),
+            ),
+        ]
+    })
+    .await
+    .unwrap_or_default();
+    for (id, on) in saved {
+        *connected.entry(id).or_default() |= on;
+    }
+    json!({ "type": "integrations", "profile_id": profile, "connected": connected })
+}
+
 #[cfg(test)]
 #[path = "integration_tools_tests.rs"]
 mod tests;

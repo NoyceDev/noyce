@@ -297,32 +297,35 @@ pub fn wsl_codex_models(distro: &str) -> Vec<ModelCatalogItem> {
     Vec::new()
 }
 
-/// Effort levels the catalog reports for this agent's model, or `None` when the catalog does
-/// not list the model or says nothing about its effort.
-pub(crate) async fn effort_levels(agent: &str, model: Option<&str>) -> Option<Vec<String>> {
-    let model = model.filter(|model| !model.is_empty())?.to_owned();
-    if matches!(agent, "claude" | "claude-code") {
-        return crate::model_catalog::claude_effort_levels(&model).await;
+/// Effort levels the model catalog reports for this agent's model where a chat in `repo` runs
+/// (a WSL distro has its own CLIs and sign-ins), or `None` when that catalog does not list the
+/// model, says nothing about its effort, or there is none to read (an SSH machine).
+pub(crate) async fn effort_levels(
+    agent: &str,
+    model: Option<&str>,
+    repo: Option<&str>,
+) -> Option<Vec<String>> {
+    let model = model.filter(|model| !model.is_empty())?;
+    let repo = repo.unwrap_or_default();
+    if repo.starts_with("ssh://") {
+        return None;
     }
-    let agent = agent.to_owned();
-    tokio::task::spawn_blocking(move || {
-        available_models()
-            .into_iter()
-            .find(|entry| entry.agent == agent && entry.model == model)
-            .and_then(|entry| entry.reasoning_effort)
-            .map(|choices| choices.levels)
-    })
-    .await
-    .ok()
-    .flatten()
+    let origin = noyce_core::wsl::origin_of(repo);
+    let providers = crate::model_catalog::discover_for(Some(&origin)).await;
+    crate::model_catalog::effort_levels_in(&providers, agent, model)
 }
 
-/// Whether a chat may ask this agent and model for `effort`: the shared check in
-/// `noyce_core::effort`, against the levels the composer offers for the model.
-pub(crate) async fn allows_effort(agent: &str, model: Option<&str>, effort: &str) -> bool {
-    effort_levels(agent, model)
-        .await
-        .is_some_and(|levels| noyce_core::effort::supports(agent, Some(&levels), effort))
+/// Whether a chat in `repo` may ask this agent and model for `effort`: the shared check in
+/// `noyce_core::effort`, against the levels the composer offers for the model there, or the
+/// agent's own levels when that catalog has no reading for it.
+pub(crate) async fn allows_effort(
+    agent: &str,
+    model: Option<&str>,
+    repo: Option<&str>,
+    effort: &str,
+) -> bool {
+    let levels = effort_levels(agent, model, repo).await;
+    noyce_core::effort::supports(agent, levels.as_deref(), effort)
 }
 
 pub(super) async fn models_handler(
@@ -547,6 +550,25 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
+
+    /// Live test: a WSL Claude chat was refused "medium" because the check read the Windows
+    /// catalog, where Claude was signed out. A catalog with no reading for the model leaves
+    /// the agent's own levels; an SSH machine has no catalog here at all.
+    #[tokio::test]
+    async fn effort_without_a_catalog_reading_uses_the_agents_own_levels() {
+        // No agent CLI is found in a test, so this computer's catalog lists no models.
+        for repo in [None, Some("ssh://dev@box/srv/app")] {
+            for agent in ["claude", "claude-code", "codex"] {
+                assert!(allows_effort(agent, Some("some-model"), repo, "medium").await);
+                assert!(!allows_effort(agent, Some("some-model"), repo, "loud").await);
+            }
+            assert!(!allows_effort("antigravity", Some("some-model"), repo, "medium").await);
+        }
+        assert_eq!(
+            effort_levels("claude", Some("opus"), Some("ssh://dev@box/srv/app")).await,
+            None
+        );
+    }
 
     #[test]
     fn model_picker_keeps_visible_cli_models_from_an_older_cache() {

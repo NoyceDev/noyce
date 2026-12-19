@@ -31,6 +31,7 @@ Noyce, the open-source Agentic Development Environment (ambiente de desenvolvime
 - **Suas máquinas.** Rode agentes neste computador, no WSL ou em uma máquina SSH, com um terminal completo em cada uma.
 - **Um só lugar para revisar.** Diffs com comentários por linha, o painel do Git e a revisão de pull requests ficam ao lado do chat.
 - **Limites e transferência.** Uso e limites de cada agente, e um resumo curto que deixa outro agente continuar a tarefa quando um fica sem cota.
+- **Testes em um aparelho real.** O agente controla um celular Android ou um Simulador do iOS no painel Device ao lado do chat, e você vê cada toque.
 - **Controle pelo celular.** Acompanhe os chats, responda a aprovações e use terminais pelo celular ou por um navegador, com uma conexão criptografada de ponta a ponta.
 - **Local e sem telemetria.** Os servidores só escutam em `127.0.0.1`, e `noyce doctor --network` lista todas as conexões que o Noyce pode fazer.
 
@@ -92,6 +93,22 @@ O Claude Code está perto do limite. Com um clique, o chat passa para o Codex co
 <td width="60%">
 
 <picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="Clicar em Switch to Codex em um aviso de limite, depois do qual o chat continua com o Codex" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Painel Device</h3>
+
+Seu agente testa em um celular de verdade. Conecte um celular Android por USB ou Wi-Fi, um emulador ou um Simulador do iOS em um Mac, e a tela dele aparece ao vivo ao lado do chat. Pela ferramenta `noyce_device` o agente lê a estrutura da tela, toca, digita e confere logs e falhas. Ele só instala e abre o app que você vinculou, e você pode pará-lo a qualquer momento.
+
+<a href="https://noyce.dev/docs/devices-and-targets">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/devices.webp" type="image/webp"><img src="media/devices.poster.jpg" alt="Um agente tocando em um app de demonstração em um celular Android no painel Device ao lado do chat" width="100%"></picture>
 
 </td>
 </tr>
@@ -397,7 +414,7 @@ No primeiro uso, o Noyce verifica cada CLI de agente e mostra o comando que reso
 - **Versões dos modelos Claude.** O menu de modelos mostra os modelos Claude pela versão com que seus chats rodaram, como Opus 5.5.
 - **Petrol & Copper.** Um tema escuro verde quase preto e um tema claro quente com detalhes em cobre. Os selos mostram um ícone, com as palavras em uma dica ao passar o mouse.
 - **Hábitos dos agentes.** Peça a todos os agentes que confiram seus limites antes de um trabalho longo e anexem provas antes de um pull request, em geral ou por projeto.
-- **Limites exatos para cada provedor.** Um botão para cada um, Claude, Codex e Antigravity, em Settings > Agents > Exact limits.
+- **Limites exatos para cada provedor.** Um botão para cada um, Claude, Codex e Antigravity, no cartão de cada agente em Settings > Agents.
 - **Seletor de shell.** Abra um terminal do espaço de trabalho no PowerShell, no Prompt de Comando, no Git Bash, em uma distro do WSL ou em qualquer shell de `/etc/shells`.
 - **Bot do Discord.** Receba pedidos do Discord com comandos `/noyce` e botões Approve e Deny. Quando dois computadores compartilham o token de um bot, só um responde. Mencionar o cargo do bot também funciona, e as mensagens que ele não respondeu ficam registradas com o motivo.
 - **Padrão para todos os bots.** Defina um agente, um modelo e um esforço de raciocínio para todos os bots deixados em Default.

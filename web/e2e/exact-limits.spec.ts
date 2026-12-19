@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 
-// Settings > Agents > Exact limits: one identical switch per provider the desktop lists.
+// Settings > Agents: each agent's card has a Limits row with the same exact-limits switch.
 // The list itself comes from the real daemon; turning one on is answered here so the test
 // never reads a real sign-in or contacts a provider.
 
@@ -12,7 +12,8 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
 });
 
-const section = (page: Page) => page.locator('section.set-group', { has: page.getByRole('heading', { name: 'Exact limits', exact: true }) });
+const card = (page: Page, title: string) => page.locator('section.set-group', { has: page.getByRole('heading', { name: title, exact: true }) });
+const CARDS: [string, string][] = [['Claude', 'Claude Code'], ['Codex', 'Codex'], ['Antigravity', 'Antigravity']];
 
 const SIGNED_OUT = 'Codex is signed out, so limits cannot refresh. Run `codex login` in a terminal; limits update within a minute. Codex has no second sign-in that can read limits.';
 
@@ -31,26 +32,27 @@ test('every provider has the same switch, and a signed-out one says how to recov
   await page.getByRole('button', { name: 'Agents', exact: true }).click();
   // The Agents page shows a loading state first, and the Terminal agents form (with its own Advanced area) can render before the provider list does.
   await expect(page.getByRole('button', { name: 'Run setup again' })).toBeVisible();
-  await page.locator('details.set-advanced > summary').first().click();
-  const group = section(page);
-  await expect(group).toBeVisible();
-  for (const name of ['Claude', 'Codex', 'Antigravity']) {
+  for (const [name, title] of CARDS) {
+    const group = card(page, title);
     const sw = group.getByRole('switch', { name: `Exact ${name} limits` });
     await expect(sw).toBeVisible();
     await expect(sw).toHaveAttribute('aria-checked', 'false');
-    // Before it is turned on, each row says whose app uses the sign-in and what that can risk.
+    await expect(group.getByText('Off', { exact: true })).toBeVisible();
+    // Next to the switch, the card says whose app uses the sign-in and what that can risk.
     await expect(group.getByTestId(`limits-terms-${name.toLowerCase()}`)).toHaveText(
-      `Your ${name} sign-in is used by Noyce, not by ${name}'s own app. The provider may not allow that, and it could affect your account. Without this, Noyce estimates your limits.`,
+      `Exact limits: your ${name} sign-in is used by Noyce, not by ${name}'s own app, to read your limits every minute, even when no ${name} agent runs. Never a model request. The provider may not allow that, and it could affect your account. Without this, Noyce estimates your limits.`,
     );
   }
-  await expect(group.getByText('Off', { exact: true })).toHaveCount(3);
+  await expect(page.locator('details.set-advanced', { hasText: 'Exact' })).toHaveCount(0);
 
+  const group = card(page, 'Codex');
   await group.getByRole('switch', { name: 'Exact Codex limits' }).click();
   expect(posted).toEqual([{ id: 'codex', body: { enabled: true } }]);
   await expect(group.getByRole('switch', { name: 'Exact Codex limits' })).toHaveAttribute('aria-checked', 'true');
   await expect(group.getByTestId('limits-issue-codex')).toHaveText(SIGNED_OUT);
   await expect(group.getByText('Needs attention')).toBeVisible();
-  const axe = await new AxeBuilder({ page }).include('[data-testid="limits-section"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  await group.evaluate((el) => el.setAttribute('data-axe', 'codex-card'));
+  const axe = await new AxeBuilder({ page }).include('[data-axe="codex-card"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 
   await group.getByRole('switch', { name: 'Exact Codex limits' }).click();

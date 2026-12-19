@@ -11,7 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/settings-reference"
-      updated="2026-12-18"
+      updated="2026-12-19"
       published="2026-12-05"
       title="Noyce Settings Reference"
       answer="Settings opens from the sidebar. Its pages sit in six groups: General (General, Profiles, Appearance, Notifications), Agents (Agents, Machines, Agent habits, Quick actions, MCP servers, Plugins), Integrations (GitHub, GitLab, Bitbucket, Jira, Linear, Slack, Discord, Spotify), Phone and account (Devices and phone, Account, Security), Advanced (Advanced, Diagnostics) and Help (Report a problem, About). The search box at the top of the list finds a page by its name or by a setting on it, such as theme or token; Enter opens the first match and Escape clears the search. The website and phone show only Appearance, Notifications, Quick actions, Devices and phone, Account and Security, in the same groups; the rest is changed on the desktop."
@@ -27,7 +27,7 @@ export default function Page() {
       <section>
         <h2>{"Agents"}</h2>
         <ul>
-          <li>{"One group per agent with setup steps marked Done, Waiting, Optional, Needed or Not checked: Installed, Signed in, Noyce hook (Claude Code), Phone and console approvals (Codex and Antigravity), Exact limits (Claude Code) and First session seen. Exact limits has a Turn on button. Every other step that is not done shows the command to run in your own terminal, a Copy button and a line on what it does; Antigravity's install step has Open download page instead. After running a command, select Check again."}</li>
+          <li>{"One group per agent with setup steps marked Done, Waiting, Optional, Needed or Not checked: Installed, Signed in, Noyce hook (Claude Code), Phone and console approvals (Codex and Antigravity), and First session seen, then a Limits row: where the agent's limits come from (status line, its own logs or exact limits) and, for Claude Code, Codex and Antigravity, the Exact limits switch with what turning it on means, a status word and a line per place (this computer, each WSL distro). Every step that is not done shows the command to run in your own terminal, a Copy button and a line on what it does; Antigravity's install step has Open download page instead. After running a command, select Check again."}</li>
           <li>{"Give agents Noyce tools: on by default. Agents started from Noyce can check limits, propose a handoff, attach proof and use the browser pane. Their own settings files are not changed."}</li>
           <li>{"Let agents use the web: on by default. Agents started from Noyce can search the web and read web pages, in chats and in scheduled tasks. See Web search and page reading below for what each agent does."}</li>
           <li>{"Long-lived Claude token: off until you save one. Use a long-lived Claude token for every Claude run in Noyce gives every Claude Code process Noyce starts the token from claude setup-token, so they stop refreshing the shared sign-in. Save, Test and Remove sit under the Token field. See Long-lived Claude token below."}</li>
@@ -87,7 +87,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Devices and phone"}</h2>
-        <p>{"Use this desktop from your phone lets any device signed in to your account open this desktop's chats. It needs you to sign in under Account first, and signing in does not turn it on. Signed-in devices lists other devices with Last seen and Remove."}</p>
+        <p>{"Use this desktop from your phone is the one Remote switch: it lets any device signed in to your account open the chats you share with Remote. It needs you to sign in under Account first, and signing in does not turn it on. The cloud in the title bar and the tray show the same switch and change it too. Under it, Turn on automatically when this computer is locked lets phones in while the screen is locked even when the switch is off. When the switch is off, a phone says where to turn it on. Signed-in devices lists other devices with Last seen and Remove."}</p>
       </section>
       <section>
         <h2>{"Account"}</h2>

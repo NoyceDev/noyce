@@ -910,8 +910,39 @@ async fn a_claude_account_that_could_not_be_read_is_never_taken_as_none() {
     std::fs::remove_file(dir.join(".claude.json")).expect("remove");
     std::fs::create_dir(dir.join(".claude.json")).expect("unreadable");
     let note = ssh_round(&mut a, "unread", &unread).await;
-    assert!(note.contains("could not read which account"), "{note}");
+    assert!(
+        note.contains("could not read which account the sign-in on this computer is for"),
+        "{note}"
+    );
     assert!(unread.files.lock().unwrap().is_empty(), "not written");
+}
+
+/// Issue #748: a `.claude.json` here that Claude Code is part way through writing does not parse.
+/// It was read as naming no account, so a newly in step round dropped the record that the file
+/// there names none, and one later renewal there was refused. It is now a failed read.
+#[tokio::test]
+async fn a_half_written_claude_profile_here_is_a_failed_read() {
+    let mut a = Host::new(A);
+    apply_settings(&mut a.state, None, Some(&[json!("claude-code")])).expect("items");
+    let mine = r#"{"claudeAiOauth":{"refreshToken":"rt-a"}}"#;
+    a.sign_in("claude-code", mine);
+    let dir = a.path("claude-code").parent().expect("dir").to_owned();
+    std::fs::write(dir.join(".claude.json"), claude_profile("acct-a", None)).expect("profile");
+    // A machine whose `.claude.json` names no account: recorded as "none" once written there.
+    let machine = FakeMachine::default();
+    assert_eq!(ssh_round(&mut a, "vm", &machine).await, "In step.");
+    let record = |a: &Host| a.state.ssh["vm"].get("claude-code profile").cloned();
+    assert_eq!(record(&a), Some(String::new()));
+    // Newly in step (the round's results were dropped) while the file here is half written.
+    a.state
+        .ssh
+        .get_mut("vm")
+        .expect("vm")
+        .insert("claude-code".into(), "dropped".into());
+    std::fs::write(dir.join(".claude.json"), r#"{"oauthAccount":{"accountUu"#).expect("half");
+    let note = ssh_round(&mut a, "vm", &machine).await;
+    assert!(note.contains("sign-in on this computer"), "{note}");
+    assert_eq!(record(&a), Some(String::new()), "record kept");
 }
 
 /// A round whose results are dropped (a setting changed meanwhile, or Noyce quit before saving)

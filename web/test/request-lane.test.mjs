@@ -4,7 +4,7 @@ import test from 'node:test';
 import { register } from 'node:module';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
-const { RequestLane, HIGH, NORMAL, LOW, dedupeKey, requestPriority } = await import(new URL('../app-ui/data/request-lane.ts', import.meta.url));
+const { RequestLane, HIGH, NORMAL, LOW, dedupeKey, requestPriority, isWrite } = await import(new URL('../app-ui/data/request-lane.ts', import.meta.url));
 
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 
@@ -49,4 +49,15 @@ test('only reads are shared; changes and typed input are never deduplicated', ()
   assert.equal(requestPriority('terminal_input'), HIGH);
   assert.equal(requestPriority('chat'), HIGH);
   assert.equal(requestPriority('insights'), LOW);
+});
+
+test('folder browsing, tasks and other list reads are not held or deduplicated as writes', () => {
+  for (const type of ['workspaces', 'tasks', 'task_preview', 'jira_issues', 'models', 'agent_commands', 'plugin_list', 'git_log', 'repo_list']) {
+    assert.equal(isWrite(type), false, type);
+    assert.notEqual(dedupeKey({ type }, type), null, type);
+  }
+  assert.equal(requestPriority('workspaces'), HIGH);
+  assert.equal(requestPriority('models'), HIGH);
+  assert.equal(requestPriority('tasks'), NORMAL);
+  for (const type of ['task_start_worktree', 'git_commit', 'plugin_install', 'set_chat_remote', 'jira_link']) assert.equal(isWrite(type), true, type);
 });

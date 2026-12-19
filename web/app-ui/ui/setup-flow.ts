@@ -217,6 +217,7 @@ export type ChecklistItem = { id: string; title: string; detail: string; step: S
 
 /** Words for the first step an agent still needs, for the checklist. */
 function missingDetail(step: SetupStep): string {
+  if (step.missing) return step.missing;
   if (step.id === 'installed') return 'Not installed yet.';
   if (step.id === 'signed_in') return 'Not signed in yet.';
   if (step.id === 'integrated') return 'The Noyce hook is not added yet.';

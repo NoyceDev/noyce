@@ -15,6 +15,9 @@ pub struct AndroidDevice {
     pub kind: String,
     /// Optional model name from `model:...` token.
     pub model: Option<String>,
+    /// Attached over wireless debugging (`host:port` or mDNS), so `adb disconnect` applies.
+    #[serde(default)]
+    pub wireless: bool,
 }
 
 /// Discovered iOS Simulator from `xcrun simctl list devices -j`.
@@ -142,6 +145,163 @@ pub fn validate_adb_serial(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
+/// True when an adb serial names a wireless debugging transport: `host:port` from
+/// `adb connect`, or an mDNS `..._adb-tls-connect._tcp` name. Emulators are not wireless.
+#[must_use]
+pub fn is_wireless_adb_serial(serial: &str) -> bool {
+    if serial.contains("._tcp") {
+        return true;
+    }
+    !serial.starts_with("emulator-")
+        && serial
+            .rsplit_once(':')
+            .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok())
+}
+
+/// mDNS service type a phone advertises while Pair device with QR code is open.
+pub const ADB_PAIRING_SERVICE: &str = "_adb-tls-pairing._tcp";
+/// mDNS service type a phone advertises while wireless debugging is on.
+pub const ADB_CONNECT_SERVICE: &str = "_adb-tls-connect._tcp";
+
+/// One line of `adb mdns services`: instance name, service type and `host:port`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdbMdnsService {
+    /// Instance name (the QR service name for pairing, `adb-<serial>-<id>` for connect).
+    pub instance: String,
+    /// Service type without a trailing dot, e.g. `_adb-tls-pairing._tcp`.
+    pub service: String,
+    /// `host:port` to pass to `adb pair` or `adb connect`.
+    pub address: String,
+}
+
+impl AdbMdnsService {
+    /// The host part of [`Self::address`].
+    #[must_use]
+    pub fn host(&self) -> &str {
+        self.address
+            .rsplit_once(':')
+            .map_or(self.address.as_str(), |(h, _)| h)
+    }
+}
+
+/// Parses `adb mdns services`. Skips the header, blank and malformed lines.
+#[must_use]
+pub fn parse_adb_mdns_services(stdout: &str) -> Vec<AdbMdnsService> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let (instance, service, address) = (parts.next()?, parts.next()?, parts.next()?);
+            let service = service.trim_end_matches('.');
+            if !service.starts_with("_adb") || validate_adb_serial(address).is_err() {
+                return None;
+            }
+            address.rsplit_once(':')?.1.parse::<u16>().ok()?;
+            Some(AdbMdnsService {
+                instance: instance.to_owned(),
+                service: service.to_owned(),
+                address: address.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The pairing service the phone advertises after scanning the QR code named `name`.
+#[must_use]
+pub fn find_qr_pairing_service<'a>(
+    services: &'a [AdbMdnsService],
+    name: &str,
+) -> Option<&'a AdbMdnsService> {
+    services
+        .iter()
+        .find(|s| s.service == ADB_PAIRING_SERVICE && s.instance == name)
+}
+
+/// The connect service the phone at `host` advertises once wireless debugging is on.
+#[must_use]
+pub fn find_connect_service<'a>(
+    services: &'a [AdbMdnsService],
+    host: &str,
+) -> Option<&'a AdbMdnsService> {
+    services
+        .iter()
+        .find(|s| s.service == ADB_CONNECT_SERVICE && s.host() == host)
+}
+
+/// The text of Android's Pair device with QR code: `WIFI:T:ADB;S:<name>;P:<password>;;`,
+/// with `\`, `;`, `,`, `"` and `:` escaped by a backslash as the `WIFI:` QR format requires.
+#[must_use]
+pub fn adb_qr_pairing_payload(name: &str, password: &str) -> String {
+    let esc = |v: &str| {
+        let mut out = String::with_capacity(v.len());
+        for c in v.chars() {
+            if matches!(c, '\\' | ';' | ',' | '"' | ':') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out
+    };
+    format!("WIFI:T:ADB;S:{};P:{};;", esc(name), esc(password))
+}
+
+/// Renders `text` as a black-on-white SVG QR code with a four-module quiet zone.
+///
+/// # Errors
+/// Returns an error if `text` does not fit in a QR code.
+pub fn render_qr_svg(text: &str) -> Result<String, String> {
+    let qr = qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium)
+        .map_err(|e| format!("Could not encode QR code: {e}"))?;
+    let size = qr.size();
+    let full = size + 8;
+    let mut path = String::new();
+    for y in 0..size {
+        for x in 0..size {
+            if qr.get_module(x, y) {
+                path.push_str(&format!("M{} {}h1v1h-1z", x + 4, y + 4));
+            }
+        }
+    }
+    Ok(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {full} {full}\" shape-rendering=\"crispEdges\"><rect width=\"{full}\" height=\"{full}\" fill=\"#fff\"/><path d=\"{path}\" fill=\"#000\"/></svg>"
+    ))
+}
+
+/// The focused app's package from `adb shell dumpsys window` (`mCurrentFocus` or
+/// `mFocusedApp`), or `None` when no app window has focus.
+#[must_use]
+pub fn parse_foreground_package(dumpsys_window: &str) -> Option<String> {
+    dumpsys_window
+        .lines()
+        .filter(|l| l.contains("mCurrentFocus") || l.contains("mFocusedApp"))
+        .find_map(|line| {
+            let before = &line[..line.find('/')?];
+            let pkg = before.split_whitespace().last()?;
+            pkg.contains('.').then(|| pkg.to_owned())
+        })
+}
+
+/// False for the home screen, Settings, system UI and installer screens: offering one of those
+/// as "the app to test" is never what the user means.
+#[must_use]
+pub fn is_suggestable_app(package: &str) -> bool {
+    const SYSTEM: &[&str] = &[
+        "android",
+        "com.android.settings",
+        "com.android.systemui",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+        "com.miui.securitycenter",
+    ];
+    let p = package.to_ascii_lowercase();
+    !(SYSTEM.contains(&p.as_str())
+        || p.contains("launcher")
+        || p.contains("systemui")
+        || p.ends_with(".home"))
+}
+
 /// Validates an iOS Simulator UDID.
 pub fn validate_udid(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
@@ -226,6 +386,7 @@ pub fn parse_adb_devices(stdout: &str) -> Vec<AndroidDevice> {
             state: state.to_owned(),
             kind: kind.to_owned(),
             model,
+            wireless: is_wireless_adb_serial(serial),
         });
     }
     devices
@@ -395,6 +556,17 @@ pub fn parse_uiautomator_xml(xml: &str, max_nodes: usize) -> Vec<UiNode> {
         }
     }
     nodes
+}
+
+/// Whether a `uiautomator dump` holds a WebView with no children yet. Android builds a WebView's
+/// accessibility tree on first request, so the first dump of a web app is only a skeleton.
+#[must_use]
+pub fn uiautomator_has_empty_webview(xml: &str) -> bool {
+    xml.split("<node ").skip(1).any(|rest| {
+        let tag = rest.split('>').next().unwrap_or_default();
+        tag.ends_with('/')
+            && extract_xml_attr(tag, "class").as_deref() == Some("android.webkit.WebView")
+    })
 }
 
 /// Parses `idb ui describe-all --json` output into compact UI nodes.
@@ -873,6 +1045,8 @@ pub struct AndroidReadinessInput {
     pub device_present: bool,
     /// Whether the target device is authorized (`device` state).
     pub device_authorized: bool,
+    /// Whether the target device is attached over wireless debugging (Wi-Fi), not USB.
+    pub wireless: bool,
     /// Whether the device screen is unlocked.
     pub screen_unlocked: bool,
     /// Whether a screenshot capture succeeded.
@@ -932,7 +1106,11 @@ pub fn android_readiness(input: &AndroidReadinessInput) -> Vec<ReadinessItem> {
         ),
         item(
             "device_authorized",
-            "USB debugging authorized",
+            if input.wireless {
+                "Wireless debugging authorized"
+            } else {
+                "USB debugging authorized"
+            },
             if !input.device_present {
                 ReadinessState::Missing
             } else if input.device_authorized {
@@ -940,8 +1118,11 @@ pub fn android_readiness(input: &AndroidReadinessInput) -> Vec<ReadinessItem> {
             } else {
                 ReadinessState::Failed
             },
-            (input.device_present && !input.device_authorized)
-                .then_some("Tap Allow on the USB debugging prompt on the phone."),
+            (input.device_present && !input.device_authorized).then_some(if input.wireless {
+                "Tap Allow on the wireless debugging prompt on the phone, or pair it again."
+            } else {
+                "Tap Allow on the USB debugging prompt on the phone."
+            }),
         ),
         item(
             "screen_unlocked",
@@ -1196,6 +1377,8 @@ emulator-5554\toffline
         assert_eq!(devs[0].model.as_deref(), Some("Pixel 7"));
         assert_eq!(devs[1].state, "unauthorized");
         assert_eq!(devs[2].state, "offline");
+        let wireless: Vec<bool> = devs.iter().map(|d| d.wireless).collect();
+        assert_eq!(wireless, [true, true, false]);
         assert_eq!(
             default_android_serial(&devs).as_deref(),
             Some("adb-R5CT123-xYz._adb-tls-connect._tcp")
@@ -1237,6 +1420,18 @@ emulator-5554\toffline
             ),
             Some((300, 460))
         );
+    }
+
+    /// Issue: the first `ui_tree` of a WebView app returned 3 nodes; the WebView had no children
+    /// until Android built its accessibility tree, and the next dump had all of them.
+    #[test]
+    fn detects_a_webview_whose_tree_is_not_built_yet() {
+        let skeleton = r#"<hierarchy><node class="android.widget.FrameLayout" bounds="[0,0][1080,1920]"><node class="android.webkit.WebView" text="" bounds="[0,0][1080,1920]" /></node></hierarchy>"#;
+        assert!(uiautomator_has_empty_webview(skeleton));
+        let built = r#"<hierarchy><node class="android.webkit.WebView" bounds="[0,0][1080,1920]"><node class="android.widget.Button" text="Go" bounds="[0,0][10,10]" /></node></hierarchy>"#;
+        assert!(!uiautomator_has_empty_webview(built));
+        let native = r#"<hierarchy><node class="android.widget.Button" text="Go" bounds="[0,0][10,10]" /></hierarchy>"#;
+        assert!(!uiautomator_has_empty_webview(native));
     }
 
     #[test]
@@ -1309,6 +1504,93 @@ emulator-5554\toffline
         let auth = checks.iter().find(|c| c.id == "device_authorized").unwrap();
         assert_eq!(auth.state, ReadinessState::Failed);
         assert!(auth.fix.as_deref().unwrap().contains("Allow"));
+    }
+
+    #[test]
+    fn qr_pairing_payload_escapes_special_characters() {
+        assert_eq!(
+            adb_qr_pairing_payload("noyce-ab12", "Xy7pQ2"),
+            "WIFI:T:ADB;S:noyce-ab12;P:Xy7pQ2;;"
+        );
+        assert_eq!(
+            adb_qr_pairing_payload("a;b,c", r#"p:"q\r"#),
+            r#"WIFI:T:ADB;S:a\;b\,c;P:p\:\"q\\r;;"#
+        );
+        let svg = render_qr_svg("WIFI:T:ADB;S:noyce-ab12;P:Xy7pQ2;;").unwrap();
+        assert!(
+            svg.starts_with("<svg") && svg.contains("<path d=\"M"),
+            "{svg}"
+        );
+    }
+
+    #[test]
+    fn mdns_services_finds_the_qr_name_and_the_same_phone_to_connect() {
+        let out = "List of discovered mdns services\r\n\
+            adb-R5CT123-xYz\t_adb-tls-connect._tcp\t192.168.1.5:42905\r\n\
+            noyce-ab12\t_adb-tls-pairing._tcp.\t192.168.1.5:37123\r\n\
+            other-phone\t_adb-tls-connect._tcp\t192.168.1.9:5555\r\n\
+            noyce-zz99\t_adb-tls-pairing._tcp\t192.168.1.9:40000\r\n\
+            garbage line\n\
+            x\t_adb-tls-pairing._tcp\tnot-an-address\n\n";
+        let services = parse_adb_mdns_services(out);
+        assert_eq!(services.len(), 4, "{services:?}");
+        let pairing = find_qr_pairing_service(&services, "noyce-ab12").unwrap();
+        assert_eq!(pairing.address, "192.168.1.5:37123");
+        assert!(find_qr_pairing_service(&services, "noyce-ab1").is_none());
+        assert!(find_qr_pairing_service(&services, "adb-R5CT123-xYz").is_none());
+        let connect = find_connect_service(&services, pairing.host()).unwrap();
+        assert_eq!(connect.address, "192.168.1.5:42905");
+        assert!(find_connect_service(&services, "192.168.1.6").is_none());
+        assert!(parse_adb_mdns_services("List of discovered mdns services\r\n\r\n").is_empty());
+    }
+
+    /// Issue: the package hint offered com.android.settings, then the launcher, as the app to test.
+    #[test]
+    fn foreground_hint_skips_launchers_and_system_screens() {
+        let dump = "  mCurrentFocus=Window{1a2b u0 NotificationShade}\r\n  mCurrentFocus=Window{3c4d u0 com.letterboxd.letterboxd/com.letterboxd.MainActivity}\n";
+        assert_eq!(
+            parse_foreground_package(dump).as_deref(),
+            Some("com.letterboxd.letterboxd")
+        );
+        assert_eq!(parse_foreground_package("mCurrentFocus=null"), None);
+        for pkg in [
+            "com.miui.home",
+            "com.android.settings",
+            "com.android.systemui",
+            "com.google.android.apps.nexuslauncher",
+            "com.sec.android.app.launcher",
+        ] {
+            assert!(!is_suggestable_app(pkg), "{pkg}");
+        }
+        assert!(is_suggestable_app("com.letterboxd.letterboxd"));
+        assert!(is_suggestable_app("com.example.homework"));
+    }
+
+    /// Issue: a phone on wireless debugging was listed as "USB debugging authorized".
+    #[test]
+    fn authorized_label_follows_the_connection() {
+        for (serial, wireless) in [
+            ("192.168.1.5:42905", true),
+            ("adb-R5CT123-xYz._adb-tls-connect._tcp", true),
+            ("R5CT123ABC", false),
+            ("emulator-5554", false),
+        ] {
+            assert_eq!(is_wireless_adb_serial(serial), wireless, "{serial}");
+        }
+        let label = |wireless| {
+            android_readiness(&AndroidReadinessInput {
+                device_present: true,
+                device_authorized: true,
+                wireless,
+                ..Default::default()
+            })
+            .into_iter()
+            .find(|c| c.id == "device_authorized")
+            .unwrap()
+            .label
+        };
+        assert_eq!(label(true), "Wireless debugging authorized");
+        assert_eq!(label(false), "USB debugging authorized");
     }
 
     /// Issue: Setup showed "Live video stream FAILED" in red and counted it as a problem while

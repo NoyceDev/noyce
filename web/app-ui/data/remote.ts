@@ -8,6 +8,7 @@ import { supabase } from '../../lib/supabase';
 import { hostPaused, parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost } from './host-selection';
 import { offlineChatStore } from './offline-history';
 import { ago } from '../ui/format';
+import { REMOTE_SWITCH_PLACE } from '../ui/remote-toggle';
 import { CommandError } from './source';
 import { dedupeKey, isWrite, requestPriority, RequestLane } from './request-lane';
 import { remoteTiming } from './remote-timing';
@@ -96,6 +97,11 @@ export function setupFailureReason(error: unknown, online: boolean): string {
   return 'Could not reach the account directory or the relay. Retrying shortly.';
 }
 
+/** What a phone says about a computer whose Remote switch is off: where exactly to turn it on. */
+export function remoteOffReason(desktop: string): string {
+  return `Remote is off on ${desktop || 'your desktop'}. On that computer, open Noyce and turn on ${REMOTE_SWITCH_PLACE}. This connects on its own once it is on.`;
+}
+
 export class RemoteLink {
   state: LinkState = 'finding';
   desktopName = '';
@@ -180,6 +186,29 @@ export class RemoteLink {
     this.failures = 0;
     this.listeners.forEach((fn) => fn());
     void this.connect();
+  }
+
+  /**
+   * Removes a computer from the account, with this device's pairing to it: for a desktop that is
+   * gone or was set up again. One that still runs Noyce signed in adds itself back.
+   */
+  async forgetHost(desktopId: string) {
+    const { data: { session } } = await this.deps.supabase.auth.getSession();
+    if (!session) throw new Error('this device is signed out. Sign in again, then retry');
+    const owner = session.user.id;
+    const { error } = await this.deps.supabase.from('spawnt_desktops').delete().eq('user_id', owner).eq('id', desktopId);
+    if (error) throw new Error('the account service refused the change. Try again in a moment');
+    await this.deps.forgetDevice(owner, desktopId).catch(() => undefined);
+    await offlineChatStore.clearScope(owner, desktopId).catch(() => undefined);
+    this.shared.delete(`hosts:${owner}`);
+    this.hosts = this.hosts.filter((h) => h.id !== desktopId);
+    try { if (localStorage.getItem(ACTIVE_HOST_KEY) === desktopId) localStorage.removeItem(ACTIVE_HOST_KEY); } catch { /* storage unavailable */ }
+    if (desktopId === this.desktopId) {
+      this.desktopId = '';
+      this.switchedTo = '';
+      this.reconnect();
+    }
+    this.listeners.forEach((fn) => fn());
   }
 
   private set(state: LinkState, step?: 1 | 2 | 3) {
@@ -493,7 +522,7 @@ export class RemoteLink {
         return;
       }
       if (found === 'paused') {
-        this.reason = `Remote is paused on ${this.desktopName}. Turn on Remote in Noyce on that computer; this connects on its own once it is on.`;
+        this.reason = remoteOffReason(this.desktopName);
         this.set('offline');
         this.retry = setTimeout(() => void this.connect(), 15000);
         return;
@@ -503,7 +532,7 @@ export class RemoteLink {
         const seen = host?.lastSeenAt ? ` It was last seen ${ago(host.lastSeenAt)} ago.` : '';
         this.reason = found === 'away'
           ? `${this.desktopName} is not online.${seen} Open Noyce on it and check it is signed in to your account (Settings, Account); this connects on its own once it is back.`
-          : `Remote is turned off on ${this.desktopName}. Turn it on there in Settings, Devices and phone.`;
+          : remoteOffReason(this.desktopName);
         this.set('offline');
         this.retry = setTimeout(() => void this.connect(), 15000);
         return;

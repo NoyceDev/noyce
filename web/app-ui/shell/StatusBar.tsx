@@ -43,7 +43,9 @@ export function StatusBar({ source, spotify, limits, onOpenInsights, onReport, e
   const [hosts, setHosts] = useState<Host[] | null>(null);
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  const [mediaOn] = usePref('media-controls', true);
+  const [mediaPref] = usePref('media-controls', true);
+  // Media controls are desktop only: a phone or browser over Remote never sees or drives the desktop's playback.
+  const mediaOn = mediaPref && source.kind !== 'account';
 
   useEffect(() => {
     if (!source.desktop) return;
@@ -153,7 +155,7 @@ export function StatusBar({ source, spotify, limits, onOpenInsights, onReport, e
           <button type="button" className="status-more" aria-label={`${more} more ${more === 1 ? 'account' : 'accounts'} with limits. Open Insights for the full list.`} onClick={onOpenInsights}>+{more}</button>
         )}
       </div>
-      <MediaPlayer source={source} spotify={spotify} />
+      {mediaOn && <MediaPlayer source={source} spotify={spotify} />}
       {source.desktop && (
         <div className="status-hosts" ref={box}>
           {onReport && (

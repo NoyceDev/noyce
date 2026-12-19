@@ -682,6 +682,11 @@ async fn heartbeat_publishes_whether_this_computer_accepts_remote() {
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert_eq!(sent[0]["accepting"], enabled, "{sent:?}");
         assert!(sent[0]["last_seen_at"].is_string());
+        // One name for this computer: the host name its own Remote card shows.
+        let host = noyce_platform::hostname();
+        if host != "local" {
+            assert_eq!(sent[0]["name"], host.as_str(), "{sent:?}");
+        }
     }
 
     // An account directory that predates the column still gets its heartbeat.
@@ -695,4 +700,47 @@ async fn heartbeat_publishes_whether_this_computer_accepts_remote() {
     assert_eq!(sent.len(), 2, "{sent:?}");
     assert!(sent[1].get("accepting").is_none(), "{sent:?}");
     assert!(sent[1]["last_seen_at"].is_string());
+}
+
+#[tokio::test]
+async fn without_phone_access_the_heartbeat_never_says_it_accepts() {
+    if !in_temp_home("without_phone_access_the_heartbeat_never_says_it_accepts") {
+        return;
+    }
+    // An older version saved the title-bar switch on without phone access through the account.
+    let owner = "70000000-0000-0000-0000-000000000008";
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+    crate::remote_scope::save_settings(
+        &*db.lock().await,
+        &crate::remote_scope::DesktopRemoteSettings {
+            enabled: true,
+            auto_on_lock: true,
+        },
+    )
+    .expect("toggle");
+    let devices = Arc::new(AccountDevices::default());
+    let (auth, bodies, server) = heartbeat_directory(owner, false).await;
+    devices
+        .poll(&reqwest::Client::new(), &auth, db.clone())
+        .await
+        .expect("poll");
+    server.abort();
+    let sent = bodies.lock().await.clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["accepting"], false, "{sent:?}");
+    assert_eq!(sent[0]["remote_enabled"], false, "{sent:?}");
+    // Without phone access the account gets only the generic name, never the host name.
+    assert!(
+        sent[0]["name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("Desktop ")),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn heartbeat_name_turns_generic_when_phone_access_is_off() {
+    let desktop = "0123456789abcdef0123456789abcdef";
+    assert_eq!(heartbeat_name(false, desktop), "Desktop cdef");
+    assert_eq!(heartbeat_name(true, desktop), desktop_name(desktop));
 }

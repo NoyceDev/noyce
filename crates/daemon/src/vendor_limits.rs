@@ -200,6 +200,9 @@ pub fn view() -> serde_json::Value {
                     "enabled": enabled(source.id),
                     "last_refreshed": last.get(source.id).map(chrono::DateTime::to_rfc3339),
                     "issue": issue(source.id),
+                    "places": places_of(source.id).unwrap_or_default().into_iter().map(|(origin, state, text)| {
+                        serde_json::json!({ "place": noyce_core::quota::place_name(&origin), "state": state, "text": text })
+                    }).collect::<Vec<_>>(),
                     "fallback": source.fallback,
                 })
             })
@@ -375,8 +378,82 @@ pub(crate) fn claude_config_dir() -> PathBuf {
         .unwrap_or_else(|| noyce_platform::user_home_dir().join(".claude"))
 }
 
-/// Host Claude failure from a poll that still stored WSL readings; reported by `record_outcome`.
-static PARTIAL_ISSUE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Each place's `(origin, state, text)` from a provider's last poll. A place nobody used lately
+/// is neutral, so a lapsed sign-in there never marks a provider that reads fine elsewhere.
+type Place = (String, noyce_core::quota::PlaceState, String);
+static PLACES: std::sync::Mutex<std::collections::BTreeMap<String, Vec<Place>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// How long after its agent last wrote there a place still counts as in use.
+const IN_USE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether the agent ran at a place lately: one of `paths` (its sign-in, history or
+/// conversations) changed within [`IN_USE`].
+pub(crate) fn used_lately(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < IN_USE))
+    })
+}
+
+fn claude_activity(dir: &Path) -> Vec<PathBuf> {
+    vec![dir.join(".credentials.json"), dir.join("history.jsonl")]
+}
+
+/// Records `provider`'s places from one poll: `(origin, why it gave no reading, in use)`.
+pub(crate) fn note_places(provider: &str, places: Vec<(String, Option<String>, bool)>) {
+    let places = places
+        .into_iter()
+        .map(|(origin, failure, in_use)| {
+            let state = noyce_core::quota::place_state(failure.as_deref(), in_use);
+            let text = match (state, failure) {
+                (noyce_core::quota::PlaceState::Idle, Some(reason))
+                    if classify_auth_error(&reason).is_some() =>
+                {
+                    format!("Not signed in {}", place_phrase(&origin))
+                }
+                (noyce_core::quota::PlaceState::Idle, _) => {
+                    format!("Not used lately {}", place_phrase(&origin))
+                }
+                (_, failure) => failure.unwrap_or_default(),
+            };
+            (origin, state, text)
+        })
+        .collect();
+    if let Ok(mut map) = PLACES.lock() {
+        map.insert(issue_key(provider).to_owned(), places);
+    }
+}
+
+fn place_phrase(origin: &str) -> String {
+    let on = if origin.is_empty() { "on" } else { "in" };
+    format!("{on} {}", noyce_core::quota::place_name(origin))
+}
+
+fn places_of(provider: &str) -> Option<Vec<Place>> {
+    PLACES.lock().ok()?.get(issue_key(provider)).cloned()
+}
+
+/// Whether a failure at `origin` is the person's to fix: not when nothing there used the agent.
+fn place_matters(provider: &str, origin: &str) -> bool {
+    places_of(provider).is_none_or(|places| {
+        !places
+            .iter()
+            .any(|(o, state, _)| o == origin && *state == noyce_core::quota::PlaceState::Idle)
+    })
+}
+
+/// The provider issue from its places, or `fallback` when this poll recorded none.
+fn issue_from_places(provider: &str, fallback: Option<String>) -> Option<String> {
+    match places_of(provider) {
+        Some(places) => noyce_core::quota::places_issue(
+            source(provider).map_or(provider, |source| source.name),
+            &places,
+        ),
+        None => fallback,
+    }
+}
 
 /// Why each provider's last poll produced no reading; cleared by the next good one.
 static ISSUES: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
@@ -513,6 +590,11 @@ pub(crate) fn clear_provider_state(provider: &str, origin: Option<&str>) {
     {
         last.remove(key);
     }
+    if origin.is_none()
+        && let Ok(mut places) = PLACES.lock()
+    {
+        places.remove(key);
+    }
 }
 
 /// Returns why the opt-in source for quota provider `provider` is not producing fresh readings.
@@ -567,16 +649,26 @@ async fn record_poll_outcome(
             message: reason,
             origin_failures,
         }) => {
-            tracing::warn!("{provider} limits unavailable: {reason}");
-            record_issue(provider, Some(reason.clone()));
+            let issue = issue_from_places(provider, Some(reason.clone()));
+            if issue.is_some() {
+                tracing::warn!("{provider} limits unavailable: {reason}");
+            } else {
+                tracing::debug!("{provider} limits unavailable: {reason}");
+            }
+            record_issue(provider, issue);
             let mut cleared_any = false;
+            // A dead sign-in's old readings go either way; only a place in use gets the warning.
             if let Some(state) = classify_auth_error(&reason) {
-                record_auth_issue(provider, "", state, reason);
+                if place_matters(provider, "") {
+                    record_auth_issue(provider, "", state, reason);
+                }
                 let _ = db.lock().await.clear_quota_snapshots(provider, Some(""));
                 cleared_any = true;
             }
             for (origin, state, msg) in origin_failures {
-                record_auth_issue(provider, &origin, state, msg);
+                if place_matters(provider, &origin) {
+                    record_auth_issue(provider, &origin, state, msg);
+                }
                 let _ = db
                     .lock()
                     .await
@@ -615,7 +707,9 @@ async fn record_poll_outcome(
         }
     }
     for (origin, state, msg) in origin_failures {
-        record_auth_issue(provider, &origin, state, msg);
+        if place_matters(provider, &origin) {
+            record_auth_issue(provider, &origin, state, msg);
+        }
         let _ = db
             .lock()
             .await
@@ -631,8 +725,7 @@ async fn record_poll_outcome(
         if let Ok(mut last) = LAST_OK.lock() {
             last.insert(issue_key(provider).to_owned(), now);
         }
-        let partial = PARTIAL_ISSUE.lock().ok().and_then(|mut p| p.take());
-        record_issue(provider, partial);
+        record_issue(provider, issue_from_places(provider, None));
         crate::changes::notify(&["limits"], Vec::new());
     }
 }
@@ -689,16 +782,24 @@ async fn fetch_claude_detailed(client: &reqwest::Client) -> Result<PollOutcome, 
     let mut wsl = Vec::new();
     let mut origin_failures = Vec::new();
     // reg.exe, wsl.exe and WSL file reads: off the async workers, which answer /health.
-    let dirs = tokio::task::spawn_blocking(move || {
-        wsl_claude_dirs()
+    let (host_used, dirs) = tokio::task::spawn_blocking(move || {
+        let host_used = used_lately(&claude_activity(&claude_config_dir()));
+        let dirs = wsl_claude_dirs()
             .into_iter()
-            .map(|(origin, dir)| (origin, claude_access_token_in(&dir, now_ms)))
-            .collect::<Vec<_>>()
+            .map(|(origin, dir)| {
+                let used = used_lately(&claude_activity(&dir));
+                (origin, used, claude_access_token_in(&dir, now_ms))
+            })
+            .collect::<Vec<_>>();
+        (host_used, dirs)
     })
     .await
     .unwrap_or_default();
-    for (origin, token) in dirs {
-        match fetch_claude_with(client, token).await {
+    let mut places = vec![(String::new(), host.as_ref().err().cloned(), host_used)];
+    for (origin, used, token) in dirs {
+        let result = fetch_claude_with(client, token).await;
+        places.push((origin.clone(), result.as_ref().err().cloned(), used));
+        match result {
             Ok(rows) => wsl.extend(rows.into_iter().map(|mut q| {
                 q.origin.clone_from(&origin);
                 q
@@ -711,6 +812,7 @@ async fn fetch_claude_detailed(client: &reqwest::Client) -> Result<PollOutcome, 
             }
         }
     }
+    note_places("claude", places);
     match host {
         Ok(mut rows) => {
             rows.extend(wsl);
@@ -720,13 +822,10 @@ async fn fetch_claude_detailed(client: &reqwest::Client) -> Result<PollOutcome, 
             })
         }
         Err(error) if !wsl.is_empty() => {
-            // WSL readings still count, but the host's problem stays visible as the issue.
-            tracing::warn!("claude limits unavailable: {error}");
+            // WSL readings still count; the host's problem is its own place's state.
+            tracing::debug!("claude limits on this computer unavailable: {error}");
             if let Some(state) = classify_auth_error(&error) {
                 origin_failures.push((String::new(), state, error.clone()));
-            }
-            if let Ok(mut partial) = PARTIAL_ISSUE.lock() {
-                *partial = Some(error);
             }
             Ok(PollOutcome {
                 snapshots: wsl,
@@ -921,10 +1020,14 @@ async fn fetch_codex(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, Str
     Ok(rows)
 }
 
+fn gemini_home() -> PathBuf {
+    noyce_core::env::user_dir("GEMINI_HOME")
+        .unwrap_or_else(|| noyce_platform::user_home_dir().join(".gemini"))
+}
+
 /// Asks a running Antigravity language server (loopback only) for per-model quota.
 async fn fetch_antigravity() -> Result<Vec<QuotaSnapshot>, String> {
-    let gemini = noyce_core::env::user_dir("GEMINI_HOME")
-        .unwrap_or_else(|| noyce_platform::user_home_dir().join(".gemini"));
+    let gemini = gemini_home();
     let mut hubs: Vec<_> = ["antigravity", "antigravity-cli"]
         .into_iter()
         .flat_map(|name| {
@@ -1006,8 +1109,47 @@ async fn check_detailed(provider: &str) -> Result<PollOutcome, PollFailure> {
     })?;
     match provider {
         "claude" => fetch_claude_detailed(&client).await,
-        "codex" => fetch_codex(&client)
-            .await
+        "codex" => {
+            let rows = fetch_codex(&client).await;
+            let used = used_lately(&[
+                codex_home().join("history.jsonl"),
+                codex_home().join("auth.json"),
+            ]);
+            note_places(
+                "codex",
+                vec![(String::new(), rows.as_ref().err().cloned(), used)],
+            );
+            rows
+        }
+        .map(|snapshots| PollOutcome {
+            snapshots,
+            origin_failures: Vec::new(),
+        })
+        .map_err(|message| PollFailure {
+            message,
+            origin_failures: Vec::new(),
+        }),
+        "antigravity" => {
+            {
+                let host = crate::agy_usage::fallback(fetch_antigravity().await).await;
+                let distros = crate::agy_usage::wsl().await;
+                let mut places = vec![(
+                    String::new(),
+                    host.as_ref().err().cloned(),
+                    used_lately(&crate::agy_usage::activity(&gemini_home())),
+                )];
+                places.extend(distros.iter().map(|(origin, used, rows)| {
+                    (origin.clone(), rows.as_ref().err().cloned(), *used)
+                }));
+                note_places("antigravity", places);
+                crate::agy_usage::merge_origins(
+                    host,
+                    distros
+                        .into_iter()
+                        .map(|(origin, _, rows)| (origin, rows))
+                        .collect(),
+                )
+            }
             .map(|snapshots| PollOutcome {
                 snapshots,
                 origin_failures: Vec::new(),
@@ -1015,17 +1157,8 @@ async fn check_detailed(provider: &str) -> Result<PollOutcome, PollFailure> {
             .map_err(|message| PollFailure {
                 message,
                 origin_failures: Vec::new(),
-            }),
-        "antigravity" => crate::agy_usage::fallback(fetch_antigravity().await)
-            .await
-            .map(|snapshots| PollOutcome {
-                snapshots,
-                origin_failures: Vec::new(),
             })
-            .map_err(|message| PollFailure {
-                message,
-                origin_failures: Vec::new(),
-            }),
+        }
         _ => Err(PollFailure {
             message: format!("unsupported provider {provider}"),
             origin_failures: Vec::new(),
@@ -1120,9 +1253,15 @@ fn auth_status_command(origin: &str) -> std::process::Command {
 /// Renews each signed-in Claude (this computer and running WSL distros) that is close to
 /// expiry, through the official CLI only. Never sends a model request.
 async fn keep_claude_signed_in(refreshers: &mut std::collections::BTreeMap<String, Refresher>) {
-    let targets = tokio::task::spawn_blocking(claude_targets)
-        .await
-        .unwrap_or_default();
+    // A place nobody used lately is left alone: its lapsed sign-in is not retried every minute.
+    let targets = tokio::task::spawn_blocking(|| {
+        claude_targets()
+            .into_iter()
+            .filter(|(_, dir)| used_lately(&claude_activity(dir)))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
     for (origin, dir) in targets {
         let command_origin = origin.clone();
         refreshers
@@ -1161,6 +1300,43 @@ pub(crate) async fn refresh_if_stale(
         }
     }
     refreshed
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn a_lapsed_sign_in_nobody_uses_does_not_mark_a_working_provider() {
+        note_places(
+            "unit-places",
+            vec![
+                (
+                    String::new(),
+                    Some("Claude limits credential expired".into()),
+                    false,
+                ),
+                ("wsl:Ubuntu".into(), None, true),
+            ],
+        );
+        assert_eq!(issue_from_places("unit-places", Some("old".into())), None);
+        assert!(!place_matters("unit-places", ""));
+        assert!(place_matters("unit-places", "wsl:Ubuntu"));
+        let places = places_of("unit-places").expect("places");
+        assert_eq!(places[0].2, "Not signed in on this computer");
+        note_places(
+            "unit-places",
+            vec![("wsl:Ubuntu".into(), Some("HTTP 500".into()), true)],
+        );
+        assert_eq!(
+            issue_from_places("unit-places", None).as_deref(),
+            Some("unit-places in WSL Ubuntu: HTTP 500")
+        );
+        assert_eq!(
+            issue_from_places("unit-unrecorded", Some("x".into())).as_deref(),
+            Some("x")
+        );
+    }
 }
 
 #[cfg(test)]

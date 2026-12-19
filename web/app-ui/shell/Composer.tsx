@@ -6,7 +6,7 @@ import { validateAttachmentFiles } from './sources';
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { onMenuKey } from '../ui/roving';
 import { limitsForOrigin, noLimitsText, originName, originOfDistro } from '../data/limits-origin';
-import { pickerRow, type CatalogAgent, type Model, type ModelCatalog, type Project, type ProviderLimits, type ProviderProfile, type Source } from '../data/source';
+import { agentRows, pickerRow, type CatalogAgent, type Model, type ModelCatalog, type Project, type ProviderLimits, type ProviderProfile, type Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { leftTone, when, reason, shortModelName, claudeAliasLabel, claudeAliasOf, claudeModelName, rememberClaudeModel } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -19,7 +19,7 @@ import { usePluginContributions } from '../data/plugins';
 import { useConnectionRevision } from '../ui/live';
 import { REMOTE_AGENTS } from './RemoteSession';
 import { loadMachines, type Machine } from '../data/machines';
-import type { Target } from '../data/new-chat-place';
+import { recentFolders, type Target } from '../data/new-chat-place';
 import { COMPOSER_HANDOFF, type ComposerHandoff } from '../ui/annotate';
 import { insertQuote } from '../ui/side-chat';
 import { Confirm } from '../ui/Confirm';
@@ -177,7 +177,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   approvals?: { managed?: boolean; onOpenTerminal: () => void; onEndSession: () => void };
   /** Plan mode toggle control rendered inside the composer toolbar when supported. */
   planModeControl?: ReactNode;
-  projects?: Project[];
+  /** Recent folders; null while they load, so the sheet keeps their space instead of saying there are none. */
+  projects?: Project[] | null;
   onProject?: (p: Project) => void;
   /** Opens the folder browser. */
   onBrowse?: () => void;
@@ -234,7 +235,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const [menu, setMenu] = useState<'agent' | 'limits' | 'folder' | 'options' | 'later' | 'effort' | 'profile' | 'dictate' | 'approvals' | null>(null);
+  const [menu, setMenu] = useState<'agent' | 'limits' | 'folder' | 'options' | 'later' | 'effort' | 'profile' | 'dictate' | 'approvals' | 'more' | null>(null);
+  const moreTrigger = useRef<HTMLButtonElement>(null);
   const [focused, setFocused] = useState(false);
   const [trust, setTrust] = useState<TrustState | null>(null);
   const [dictModel, setDictModel] = useState('whisper-tiny-en');
@@ -308,7 +310,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // A machine over SSH reports no limits: say nothing in the chip rather than the same note every time.
   const currentLeft = current ? leftText(current, model) : agentCard && !target?.ssh ? noLimitsText(agentCard.name, runWhere) : null;
   // One agent row per provider; extra accounts show only in the limits popover.
-  const agentCards = (limits || []).filter((p, i, all) => all.findIndex((q) => q.provider === p.provider) === i);
+  const agentCards = agentRows(limits, target?.ssh ? null : catalogAgents);
   // Only agents whose CLI is where the chat runs; an existing chat keeps its own, disabled with the reason.
   const rowOf = (key: string) => pickerRow(target?.ssh ? target.ssh.agents?.includes(key) : catalogAgents?.[key]?.installed, key === agent, Boolean(sessionId));
   const shownCards = agentCards.filter((card) => rowOf(card.provider) !== 'hidden');
@@ -343,7 +345,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   }, [catalogAgents, agent]);
   // The step after an install, in the same words in the setup card and under More agents.
   const installHow = target?.ssh
-    ? `Run an install command on ${target.label}, then press Test for that machine in Settings, Machines.`
+    ? `Settings, Machines lists the install command for each agent on ${target.label}. Install one there, then press Test for that machine.`
     : `Run an install command in ${target?.distro ? `a ${target.label} terminal` : 'a terminal'}, then refresh.`;
   const installNote = (role?: 'menuitem') => noAgentFound && (
     <>
@@ -363,7 +365,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     || (agent === 'claude-code' && claudeAliasOf(model) ? models.find((m) => m.agent === agent && m.id === claudeAliasOf(model) && !/\d/.test(m.name.replace(/\(1M context\)/i, ''))) : null)
     || null;
   const modelLabel = (m: Model) => (m.agent === 'claude-code' ? claudeAliasLabel(m.id, m.name) : m.name);
-  const agentDisplayName = agentCard?.name || pluginAgents.find((a) => a.agent === agent)?.label || genericClis?.find((g) => terminalId(g) === agent)?.label || 'Choose an agent';
+  const agentDisplayName = agentCard?.name || agentCards.find((c) => c.provider === agent)?.name || pluginAgents.find((a) => a.agent === agent)?.label || genericClis?.find((g) => terminalId(g) === agent)?.label || 'Choose an agent';
   const modelDisplayName = (currentModel ? modelLabel(currentModel) : '') || claudeModelName(model) || model || '';
   const connectionRevision = useConnectionRevision(source.connection);
   // A profile added or removed anywhere shows in the picker at once.
@@ -754,6 +756,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
   // Files of the send in flight: they leave the box at once, but Cancel stays until they are up.
   const [uploading, setUploading] = useState(false);
+  const showSchedule = Boolean(canSchedule && (compact || text.trim()));
+  // In a narrow composer the less used controls fold into one More menu, so Send always fits.
+  const foldExtras = [compactAvailable, dictAvailable, showSchedule].filter(Boolean).length > 1 ? ' bar-extra' : '';
   const canSendNow = Boolean(sessionId && source.sendWithReceipt && (running || hasQueued) && (text.trim() || files.length) && !/^[!/$]/.test(text.trimStart()));
   const send = async (dueAt?: number, sendNow = false) => {
     if (busy || sending || disabled || (sendBlocked && !dueAt)) return;
@@ -855,13 +860,14 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {shownCards.map((card) => {
             const p = limitsForOrigin(limits, card.provider, runOrigin);
             const missing = rowOf(card.provider) === 'disabled';
-            const sub = missing ? (target?.ssh ? `Not found on ${target?.label}` : 'Not installed') : p ? leftText(p) : noLimitsText(card.name, runWhere);
+            const signedOut = target?.ssh?.signedOut?.includes(card.provider) ? `Not signed in on ${target?.label}` : '';
+            const sub = missing ? (target?.ssh ? `Not found on ${target?.label}` : 'Not installed') : signedOut || (p ? leftText(p) : noLimitsText(card.name, runWhere));
             return (
             <button key={card.provider} type="button" role="menuitemradio" aria-checked={card.provider === agent} className="menu-item" data-active={card.provider === agent} disabled={missing}
               aria-describedby={card.provider === agent && modelNotes[agent] && !models.some((m) => m.agent === agent) ? `${slashId}-agent-note` : undefined}
               title={missing ? (target?.ssh ? `Install it on ${target?.label}, then press Test for that machine in Settings, Machines.` : catalogAgents?.[card.provider]?.message) : undefined} onClick={() => { onAgent(card.provider, null); if (card.provider === agent) setMenu(null); }}>
               <span className="grow">{card.name}{p?.plan && <span className="sub"> {p.plan}</span>}</span>
-              {sub && <span className={`sub left ${leftTone(p?.headline?.leftPct ?? null)}`} title={sub}>{missing || /% left$/.test(sub) ? sub : 'No reading yet'}</span>}
+              {sub && <span className={`sub left ${leftTone(p?.headline?.leftPct ?? null)}`} title={sub}>{missing || signedOut || /% left$/.test(sub) ? sub : 'No reading yet'}</span>}
               <span style={{ width: 16, color: 'var(--accent)' }}>{card.provider === agent && !model && <Icon name="check" />}</span>
             </button>
             );
@@ -911,6 +917,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                     title={`Runs ${a.cli} on ${target.label}. Your first message is typed into it once it starts.`}
                     onClick={() => { onAgent(a.agent, null); setMenu(null); }}>
                     <span className="grow ellipsis">{a.name}</span>
+                    {target.ssh?.signedOut?.includes(a.agent) && <span className="sub left">Not signed in on {target.label}</span>}
                     <span style={{ width: 16, color: 'var(--accent)' }}>{agent === a.agent && <Icon name="check" />}</span>
                   </button>
                 ))}
@@ -989,7 +996,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         </div>
       )}
       {menu === 'folder' && (() => {
-        const recentProjects = projects.filter((p) => !p.archived).slice(0, 8);
+        const recentProjects = recentFolders(projects ?? []);
         return (
           <div data-popover className="menu folder-menu-pop" style={{ ...menuStyle, width: 320, maxWidth: 'calc(100vw - 32px)' }} onKeyDown={menuKeys}>
             <div className="label menu-head"><span className="grow">Folder</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => setMenu(null)}><Icon name="close" size={16} /></button></div>
@@ -998,10 +1005,12 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               {target?.ssh && <div className="foot">{recentProjects.length > 0
                 ? `Folders on ${target.label} that chats used before. For another folder there, change the machine's folder in Settings, Machines.`
                 : `On ${target.label} the agent runs in ${target.ssh.folder}, the folder saved for that machine. To use another folder, change it in Settings, Machines.`}</div>}
-              {!target?.ssh && recentProjects.length === 0 && <div className="foot">No recent project folders.</div>}
-              {recentProjects.map((p) => (
+              {projects === null
+                ? <div className="folder-loading" role="status"><span className="sr-only">Loading recent folders</span>{[0, 1, 2].map((i) => <span key={i} className="sk" aria-hidden="true" />)}</div>
+                : !target?.ssh && recentProjects.length === 0 && <div className="foot">No recent project folders.</div>}
+              {recentProjects.map(({ project: p, hint }) => (
                 <button key={p.folder} type="button" role="menuitemradio" aria-checked={!repo && p.folder === project} className="menu-item" data-active={!repo && p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
-                  <Icon name="folder" /><span className="grow ellipsis">{p.name}</span>
+                  <Icon name="folder" /><span className="grow ellipsis">{p.name}{hint && <span className="faint"> {hint}</span>}</span>
                 </button>
               ))}
             </div>
@@ -1024,7 +1033,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               // A saved machine that cannot take a chat now stays listed with its status and the reason.
               <button key={m.id} type="button" role="menuitemradio" aria-checked={target?.ssh?.id === m.id} aria-disabled={m.blocked ? true : undefined} className="menu-item machine-item" data-active={target?.ssh?.id === m.id} title={`${m.address}:${m.folder}`}
                 aria-describedby={m.blocked ? `${machineIds}-why-${m.id}` : undefined}
-                onClick={() => { if (m.blocked) return; onTarget?.({ distro: null, label: m.name, ssh: { id: m.id, folder: m.folder || '', agents: m.agents } }); setMenu(null); }}>
+                onClick={() => { if (m.blocked) return; onTarget?.({ distro: null, label: m.name, ssh: { id: m.id, folder: m.folder || '', agents: m.agents, signedOut: m.signedOut } }); setMenu(null); }}>
                 <Icon name={m.status === 'offline' ? 'wifi-off' : 'server'} />
                 <span className="grow">
                   <span className="ellipsis">{m.name}</span>
@@ -1041,12 +1050,14 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       })()}
 
       {menu === 'later' && (
-        <form data-popover className="menu" role="dialog" aria-label="Send later" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 280, maxWidth: 'calc(100vw - 32px)', padding: 12 }} onSubmit={(e) => { e.preventDefault(); const t = Date.parse(later); if (t > Date.now()) send(Math.floor(t / 1000)); }}>
-          <div className="label menu-head" style={{ padding: 0 }}><span className="grow">Send later</span><button type="button" className="menu-close" aria-label="Close" onClick={() => setMenu(null)}><Icon name="close" size={16} /></button></div>
-          <label htmlFor="send-later" className="label" style={{ padding: 0 }}>Send at</label>
-          <input id="send-later" type="datetime-local" value={later} onChange={(e) => setLater(e.target.value)} style={{ width: '100%', margin: '8px 0' }} />
-          <button type="submit" className="btn primary" style={{ width: '100%' }} disabled={!text.trim() || !(Date.parse(later) > Date.now())}>Schedule message</button>
-        </form>
+        <div data-popover className="menu" role="dialog" aria-label="Send later" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 280, maxWidth: 'calc(100vw - 32px)', padding: 12 }}>
+          <form onSubmit={(e) => { e.preventDefault(); const t = Date.parse(later); if (t > Date.now()) send(Math.floor(t / 1000)); }}>
+            <div className="label menu-head" style={{ padding: 0 }}><span className="grow">Send later</span><button type="button" className="menu-close" aria-label="Close" onClick={() => setMenu(null)}><Icon name="close" size={16} /></button></div>
+            <label htmlFor="send-later" className="label" style={{ padding: 0 }}>Send at</label>
+            <input id="send-later" type="datetime-local" value={later} onChange={(e) => setLater(e.target.value)} style={{ width: '100%', margin: '8px 0' }} />
+            <button type="submit" className="btn primary" style={{ width: '100%' }} disabled={!text.trim() || !(Date.parse(later) > Date.now())}>Schedule message</button>
+          </form>
+        </div>
       )}
 
       {menu === 'approvals' && approvals && (
@@ -1144,7 +1155,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           // One chip for where the chat starts: the folder (or repository) and, away from this computer, where it lives.
           const place = target?.label || 'This computer';
           const away = Boolean(target?.distro || target?.ssh);
-          const shown = repo || projects.find((p) => p.folder === project)?.name || (project ? project.split(/[\\/]/).filter(Boolean).pop() : 'Choose a folder');
+          const shown = repo || projects?.find((p) => p.folder === project)?.name || (project ? project.split(/[\\/]/).filter(Boolean).pop() : 'Choose a folder');
           return (
             <div className="chips">
               <button type="button" ref={folderTrigger} className="chip" aria-haspopup="menu" aria-expanded={menu === 'folder'} aria-label={`${repo ? 'Repository' : 'Folder'}: ${shown} on ${place}`}
@@ -1285,7 +1296,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               <Icon name="chevronDown" size={14} />
             </button>
           )}
-          {compactAvailable && <button type="button" className="icon-btn" ref={compactTrigger}
+          {compactAvailable && <button type="button" className={`icon-btn${foldExtras}`} ref={compactTrigger}
             aria-label="Compact context" title={compactReason || 'Compact context'} disabled={compactBlocked}
             onClick={() => setCompactConfirm(true)}><Icon name="compact" size={17} /></button>}
           {levels.length > 0 && <button type="button" className="model-btn effort-btn" ref={effortTrigger}
@@ -1347,7 +1358,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           </div>}
           {planModeControl}
           <span className="grow" />
-          {dictAvailable && <button type="button" className="btn sm dictate-btn" aria-haspopup="dialog" aria-expanded={menu === 'dictate'}
+          {dictAvailable && <button type="button" className={`btn sm dictate-btn${foldExtras}`} aria-haspopup="dialog" aria-expanded={menu === 'dictate'}
             aria-label={dictRecording ? 'Recording...' : 'Dictate'} onClick={() => setMenu(menu === 'dictate' ? null : 'dictate')}>
             <Icon name="mic" size={16} /><span className="dictate-label">{dictRecording ? 'Recording...' : 'Dictate'}</span>
           </button>}
@@ -1400,8 +1411,16 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               {(trust?.level === 'edits' || trust?.level === 'full') && <span className="trust-dot" aria-hidden="true" />}
             </button>
           )}
-          {canSchedule && (compact || text.trim()) && (
-            <button type="button" className="icon-btn schedule-btn" aria-label="Send later" aria-haspopup="dialog" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>
+          {foldExtras && <button type="button" className="icon-btn bar-more" ref={moreTrigger} aria-label="More actions"
+            aria-haspopup="menu" aria-expanded={menu === 'more'} onClick={() => setMenu(menu === 'more' ? null : 'more')}><Icon name="more" size={17} /></button>}
+          {menu === 'more' && <div data-popover role="menu" aria-label="More actions" className="menu" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 220, maxWidth: 'calc(100vw - 32px)' }}>
+            {compactAvailable && <button type="button" role="menuitem" className="menu-item" disabled={compactBlocked} title={compactReason || undefined}
+              onClick={() => { setMenu(null); setCompactConfirm(true); }}><Icon name="compact" size={16} /><span className="grow">Compact context</span></button>}
+            {dictAvailable && <button type="button" role="menuitem" className="menu-item" onClick={() => setMenu('dictate')}><Icon name="mic" size={16} /><span className="grow">Dictate</span></button>}
+            {showSchedule && <button type="button" role="menuitem" className="menu-item" onClick={() => setMenu('later')}><Icon name="clock" size={16} /><span className="grow">Send later</span></button>}
+          </div>}
+          {showSchedule && (
+            <button type="button" className={`icon-btn schedule-btn${foldExtras}`} aria-label="Send later" aria-haspopup="dialog" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>
           )}
           {sending && uploading && (
             <button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button>
@@ -1439,7 +1458,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         body="Ask the agent to summarize its context. This can use your agent quota. Noyce keeps your conversation history."
         action="Compact now" disabled={compactBlocked}
         onConfirm={compactContext}
-        onCancel={() => { setCompactConfirm(false); compactTrigger.current?.focus(); }} />}
+        onCancel={() => { setCompactConfirm(false); (compactTrigger.current?.checkVisibility() ? compactTrigger : moreTrigger).current?.focus(); }} />}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 // Home: a greeting, at most two ways to pick up where you left off, and the message box. The folder
 // and agent come preselected; every other choice is one click away in the box (issue #709).
-import { foldersFor, pickFolder, pickTarget, placeBlock, projectsChanged, seedPlace, settlePlace, stoppedDistro, type Distro, type NewChatPlace, type Place } from '../data/new-chat-place';
+import { browseStart, foldersFor, pickFolder, pickTarget, placeBlock, projectsChanged, seedPlace, settlePlace, stoppedDistro, type Distro, type NewChatPlace, type Place } from '../data/new-chat-place';
 import { loadMachines, type Machine } from '../data/machines';
 import { Select, SelectOption } from '../ui/Select';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
@@ -20,10 +20,6 @@ import type { TrustState } from '../ui/project-trust';
 
 const AGENT_NAMES: Record<string, string> = Object.fromEntries(REMOTE_AGENTS.map((a) => [a.agent, a.name]));
 
-/** The Windows share root of a WSL distribution, where Browse starts while that distro is chosen. */
-function wslRoot(distro: string): string {
-  return `\\\\wsl.localhost\\${distro}\\`;
-}
 
 import type { InitialLaunch } from './new-chat-seed';
 
@@ -43,6 +39,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   onCompare?: (a: string, b: string) => void;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
   // Where the chat runs and the folder it starts in move together: a folder brings its place
   // (this computer, a WSL distro or an SSH machine) and a new place brings its own folder.
   // A chat asked for in a project is the person's choice: it stays even if its place cannot take one.
@@ -92,17 +89,19 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       const active = list.filter((p) => !p.archived);
       setProjects(active);
       setPlace((p) => projectsChanged(p, active, lists.current.distros, lists.current.machines));
-    }).catch(() => undefined);
+    }).catch(() => undefined).finally(() => setProjectsLoaded(true));
   }, [source, projectsHeard]);
 
   const [model, setModel] = useState<string | null>(null);
-  // On a machine without the picked agent, switch to one its last Test found.
+  // On a machine without the picked agent signed in, switch to one its last Test found (signed-in ones come first).
   const machineAgents = target.ssh?.agents?.join() ?? '';
+  const signedOut = target.ssh?.signedOut?.join() ?? '';
   useEffect(() => {
     const found = machineAgents ? machineAgents.split(',') : [];
-    if (found[0] && !found.includes(agent)) { onAgent(found[0]); setModel(null); }
+    const out = signedOut ? signedOut.split(',') : [];
+    if (found[0] && (!found.includes(agent) || (out.includes(agent) && !out.includes(found[0])))) { onAgent(found[0]); setModel(null); }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the machine or what it has changes
-  }, [machineAgents]);
+  }, [machineAgents, signedOut]);
   const [compareWith, setCompareWithState] = useState('');
   // The second agent's own model, thinking effort and account profile: the first agent's
   // choices belong to another provider, so they cannot carry over.
@@ -492,7 +491,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           options={startFrom === 'folder' ? options : undefined}
           optionsLabel={startFrom !== 'folder' ? '' : compareWith ? `Compare with ${compareName}` : worktree ? 'Isolate in worktree' : ''}
           project={startFrom === 'repo' ? null : folder?.folder ?? (target.ssh ? target.ssh.folder : null)}
-          projects={foldersFor(projects, target)}
+          projects={projectsLoaded ? foldersFor(projects, target) : null}
           onProject={chooseFolder}
           onBrowse={target.ssh ? undefined : () => {
             if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && useFolder(path)).catch((e: Error) => setError(`Could not open the folder picker: ${reason(e, 'no answer')}. Type the folder instead.`));
@@ -530,7 +529,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           onCancel={() => setNoTmux(null)} onConfirm={() => { const { text, files, folder: there } = noTmux; setNoTmux(null); void startRemote(text, false, files, there); }} />}
         {trustAsk && <ProjectTrustDialog source={source} folder={trustAsk.folder} name={trustAsk.name} mode="first" initial={trustAsk.state}
           onCancel={() => { trustAsk.resolve(false); setTrustAsk(null); }} onDone={() => { trustAsk.resolve(true); setTrustAsk(null); }} />}
-        {browsing && <FolderBrowser source={source} start={target.distro ? wslRoot(target.distro) : undefined} onClose={() => setBrowsing(false)} onPick={(path) => { useFolder(path); setBrowsing(false); }} />}
+        {browsing && <FolderBrowser source={source} start={browseStart(source.kind, target.distro)} onClose={() => setBrowsing(false)} onPick={(path) => { useFolder(path); setBrowsing(false); }} />}
       </div>
     </main>
   );

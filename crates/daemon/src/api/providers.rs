@@ -186,25 +186,27 @@ pub(super) fn provider_display_name(slug: &str) -> String {
 }
 
 fn claude_statusline_enabled() -> bool {
-    if noyce_platform::noyce_home()
-        .join(noyce_ingest::CLAUDE_LIMITS_FILE)
-        .is_file()
-    {
-        return true;
-    }
-    let settings_path = crate::vendor_limits::claude_config_dir().join("settings.json");
-    let Ok(bytes) = std::fs::read(settings_path) else {
-        return false;
-    };
-    let Ok(settings) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
-    settings
-        .pointer("/statusLine/command")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|cmd| {
-            noyce_core::integration::is_own_status_line(cmd) && cmd.ends_with(" statusline")
-        })
+    claude_statusline_enabled_in(
+        &noyce_platform::noyce_home(),
+        &crate::vendor_limits::claude_config_dir(),
+    )
+}
+
+/// Whether Noyce's status line feeds Claude limits: a reading was received or the status line
+/// is installed, and its program has not moved (a moved one fails and never sends another).
+fn claude_statusline_enabled_in(
+    noyce_home: &std::path::Path,
+    claude_dir: &std::path::Path,
+) -> bool {
+    let check = crate::doctor::check_claude_integration(claude_dir, None);
+    let installed = check
+        .details
+        .as_ref()
+        .and_then(|d| d.get("status_line_installed"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    !crate::doctor::check_moved(&check)
+        && (installed || noyce_home.join(noyce_ingest::CLAUDE_LIMITS_FILE).is_file())
 }
 
 fn resolve_live_auth(
@@ -655,6 +657,32 @@ pub(super) async fn providers_overview_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_line_whose_noyce_moved_is_not_a_limits_source() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (home, claude) = (dir.path().join("home"), dir.path().join("claude"));
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&claude).expect("claude");
+        let program = dir.path().join("noyce");
+        std::fs::write(&program, "").expect("program");
+        let write = |program: &std::path::Path| {
+            let command = format!("\"{}\" statusline", program.display());
+            std::fs::write(
+                claude.join("settings.json"),
+                serde_json::json!({"statusLine": {"type": "command", "command": command}})
+                    .to_string(),
+            )
+            .expect("settings");
+        };
+        assert!(!claude_statusline_enabled_in(&home, &claude));
+        write(&program);
+        assert!(claude_statusline_enabled_in(&home, &claude));
+        // An old reading does not keep a moved status line counted as on.
+        std::fs::write(home.join(noyce_ingest::CLAUDE_LIMITS_FILE), "{}").expect("reading");
+        write(&dir.path().join("gone").join("noyce"));
+        assert!(!claude_statusline_enabled_in(&home, &claude));
+    }
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use noyce_store::Database;

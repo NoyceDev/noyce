@@ -137,8 +137,10 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
         followUps.current = AFTER_CHANGE_MS.map((ms) => window.setTimeout(() => void send(), ms));
       }
     } catch (e) {
-      if (mine !== latest.current) return;
+      // A caller showing its own error hears of the failure even when a newer read has started,
+      // so a failed change is never announced as done.
       if (own) throw e;
+      if (mine !== latest.current) return;
       if (e instanceof CommandError && e.message === UNSUPPORTED) { setUnsupported(true); return; }
       if (!acting && changeFailed.current) return;
       changeFailed.current = acting;

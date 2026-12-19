@@ -624,20 +624,24 @@ fn sync_antigravity_file(path: &Path, command: Option<&str>) {
     }
 }
 
-/// The Antigravity config an agent working in `repo` reads: the user's home, or for a WSL
-/// workspace the distro home that holds it (`/home/<user>` or `/root`).
-fn antigravity_config_for(repo: &Path) -> Option<PathBuf> {
+/// The home folder of an agent working in `repo`: the user's, or for a WSL workspace the distro
+/// home that holds it (`/home/<user>` or `/root`).
+fn launch_home(repo: &Path) -> Option<PathBuf> {
     let Some((distro, cwd)) = crate::wsl::target(repo) else {
-        return Some(antigravity_config(&noyce_platform::user_home_dir()));
+        return Some(noyce_platform::user_home_dir());
     };
     let share = noyce_platform::wsl::distro_share(&distro);
     let mut parts = cwd.split('/').filter(|part| !part.is_empty());
-    let home = match parts.next() {
-        Some("home") => share.join("home").join(parts.next()?),
-        Some("root") => share.join("root"),
-        _ => return None,
-    };
-    Some(antigravity_config(&home))
+    match parts.next() {
+        Some("home") => Some(share.join("home").join(parts.next()?)),
+        Some("root") => Some(share.join("root")),
+        _ => None,
+    }
+}
+
+/// The Antigravity config an agent working in `repo` reads.
+fn antigravity_config_for(repo: &Path) -> Option<PathBuf> {
+    launch_home(repo).map(|home| antigravity_config(&home))
 }
 
 /// Keeps Noyce's entry in the Antigravity config for a launch in `repo` in step with the
@@ -811,17 +815,68 @@ pub fn hook_settings_path(home: &Path, session_id: &str) -> std::path::PathBuf {
     home.join("agent-hooks").join(format!("{session_id}.json"))
 }
 
-/// Claude settings holding only Noyce's `PermissionRequest` hook running `command`. Passed
-/// with `--settings` for one launch; the person's own Claude settings are never written.
+/// Claude settings holding Noyce's `PermissionRequest` hook running `command`, plus its limits
+/// `status_line` when there is one. Passed with `--settings` for one launch; the person's own
+/// Claude settings are never written.
 #[must_use]
-pub fn hook_settings(command: &str) -> Value {
-    json!({"hooks": {"PermissionRequest": [{"hooks": [{
+pub fn hook_settings(command: &str, status_line: Option<&str>) -> Value {
+    let mut settings = json!({"hooks": {"PermissionRequest": [{"hooks": [{
         "type": "command",
         "command": command,
         "args": ["hook", LAUNCH_HOOK_ARG],
         "timeout": noyce_core::approval::HOOK_TIMEOUT_SECS,
         "onFailure": "continue",
-    }]}]}})
+    }]}]}});
+    if let Some(line) = status_line {
+        settings["statusLine"] = json!({"type": "command", "command": line});
+    }
+    settings
+}
+
+/// Noyce's limits status line for a Claude launch in `repo` running `command`, when neither the
+/// user's Claude settings in `user_dir` nor the project's set one of their own. Settings Noyce
+/// cannot read count as set, and a program in a folder that goes away gets none.
+fn status_line_for(
+    repo: &Path,
+    user_dir: &Path,
+    command: &str,
+    origin: Option<&str>,
+) -> Option<String> {
+    if noyce_core::integration::is_transient_program(command) {
+        return None;
+    }
+    let project = repo.join(".claude");
+    let mut settings = Vec::new();
+    for path in [
+        user_dir.join("settings.json"),
+        project.join("settings.json"),
+        project.join("settings.local.json"),
+    ] {
+        match std::fs::read(&path) {
+            Ok(bytes) => settings.push(serde_json::from_slice(&bytes).ok()?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    noyce_core::integration::launch_status_line(&settings, command, origin)
+}
+
+/// [`status_line_for`] with the Claude settings of the place `repo` is in: this computer's
+/// (`CLAUDE_CONFIG_DIR`, else `~/.claude`) or a WSL distro's, whose readings are tagged with it.
+fn launch_status_line(repo: &Path, command: &str) -> Option<String> {
+    match crate::wsl::target(repo) {
+        Some((distro, _)) => {
+            let origin = format!("wsl:{distro}");
+            noyce_core::wsl::valid_origin(&origin).then_some(())?;
+            let user_dir = launch_home(repo)?.join(".claude");
+            status_line_for(repo, &user_dir, command, Some(&origin))
+        }
+        None => {
+            let user_dir = noyce_core::env::user_dir("CLAUDE_CONFIG_DIR")
+                .unwrap_or_else(|| noyce_platform::user_home_dir().join(".claude"));
+            status_line_for(repo, &user_dir, command, None)
+        }
+    }
 }
 
 /// Variable set on a Claude process whose launch carries Noyce's approval hook. An
@@ -877,7 +932,12 @@ pub(crate) fn prepare_approval_hook(session_id: &str, repo: &Path, agent: &str) 
         .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
         && noyce_platform::write_private_file(
             &path,
-            hook_settings(&server.command).to_string().as_bytes(),
+            hook_settings(
+                &server.command,
+                launch_status_line(repo, &server.command).as_deref(),
+            )
+            .to_string()
+            .as_bytes(),
         )
         .is_ok();
     if !written {
@@ -1253,7 +1313,8 @@ mod tests {
 
     #[test]
     fn launch_hook_settings_hold_only_the_marked_permission_hook() {
-        let settings = hook_settings(r"C:\N\noyce-hook.exe");
+        let settings = hook_settings(r"C:\N\noyce-hook.exe", None);
+        assert!(settings.get("statusLine").is_none());
         let hooks = settings["hooks"].as_object().expect("hooks");
         assert_eq!(hooks.len(), 1);
         let handler = &settings["hooks"]["PermissionRequest"][0]["hooks"][0];
@@ -1266,6 +1327,38 @@ mod tests {
             hook_settings_path(home, "host-1"),
             home.join("agent-hooks").join("host-1.json")
         );
+    }
+
+    #[test]
+    fn launch_status_line_is_passed_only_when_the_place_sets_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (user, repo) = (dir.path().join("user"), dir.path().join("repo"));
+        std::fs::create_dir_all(&user).expect("user");
+        std::fs::create_dir_all(repo.join(".claude")).expect("repo");
+        let program = "/opt/noyce/bin/noyce";
+        assert_eq!(
+            status_line_for(&repo, &user, program, Some("wsl:Ubuntu")).as_deref(),
+            Some("\"/opt/noyce/bin/noyce\" statusline --origin wsl:Ubuntu")
+        );
+        let line = status_line_for(&repo, &user, program, None);
+        assert_eq!(line.as_deref(), Some("\"/opt/noyce/bin/noyce\" statusline"));
+        let settings = hook_settings(program, line.as_deref());
+        assert_eq!(
+            settings["statusLine"]["command"],
+            line.as_deref().unwrap_or("")
+        );
+        // A temporary Noyce folder never ends up in a launch.
+        assert!(status_line_for(&repo, &user, "/tmp/.mount_N/noyce", None).is_none());
+        // The project's own status line is never hidden.
+        let custom = r#"{"statusLine":{"type":"command","command":"my-line"}}"#;
+        std::fs::write(repo.join(".claude").join("settings.local.json"), custom).expect("local");
+        assert!(status_line_for(&repo, &user, program, None).is_none());
+        std::fs::remove_file(repo.join(".claude").join("settings.local.json")).expect("rm");
+        // Nor the user's; and settings Noyce cannot read count as set.
+        std::fs::write(user.join("settings.json"), custom).expect("user");
+        assert!(status_line_for(&repo, &user, program, None).is_none());
+        std::fs::write(user.join("settings.json"), "{bad").expect("bad");
+        assert!(status_line_for(&repo, &user, program, None).is_none());
     }
 
     #[test]

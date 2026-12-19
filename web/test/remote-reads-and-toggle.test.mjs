@@ -1,5 +1,5 @@
 // Queue and change reads that fail are errors, not empty lists; the Remote switch only shows what
-// the computer confirmed; a computer whose own Remote switch is off reads as paused.
+// the computer confirmed; a computer whose Remote switch is off says where to turn it on.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { register } from 'node:module';
@@ -9,6 +9,7 @@ const { LocalSource } = await import(new URL('../app-ui/data/local.ts', import.m
 const { ReadFailure } = await import(new URL('../app-ui/data/source.ts', import.meta.url));
 const { remoteToggleRunner, remoteToggleError } = await import(new URL('../app-ui/ui/remote-toggle.ts', import.meta.url));
 const { hostPaused, hostSwitchRows } = await import(new URL('../app-ui/data/host-selection.ts', import.meta.url));
+const { remoteOffReason } = await import(new URL('../app-ui/data/remote.ts', import.meta.url));
 
 const realFetch = globalThis.fetch;
 const answer = (status, body) => async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -63,12 +64,19 @@ test('rapid Remote switch taps send one change at a time', async () => {
   assert.equal(runner.busy, false);
 });
 
-test('a computer whose own Remote switch is off reads as paused, not online', () => {
+test('a computer whose Remote switch is off reads as off, not online', () => {
   const host = (id, accepting) => ({ id, name: id, lastSeenAt: '', online: true, remoteEnabled: true, accepting });
   assert.equal(hostPaused(host('a', false)), true);
   assert.equal(hostPaused(host('a', null)), false);
   assert.equal(hostPaused(host('a', true)), false);
   const rows = hostSwitchRows([host('a', false), host('b', true)], 'b', 'ready');
-  assert.equal(rows[0].status, 'Remote paused on this computer');
+  assert.equal(rows[0].status, 'Remote is off');
   assert.equal(rows[1].status, 'Connected');
+});
+
+test('a phone names the exact switch that turns Remote on', () => {
+  assert.equal(
+    remoteOffReason('LAPTOP'),
+    'Remote is off on LAPTOP. On that computer, open Noyce and turn on Settings > Devices and phone > Use this desktop from your phone. This connects on its own once it is on.',
+  );
 });

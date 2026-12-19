@@ -11,6 +11,7 @@ Anthropic Claude Code, OpenAI Codex and Google Antigravity are first-class: Noyc
 - **Tasks and workers.** Pull GitHub, Linear and Jira tasks, run outside agents as workers from the lead chat, and fan out DAG worker plans. Slack can notify you of agent events.
 - **Switch when a limit runs out.** Warns before an agent's usage limit runs out and continues the task in another agent with a local briefing of the goal, changed files and recent activity. Modes: ask first, automatic, or never. The original chat is kept.
 - **See what the agent did.** Chats show the agent's reasoning, its tool steps (grouped, openable) and the screenshots its tools returned. Only a short redacted summary of each step is stored.
+- **Test on a real device.** The Device pane shows an Android phone (USB or Wi-Fi) or an iOS Simulator on a Mac beside the chat. Through the noyce_device MCP tool the agent reads the UI tree, taps, types and checks logs and crashes; install and launch act only on the app you bound.
 - **Approve from your phone.** Pair the Android app or a phone browser to read chats, send instructions and approve or deny agent prompts. Encrypted end to end; approvals are never granted automatically.
 - **Compare two agents.** Give the same request to two agents in separate Git worktrees, compare replies and changed files, keep one and discard the other.
 - **Search every chat.** Local full-text search across Claude Code, Codex and Antigravity history.
@@ -37,6 +38,7 @@ Anthropic Claude Code, OpenAI Codex and Google Antigravity are first-class: Noyc
 - [Model switching](https://noyce.dev/docs/model-switching): how the handoff is built and what carries over.
 - [Approve prompts from your phone](https://noyce.dev/docs/approve-from-phone): pairing, notifications and approvals.
 - [Noyce for Android](https://noyce.dev/docs/android-app): install and pair the app.
+- [Test on devices](https://noyce.dev/docs/devices-and-targets): the Device pane and the noyce_device tool for Android and the iOS Simulator.
 - [Compare two agents](https://noyce.dev/docs/compare-ai-coding-agents): same request, separate worktrees.
 - [Search your chats](https://noyce.dev/docs/search-ai-coding-history): local search across all agents.
 - [Remote access](https://noyce.dev/docs/remote-access) and [prompt from your phone](https://noyce.dev/docs/prompt-from-phone): the encrypted connection.

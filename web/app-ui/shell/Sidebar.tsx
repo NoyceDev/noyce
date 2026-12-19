@@ -7,6 +7,7 @@ import { Confirm } from '../ui/Confirm';
 import { ChatActions } from '../ui/ChatActions';
 import type { DeleteChatOptions, Source } from '../data/source';
 import { emptyChatListText } from '../ui/link-status';
+import { announceChange } from '../data/changes';
 import { dotState } from '../data/activity';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -172,7 +173,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
         <Icon name="plus" size={18} /><span className="nav-label">New chat</span>
       </button>
       <button type="button" className="nav-row" title={collapsed ? "Insights" : undefined} aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
-      <button type="button" className="nav-row" title={collapsed ? "Running" : undefined} aria-label="Running" aria-current={view === 'running' ? 'page' : undefined} onClick={() => onNavigate('running')}><Icon name="activity" size={18} /><span className="nav-label">Running</span></button>
+      <button type="button" className="nav-row" title={collapsed ? "Running" : undefined} aria-label="Running" aria-current={view === 'running' ? 'page' : undefined} onClick={() => onNavigate('running')}><Icon name="running" size={18} /><span className="nav-label">Running</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Browser" : undefined} aria-label="Browser" aria-current={view === 'browser' ? 'page' : undefined} onClick={() => onNavigate('browser')}><Icon name="globe" size={18} /><span className="nav-label">Browser</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
@@ -205,7 +206,11 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
 
       <div className="tree">
         <LoadingState loading={chats === null} what="your chats" compact skeleton={<SkRows n={9} />} />
-        {chats !== null && groups.length === 0 && <p className="empty">{filtering ? 'No chats match these filters.' : emptyChatListText(source.remoteSharing?.()?.unshared ?? 0)}</p>}
+        {chats !== null && groups.length === 0 && (filtering ? <p className="empty">No chats match these filters.</p> : (() => {
+          const sharing = source.remoteSharing?.();
+          return <p className="empty">{emptyChatListText(sharing?.unshared ?? 0, sharing?.failed)}
+            {sharing?.failed && <> <button type="button" className="btn sm outline" onClick={() => announceChange(source, ['chats'])}>Try again</button></>}</p>;
+        })())}
         {groups.slice(0, projectLimit).map((g, i) => {
           const isOpen = open[g.key] ?? (filtering || i < 3);
           const list = expanded[g.key] ? g.chats : g.chats.slice(0, PER_PROJECT);
@@ -225,7 +230,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
                   </span>
                 )}
                 {menuFor === g.key && owner && (
-                  <div className="menu folder-menu" role="menu" aria-label={`More for ${name}`} style={{ right: 4, top: 34, minWidth: 220 }} onKeyDown={onMenuKey}>
+                  <div className="menu folder-menu" role="menu" aria-label={`More for ${name}`} style={{ right: 4, top: 34, minWidth: 220 }} onKeyDown={(e) => onMenuKey(e, () => setMenuFor(null))}>
                     <button type="button" role="menuitem" className="menu-item" onClick={() => { setMenuFor(null); openProjectTrust(trustFolder(owner), owner.name); }}>
                       <Icon name="shield" size={15} /><span className="grow">Project trust...</span>
                     </button>

@@ -69,6 +69,99 @@ async fn fallback_with(
     if current.as_ref().is_ok_and(|rows| !rows.is_empty()) {
         return current;
     }
+    probe(command, deadline).await
+}
+
+/// Files an Antigravity at `gemini` (`~/.gemini`) changes as it is used.
+pub(crate) fn activity(gemini: &std::path::Path) -> Vec<std::path::PathBuf> {
+    ["antigravity-cli", "antigravity"]
+        .into_iter()
+        .map(|surface| gemini.join(surface).join("conversations"))
+        .collect()
+}
+
+/// Each running WSL distro's Antigravity usage through its own `agy`, tagged `wsl:<distro>`.
+/// A distro without a working agy is skipped quietly; each probe is bounded like the host's.
+/// `(origin, used lately, reading)` per distro.
+pub(crate) async fn wsl() -> Vec<(String, bool, Result<Vec<QuotaSnapshot>, String>)> {
+    // wsl.exe, registry and WSL file reads: off the async workers, which answer /health.
+    let commands = tokio::task::spawn_blocking(|| {
+        noyce_platform::wsl::running_distros()
+            .into_iter()
+            .filter_map(|distro| {
+                let geminis: Vec<_> =
+                    noyce_platform::wsl::distro_homes(&noyce_platform::wsl::distro_share(&distro))
+                        .iter()
+                        .map(|home| home.join(".gemini"))
+                        .filter(|gemini| gemini.is_dir())
+                        .collect();
+                if geminis.is_empty() {
+                    return None;
+                }
+                let inner = noyce_pty::LaunchCommand {
+                    executable: "agy".into(),
+                    arguments: Vec::new(),
+                };
+                let wrapped = noyce_pty::wsl::wrap_with_env(&distro, "/tmp", &inner, &[]).ok()?;
+                let used = geminis
+                    .iter()
+                    .any(|gemini| crate::vendor_limits::used_lately(&activity(gemini)));
+                Some((format!("wsl:{distro}"), used, wrapped))
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    let mut out = Vec::new();
+    for (origin, used, wrapped) in commands {
+        let command = || {
+            let mut command = Command::new(&wrapped.executable);
+            command.args(&wrapped.arguments);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt as _;
+                command.creation_flags(0x0800_0000);
+            }
+            command
+        };
+        out.push((origin, used, probe(command, Duration::from_secs(8)).await));
+    }
+    out
+}
+
+/// The host's reading with each distro's added under its origin. A distro that fails is left
+/// out; the host's failure is the answer only when no distro had a reading either.
+pub(crate) fn merge_origins(
+    host: Result<Vec<QuotaSnapshot>, String>,
+    distros: Vec<(String, Result<Vec<QuotaSnapshot>, String>)>,
+) -> Result<Vec<QuotaSnapshot>, String> {
+    let mut wsl = Vec::new();
+    for (origin, rows) in distros {
+        match rows {
+            Ok(rows) => wsl.extend(rows.into_iter().map(|mut row| {
+                row.origin.clone_from(&origin);
+                row
+            })),
+            Err(error) => tracing::debug!("{origin} Antigravity limits skipped: {error}"),
+        }
+    }
+    match host {
+        Ok(mut rows) => {
+            rows.extend(wsl);
+            Ok(rows)
+        }
+        Err(error) if !wsl.is_empty() => {
+            tracing::debug!("Antigravity limits on this computer unavailable: {error}");
+            Ok(wsl)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn probe(
+    command: impl Fn() -> Command,
+    deadline: Duration,
+) -> Result<Vec<QuotaSnapshot>, String> {
     tokio::time::timeout(deadline, async {
         let cwd = tempfile::tempdir()
             .map_err(|_| "Cannot create isolated Antigravity probe workspace")?;
@@ -241,6 +334,60 @@ mod tests {
         assert!(
             !noyce_platform::process_is_alive(pid),
             "timed-out owned probe must exit"
+        );
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    fn row(limit: &str) -> QuotaSnapshot {
+        QuotaSnapshot {
+            provider: "antigravity".into(),
+            limit_id: limit.into(),
+            window: noyce_core::QuotaWindow::Weekly,
+            used_pct: 10.0,
+            resets_at: None,
+            plan: None,
+            basis: noyce_core::TrustLevel::Api,
+            observed_at: chrono::Utc::now(),
+            origin: String::new(),
+        }
+    }
+
+    #[test]
+    fn distro_readings_carry_their_origin_beside_the_host() {
+        let rows = merge_origins(
+            Ok(vec![row("host")]),
+            vec![
+                ("wsl:Ubuntu".into(), Ok(vec![row("distro")])),
+                ("wsl:Debian".into(), Err("no agy".into())),
+            ],
+        )
+        .expect("rows");
+        let origins: Vec<_> = rows
+            .iter()
+            .map(|q| (q.limit_id.as_str(), q.origin.as_str()))
+            .collect();
+        assert_eq!(origins, [("host", ""), ("distro", "wsl:Ubuntu")]);
+    }
+
+    #[test]
+    fn a_distro_reading_stands_when_the_host_has_none() {
+        let rows = merge_origins(
+            Err("not running".into()),
+            vec![("wsl:Ubuntu".into(), Ok(vec![row("distro")]))],
+        )
+        .expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].origin, "wsl:Ubuntu");
+        assert_eq!(
+            merge_origins(
+                Err("not running".into()),
+                vec![("wsl:Ubuntu".into(), Err("no agy".into()))]
+            ),
+            Err("not running".to_owned())
         );
     }
 }

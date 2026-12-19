@@ -48,6 +48,15 @@ export function isRemoteChat(chat: { id: string; hostedId?: string; agent: strin
   return chat.agent === 'generic-cli' && /^ssh-\d+$/.test(chat.hostedId || chat.id);
 }
 
+/** Tells open terminal panes that an SSH chat is attached again, so a pane that failed while it was
+ * detached connects without another tap. */
+export function announceSshAttached(sessionId: string): void {
+  window.dispatchEvent(new CustomEvent(SSH_ATTACHED, { detail: sessionId }));
+}
+
+/** The window event [`announceSshAttached`] sends; its detail is the chat's session id. */
+export const SSH_ATTACHED = 'noyce:ssh-attached';
+
 /** The address of a target: user@host, with the port when it is not 22. */
 export function targetLabel(t: SshTarget): string {
   const who = t.user ? `${t.user}@${t.host}` : t.host;
@@ -63,15 +72,17 @@ export function machineName(t: SshTarget): string {
  * Whether a new chat may start on a target, as the daemon decided from its last Test
  * (ssh_remote.rs launch_view): the agents it can start there and otherwise why not.
  */
-export interface SshLaunch { agents: string[]; blocked: string | null }
+export interface SshLaunch { agents: string[]; signedOut: string[]; blocked: string | null }
 
 /** What a desktop too old to decide says: no agent is offered there, and why. */
-const UNDECIDED: SshLaunch = { agents: [], blocked: 'Update Noyce on the computer it runs on to start chats on this machine.' };
+const UNDECIDED: SshLaunch = { agents: [], signedOut: [], blocked: 'Update Noyce on the computer it runs on to start chats on this machine.' };
 
 function launchOf(value: unknown): SshLaunch {
-  const v = value as Partial<SshLaunch> | null | undefined;
+  const v = value as (Partial<SshLaunch> & { signed_out?: unknown }) | null | undefined;
   if (!v || !Array.isArray(v.agents) || !v.agents.every((a) => typeof a === 'string') || !(v.blocked === null || typeof v.blocked === 'string')) return UNDECIDED;
-  return { agents: v.agents, blocked: v.blocked };
+  // Agents whose sign-in check failed there; an older desktop does not say.
+  const signedOut = Array.isArray(v.signed_out) ? v.signed_out.filter((a): a is string => typeof a === 'string') : [];
+  return { agents: v.agents, signedOut, blocked: v.blocked };
 }
 
 export type MachineStatus = 'online' | 'offline' | 'untested';
@@ -95,8 +106,10 @@ export interface Machine {
   status: MachineStatus;
   statusText: string;
   checkedAt: string | null;
-  /** Agents a new chat can start there. Empty for this computer, which has its own agent list. */
+  /** Agents a new chat can start there, signed-in ones first. Empty for this computer, which has its own agent list. */
   agents: string[];
+  /** Agents found there that its last Test found not signed in. */
+  signedOut: string[];
   /** Why a new chat cannot start there; null when it can. */
   blocked: string | null;
   target?: SshTarget;
@@ -110,7 +123,7 @@ export interface MachineInventory {
 }
 
 export function localMachine(): Machine {
-  return { id: LOCAL_MACHINE_ID, kind: 'local', name: 'This computer', address: null, folder: null, status: 'online', statusText: STATUS_TEXT.online, checkedAt: null, agents: [], blocked: null };
+  return { id: LOCAL_MACHINE_ID, kind: 'local', name: 'This computer', address: null, folder: null, status: 'online', statusText: STATUS_TEXT.online, checkedAt: null, agents: [], signedOut: [], blocked: null };
 }
 
 /** This computer first, then the saved SSH targets in the order they were added. */
@@ -118,7 +131,7 @@ export function buildInventory(targets: SshTarget[], checks: Record<string, SshC
   return [localMachine(), ...targets.map((t): Machine => {
     const check = checks[t.id];
     const status = machineStatus(check);
-    const { agents, blocked } = launchOf(launch[t.id]);
+    const { agents, signedOut, blocked } = launchOf(launch[t.id]);
     return {
       id: t.id,
       kind: 'ssh',
@@ -129,6 +142,7 @@ export function buildInventory(targets: SshTarget[], checks: Record<string, SshC
       statusText: STATUS_TEXT[status],
       checkedAt: check?.checked_at ?? null,
       agents,
+      signedOut,
       blocked,
       target: t,
       check,
