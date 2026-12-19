@@ -86,6 +86,7 @@ export function DevicePane({
 
   const [drawer, setDrawer] = useState<'none' | 'logs' | 'tree'>('none');
   const [logs, setLogs] = useState<string[]>([]);
+  const [logsNote, setLogsNote] = useState('');
   const [crashLine, setCrashLine] = useState<string | null>(null);
   const [uiNodes, setUiNodes] = useState<UiNode[]>([]);
   const [agentActivity, setAgentActivity] = useState<AgentActivity | null>(null);
@@ -435,9 +436,12 @@ export function DevicePane({
         ? await source.command({ type: 'android_action', serial: deviceId, package: targetApp.trim() || undefined, action: 'logs' }, 'android_action_ack', 12000)
         : await source.command({ type: 'ios_action', udid: deviceId, bundle_id: targetApp.trim() || undefined, action: 'logs' }, 'ios_action_ack', 12000);
       setLogs(Array.isArray(res.lines) ? (res.lines as string[]) : []);
+      setLogsNote(typeof res.note === 'string' ? res.note : '');
       setCrashLine(typeof res.crash_line === 'string' ? res.crash_line : null);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Could not read logs');
+      setLogs([]);
+      setCrashLine(null);
+      setLogsNote(e instanceof Error ? e.message : 'Could not read logs.');
     }
   };
 
@@ -830,6 +834,7 @@ export function DevicePane({
                 <Icon name="close" size={14} />
               </button>
             </div>
+            {logsNote && <div className="device-check-fix">{logsNote}</div>}
             {crashLine && <div className="device-crash-banner">Crash detected: {crashLine}</div>}
             <pre className="device-pre">{logs.length > 0 ? logs.join('\n') : 'No log lines.'}</pre>
           </aside>

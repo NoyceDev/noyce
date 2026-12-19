@@ -483,13 +483,14 @@ test('android: the pane picks the default emulator, reads its logs and passes ax
     device_readiness: READY,
     device_bind: (body) => ({ type: 'device_binding', session_id: body.session_id }),
     android_action: (body) => (body.action === 'logs'
-      ? { type: 'android_action_ack', serial: body.serial, action: 'logs', lines: ['I/ActivityManager: Displayed dev.gnomcode.app'] }
+      ? { type: 'android_action_ack', serial: body.serial, action: 'logs', lines: ['I/ActivityManager: Displayed dev.gnomcode.app'], note: 'No app is picked, so these are the logs of the app in front (dev.gnomcode.app).' }
       : { ...SCREENSHOT, serial: body.serial }),
   });
   const pane = await openDevicePane(page, openApp);
   await expect(pane.getByRole('combobox', { name: 'Android device' })).toContainText('emulator-5554');
   await pane.getByRole('button', { name: 'Logs' }).click();
   await expect(pane.getByRole('complementary', { name: 'Device logs' })).toContainText('Displayed dev.gnomcode.app');
+  await expect(pane.getByRole('complementary', { name: 'Device logs' })).toContainText('logs of the app in front');
 
   const axe = await new AxeBuilder({ page }).include('.device-pane').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);

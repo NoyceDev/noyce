@@ -823,13 +823,39 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                     }
                 }
                 "logs" => {
-                    let mut args = vec!["-s", serial.as_str(), "logcat", "-d", "-t", "80"];
-                    let pid_str = running_pid_arg(&serial, validated_pkg.as_deref()).await;
-                    if let Some(ref pid) = pid_str {
-                        args.push("--pid");
-                        args.push(pid);
-                    }
-                    match run_adb_text(&args).await {
+                    // Logs are only ever one app's: the picked app, else the app in front.
+                    // The whole phone's log is unrelated system noise and other apps' data.
+                    let (pkg, note) = match validated_pkg {
+                        Some(pkg) => (pkg, None),
+                        None => match query_foreground_package(&serial)
+                            .await
+                            .and_then(|fg| validate_package_name(&fg).ok())
+                        {
+                            Some(pkg) => {
+                                let note = format!(
+                                    "No app is picked, so these are the logs of the app in front ({pkg})."
+                                );
+                                (pkg, Some(note))
+                            }
+                            None => {
+                                return json!({"type":"error","message":"Pick the app to read logs from in the Device pane. Noyce does not read the whole device log."});
+                            }
+                        },
+                    };
+                    let Some(pid) = running_pid_arg(&serial, Some(&pkg)).await else {
+                        return json!({
+                            "type": "android_action_ack",
+                            "serial": serial,
+                            "action": "logs",
+                            "package": pkg,
+                            "lines": [],
+                            "crash_detected": false,
+                            "note": format!("{pkg} is not running, so it has no logs to show. Launch it and try again."),
+                        });
+                    };
+                    match run_adb_text(&["-s", &serial, "logcat", "-d", "-t", "80", "--pid", &pid])
+                        .await
+                    {
                         Ok((true, stdout, _)) => {
                             let lines = super::bounded_logcat(&stdout, 80);
                             let crash = detect_crash_in_logs(&lines);
@@ -837,9 +863,11 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                                 "type": "android_action_ack",
                                 "serial": serial,
                                 "action": "logs",
+                                "package": pkg,
                                 "lines": lines,
                                 "crash_detected": crash.is_some(),
                                 "crash_line": crash,
+                                "note": note,
                             })
                         }
                         Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
@@ -1161,6 +1189,10 @@ mod tests {
                    echo Physical size: 1080x2340\r\n\
                    exit /b 0\r\n\
                  )\r\n\
+                 if \"%3\"==\"shell\" if \"%4\"==\"pidof\" if \"%6\"==\"com.example.app\" (\r\n\
+                   echo 4242\r\n\
+                   exit /b 0\r\n\
+                 )\r\n\
                  if \"%3\"==\"logcat\" (\r\n\
                    echo I/SystemNoise: noisy radio line\r\n\
                    echo E/AndroidRuntime: FATAL EXCEPTION: main\r\n\
@@ -1191,6 +1223,10 @@ mod tests {
                  fi\n\
                  if [ \"$3\" = \"shell\" ] && [ \"$4\" = \"wm\" ] && [ \"$5\" = \"size\" ]; then\n\
                    printf 'Physical size: 1080x2340\\n'\n\
+                   exit 0\n\
+                 fi\n\
+                 if [ \"$3\" = \"shell\" ] && [ \"$4\" = \"pidof\" ] && [ \"$6\" = \"com.example.app\" ]; then\n\
+                   printf '4242\\n'\n\
                    exit 0\n\
                  fi\n\
                  if [ \"$3\" = \"logcat\" ]; then\n\
@@ -1228,6 +1264,20 @@ mod tests {
                 )
                 .await;
                 assert_eq!(logs["crash_detected"], true);
+
+                // Issue: with no app picked, logs returned the whole phone's logcat.
+                let no_app = remote_command(
+                    &json!({"type": "android_action", "serial": serial, "action": "logs"}),
+                )
+                .await;
+                assert_eq!(no_app["type"], "error");
+                assert!(no_app["message"].as_str().unwrap().contains("Pick the app"));
+                let not_running = remote_command(
+                    &json!({"type": "android_action", "serial": serial, "action": "logs", "package": "com.other.app"}),
+                )
+                .await;
+                assert_eq!(not_running["lines"], json!([]));
+                assert!(not_running["note"].as_str().unwrap().contains("not running"));
 
                 let crash = remote_command(
                     &json!({"type": "android_action", "serial": serial, "action": "crash_check", "package": "com.example.app"}),
