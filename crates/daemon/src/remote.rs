@@ -1876,14 +1876,35 @@ async fn dispatch_request(
                     .map(Some)
                 })
             };
-            let mut result = read_page(false).await;
-            if matches!(result, Some(Ok(None))) && sync_bindings(db).await {
-                result = read_page(true).await;
-            }
-            match result {
-                Some(Ok(Some(page))) => page,
-                _ => json!({"type":"error","message":"Could not load conversations."}),
-            }
+            let key = format!(
+                "{:p}|{origin:?}|{}",
+                Arc::as_ptr(db),
+                json!(
+                    [
+                        "since",
+                        "page",
+                        "limit",
+                        "search",
+                        "agent",
+                        "project",
+                        "status",
+                        "source",
+                        "include_subagents"
+                    ]
+                    .map(|field| &request[field])
+                )
+            );
+            coalesced(key, async {
+                let mut result = read_page(false).await;
+                if matches!(result, Some(Ok(None))) && sync_bindings(db).await {
+                    result = read_page(true).await;
+                }
+                match result {
+                    Some(Ok(Some(page))) => page,
+                    _ => json!({"type":"error","message":"Could not load conversations."}),
+                }
+            })
+            .await
         }
         Some("launch") => {
             let Some(agent) = request.get("agent").and_then(Value::as_str) else {
@@ -2982,6 +3003,33 @@ pub(crate) fn needs_conversation_binding_sync(
                 .as_deref()
                 != Some(session.id.as_str())
         })
+}
+
+type SharedBuild = Arc<tokio::sync::OnceCell<Value>>;
+
+static BUILDS: std::sync::LazyLock<
+    std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Weak<tokio::sync::OnceCell<Value>>>,
+    >,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Runs `build` once for every request with the same `key` that arrives while it runs: a phone
+/// that asks again after a timeout joins the build under way instead of stacking another.
+async fn coalesced(key: String, build: impl std::future::Future<Output = Value>) -> Value {
+    let cell: SharedBuild = {
+        let mut builds = BUILDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        builds.retain(|_, build| build.strong_count() > 0);
+        if let Some(cell) = builds.get(&key).and_then(std::sync::Weak::upgrade) {
+            cell
+        } else {
+            let cell = SharedBuild::default();
+            builds.insert(key, Arc::downgrade(&cell));
+            cell
+        }
+    };
+    cell.get_or_init(|| build).await.clone()
 }
 
 /// Saves new host bindings in one short write on a worker thread, so a list is then built on a
@@ -4433,6 +4481,29 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn identical_builds_in_flight_share_one_result() {
+        let builds = Arc::new(AtomicU64::new(0));
+        let build = |builds: Arc<AtomicU64>| async move {
+            builds.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            json!({"type":"sessions"})
+        };
+        let key = "coalesce-test".to_owned();
+        let (first, second) = tokio::join!(
+            coalesced(key.clone(), build(Arc::clone(&builds))),
+            coalesced(key.clone(), build(Arc::clone(&builds))),
+        );
+        assert_eq!(first, second);
+        assert_eq!(builds.load(Ordering::SeqCst), 1, "the second request joins");
+        coalesced(key, build(Arc::clone(&builds))).await;
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            2,
+            "a finished build is not reused"
+        );
+    }
 
     /// The fastest of `runs` builds of the chat list over `count` sessions.
     fn sessions_page_time(count: usize, runs: usize) -> std::time::Duration {

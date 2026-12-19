@@ -18,6 +18,13 @@ use tokio::sync::Mutex;
 /// Idle read connections kept open per database; more open on demand and close after use.
 const IDLE_READERS: usize = 4;
 
+/// Reads from async callers that may run at once; the rest wait their turn, so a burst of heavy
+/// list builds cannot take every core. A slot is held until the read ends, even if its caller
+/// stops waiting. [`read_blocking`] takes no slot: its caller may already hold one.
+const MAX_READS: usize = 8;
+
+static READ_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_READS);
+
 struct Pool {
     path: PathBuf,
     idle: StdMutex<Vec<Database>>,
@@ -79,9 +86,14 @@ where
     F: FnOnce(&Database) -> T + Send + 'static,
 {
     let shared = Arc::clone(shared);
-    tokio::task::spawn_blocking(move || read_blocking(&shared, read))
-        .await
-        .ok()
+    let slot = READ_SLOTS.acquire().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let result = read_blocking(&shared, read);
+        drop(slot);
+        result
+    })
+    .await
+    .ok()
 }
 
 /// The blocking form of [`read`], for code already on a worker thread.
@@ -108,6 +120,26 @@ mod tests {
         let path = dir.path().join("state.db");
         let db = Database::open(&path).expect("db");
         (dir, path, Arc::new(Mutex::new(db)))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn only_a_few_reads_run_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (_dir, path, shared) = file_database();
+        register(&shared, path);
+        let running = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let reads = (0..MAX_READS * 3).map(|_| {
+            let (running, most) = (Arc::clone(&running), Arc::clone(&most));
+            read(&shared, move |_| {
+                most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                running.fetch_sub(1, Ordering::SeqCst);
+            })
+        });
+        futures_util::future::join_all(reads).await;
+        let most = most.load(Ordering::SeqCst);
+        assert!((1..=MAX_READS).contains(&most), "{most} reads ran at once");
     }
 
     #[tokio::test]
