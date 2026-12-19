@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/orchestration-and-qa"
+      updated="2026-12-19"
       published="2026-12-02"
       title="Tasks, DAG Orchestration & Embedded Browser"
       answer="Noyce connects issue backlogs to parallel agent execution and browser verification: browse GitHub, Linear and Jira tasks with worktree previews, run outside agents as workers from the lead chat, fan out DAG worker plans with quota stops and provenance, script workflows from the noyce CLI, and check running apps in the embedded Browser pane."
@@ -31,7 +32,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Device QA</h2>
-        <p>Device QA controls for Android and the iOS Simulator exist in the desktop app but are still being verified end to end, so treat them as experimental. Capturing or controlling another app&apos;s window is not available in this version.</p>
+        <p>The Device pane shows an Android phone or emulator (over USB or Wi-Fi) or an iOS Simulator on a Mac beside the chat. Bind your app&apos;s package name or bundle ID, and the chat&apos;s agent can test it through the noyce_device tool: read the screen layout, tap, swipe and type, install and launch the bound app, and read logs and crashes. You see what the agent is doing in the pane and can stop it. See <a href="/docs/devices-and-targets">Test on devices</a>. Capturing or controlling another app&apos;s window is not available in this version, and real iPhones are not supported.</p>
       </section>
     </DocPage>
   );

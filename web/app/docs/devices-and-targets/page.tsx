@@ -11,6 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/devices-and-targets"
+      updated="2026-12-19"
       published="2026-12-05"
       title="Test on Devices: Android, iOS and SSH"
       answer="The Device pane, opened from the Device row in a chat's Overview, shows a live Android phone or emulator or an iOS Simulator beside the chat, with its logs, screen layout and setup. Machines you reach over SSH are in Settings, under Machines."
@@ -31,7 +32,9 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Can the agent use the phone itself?"}</h2>
-        <p>{"Yes. The agent in a chat can drive the device picked in that chat's Device pane with the noyce_device tool: read the screen layout, take screenshots, tap, swipe, type, and install, launch or stop the chat's app. You see every action in the pane. Turn it off in Settings with Let agents control devices. The full list is in Noyce tools for agents."}</p>
+        <p>{"Yes. The agent in a chat can drive the device picked in that chat's Device pane with the noyce_device tool: read the screen layout, take screenshots, tap, long-press, swipe, type, press Back or Home, wait for an element, install, launch, stop or clear the data of the chat's app, and read logs and check for crashes. The full list is in Noyce tools for agents."}</p>
+        <p>{"The agent works only on what you picked. The device, the app and the project folder come from the pane, never from the agent: install, launch, stop and clear data act only on the bound package name or bundle ID, and an install file must be inside the chat's project folder. Text the agent types is never echoed back to it."}</p>
+        <p>{"While the agent uses the device, a bar at the top of the pane says Agent is using this device with the current action, and Stop agent ends it. Turn control off in Settings > Agents with Let agents control devices; the agent can then still list devices, take screenshots and read the UI tree and logs, but cannot change anything."}</p>
       </section>
       <section>
         <h2>{"Can the agent see or use other app windows?"}</h2>
