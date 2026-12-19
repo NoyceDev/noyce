@@ -3115,8 +3115,8 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
     const window_ = (pct: number) => ({ label: 'Session', remaining_pct: pct, resets_at: null, stale: false, basis: 'official' });
     const card = (provider: string, name: string, pct: number, origins?: string[]) => ({ provider, display_name: name, plan: null, windows: [window_(pct)], headline_window: 0, enable_hint: null, ...(origins ? { account: `${name} account`, origins } : {}) });
     await page.route('**/api/v1/providers/overview', (route) => route.fulfill({ json: [
-      card('claude', 'Claude Code', 0, ['']),
-      card('claude', 'Claude Code', 64, ['wsl:Ubuntu-22.04']),
+      card('claude-code', 'Claude Code', 0, ['']),
+      card('claude-code', 'Claude Code', 64, ['wsl:Ubuntu-22.04']),
       card('codex', 'Codex', 41),
     ] }));
     await page.route('**/api/v1/command', (route) => {
