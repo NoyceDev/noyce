@@ -19,7 +19,7 @@ import { usePluginContributions } from '../data/plugins';
 import { useConnectionRevision } from '../ui/live';
 import { REMOTE_AGENTS } from './RemoteSession';
 import { loadMachines, type Machine } from '../data/machines';
-import type { Target } from '../data/new-chat-place';
+import { recentFolders, type Target } from '../data/new-chat-place';
 import { COMPOSER_HANDOFF, type ComposerHandoff } from '../ui/annotate';
 import { insertQuote } from '../ui/side-chat';
 import { Confirm } from '../ui/Confirm';
@@ -989,7 +989,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         </div>
       )}
       {menu === 'folder' && (() => {
-        const recentProjects = projects.filter((p) => !p.archived).slice(0, 8);
+        const recentProjects = recentFolders(projects);
         return (
           <div data-popover className="menu folder-menu-pop" style={{ ...menuStyle, width: 320, maxWidth: 'calc(100vw - 32px)' }} onKeyDown={menuKeys}>
             <div className="label menu-head"><span className="grow">Folder</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => setMenu(null)}><Icon name="close" size={16} /></button></div>
@@ -999,9 +999,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                 ? `Folders on ${target.label} that chats used before. For another folder there, change the machine's folder in Settings, Machines.`
                 : `On ${target.label} the agent runs in ${target.ssh.folder}, the folder saved for that machine. To use another folder, change it in Settings, Machines.`}</div>}
               {!target?.ssh && recentProjects.length === 0 && <div className="foot">No recent project folders.</div>}
-              {recentProjects.map((p) => (
+              {recentProjects.map(({ project: p, hint }) => (
                 <button key={p.folder} type="button" role="menuitemradio" aria-checked={!repo && p.folder === project} className="menu-item" data-active={!repo && p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
-                  <Icon name="folder" /><span className="grow ellipsis">{p.name}</span>
+                  <Icon name="folder" /><span className="grow ellipsis">{p.name}{hint && <span className="faint"> {hint}</span>}</span>
                 </button>
               ))}
             </div>

@@ -96,6 +96,39 @@ function findMachine(machines: readonly Machine[] | null, id: string): Machine |
   return machines?.find((m) => m.kind === 'ssh' && m.id === id);
 }
 
+/** A folder as one key: either slash, no trailing one, and any case on Windows. */
+function folderKey(folder: string): string {
+  const key = folder.replace(/\\/g, '/').replace(/\/+$/, '');
+  return /^([a-z]:|\/\/)/i.test(key) ? key.toLowerCase() : key;
+}
+
+/**
+ * The folder sheet's recent folders: one row per folder, scratch, temp and agent folders left out,
+ * at most `limit`. Where two rows share a name, each gets the parent folders that tell them apart.
+ */
+export function recentFolders<T extends { folder: string; name: string; archived?: boolean }>(projects: readonly T[], limit = 8): { project: T; hint: string }[] {
+  const seen = new Set<string>();
+  const kept: T[] = [];
+  for (const p of projects) {
+    const key = folderKey(p.folder);
+    if (p.archived || isHiddenProject(p.name) || seen.has(key)) continue;
+    seen.add(key);
+    kept.push(p);
+    if (kept.length === limit) break;
+  }
+  const parents = (p: T) => p.folder.split(/[\\/]/).filter(Boolean).slice(0, -1);
+  return kept.map((p) => {
+    const twins = kept.filter((o) => o !== p && o.name.toLowerCase() === p.name.toLowerCase());
+    if (twins.length === 0) return { project: p, hint: '' };
+    const mine = parents(p);
+    for (let n = 1; n <= mine.length; n++) {
+      const hint = mine.slice(-n).join('/');
+      if (twins.every((o) => parents(o).slice(-n).join('/') !== hint)) return { project: p, hint };
+    }
+    return { project: p, hint: mine.join('/') };
+  });
+}
+
 /** The target a place runs in, whether or not it can take a chat now. What a machine has is
  * known only once its list is read and it can take a chat (null otherwise, never "none"). */
 function targetOf(place: Place, distros: readonly Distro[] | null, machines: readonly Machine[] | null): Target {
