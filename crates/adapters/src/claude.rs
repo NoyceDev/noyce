@@ -1067,6 +1067,24 @@ mod tests {
         }
     }
 
+    /// Issue: Claude Code launched background agents (`run_in_background`), ended its turn and
+    /// waited at its prompt ("Waiting for N background agents to finish"), yet the chat said
+    /// Working. The async launch result and the turn end leave the parent idle.
+    #[test]
+    fn a_turn_that_ends_while_background_agents_run_is_idle() {
+        let bytes = include_bytes!(
+            "../../../fixtures/claude-code/v2.1.353/background-agents-turn-end.jsonl"
+        );
+        let batch = ClaudeAdapter::new().parse(&FileCtx::default(), bytes);
+        assert_eq!(batch.sessions[0].state, SessionState::Idle);
+        assert!(
+            batch
+                .activity_events
+                .iter()
+                .any(|event| event.tool_name.as_deref() == Some("Agent"))
+        );
+    }
+
     /// Issue: after an interrupt, each mid-turn prompt showed twice, and the second copy
     /// ran the prompts together ("yea do thisokay so i tried...").
     #[test]

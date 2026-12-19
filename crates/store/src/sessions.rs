@@ -911,12 +911,19 @@ impl Database {
             }
             let running = running_children.get(&item.id).copied().unwrap_or(0);
             if running > 0 && item.state != "awaiting_approval" {
-                item.state_label = Some(noyce_core::subagent::working_label(running));
+                // An ended turn wins: the agent waits at its prompt while background subagents run.
+                item.state_label = Some(if item.state == "idle" {
+                    noyce_core::subagent::idle_label(running)
+                } else {
+                    noyce_core::subagent::working_label(running)
+                });
             }
         }
         for item in items.iter_mut().filter(|item| !item.is_active) {
-            let live = running_children.get(&item.id).copied().unwrap_or(0) > 0;
-            if live || item.subagents_ongoing > 0 {
+            let children_live = running_children.get(&item.id).copied().unwrap_or(0) > 0;
+            if children_live || item.subagents_ongoing > 0 {
+                // Only a parent whose turn has not ended is working for its subagents.
+                let live = children_live && item.state != "idle";
                 item.presence = if live {
                     SessionPresence::Running
                 } else {
@@ -1192,7 +1199,8 @@ mod tests {
             &mut db,
             &project,
             &[
-                session("quiet", None, SessionState::Idle, 1),
+                // A foreground subagent: the parent's own tool call is open and its log is quiet.
+                session("quiet", None, SessionState::Tool, 20),
                 session("quiet-sub", Some("quiet"), SessionState::Tool, 1),
                 session("done", None, SessionState::Idle, 45),
                 session("done-sub", Some("done"), SessionState::Idle, 40),
@@ -1248,7 +1256,7 @@ mod tests {
         assert_eq!(
             quiet.state_label.as_deref(),
             Some("Working · 1 subagent running"),
-            "an idle parent reflects its running child"
+            "a parent quiet on a foreground subagent reflects its running child"
         );
         let (all, total) = db.list_sessions_paginated(None, None, 0, 10).expect("all");
         assert_eq!(total, 2, "subagents are nested, never top-level rows");
@@ -1259,6 +1267,70 @@ mod tests {
         assert!(!done.is_ongoing);
         assert_eq!(done.state_label, None, "no running child, no rollup");
         assert_eq!((done.subagent_count, done.subagents_ongoing), (1, 0));
+    }
+
+    /// Claude Code ends its turn and waits at its prompt while background subagents run
+    /// ("Waiting for 4 background agents to finish"); Codex and Antigravity can do the same.
+    /// The parent's own turn end wins: it is idle and takes messages, its children still show.
+    #[test]
+    fn a_parent_whose_turn_ended_stays_idle_while_background_subagents_run() {
+        let mut db = Database::open_in_memory().expect("db");
+        let project = Project::from_origin(None, "/w", None);
+        let now = Utc::now();
+        for agent in [
+            AgentId::ClaudeCode,
+            AgentId::Codex,
+            AgentId::Antigravity,
+            AgentId::OpenCode,
+        ] {
+            let id = |name: &str| format!("{}:{name}", agent.as_str());
+            let session = |name: &str, parent: Option<&str>, state: SessionState| Session {
+                id: id(name),
+                agent,
+                surface: Surface::Cli,
+                project_id: project.id.clone(),
+                parent_session_id: parent.map(id),
+                model: None,
+                title: None,
+                state,
+                pid: None,
+                started_at: now - chrono::Duration::minutes(2),
+                last_event_at: now - chrono::Duration::minutes(1),
+            };
+            commit_sessions(
+                &mut db,
+                &project,
+                &[
+                    session("waiting", None, SessionState::Idle),
+                    session("bg-1", Some("waiting"), SessionState::Tool),
+                    session("bg-2", Some("waiting"), SessionState::Thinking),
+                ],
+            );
+        }
+        let (rows, _) = db.list_sessions_paginated(None, None, 0, 10).expect("rows");
+        assert_eq!(rows.len(), 4);
+        for parent in &rows {
+            assert_eq!(parent.subagents_ongoing, 2, "{}", parent.id);
+            assert!(
+                parent.is_ongoing,
+                "{}: background work keeps it listed",
+                parent.id
+            );
+            assert!(!parent.is_active, "{}: its turn ended", parent.id);
+            assert_eq!(
+                parent.live.as_ref().map(|live| live.state),
+                Some(noyce_core::presence::LiveState::Idle),
+                "{}",
+                parent.id
+            );
+            assert_eq!(
+                parent.state_label.as_deref(),
+                Some("Idle · 2 subagents running"),
+                "{}",
+                parent.id
+            );
+            assert_eq!(parent.state, "idle");
+        }
     }
 
     #[test]
@@ -1481,7 +1553,12 @@ mod tests {
         assert_eq!(sessions[0].context_window, Some(258_000));
 
         // Every provider must use the latest context snapshot, even when it decreases.
-        for agent in [AgentId::ClaudeCode, AgentId::Codex, AgentId::Antigravity] {
+        for agent in [
+            AgentId::ClaudeCode,
+            AgentId::Codex,
+            AgentId::Antigravity,
+            AgentId::OpenCode,
+        ] {
             let mut provider_session = session.clone();
             provider_session.agent = agent;
             provider_session.id = format!("{}:compaction", agent.as_str());

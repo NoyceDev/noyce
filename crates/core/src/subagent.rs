@@ -19,10 +19,21 @@ pub fn subagent_name(title: Option<&str>, ordinal: usize) -> String {
 /// Parent label while `running` children execute, for example `Working · 5 subagents running`.
 #[must_use]
 pub fn working_label(running: usize) -> String {
+    with_running("Working", running)
+}
+
+/// Parent label when its own turn has ended but background subagents still run, for example
+/// `Idle · 4 subagents running`: the agent waits at its prompt and takes messages directly.
+#[must_use]
+pub fn idle_label(running: usize) -> String {
+    with_running("Idle", running)
+}
+
+fn with_running(state: &str, running: usize) -> String {
     match running {
-        0 => "Working".to_owned(),
-        1 => "Working · 1 subagent running".to_owned(),
-        n => format!("Working · {n} subagents running"),
+        0 => state.to_owned(),
+        1 => format!("{state} · 1 subagent running"),
+        n => format!("{state} · {n} subagents running"),
     }
 }
 
@@ -48,5 +59,7 @@ mod tests {
         assert_eq!(working_label(0), "Working");
         assert_eq!(working_label(1), "Working · 1 subagent running");
         assert_eq!(working_label(5), "Working · 5 subagents running");
+        assert_eq!(idle_label(1), "Idle · 1 subagent running");
+        assert_eq!(idle_label(4), "Idle · 4 subagents running");
     }
 }

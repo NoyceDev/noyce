@@ -3419,7 +3419,8 @@ fn legacy_tool_session(id: &str) -> bool {
 /// Nests each subagent row under its parent as `subagents`, `subagent_count` and
 /// `subagents_ongoing`. A subagent is ongoing while its displayed state is a running one.
 /// Each child gets a Rust-derived `name`, and a parent that is not itself busy reports
-/// `state: "thinking"` with a `state_label` such as `Working · 5 subagents running`.
+/// `state: "thinking"` with a `state_label` such as `Working · 5 subagents running`, unless
+/// its own turn ended (`turn_ended`): then it stays idle, labelled `Idle · 5 subagents running`.
 pub(crate) fn nest_subagents(rows: &mut [Value]) {
     let mut children: std::collections::HashMap<String, Vec<Value>> =
         std::collections::HashMap::new();
@@ -3467,7 +3468,10 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
             .count();
         row["subagent_count"] = json!(nested.len());
         row["subagents_ongoing"] = json!(running);
-        if running > 0 && row["state"] != "awaiting_approval" {
+        if running > 0 && row["turn_ended"] == true && row["state"] != "awaiting_approval" {
+            // The agent ended its turn and waits at its prompt while background subagents run.
+            row["state_label"] = json!(noyce_core::subagent::idle_label(running));
+        } else if running > 0 && row["state"] != "awaiting_approval" {
             row["state"] = json!("thinking");
             row["state_label"] = json!(noyce_core::subagent::working_label(running));
             // Inferred from subagent activity: the parent's own log is quiet.
@@ -3960,6 +3964,8 @@ fn conversation_sessions_inner(
         row["can_switch_model"] = json!(crate::agent_for_model("@default", Some(agent)).is_some());
         if let Some(session) = observed {
             row["state"] = json!(displayed_state(session, host.is_some()));
+            // The agent's own end-of-turn signal, which a settled stale turn does not give.
+            row["turn_ended"] = json!(session.state == noyce_core::SessionState::Idle);
         }
         row["id"] = json!(root);
         row["conversation_id"] = json!(root);
@@ -6528,6 +6534,27 @@ mod tests {
             .find(|row| row["id"] == "p")
             .expect("parent");
         assert!(parent["subagents"].is_array());
+    }
+
+    /// Claude Code, Codex and Antigravity can end a turn while background subagents keep
+    /// running. The parent's own turn end wins over the rollup: idle, ready for messages.
+    #[test]
+    fn a_parent_whose_turn_ended_is_not_working_for_its_background_subagents() {
+        for agent in ["claude-code", "codex", "antigravity", "opencode"] {
+            let mut rows = vec![
+                json!({"id":"p","agent":agent,"state":"idle","turn_ended":true,"live":{"state":"idle","basis":"exact","step":""},"parent_session_id":null,"last_event_at":"2026-11-13T05:00:00Z"}),
+                json!({"id":"a","agent":agent,"state":"tool","parent_session_id":"p","last_event_at":"2026-11-13T05:10:00Z"}),
+                json!({"id":"b","agent":agent,"state":"thinking","parent_session_id":"p","last_event_at":"2026-11-13T05:05:00Z"}),
+            ];
+            nest_subagents(&mut rows);
+            assert_eq!(rows[0]["state"], "idle", "{agent}");
+            assert_eq!(rows[0]["live"]["state"], "idle", "{agent}");
+            assert_eq!(
+                rows[0]["state_label"], "Idle · 2 subagents running",
+                "{agent}"
+            );
+            assert_eq!(rows[0]["subagents_ongoing"], 2, "{agent}");
+        }
     }
 
     #[test]
