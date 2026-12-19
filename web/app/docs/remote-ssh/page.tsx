@@ -47,6 +47,12 @@ export default function Page() {
           <li>{"Under Agents the card lists each agent on that machine as Ready, Sign-in required, Installed, sign-in not checked, or Not installed. An agent that needs installing or signing in shows the command to run there."}</li>
         </ol>
       </section>
+      <section id="phone">
+        <h2>{"Use an SSH machine from your phone"}</h2>
+        <p>{"Your phone reaches an SSH machine through Noyce on this computer: the phone talks to this computer over Remote, and this computer talks to the machine over SSH. When this computer is off, asleep or offline, the phone cannot reach the machine, although an agent running there in tmux keeps working."}</p>
+        <p>{"To use the machine from your phone with this computer off, run Noyce on the machine itself. Install it with npm install -g @noycedev/cli, start it with noyce daemon --headless (in tmux or as a service, so it keeps running), sign in with noyce account login, then turn Remote on with noyce host enroll --confirm. The machine then shows up on your phone as a desktop of its own."}</p>
+        <p><a href="/docs/always-on-agents-from-phone">{"Reach your agents from your phone with your computer off"}</a>{" walks through it, including a service that survives reboots."}</p>
+      </section>
       <section id="terminal">
         <h2>{"Open a terminal, install and sign in"}</h2>
         <p>{"Terminal on the machine's card opens a full shell on that machine, starting in its project folder. Hide terminal keeps it running so you can come back to it; End shell closes it."}</p>
