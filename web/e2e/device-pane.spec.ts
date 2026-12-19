@@ -302,6 +302,20 @@ test('Device pane renders genuine Android and iOS mockups, Pause/Resume icon, fl
   const portraitBox = await pane.locator('.device-bezel').boundingBox();
   expect(portraitBox).toBeTruthy();
   expect(portraitBox!.height).toBeGreaterThan(portraitBox!.width * 1.8);
+  // The pane fills its slot and keeps the phone and its dock centered, wide or narrow.
+  for (const width of [1440, 820]) {
+    await page.setViewportSize({ width, height: 844 });
+    const slot = (await page.locator('[data-pane="device"]').boundingBox())!;
+    const box = (await pane.boundingBox())!;
+    expect(Math.abs(box.width - slot.width)).toBeLessThan(2);
+    const center = slot.x + slot.width / 2;
+    for (const part of ['.device-bezel', '.device-nav-dock']) {
+      const partBox = (await pane.locator(part).boundingBox())!;
+      expect(Math.abs(partBox.x + partBox.width / 2 - center)).toBeLessThan(2);
+      expect(partBox.x + partBox.width).toBeLessThanOrEqual(slot.x + slot.width + 1);
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 844 });
   if (qaDir) {
     fs.mkdirSync(qaDir, { recursive: true });
     await pane.screenshot({ path: path.join(qaDir, 'device-android-dark.png') });
