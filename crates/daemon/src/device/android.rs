@@ -187,6 +187,16 @@ fn adb_host_result(ok: bool, out: &str, err: &str) -> Result<String, String> {
     })
 }
 
+/// Puts a plain explanation before adb's own words for a failed `adb pair`. The pairing port and
+/// code change each time the phone's pairing screen opens and stop working when it closes, and adb
+/// reports that as a dropped connection or a protocol fault.
+fn pair_failure_message(adb: &str) -> String {
+    format!(
+        "Pairing failed. Keep Pair device with pairing code open on the phone and enter the \
+         IP:port and code it shows now; both change each time it opens. adb said: {adb}"
+    )
+}
+
 /// True only for `host:port` (IPv4 or hostname with a numeric port); mDNS serials and
 /// emulators are never reconnected with `adb connect`.
 fn is_wifi_serial(serial: &str) -> bool {
@@ -437,7 +447,7 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                             }
                             Err(msg) => {
                                 tracing::warn!(action = "pair", reason = ?msg, "adb Wi-Fi action failed");
-                                json!({"type":"error","message":msg})
+                                json!({"type":"error","message":pair_failure_message(&msg)})
                             }
                         },
                         Err(msg) => json!({"type":"error","message":msg}),
@@ -1011,6 +1021,14 @@ mod tests {
             Err("cannot connect to 10.0.0.2:5555: timed out".to_owned())
         );
         assert!(adb_host_result(false, "", "").is_err());
+        let msg =
+            pair_failure_message("error: protocol fault (couldn't read status message): No error");
+        assert!(msg.starts_with("Pairing failed. Keep Pair device with pairing code open"));
+        assert!(
+            msg.ends_with(
+                "adb said: error: protocol fault (couldn't read status message): No error"
+            )
+        );
     }
 
     #[tokio::test]
