@@ -1267,11 +1267,11 @@ function Appearance({ source }: { source?: Source }) {
           <Switch label="Show archived projects" on={showArchived} onChange={setShowArchived} />
         </Row>
       </Group>
-      <Group title="Status bar">
+      {source?.kind !== 'account' && <Group title="Status bar">
         <Row title="Show what is playing" desc="Song, artist and play controls from your computer's media controls, when something is playing. Nothing is saved or sent anywhere.">
           <Switch label="Show what is playing" on={media} onChange={setMedia} />
         </Row>
-      </Group>
+      </Group>}
     </>
   );
 }

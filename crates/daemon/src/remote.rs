@@ -1652,6 +1652,12 @@ async fn dispatch_request(
                 }),
             }
         }
+        // OS media controls (footer player) are desktop only: a phone or browser must not play,
+        // skip or read what the desktop is playing.
+        Some("media") if origin == CommandOrigin::Remote => json!({
+            "type": "error",
+            "message": "Media controls work only in Noyce on your desktop."
+        }),
         // OS media controls (footer player). Track names go to the console only, never to logs.
         Some("media") => {
             let player = request["player"]
@@ -6959,6 +6965,24 @@ mod stable_identity_tests {
         db.hide_conversation("host-1").expect("hide");
         let gone = conversation_sessions(&db, &both, &[record("codex:second")]).expect("rows");
         assert!(gone.is_empty(), "a deleted chat stays deleted: {gone:?}");
+    }
+
+    #[tokio::test]
+    async fn remote_origin_media_is_refused() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        for action in ["status", "play_pause"] {
+            let resp = dispatch_with_origin(
+                &db,
+                json!({ "type": "media", "action": action }),
+                CommandOrigin::Remote,
+            )
+            .await;
+            assert_eq!(resp["type"], "error", "{action}: {resp}");
+            assert_eq!(
+                resp["message"],
+                "Media controls work only in Noyce on your desktop."
+            );
+        }
     }
 
     #[tokio::test]
