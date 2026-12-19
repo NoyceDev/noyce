@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.4.1 - 2026-12-19
+
+Agents can drive your Android phone from the Device pane, pairing over Wi-Fi with a QR code, a calmer and much faster Running page, exact limits per place, and many fixes for the phone, Remote, SSH chats and narrow panes.
+
+### New
+
+- Pair an Android phone over Wi-Fi with a QR code in Device setup, or with the pairing code, and disconnect it from the same place. A failed pairing says what to do before adb's own words.
+- The Device pane and the `noyce_device` agent tools are on the landing page, the README and the docs, with a clip of an agent driving a phone.
+- The Running page is grouped by place (this computer, each WSL distro, each SSH machine), one line per chat or Compose project, with details on demand. It reads only recent chats, so it fills in well under a second instead of several, and lists only what runs. Running has its own sidebar icon.
+- Each agent's exact-limits switch and limits source are on its card in Settings, Agents. Exact limits are reported per place (this computer, each WSL distro), and Antigravity limits are read in every running WSL distro.
+- Claude Code chats Noyce starts get Noyce's limits status line when you have none of your own. Noyce never writes it into Claude's settings.
+- The landing tour keeps six major features; the rest are in a four-column Also in the box.
+
+### Fixes
+
+- Subagent chats show the task and every follow-up the lead chat sent them, for Claude Code, Codex and Antigravity, and are marked watch-only instead of showing a dead message box. A Claude Code subagent ends when it hands back its report.
+- A chat whose turn ended while background subagents still run shows Idle with the subagent count, not Working. The footer under Claude Code's prompt is never read as the step.
+- A long pasted message that quotes a `>` is sent, not left waiting for Enter.
+- Noyce no longer rewrites Claude Code's settings when it starts. A moved Noyce is reported in the Home checklist and in Settings, and repaired only through Set up or `noyce integrate`. Hooks are never set up from a temporary Noyce folder.
+- The chat pane works at any width: Send and Stop stay in the box, Compact, Dictate and Send later fold into a More menu, and the placeholder stays on one line.
+- The browser address bar follows the page that is open, a page-started navigation leaves no stale error, and New tab sits right after the last tab.
+- Device: live video works in the desktop app and says why it fell back to screenshots, logs come from one app, a WebView app's whole UI tree is read the first time, and Wi-Fi pair and connect failures are reported as failures.
+- Phone and Remote: Insights and Limits load over the link instead of showing zero, the chat list loads faster and says when it did not load, one Remote switch, stale desktops can be removed, the phone tabs hide while you type, Android keyboards no longer type terminal text twice, and integrations are listed in phone Settings.
+- The account directory shows a generic desktop name while phone access is off.
+- SSH: agents start with long messages, older tmux and zsh, a detached chat reattaches from its terminal pane, a remote agent ends when its chat is deleted, and Noyce says when one never took its first message.
+- The chat list is built in linear time, never under the shared database lock, and identical builds are shared.
+- A dead sign-in's old limits are cleared even where the agent is unused, and a moved Claude status line is not counted as a limits source.
+- Docker Desktop's own WSL distros are left out of WSL lists, and a stopped Kubernetes cluster is described in plain words.
+- Menus close on Tab and give focus back, and several labels and dialogs read correctly to screen readers.
+
 ## 2.4.0 - 2026-12-19
 
 A new mark, chats that pick up by themselves when a limit resets, honest costs everywhere, sign-in from a terminal, agent sign-ins you can copy to your other machines, and Docker and Kubernetes on the Running page.

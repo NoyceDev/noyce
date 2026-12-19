@@ -1366,7 +1366,7 @@ dependencies = [
 
 [[package]]
 name = "noyce"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1392,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-adapters"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "chrono",
  "insta",
@@ -1406,7 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-core"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "aes-gcm",
  "chrono",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-daemon"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -1456,7 +1456,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-ingest"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "chrono",
  "notify",
@@ -1475,7 +1475,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-platform"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "libc",
  "noyce-core",
@@ -1488,7 +1488,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-pty"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "axum",
  "chrono",
@@ -1512,7 +1512,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-store"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "chrono",
  "noyce-core",
@@ -1527,7 +1527,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-tray"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "noyce-core",
  "noyce-daemon",
