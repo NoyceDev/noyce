@@ -86,7 +86,10 @@ fn send_now_ack(
         (_, "uncertain") => {
             "Could not confirm the agent received the message. It is kept in the queue to send again or dismiss."
         }
-        ("steer" | "native_queue", "delivered") => "Added to the running turn.",
+        ("steer", "delivered") => "Added to the running turn.",
+        ("native_queue", "delivered") => {
+            "In the agent's own queue. It goes in at the agent's next step, and shows here until then."
+        }
         ("background", "delivered") => "Moved the running command to the background and sent.",
         ("background", _) => "Moved the running command to the background. The message goes next.",
         ("interrupt", "delivered") => "Stopped the turn and sent.",
@@ -134,6 +137,55 @@ pub(crate) fn hold_after_stop(root: &str) {
 pub(crate) fn release_hold(root: &str) {
     if let Ok(mut held) = HELD_AFTER_STOP.lock() {
         held.remove(root);
+    }
+}
+
+/// Messages Send now typed into a terminal agent's own queue (Claude Code shows them as
+/// `Queued`), by conversation. The agent holds them until its next step, so the Queued panel
+/// keeps showing them while the agent's screen shows its queue. Kept in memory: the agent's
+/// queue lives only as long as its terminal does.
+static IN_AGENT_QUEUE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Vec<Value>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn in_agent_queue() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, Vec<Value>>>
+{
+    IN_AGENT_QUEUE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What still waits in the agent's own queue. The agent's screen is the evidence: once it no
+/// longer shows a queue (or the host is gone), the agent took the messages.
+async fn agent_queue_items(db: &Arc<Mutex<Database>>, conversation: &str) -> Vec<Value> {
+    if !in_agent_queue().contains_key(conversation) {
+        return Vec::new();
+    }
+    let host = store(db, {
+        let conversation = conversation.to_owned();
+        move |db| {
+            let sessions = db.list_active_sessions(usize::MAX)?;
+            let hosted = noyce_pty::list_active_sessions();
+            Ok(crate::remote::conversation_host(db, &conversation, &sessions, &hosted)?.cloned())
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    let queued = match &host {
+        Some(record) => noyce_pty::native_turn_controls(record)
+            .await
+            .map(|state| state.native_queue),
+        None => Some(false),
+    };
+    let mut waiting = in_agent_queue();
+    match queued {
+        // An unreachable host proves nothing either way: keep showing them.
+        Some(true) | None => waiting.get(conversation).cloned().unwrap_or_default(),
+        Some(false) => {
+            waiting.remove(conversation);
+            Vec::new()
+        }
     }
 }
 
@@ -310,6 +362,12 @@ async fn native_send(
     let result = noyce_pty::native_turn_action(record, action, &words).await;
     match result {
         Ok(()) => {
+            if action == "native_queue" {
+                in_agent_queue()
+                    .entry(conversation.to_owned())
+                    .or_default()
+                    .push(json!({"id": id, "text": message.text}));
+            }
             store(db, move |db| db.finish_message(&id, "delivered")).await?;
             Ok("delivered")
         }
@@ -370,8 +428,9 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
             }
         })
         .await?;
+        let native_queue = agent_queue_items(db, &conversation).await;
         return Ok(
-            json!({"type":"schedules","session_id":conversation,"messages":messages,"reset_armed":armed,"held_after_stop":held}),
+            json!({"type":"schedules","session_id":conversation,"messages":messages,"reset_armed":armed,"held_after_stop":held,"native_queue":native_queue}),
         );
     }
     if kind == "schedule" || (kind == "resume_on_reset" && request["enabled"] != false) {
@@ -2465,6 +2524,106 @@ mod tests {
         .await;
         assert_eq!(again["type"], "requeue_message_ack");
         assert_eq!(interrupts.load(Ordering::SeqCst), 0);
+    }
+
+    /// Issue: Send now typed the message into Claude Code's own queue and Noyce's Queued panel
+    /// went empty while Claude still held it. It now shows there until the agent takes it.
+    #[tokio::test]
+    async fn send_now_into_the_agents_own_queue_stays_listed_until_the_agent_takes_it() {
+        const CHILD: &str = "NOYCE_SEND_NOW_NATIVE_QUEUE_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().expect("isolated home");
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "automation::tests::send_now_into_the_agents_own_queue_stays_listed_until_the_agent_takes_it",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("NOYCE_HOME", home.path())
+                .status()
+                .expect("isolated process");
+            assert!(status.success());
+            return;
+        }
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let shows_queue = Arc::new(AtomicBool::new(true));
+        let screen = Arc::clone(&shows_queue);
+        let app = axum::Router::new()
+            .route("/health", axum::routing::get(move || {
+                let queued = screen.load(Ordering::SeqCst);
+                async move {
+                    axum::Json(json!({"protocol":false,"busy":true,"can_background":false,"native_queue":queued,
+                        "background_tasks":[],"send_now_mode":"native_queue"}))
+                }
+            }))
+            .route("/input", axum::routing::post(|| async { axum::http::StatusCode::OK }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("server") });
+        let repo = tempfile::tempdir().expect("repo");
+        let host_id = format!("native-queue-{port}");
+        noyce_pty::save_session_record(&noyce_pty::SessionRecord {
+            session_id: host_id.clone(),
+            agent: "claude-code".into(),
+            repo_path: repo.path().to_string_lossy().into_owned(),
+            model: None,
+            host_pid: std::process::id(),
+            child_pid: std::process::id(),
+            port,
+            token: "fixture".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            native_id: None,
+            first_input_at: None,
+        })
+        .expect("host");
+        let database = Database::open_in_memory().expect("db");
+        database
+            .save_conversation_launch(
+                &host_id,
+                "claude-code",
+                &repo.path().to_string_lossy(),
+                None,
+            )
+            .expect("launch");
+        database
+            .set_feature_toggles(&noyce_core::FeatureToggles {
+                scheduled_messages_enabled: true,
+                ..Default::default()
+            })
+            .expect("queue on");
+        let now = chrono::Utc::now().timestamp();
+        database
+            .schedule_message("m1", &host_id, "check the subagent", now + 600)
+            .expect("queue");
+        let db = Arc::new(Mutex::new(database));
+
+        let reply = command(
+            &db,
+            json!({"type":"send_now","session_id":host_id,"id":"m1"}),
+        )
+        .await;
+        assert_eq!(reply["delivery"], "delivered", "{reply}");
+        assert_eq!(reply["interrupted"], false);
+        assert!(
+            reply["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("agent's own queue")),
+            "{reply}"
+        );
+        let listed = command(&db, json!({"type":"schedules","session_id":host_id})).await;
+        assert_eq!(
+            listed["native_queue"],
+            json!([{"id":"m1","text":"check the subagent"}]),
+            "{listed}"
+        );
+
+        // The agent took it at its next step: its screen no longer shows a queue.
+        shows_queue.store(false, Ordering::SeqCst);
+        let listed = command(&db, json!({"type":"schedules","session_id":host_id})).await;
+        assert_eq!(listed["native_queue"], json!([]), "{listed}");
     }
 
     async fn database_message(

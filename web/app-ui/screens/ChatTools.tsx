@@ -1145,7 +1145,7 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
       })}
       {nativeItems.map((q) => (
         <div key={q.id} className="ov-queued ov-queued-native">
-          <p className="meta"><span className="ov-badge icon-badge" title="Typed in the agent terminal"><Icon name="terminal" size={13} /><span className="sr-only">In terminal</span></span></p>
+          <p className="meta"><span className="ov-badge icon-badge" aria-hidden="true"><Icon name="terminal" size={13} /></span> In the agent's own queue, until its next step</p>
           <p>{q.text}</p>
         </div>
       ))}
