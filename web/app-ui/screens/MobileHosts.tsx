@@ -6,6 +6,8 @@ import { announceChange } from '../data/changes';
 import { Icon } from '../ui/Icon';
 import { hostOfflineStatus } from '../ui/link-status';
 import { EmptyState } from '../ui/Primitives';
+import { Confirm } from '../ui/Confirm';
+import { reason } from '../ui/format';
 import { Row, Switch } from './Settings';
 
 export function MobileHosts({
@@ -28,6 +30,19 @@ export function MobileHosts({
   onRemoteToggleUpdated: (next: RemoteToggleState) => void;
 }) {
   const [pending, setPending] = useState(false);
+  const [removing, setRemoving] = useState<PairedHost | null>(null);
+  const [removeError, setRemoveError] = useState('');
+  const forget = source.connection?.forgetHost?.bind(source.connection);
+  const remove = async (host: PairedHost) => {
+    setRemoveError('');
+    try {
+      await forget?.(host.id);
+    } catch (error) {
+      setRemoveError(`${host.name} was not removed: ${reason(error, 'the account service did not answer')}.`);
+    } finally {
+      setRemoving(null);
+    }
+  };
   const [toggleError, setToggleError] = useState('');
   const runner = useRef<ReturnType<typeof remoteToggleRunner> | null>(null);
   // Only the computer itself can turn its Remote access on or off; a phone shows it read-only.
@@ -67,15 +82,15 @@ export function MobileHosts({
             <div className="set-card" role="list" aria-label="Paired computers">
               {hosts.map((host) => {
                 const isCurrent = host.id === activeHostId;
-                const statusText = !host.remoteEnabled
-                  ? hostOfflineStatus(host.name, false)
-                  : hostPaused(host)
-                    ? `Remote is off on this computer. Turn it on in Noyce there: ${REMOTE_SWITCH_PLACE}.`
-                    : isCurrent
+                const off = !host.remoteEnabled || hostPaused(host);
+                // The row shows the name: the status never repeats it.
+                const statusText = off
+                  ? (host.online ? `Remote is off. Turn it on in Noyce there: ${REMOTE_SWITCH_PLACE}.` : hostOfflineStatus(false))
+                  : isCurrent
                     ? (linkState === 'ready' ? 'Connected' : 'Connecting...')
                     : host.online
                       ? 'Online'
-                      : hostOfflineStatus(host.name, true);
+                      : hostOfflineStatus(true);
                 return (
                   <div key={host.id} className="set-row" role="listitem">
                     <span
@@ -89,23 +104,33 @@ export function MobileHosts({
                       </div>
                       <div className="set-desc">{statusText}</div>
                     </div>
-                    {isCurrent ? (
-                      <Icon name="check" size={16} />
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn outline"
-                        disabled={!host.remoteEnabled}
-                        onClick={() => onSelectHost(host.id)}
-                      >
+                    {isCurrent && <Icon name="check" size={16} />}
+                    {!isCurrent && host.remoteEnabled && (
+                      <button type="button" className="btn outline" onClick={() => onSelectHost(host.id)}>
                         Switch
+                      </button>
+                    )}
+                    {!host.online && forget && (
+                      <button type="button" className="btn danger sm" aria-label={`Remove ${host.name}`} onClick={() => setRemoving(host)}>
+                        Remove
                       </button>
                     )}
                   </div>
                 );
               })}
             </div>
+            {removeError && <p className="error" role="alert">{removeError}</p>}
           </div>
+        )}
+        {removing && (
+          <Confirm
+            title={`Remove ${removing.name}?`}
+            body="It leaves your account and this phone forgets it. If Noyce still runs signed in on that computer, it comes back within a few seconds."
+            action="Remove"
+            busyAction="Removing..."
+            onConfirm={() => remove(removing)}
+            onCancel={() => setRemoving(null)}
+          />
         )}
 
         {remoteToggle && source.setRemoteToggle && (

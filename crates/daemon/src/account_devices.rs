@@ -435,6 +435,10 @@ impl AccountDevices {
         let accepting =
             state.account_access && crate::remote_scope::effective_enabled(&*db.lock().await);
         let mut heartbeat = heartbeat_body(state.account_access, accepting);
+        // Phones list this computer by the name it shows everywhere else, once it has phone access.
+        if state.account_access {
+            heartbeat["name"] = json!(desktop_name(&desktop));
+        }
         let patch = |body: &Value| {
             client
                 .patch(format!(
@@ -609,6 +613,20 @@ fn uuid_owner(value: &str) -> bool {
                 byte.is_ascii_hexdigit()
             }
         })
+}
+
+/// The name phones list this computer by: its host name, as its own Remote card shows it, or
+/// "Desktop" and the end of its ID when it has none.
+fn desktop_name(desktop: &str) -> String {
+    let host: String = noyce_platform::hostname()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    match host.trim() {
+        "" | "local" => format!("Desktop {}", desktop.get(28..).unwrap_or(desktop)),
+        name => name.to_owned(),
+    }
 }
 
 /// The directory heartbeat: when this computer was last seen, and whether its own Remote switch

@@ -19,10 +19,9 @@ export function linkWord(link: string, remoteOff = false): string {
   }
 }
 
-/** Formats a host availability badge distinguishing unreachable hosts from Remote-OFF desktops. */
-export function hostOfflineStatus(hostName: string, remoteEnabled?: boolean): string {
-  const host = hostName.trim() || 'Desktop';
-  return remoteEnabled === false ? `${host} Offline (Remote Off)` : `${host} Offline`;
+/** A host's availability under its name (which the row already shows): unreachable, or Remote off too. */
+export function hostOfflineStatus(remoteEnabled?: boolean): string {
+  return remoteEnabled === false ? 'Offline (Remote Off)' : 'Offline';
 }
 
 /** One stepped banner while connecting; offline copy only after a real failure. */

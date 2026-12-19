@@ -188,6 +188,29 @@ export class RemoteLink {
     void this.connect();
   }
 
+  /**
+   * Removes a computer from the account, with this device's pairing to it: for a desktop that is
+   * gone or was set up again. One that still runs Noyce signed in adds itself back.
+   */
+  async forgetHost(desktopId: string) {
+    const { data: { session } } = await this.deps.supabase.auth.getSession();
+    if (!session) throw new Error('this device is signed out. Sign in again, then retry');
+    const owner = session.user.id;
+    const { error } = await this.deps.supabase.from('spawnt_desktops').delete().eq('user_id', owner).eq('id', desktopId);
+    if (error) throw new Error('the account service refused the change. Try again in a moment');
+    await this.deps.forgetDevice(owner, desktopId).catch(() => undefined);
+    await offlineChatStore.clearScope(owner, desktopId).catch(() => undefined);
+    this.shared.delete(`hosts:${owner}`);
+    this.hosts = this.hosts.filter((h) => h.id !== desktopId);
+    try { if (localStorage.getItem(ACTIVE_HOST_KEY) === desktopId) localStorage.removeItem(ACTIVE_HOST_KEY); } catch { /* storage unavailable */ }
+    if (desktopId === this.desktopId) {
+      this.desktopId = '';
+      this.switchedTo = '';
+      this.reconnect();
+    }
+    this.listeners.forEach((fn) => fn());
+  }
+
   private set(state: LinkState, step?: 1 | 2 | 3) {
     if (state === 'ready') { this.reason = ''; this.failures = 0; this.connectStep = 3; }
     else if (step) this.connectStep = step;

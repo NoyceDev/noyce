@@ -514,6 +514,8 @@ export interface Connection {
   reconnect?(): void;
   /** Switches to another paired desktop host. */
   selectHost?(desktopId: string): void;
+  /** Removes a desktop from the account (one that is gone or was set up again). */
+  forgetHost?(desktopId: string): Promise<void>;
   onChange(fn: () => void): () => void;
 }
 

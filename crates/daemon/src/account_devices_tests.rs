@@ -682,6 +682,11 @@ async fn heartbeat_publishes_whether_this_computer_accepts_remote() {
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert_eq!(sent[0]["accepting"], enabled, "{sent:?}");
         assert!(sent[0]["last_seen_at"].is_string());
+        // One name for this computer: the host name its own Remote card shows.
+        let host = noyce_platform::hostname();
+        if host != "local" {
+            assert_eq!(sent[0]["name"], host.as_str(), "{sent:?}");
+        }
     }
 
     // An account directory that predates the column still gets its heartbeat.
@@ -724,4 +729,6 @@ async fn without_phone_access_the_heartbeat_never_says_it_accepts() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["accepting"], false, "{sent:?}");
     assert_eq!(sent[0]["remote_enabled"], false, "{sent:?}");
+    // Without phone access the computer's name stays off the account.
+    assert!(sent[0].get("name").is_none(), "{sent:?}");
 }
