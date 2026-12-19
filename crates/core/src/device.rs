@@ -142,6 +142,19 @@ pub fn validate_adb_serial(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
+/// True when an adb serial names a wireless debugging transport: `host:port` from
+/// `adb connect`, or an mDNS `..._adb-tls-connect._tcp` name. Emulators are not wireless.
+#[must_use]
+pub fn is_wireless_adb_serial(serial: &str) -> bool {
+    if serial.contains("._tcp") {
+        return true;
+    }
+    !serial.starts_with("emulator-")
+        && serial
+            .rsplit_once(':')
+            .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok())
+}
+
 /// Validates an iOS Simulator UDID.
 pub fn validate_udid(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
@@ -884,6 +897,8 @@ pub struct AndroidReadinessInput {
     pub device_present: bool,
     /// Whether the target device is authorized (`device` state).
     pub device_authorized: bool,
+    /// Whether the target device is attached over wireless debugging (Wi-Fi), not USB.
+    pub wireless: bool,
     /// Whether the device screen is unlocked.
     pub screen_unlocked: bool,
     /// Whether a screenshot capture succeeded.
@@ -943,7 +958,11 @@ pub fn android_readiness(input: &AndroidReadinessInput) -> Vec<ReadinessItem> {
         ),
         item(
             "device_authorized",
-            "USB debugging authorized",
+            if input.wireless {
+                "Wireless debugging authorized"
+            } else {
+                "USB debugging authorized"
+            },
             if !input.device_present {
                 ReadinessState::Missing
             } else if input.device_authorized {
@@ -951,8 +970,11 @@ pub fn android_readiness(input: &AndroidReadinessInput) -> Vec<ReadinessItem> {
             } else {
                 ReadinessState::Failed
             },
-            (input.device_present && !input.device_authorized)
-                .then_some("Tap Allow on the USB debugging prompt on the phone."),
+            (input.device_present && !input.device_authorized).then_some(if input.wireless {
+                "Tap Allow on the wireless debugging prompt on the phone, or pair it again."
+            } else {
+                "Tap Allow on the USB debugging prompt on the phone."
+            }),
         ),
         item(
             "screen_unlocked",
@@ -1332,6 +1354,33 @@ emulator-5554\toffline
         let auth = checks.iter().find(|c| c.id == "device_authorized").unwrap();
         assert_eq!(auth.state, ReadinessState::Failed);
         assert!(auth.fix.as_deref().unwrap().contains("Allow"));
+    }
+
+    /// Issue: a phone on wireless debugging was listed as "USB debugging authorized".
+    #[test]
+    fn authorized_label_follows_the_connection() {
+        for (serial, wireless) in [
+            ("192.168.1.5:42905", true),
+            ("adb-R5CT123-xYz._adb-tls-connect._tcp", true),
+            ("R5CT123ABC", false),
+            ("emulator-5554", false),
+        ] {
+            assert_eq!(is_wireless_adb_serial(serial), wireless, "{serial}");
+        }
+        let label = |wireless| {
+            android_readiness(&AndroidReadinessInput {
+                device_present: true,
+                device_authorized: true,
+                wireless,
+                ..Default::default()
+            })
+            .into_iter()
+            .find(|c| c.id == "device_authorized")
+            .unwrap()
+            .label
+        };
+        assert_eq!(label(true), "Wireless debugging authorized");
+        assert_eq!(label(false), "USB debugging authorized");
     }
 
     /// Issue: Setup showed "Live video stream FAILED" in red and counted it as a problem while

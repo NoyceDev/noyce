@@ -2,8 +2,8 @@
 
 use noyce_core::device::{
     AndroidReadinessInput, IosReadinessInput, ReadinessItem, android_readiness, ios_readiness,
-    parse_adb_devices, parse_simctl_devices_json, validate_adb_serial, validate_bundle_id,
-    validate_package_name, validate_udid,
+    is_wireless_adb_serial, parse_adb_devices, parse_simctl_devices_json, validate_adb_serial,
+    validate_bundle_id, validate_package_name, validate_udid,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -69,6 +69,7 @@ async fn probe_android_with_foreground(
         return (android_readiness(&input), None);
     };
     input.device_present = true;
+    input.wireless = is_wireless_adb_serial(&dev.serial);
     if dev.state != "device" {
         return (android_readiness(&input), None);
     }
