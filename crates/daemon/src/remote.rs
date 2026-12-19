@@ -1854,49 +1854,34 @@ async fn dispatch_request(
             {
                 return json!({"type":"sessions","sessions":[],"deleted":deleted_ids,"cursor":cursor,"delta":true});
             }
-            let delta_owned = delta.clone();
-            let cursor_owned = cursor.clone();
-            let request_for_page = request.clone();
-            let result = crate::reads::read(db, move |guard| {
-                let sessions = guard.list_active_sessions(usize::MAX)?;
-                let hosted = noyce_pty::list_active_sessions();
-                if needs_conversation_binding_sync(guard, &sessions, &hosted) {
-                    return Ok::<_, noyce_store::Error>(None);
-                }
-                build_sessions_page(
-                    guard,
-                    &sessions,
-                    &hosted,
-                    &request_for_page,
-                    delta_owned.as_ref(),
-                    &cursor_owned,
-                    origin,
-                )
-                .map(Some)
-            })
-            .await;
+            let read_page = |after_sync: bool| {
+                let delta = delta.clone();
+                let cursor = cursor.clone();
+                let request = request.clone();
+                crate::reads::read(db, move |guard| {
+                    let sessions = guard.list_active_sessions(usize::MAX)?;
+                    let hosted = noyce_pty::list_active_sessions();
+                    if !after_sync && needs_conversation_binding_sync(guard, &sessions, &hosted) {
+                        return Ok::<_, noyce_store::Error>(None);
+                    }
+                    build_sessions_page(
+                        guard,
+                        &sessions,
+                        &hosted,
+                        &request,
+                        delta.as_ref(),
+                        &cursor,
+                        origin,
+                    )
+                    .map(Some)
+                })
+            };
+            let mut result = read_page(false).await;
+            if matches!(result, Some(Ok(None))) && sync_bindings(db).await {
+                result = read_page(true).await;
+            }
             match result {
                 Some(Ok(Some(page))) => page,
-                Some(Ok(None)) => {
-                    let db = db.lock().await;
-                    let page = db.list_active_sessions(usize::MAX).and_then(|sessions| {
-                        let hosted = noyce_pty::list_active_sessions();
-                        sync_conversation_bindings(&db, &sessions, &hosted)?;
-                        build_sessions_page(
-                            &db,
-                            &sessions,
-                            &hosted,
-                            &request,
-                            delta.as_ref(),
-                            &cursor,
-                            origin,
-                        )
-                    });
-                    match page {
-                        Ok(page) => page,
-                        Err(_) => json!({"type":"error","message":"Could not load conversations."}),
-                    }
-                }
                 _ => json!({"type":"error","message":"Could not load conversations."}),
             }
         }
@@ -2999,6 +2984,20 @@ pub(crate) fn needs_conversation_binding_sync(
         })
 }
 
+/// Saves new host bindings in one short write on a worker thread, so a list is then built on a
+/// read connection and never while holding the shared lock that every writer waits for.
+pub(crate) async fn sync_bindings(db: &Arc<Mutex<Database>>) -> bool {
+    let db = Arc::clone(db);
+    tokio::task::spawn_blocking(move || {
+        let sessions =
+            crate::reads::read_blocking(&db, |read| read.list_active_sessions(usize::MAX))?;
+        let hosted = noyce_pty::list_active_sessions();
+        sync_conversation_bindings(&db.blocking_lock(), &sessions, &hosted)
+    })
+    .await
+    .is_ok_and(|synced| synced.is_ok())
+}
+
 pub(crate) fn sync_conversation_bindings(
     db: &Database,
     sessions: &[Session],
@@ -3589,6 +3588,9 @@ fn name_subagents_by_task(db: &Database, rows: &mut [Value]) {
     }
 }
 
+/// The list after saving new host bindings. The daemon saves them with [`sync_bindings`] and
+/// builds the list on a read connection; tests use this in one step.
+#[cfg(test)]
 pub(crate) fn conversation_sessions(
     db: &Database,
     sessions: &[Session],

@@ -456,27 +456,24 @@ pub(super) async fn list_conversations_handler(
     Query(params): Query<SessionQueryParams>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let fast = crate::reads::read(&state.db, |db| {
-        let sessions = db.list_active_sessions(usize::MAX)?;
-        let hosted = noyce_pty::list_active_sessions();
-        if crate::remote::needs_conversation_binding_sync(db, &sessions, &hosted) {
-            return Ok::<_, noyce_store::Error>(None);
-        }
-        crate::remote::conversation_sessions_readonly(db, &sessions, &hosted).map(Some)
-    })
-    .await
-    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let mut rows = match fast {
-        Some(rows) => rows,
-        None => {
-            let db = state.db.lock().await;
-            let sessions = db
-                .list_active_sessions(usize::MAX)
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            crate::remote::conversation_sessions(&db, &sessions, &noyce_pty::list_active_sessions())
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        }
+    let read_rows = |after_sync: bool| {
+        crate::reads::read(&state.db, move |db| {
+            let sessions = db.list_active_sessions(usize::MAX)?;
+            let hosted = noyce_pty::list_active_sessions();
+            if !after_sync && crate::remote::needs_conversation_binding_sync(db, &sessions, &hosted)
+            {
+                return Ok::<_, noyce_store::Error>(None);
+            }
+            crate::remote::conversation_sessions_readonly(db, &sessions, &hosted).map(Some)
+        })
+    };
+    let mut rows = read_rows(false).await;
+    // New host bindings are saved in a short write; the list itself is never built under the lock.
+    if matches!(rows, Some(Ok(None))) && crate::remote::sync_bindings(&state.db).await {
+        rows = read_rows(true).await;
+    }
+    let Some(Ok(Some(mut rows))) = rows else {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
     };
     crate::remote::nest_subagents(&mut rows);
     let page = crate::remote::conversation_page(
