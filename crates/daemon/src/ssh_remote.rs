@@ -3073,6 +3073,33 @@ mod tests {
         assert!(blocked(Some(&no_agent)).starts_with("No supported agent"));
     }
 
+    /// Deleting a chat on an SSH machine ends its agent there (finding 9), so its tmux session
+    /// is not left running with no chat. A chat whose machine is gone is marked ended.
+    #[tokio::test]
+    async fn deleting_a_remote_chat_ends_its_agent() {
+        let db = Arc::new(tokio::sync::Mutex::new(
+            Database::open_in_memory().expect("db"),
+        ));
+        let chat = RemoteSession {
+            session_id: "ssh-delete-1".into(),
+            target_id: "gone".into(),
+            agent: "codex".into(),
+            folder: "/work/app".into(),
+            tmux: Some(tmux_name("ssh-delete-1")),
+            worktree: None,
+            title: "t".into(),
+            started_at: String::new(),
+            attached_at: String::new(),
+            state: "detached".into(),
+            note: None,
+            attempts: 0,
+        };
+        store_sessions(&*db.lock().await, &[chat]).expect("store");
+        let _ = crate::api::delete_conversation(&db, "ssh-delete-1").await;
+        let (session, _) = find_session(&db, "ssh-delete-1").await.expect("kept");
+        assert_eq!(session.state, "ended");
+    }
+
     /// A first message that cannot go in (the chat ended before its agent took it) is reported
     /// as not delivered, and the chat says so, instead of being dropped without a word.
     #[tokio::test]

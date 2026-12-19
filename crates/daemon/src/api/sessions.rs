@@ -854,6 +854,14 @@ async fn stop_conversation_hosts(
     for target in &target_ids {
         // A standing approval grant ends with the session it was given to.
         crate::approvals::global().revoke(target);
+        // A chat on an SSH machine ends its agent and tmux session there too, so none is left
+        // running with no chat. A host that does not answer keeps it listed under the machine.
+        if crate::ssh_remote::find_session(db, target)
+            .await
+            .is_some_and(|(session, _)| session.state != "ended")
+        {
+            let _ = crate::ssh_host::end_remote(db, target).await;
+        }
         if noyce_pty::stop_session(target).await.is_ok() {
             stopped_any = true;
         }
