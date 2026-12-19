@@ -1848,13 +1848,13 @@ async fn dispatch_request(
         Some("sessions") => {
             let since = request.get("since").and_then(Value::as_str);
             let cursor = crate::changes::current_cursor();
-            if let Some((changed_ids, deleted_ids)) =
-                since.and_then(crate::changes::sessions_delta_since)
+            let delta = since.and_then(crate::changes::sessions_delta_since);
+            if let Some((changed_ids, deleted_ids)) = &delta
                 && changed_ids.is_empty()
             {
                 return json!({"type":"sessions","sessions":[],"deleted":deleted_ids,"cursor":cursor,"delta":true});
             }
-            let since_owned = since.map(str::to_owned);
+            let delta_owned = delta.clone();
             let cursor_owned = cursor.clone();
             let request_for_page = request.clone();
             let result = crate::reads::read(db, move |guard| {
@@ -1868,9 +1868,8 @@ async fn dispatch_request(
                     &sessions,
                     &hosted,
                     &request_for_page,
-                    since_owned.as_deref(),
+                    delta_owned.as_ref(),
                     &cursor_owned,
-                    false,
                     origin,
                 )
                 .map(Some)
@@ -1882,8 +1881,15 @@ async fn dispatch_request(
                     let db = db.lock().await;
                     let page = db.list_active_sessions(usize::MAX).and_then(|sessions| {
                         let hosted = noyce_pty::list_active_sessions();
+                        sync_conversation_bindings(&db, &sessions, &hosted)?;
                         build_sessions_page(
-                            &db, &sessions, &hosted, &request, since, &cursor, true, origin,
+                            &db,
+                            &sessions,
+                            &hosted,
+                            &request,
+                            delta.as_ref(),
+                            &cursor,
+                            origin,
                         )
                     });
                     match page {
@@ -3588,7 +3594,8 @@ pub(crate) fn conversation_sessions(
     sessions: &[Session],
     hosted: &[noyce_pty::SessionRecord],
 ) -> Result<Vec<Value>, noyce_store::Error> {
-    conversation_sessions_inner(db, sessions, hosted, true)
+    conversation_sessions_inner(db, sessions, hosted, true, &RowScope::default())
+        .map(|(rows, _)| rows)
 }
 
 pub(crate) fn conversation_sessions_readonly(
@@ -3596,21 +3603,25 @@ pub(crate) fn conversation_sessions_readonly(
     sessions: &[Session],
     hosted: &[noyce_pty::SessionRecord],
 ) -> Result<Vec<Value>, noyce_store::Error> {
-    conversation_sessions_inner(db, sessions, hosted, false)
+    conversation_sessions_inner(db, sessions, hosted, false, &RowScope::default())
+        .map(|(rows, _)| rows)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_sessions_page(
     db: &Database,
     sessions: &[Session],
     hosted: &[noyce_pty::SessionRecord],
     request: &Value,
-    since: Option<&str>,
+    delta: Option<&(Vec<String>, Vec<String>)>,
     cursor: &str,
-    sync: bool,
     origin: CommandOrigin,
 ) -> Result<Value, noyce_store::Error> {
-    let mut visible = conversation_sessions_inner(db, sessions, hosted, sync)?;
+    let scope = RowScope {
+        // How many chats exist but are not shared, so a phone can say why its list is short.
+        remote_only: origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode(),
+        changed: delta.map(|(changed, _)| changed.as_slice()),
+    };
+    let (mut visible, unshared) = conversation_sessions_inner(db, sessions, hosted, false, &scope)?;
     for row in &mut visible {
         if row["title"].as_str().is_none_or(str::is_empty) {
             let id = row["id"].as_str().unwrap_or_default();
@@ -3633,30 +3644,10 @@ fn build_sessions_page(
         }
     }
     nest_subagents(&mut visible);
-    // How many chats exist but are not shared, so a phone can say why its list is short.
-    let mut unshared = None;
-    if origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode() {
-        unshared = Some(
-            visible
-                .iter()
-                .filter(|row| row["parent_session_id"].as_str().is_none_or(str::is_empty))
-                .filter(|row| row["remote_exposed"] != true)
-                .count(),
-        );
-        let exposed_parents: std::collections::HashSet<String> = visible
-            .iter()
-            .filter(|row| row["remote_exposed"] == true)
-            .filter_map(|row| row["id"].as_str().map(str::to_owned))
-            .collect();
-        visible.retain(|row| {
-            row["remote_exposed"] == true
-                || row["parent_session_id"]
-                    .as_str()
-                    .is_some_and(|parent| exposed_parents.contains(parent))
-        });
-    }
-    if let Some((changed_ids, deleted_ids)) = since.and_then(crate::changes::sessions_delta_since) {
-        let changed_parents: Vec<String> = visible
+    if let Some((changed_ids, _)) = delta {
+        // The build kept the parents' subagents for nesting; the delta lists only the changed
+        // chats and their parents.
+        let changed_parents: std::collections::HashSet<String> = visible
             .iter()
             .filter(|row| {
                 row["id"]
@@ -3667,28 +3658,31 @@ fn build_sessions_page(
             .collect();
         visible.retain(|row| {
             row["id"].as_str().is_some_and(|id| {
-                changed_ids.iter().any(|c| c == id) || changed_parents.iter().any(|p| p == id)
+                changed_ids.iter().any(|c| c == id) || changed_parents.contains(id)
             })
         });
-        let mut page = conversation_page(visible, request);
-        page["type"] = json!("sessions");
-        page["deleted"] = json!(deleted_ids);
-        page["cursor"] = json!(cursor);
-        page["delta"] = json!(true);
-        if let Some(count) = unshared {
-            page["unshared_count"] = json!(count);
-        }
-        Ok(page)
-    } else {
-        let mut page = conversation_page(visible, request);
-        page["type"] = json!("sessions");
-        page["cursor"] = json!(cursor);
-        page["delta"] = json!(false);
-        if let Some(count) = unshared {
-            page["unshared_count"] = json!(count);
-        }
-        Ok(page)
     }
+    let mut page = conversation_page(visible, request);
+    page["type"] = json!("sessions");
+    page["cursor"] = json!(cursor);
+    page["delta"] = json!(delta.is_some());
+    if let Some((_, deleted_ids)) = delta {
+        page["deleted"] = json!(deleted_ids);
+    }
+    if let Some(count) = unshared {
+        page["unshared_count"] = json!(count);
+    }
+    Ok(page)
+}
+
+/// Narrows a list build before the per-row work, so a phone asking for its few shared chats
+/// does not pay for every chat on the computer.
+#[derive(Default)]
+struct RowScope<'a> {
+    /// Only chats shared with Remote and their subagents; counts the unshared top-level chats.
+    remote_only: bool,
+    /// Only these chats, their parents and the parents' subagents (a `since` delta).
+    changed: Option<&'a [String]>,
 }
 
 fn conversation_sessions_inner(
@@ -3696,7 +3690,8 @@ fn conversation_sessions_inner(
     sessions: &[Session],
     hosted: &[noyce_pty::SessionRecord],
     sync: bool,
-) -> Result<Vec<Value>, noyce_store::Error> {
+    scope: &RowScope<'_>,
+) -> Result<(Vec<Value>, Option<usize>), noyce_store::Error> {
     if sync {
         sync_conversation_bindings(db, sessions, hosted)?;
     }
@@ -3719,18 +3714,32 @@ fn conversation_sessions_inner(
     let mut visible = Vec::new();
     let hidden = db.hidden_conversations()?;
     let remote_exposed = db.list_remote_exposed_conversations()?;
+    // Every lookup by id goes through a map: a scan per row made 1,440 chats take 40 s.
+    let by_id: std::collections::HashMap<&str, &Session> = sessions
+        .iter()
+        .map(|session| (session.id.as_str(), session))
+        .collect();
     let mut candidates = remote_sessions(sessions, hosted);
+    let mut candidate_ids: std::collections::HashSet<String> = candidates
+        .iter()
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect();
     for root in db.conversation_ids()? {
         let target = db.conversation_target(&root)?;
         if let Some((host, None, _)) = target {
-            if candidates.iter().any(|row| row["id"] == host) {
+            if candidate_ids.contains(&host) {
                 continue;
             }
             if let Some(launch) = db.conversation_launch(&root)? {
                 candidates.push(json!({"id":host,"agent":launch.agent,"title":crate::conversation_title(db,&root),"state":"ended","can_prompt":false,"hosted":false}));
+                candidate_ids.insert(host);
             }
         }
     }
+    // First the few lookups that decide whether a row is listed at all, so the scope can drop
+    // rows before the costly part below.
+    let mut listed = std::collections::HashSet::new();
+    let mut rows = Vec::new();
     for mut row in candidates {
         let row_id = row["id"].as_str().unwrap_or_default().to_owned();
         let id = row_id.as_str();
@@ -3751,25 +3760,69 @@ fn conversation_sessions_inner(
         {
             continue;
         }
-        if let Some(source) = sessions.iter().find(|session| {
-            session.id == db.conversation_source(id).unwrap_or_else(|_| id.to_owned())
-        }) {
+        // One row per conversation: the first candidate for it wins.
+        if !listed.insert(root.clone()) {
+            continue;
+        }
+        let source = db.conversation_source(id).unwrap_or_else(|_| id.to_owned());
+        if let Some(source) = by_id.get(source.as_str()) {
             row["parent_session_id"] = json!(source.parent_session_id);
             row["project_id"] = json!(source.project_id);
         }
+        rows.push((row, row_id, mapping, root));
+    }
+    let parent_of = |row: &Value| {
+        row["parent_session_id"]
+            .as_str()
+            .filter(|parent| !parent.is_empty())
+            .map(str::to_owned)
+    };
+    let mut unshared = None;
+    if scope.remote_only {
+        unshared = Some(
+            rows.iter()
+                .filter(|(row, _, _, root)| {
+                    parent_of(row).is_none() && !remote_exposed.contains(root)
+                })
+                .count(),
+        );
+        let shared: std::collections::HashSet<String> = rows
+            .iter()
+            .filter(|(_, _, _, root)| remote_exposed.contains(root))
+            .map(|(_, _, _, root)| root.clone())
+            .collect();
+        rows.retain(|(row, _, _, root)| {
+            shared.contains(root) || parent_of(row).is_some_and(|parent| shared.contains(&parent))
+        });
+    }
+    if let Some(changed) = scope.changed {
+        // A changed chat comes with its parent, and a listed parent with its subagents, so the
+        // phone's row keeps its nested list; the page then keeps only the changed and parents.
+        let mut keep: std::collections::HashSet<String> = changed.iter().cloned().collect();
+        keep.extend(
+            rows.iter()
+                .filter(|(_, _, _, root)| changed.contains(root))
+                .filter_map(|(row, _, _, _)| parent_of(row)),
+        );
+        rows.retain(|(row, _, _, root)| {
+            keep.contains(root) || parent_of(row).is_some_and(|parent| keep.contains(&parent))
+        });
+    }
+    for (mut row, row_id, mapping, root) in rows {
+        let id = row_id.as_str();
         let host = conversation_host_in(db, id, hosted, || bindings.clone())?;
         // The session the host is on now (a later turn may have started a new one), else the
         // first one recorded for the conversation.
         let native = host
             .and_then(|record| record.native_id.as_deref())
-            .filter(|current| sessions.iter().any(|session| session.id == *current))
+            .filter(|current| by_id.contains_key(current))
             .or_else(|| {
                 mapping
                     .as_ref()
                     .and_then(|(_, native, _)| native.as_deref())
             })
             .unwrap_or(id);
-        let observed = sessions.iter().find(|session| session.id == native);
+        let observed = by_id.get(native).copied();
         let launch = db.conversation_launch(id)?;
         // Always the stored id: a host records the launch slug (`claude`, `agy`), and a row
         // carrying that would be filtered out and shown as an unsupported agent.
@@ -4088,15 +4141,10 @@ fn conversation_sessions_inner(
                 row["profile_label"] = json!(profile.label);
             }
         }
-        if !visible
-            .iter()
-            .any(|existing: &Value| existing["id"] == row["id"])
-        {
-            visible.push(row);
-        }
+        visible.push(row);
     }
     name_subagents_by_task(db, &mut visible);
-    Ok(visible)
+    Ok((visible, unshared))
 }
 
 pub(crate) fn conversation_session_id(
@@ -4383,6 +4431,70 @@ mod tests {
     }
 
     use super::*;
+
+    /// The fastest of `runs` builds of the chat list over `count` sessions.
+    fn sessions_page_time(count: usize, runs: usize) -> std::time::Duration {
+        let mut db = Database::open_in_memory().expect("db");
+        let project = Project::from_origin(None, "/repo/many", None);
+        let now = chrono::Utc::now();
+        let sessions: Vec<Session> = (0..count)
+            .map(|index| Session {
+                id: format!("codex:many-{index}"),
+                agent: noyce_core::AgentId::Codex,
+                surface: noyce_core::Surface::Cli,
+                project_id: project.id.clone(),
+                parent_session_id: None,
+                model: None,
+                title: Some(format!("Chat {index}")),
+                state: noyce_core::SessionState::Idle,
+                pid: None,
+                started_at: now,
+                last_event_at: now - chrono::Duration::seconds(index as i64),
+            })
+            .collect();
+        let checkpoint = noyce_store::SourceCheckpoint {
+            file_path: "fixture-many".into(),
+            last_read_offset: 1,
+            file_size: 1,
+            fingerprint: "fp-many".into(),
+            last_ingested_at: now,
+        };
+        db.commit_batch(&[project], &sessions, &[], &[], &[], &checkpoint)
+            .expect("commit");
+        let sessions = db.list_active_sessions(usize::MAX).expect("sessions");
+        assert_eq!(sessions.len(), count);
+        (0..runs)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let page = build_sessions_page(
+                    &db,
+                    &sessions,
+                    &[],
+                    &json!({"limit":200,"include_subagents":true}),
+                    None,
+                    "0:0",
+                    CommandOrigin::Local,
+                )
+                .expect("page");
+                assert_eq!(page["total_count"], count, "every chat is listed");
+                started.elapsed()
+            })
+            .min()
+            .expect("at least one run")
+    }
+
+    /// 1,440 chats once took 40 s because every row ran a query per session. The build must grow
+    /// with the number of chats, not with its square: eight times the chats, far less than
+    /// sixty-four times the time.
+    #[test]
+    fn sessions_page_build_grows_linearly_with_the_chat_count() {
+        let small = sessions_page_time(200, 3);
+        let large = sessions_page_time(1_600, 2);
+        assert!(
+            large < small * 30,
+            "200 chats took {small:?}, 1,600 took {large:?}"
+        );
+    }
 
     #[test]
     fn agent_exit_reports_the_latest_host_and_hides_it_while_a_host_runs() {
