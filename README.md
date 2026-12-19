@@ -29,6 +29,7 @@ Noyce, the open-source Agentic Development Environment, is a desktop app that ru
 - **Your machines.** Run agents on this computer, in WSL or on an SSH machine, with a full terminal on each.
 - **One place to review.** Diffs with line comments, the Git pane and pull request review sit next to the chat.
 - **Limits and handoff.** Usage and limits for every agent, and a short briefing that lets another agent pick up the task when one runs out.
+- **Test on a real device.** The agent drives an Android phone or an iOS Simulator in the Device pane beside the chat, and you watch every tap.
 - **A phone remote.** Follow chats, answer approvals and agent questions, and use terminals from your phone or a browser over an end-to-end encrypted connection.
 - **Local, with no telemetry.** Servers bind to `127.0.0.1`, and `noyce doctor --network` lists every connection Noyce can make.
 
@@ -92,6 +93,22 @@ Claude Code is close to its limit. One press moves the chat to Codex with a shor
 <td width="60%">
 
 <picture><source srcset="docs/readme/media/limits.webp" type="image/webp"><img src="docs/readme/media/limits.poster.jpg" alt="Pressing Switch to Codex on a limit notice, after which the chat continues with Codex" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Device pane</h3>
+
+Your agent tests on a real phone. Connect an Android phone over USB or Wi-Fi, an emulator, or an iOS Simulator on a Mac, and its screen shows live beside the chat. Through the `noyce_device` tool the agent reads the screen layout, taps, types, and checks logs and crashes. It installs and launches only the app you bound, and you can stop it at any time.
+
+<a href="https://noyce.dev/docs/devices-and-targets">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/devices.webp" type="image/webp"><img src="docs/readme/media/devices.poster.jpg" alt="An agent tapping through a demo app on an Android phone in the Device pane beside the chat" width="100%"></picture>
 
 </td>
 </tr>

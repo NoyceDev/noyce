@@ -31,6 +31,7 @@ Noyce, the open-source Agentic Development Environment (entorno de desarrollo co
 - **Tus máquinas.** Ejecuta agentes en este equipo, en WSL o en una máquina SSH, con una terminal completa en cada una.
 - **Un solo lugar para revisar.** Diffs con comentarios por línea, el panel de Git y la revisión de pull requests están junto al chat.
 - **Límites y traspaso.** Uso y límites de cada agente, y un resumen breve que permite a otro agente continuar la tarea cuando uno se queda sin cuota.
+- **Pruebas en un dispositivo real.** El agente maneja un teléfono Android o un simulador de iOS en el panel Device junto al chat, y tú ves cada toque.
 - **Control desde el teléfono.** Sigue los chats, responde a las aprobaciones y usa terminales desde el teléfono o un navegador, con una conexión cifrada de extremo a extremo.
 - **Local y sin telemetría.** Los servidores solo escuchan en `127.0.0.1`, y `noyce doctor --network` lista todas las conexiones que Noyce puede hacer.
 
@@ -92,6 +93,22 @@ Claude Code está cerca de su límite. Con una pulsación, el chat pasa a Codex 
 <td width="60%">
 
 <picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="Pulsar Switch to Codex en un aviso de límite, tras lo cual el chat continúa con Codex" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Panel Device</h3>
+
+Tu agente prueba en un teléfono real. Conecta un teléfono Android por USB o Wi-Fi, un emulador o un simulador de iOS en un Mac, y su pantalla se ve en directo junto al chat. Con la herramienta `noyce_device` el agente lee la estructura de la pantalla, toca, escribe y revisa los registros y los cierres inesperados. Solo instala y abre la app que vinculaste, y puedes detenerlo en cualquier momento.
+
+<a href="https://noyce.dev/docs/devices-and-targets">Más información</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/devices.webp" type="image/webp"><img src="media/devices.poster.jpg" alt="Un agente tocando una app de demostración en un teléfono Android en el panel Device junto al chat" width="100%"></picture>
 
 </td>
 </tr>

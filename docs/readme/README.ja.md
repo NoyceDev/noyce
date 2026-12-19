@@ -31,6 +31,7 @@ Noyce, the open-source Agentic Development Environment(オープンソースの�
 - **自分のマシンで。** このコンピューター、WSL、SSH マシンでエージェントを動かせ、それぞれで完全なターミナルを使えます。
 - **レビューを 1 か所に。** 行コメント付きの差分、Git ペイン、プルリクエストのレビューがチャットの隣にあります。
 - **上限と引き継ぎ。** 各エージェントの使用量と上限を確認でき、上限に達したときは短い説明で別のエージェントがタスクを引き継げます。
+- **実機でテスト。** チャットの隣の Device ペインで、エージェントが Android スマートフォンや iOS シミュレーターを操作し、そのタップをすべて見届けられます。
 - **スマートフォンのリモート。** エンドツーエンド暗号化された接続で、スマートフォンやブラウザーからチャットを確認し、承認に答え、ターミナルを使えます。
 - **ローカルで動作、テレメトリなし。** サーバーは `127.0.0.1` にだけバインドし、`noyce doctor --network` で Noyce が行える接続をすべて確認できます。
 
@@ -92,6 +93,22 @@ Claude Code が上限に近づいています。ボタンを 1 回押すと、�
 <td width="60%">
 
 <picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="上限の通知で Switch to Codex を押すと、チャットが Codex で続く" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Device ペイン</h3>
+
+エージェントが実機でテストします。USB か Wi-Fi で接続した Android スマートフォン、エミュレーター、または Mac の iOS シミュレーターの画面が、チャットの隣にライブで表示されます。エージェントは `noyce_device` ツールで画面のレイアウトを読み、タップや入力をし、ログとクラッシュを確認します。インストールと起動はバインドしたアプリだけに限られ、いつでも止められます。
+
+<a href="https://noyce.dev/docs/devices-and-targets">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/devices.webp" type="image/webp"><img src="media/devices.poster.jpg" alt="Device ペインで、エージェントが Android スマートフォン上のデモアプリをタップして進める様子" width="100%"></picture>
 
 </td>
 </tr>
