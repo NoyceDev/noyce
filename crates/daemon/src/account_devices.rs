@@ -235,6 +235,11 @@ impl AccountDevices {
         }
     }
 
+    /// Whether this computer has phone access through the account (the Remote switch's consent).
+    pub(crate) async fn account_access(&self) -> bool {
+        self.state.lock().await.account_access
+    }
+
     pub(crate) async fn changed(&self) {
         self.changed.notified().await;
     }
@@ -384,13 +389,18 @@ impl AccountDevices {
         auth: &CloudAuth,
         db: Arc<Mutex<Database>>,
     ) -> Result<(), RemoteError> {
-        let before: Vec<String> = self.state.lock().await.approved.keys().cloned().collect();
+        let seen = |state: &State| {
+            let keys: Vec<String> = state.approved.keys().cloned().collect();
+            (keys, state.account_access)
+        };
+        let before = seen(&*self.state.lock().await);
         let result = self.poll_inner(client, auth, db).await;
         let mut state = self.state.lock().await;
         state.directory_error = result.is_err();
-        let after: Vec<String> = state.approved.keys().cloned().collect();
+        let after = seen(&state);
         drop(state);
-        // A device paired, revoked on the account or timed out: open device lists update at once.
+        // A device paired, revoked on the account or timed out, or this computer's phone access
+        // was read for the first time: open device lists and Remote switches update at once.
         if before != after {
             crate::changes::notify(crate::changes::DEVICES, Vec::new());
         }
@@ -420,9 +430,10 @@ impl AccountDevices {
             .header("Prefer","resolution=ignore-duplicates,return=minimal")
             .json(&json!({"user_id":auth.user_id,"id":desktop,"name":format!("Desktop {}",&desktop[28..]),"remote_enabled":false}))
             .send().await.map_err(|_|RemoteError::Relay)?.error_for_status().map_err(|_|RemoteError::Relay)?;
-        // `accepting` tells phones whether this computer's own Remote switch lets them in right
-        // now, so a phone shows "paused on the computer" instead of retrying a pairing for good.
-        let accepting = crate::remote_scope::effective_enabled(&*db.lock().await);
+        // `accepting` tells phones whether this computer's Remote switch lets them in right now, so
+        // a phone shows where to turn it on instead of retrying a pairing for good.
+        let accepting =
+            state.account_access && crate::remote_scope::effective_enabled(&*db.lock().await);
         let mut heartbeat = heartbeat_body(state.account_access, accepting);
         let patch = |body: &Value| {
             client

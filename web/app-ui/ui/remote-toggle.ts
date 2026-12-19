@@ -5,6 +5,13 @@ import { reason } from './format';
 
 export type RemoteTogglePatch = { enabled?: boolean; auto_on_lock?: boolean };
 
+/** The one Remote switch, named the same everywhere it appears (Settings, title bar, Hosts). */
+export const REMOTE_SWITCH = 'Use this desktop from your phone';
+/** The option under it. */
+export const REMOTE_ON_LOCK = 'Turn on automatically when this computer is locked';
+/** Where the switch lives, for a phone that cannot reach a computer with it off. */
+export const REMOTE_SWITCH_PLACE = `Settings > Devices and phone > ${REMOTE_SWITCH}`;
+
 /** What went wrong changing Remote access, and how to recover. */
 export function remoteToggleError(error: unknown, online = typeof navigator === 'undefined' || navigator.onLine !== false): string {
   if (!online) return 'This device is offline, so Remote access did not change. Try again once it is back online.';

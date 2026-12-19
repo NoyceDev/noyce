@@ -6,7 +6,8 @@ import { onRovingKey } from '../ui/roving';
 import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import type { DesktopApi, Source } from '../data/source';
+import type { DesktopApi, RemoteToggleState, Source } from '../data/source';
+import { REMOTE_ON_LOCK, REMOTE_SWITCH } from '../ui/remote-toggle';
 import { ProjectTrustList } from '../ui/ProjectTrust';
 import { openSetup } from '../ui/Onboarding';
 import { Icon } from '../ui/Icon';
@@ -1110,6 +1111,13 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: Cha
   // A phone that pairs, connects or is removed (here, on the phone or on the account) shows at once.
   useDataChanged(source, ['devices'], () => d.reload());
   const account = useSetting<{ paired: boolean }>(api, 'auth/session');
+  // The one Remote switch; the title-bar cloud and the tray show and change the same setting.
+  const toggle = useSetting<RemoteToggleState>(api, 'remote/toggle');
+  const setToggle = (patch: { enabled?: boolean; auto_on_lock?: boolean }) => toggle.save(async () => {
+    toggle.setValue(await api.post<RemoteToggleState>('remote/toggle', patch));
+    d.reload();
+  });
+  useDataChanged(source, ['devices'], () => toggle.reload());
   const [removing, setRemoving] = useState('');
   // The answer is the list after the change: show it at once, before the confirming reload.
   const act = (body: Record<string, unknown>) => d.save(async () => d.setValue(await api.post<DevicesView>('remote/devices', body)));
@@ -1117,7 +1125,8 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: Cha
   useEffect(() => onDesktopAccountChanged(() => {
     account.reload();
     d.reload();
-  }), [account.reload, d.reload]);
+    toggle.reload();
+  }), [account.reload, d.reload, toggle.reload]);
   if (d.value === null) return <LoadingState loading={!d.error} error={d.loadReason} what="device settings" onRetry={d.reload} skeleton={<SkSettings rows={3} />} />;
   return (
     <>
@@ -1131,9 +1140,13 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: Cha
         </section>
       )}
       <Group>
-        <Row title="Use this desktop from your phone" desc={account.value?.paired ? 'When on, any device signed in to your account can open its chats. Signing in does not turn this on.' : 'Sign in under Account first.'}>
-          <Switch label="Use this desktop from your phone" disabled={!account.value?.paired} on={Boolean(d.value?.account_access)} onChange={(on) => act({ type: on ? 'enable_account_access' : 'disable_account_access', remote_access_confirmed: on })} />
+        <Row title={REMOTE_SWITCH} desc={account.value?.paired ? 'When on, any device signed in to your account can open the chats you share with Remote. Signing in does not turn this on.' : 'Sign in under Account first.'}>
+          <Switch label={REMOTE_SWITCH} disabled={!account.value?.paired || toggle.value === null} on={Boolean(toggle.value?.enabled)} onChange={(enabled) => setToggle({ enabled })} />
         </Row>
+        <Row title={REMOTE_ON_LOCK} desc="While the switch is off, phones can reach this desktop whenever its screen is locked.">
+          <Switch label={REMOTE_ON_LOCK} disabled={!account.value?.paired || toggle.value === null} on={Boolean(toggle.value?.auto_on_lock)} onChange={(auto_on_lock) => setToggle({ auto_on_lock })} />
+        </Row>
+        {toggle.error && <p className="error" role="alert">{toggle.error}</p>}
       </Group>
       <Group title="Signed-in devices">
         {(d.value?.devices || []).length === 0 && <EmptyState title="No other devices yet" reason="Sign in on your phone with the same account." />}

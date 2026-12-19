@@ -696,3 +696,32 @@ async fn heartbeat_publishes_whether_this_computer_accepts_remote() {
     assert!(sent[1].get("accepting").is_none(), "{sent:?}");
     assert!(sent[1]["last_seen_at"].is_string());
 }
+
+#[tokio::test]
+async fn without_phone_access_the_heartbeat_never_says_it_accepts() {
+    if !in_temp_home("without_phone_access_the_heartbeat_never_says_it_accepts") {
+        return;
+    }
+    // An older version saved the title-bar switch on without phone access through the account.
+    let owner = "70000000-0000-0000-0000-000000000008";
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+    crate::remote_scope::save_settings(
+        &*db.lock().await,
+        &crate::remote_scope::DesktopRemoteSettings {
+            enabled: true,
+            auto_on_lock: true,
+        },
+    )
+    .expect("toggle");
+    let devices = Arc::new(AccountDevices::default());
+    let (auth, bodies, server) = heartbeat_directory(owner, false).await;
+    devices
+        .poll(&reqwest::Client::new(), &auth, db.clone())
+        .await
+        .expect("poll");
+    server.abort();
+    let sent = bodies.lock().await.clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["accepting"], false, "{sent:?}");
+    assert_eq!(sent[0]["remote_enabled"], false, "{sent:?}");
+}

@@ -8,6 +8,7 @@ import { supabase } from '../../lib/supabase';
 import { hostPaused, parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost } from './host-selection';
 import { offlineChatStore } from './offline-history';
 import { ago } from '../ui/format';
+import { REMOTE_SWITCH_PLACE } from '../ui/remote-toggle';
 import { CommandError } from './source';
 import { dedupeKey, isWrite, requestPriority, RequestLane } from './request-lane';
 import { remoteTiming } from './remote-timing';
@@ -94,6 +95,11 @@ export function setupFailureReason(error: unknown, online: boolean): string {
   if (message === PAIRING_GONE) return 'This phone\'s saved pairing with your desktop was removed, so it will ask your desktop to approve it again. Accept the prompt in Noyce on your computer.';
   if (message === SETUP_TIMEOUT) return 'Setting up the link took too long on this device. Retrying shortly.';
   return 'Could not reach the account directory or the relay. Retrying shortly.';
+}
+
+/** What a phone says about a computer whose Remote switch is off: where exactly to turn it on. */
+export function remoteOffReason(desktop: string): string {
+  return `Remote is off on ${desktop || 'your desktop'}. On that computer, open Noyce and turn on ${REMOTE_SWITCH_PLACE}. This connects on its own once it is on.`;
 }
 
 export class RemoteLink {
@@ -493,7 +499,7 @@ export class RemoteLink {
         return;
       }
       if (found === 'paused') {
-        this.reason = `Remote is paused on ${this.desktopName}. Turn on Remote in Noyce on that computer; this connects on its own once it is on.`;
+        this.reason = remoteOffReason(this.desktopName);
         this.set('offline');
         this.retry = setTimeout(() => void this.connect(), 15000);
         return;
@@ -503,7 +509,7 @@ export class RemoteLink {
         const seen = host?.lastSeenAt ? ` It was last seen ${ago(host.lastSeenAt)} ago.` : '';
         this.reason = found === 'away'
           ? `${this.desktopName} is not online.${seen} Open Noyce on it and check it is signed in to your account (Settings, Account); this connects on its own once it is back.`
-          : `Remote is turned off on ${this.desktopName}. Turn it on there in Settings, Devices and phone.`;
+          : remoteOffReason(this.desktopName);
         this.set('offline');
         this.retry = setTimeout(() => void this.connect(), 15000);
         return;

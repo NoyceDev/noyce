@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { hostPaused, type PairedHost } from '../data/host-selection';
 import type { RemoteToggleState, Source } from '../data/source';
-import { remoteToggleRunner, type RemoteTogglePatch } from '../ui/remote-toggle';
+import { REMOTE_ON_LOCK, REMOTE_SWITCH, REMOTE_SWITCH_PLACE, remoteToggleRunner, type RemoteTogglePatch } from '../ui/remote-toggle';
 import { announceChange } from '../data/changes';
 import { Icon } from '../ui/Icon';
 import { hostOfflineStatus } from '../ui/link-status';
@@ -70,7 +70,7 @@ export function MobileHosts({
                 const statusText = !host.remoteEnabled
                   ? hostOfflineStatus(host.name, false)
                   : hostPaused(host)
-                    ? 'Remote is paused on this computer. Turn it on in Noyce there.'
+                    ? `Remote is off on this computer. Turn it on in Noyce there: ${REMOTE_SWITCH_PLACE}.`
                     : isCurrent
                     ? (linkState === 'ready' ? 'Connected' : 'Connecting...')
                     : host.online
@@ -112,17 +112,17 @@ export function MobileHosts({
           <div className="set-group" style={{ marginTop: 18 }}>
             <div className="set-card">
               <Row
-                title={`Remote access (${remoteToggle.host_name || 'this computer'})`}
+                title={canToggle ? REMOTE_SWITCH : `Remote access (${remoteToggle.host_name || 'this computer'})`}
                 desc={!canToggle
-                  ? 'Shared chats on this computer can be reached from here. Turn Remote access on or off in Noyce on that computer.'
+                  ? `Shared chats on this computer can be reached from here. To turn Remote off, use ${REMOTE_SWITCH_PLACE} in Noyce on that computer.`
                   : remoteToggle.effective_enabled
-                    ? 'Paired phones and Remote browsers can reach exposed chats.'
-                    : 'Remote is paused: no phone push notifications or Remote connections leave this computer.'}
+                    ? 'Your phone can reach the chats you share with Remote.'
+                    : 'Off: no phone push notifications or Remote connections leave this computer.'}
               >
                 {canToggle && (
                   <Switch
                     on={remoteToggle.enabled}
-                    label="Enable Remote access on this host"
+                    label={REMOTE_SWITCH}
                     disabled={pending}
                     onChange={(enabled) => void toggleRemote({ enabled })}
                   />
@@ -130,12 +130,12 @@ export function MobileHosts({
               </Row>
               {canToggle && (
                 <Row
-                  title="Auto-enable when screen locks"
-                  desc="Temporarily turn Remote on whenever you lock this computer, then restore when unlocked."
+                  title={REMOTE_ON_LOCK}
+                  desc="While the switch is off, phones can reach this computer whenever its screen is locked."
                 >
                   <Switch
                     on={remoteToggle.auto_on_lock}
-                    label="Auto-enable when screen locks"
+                    label={REMOTE_ON_LOCK}
                     disabled={pending}
                     onChange={(auto_on_lock) => void toggleRemote({ auto_on_lock })}
                   />

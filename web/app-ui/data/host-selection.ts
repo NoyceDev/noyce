@@ -56,8 +56,7 @@ export function hostSwitchRows(hosts: PairedHost[], activeId: string, link: stri
   if (hosts.length < 2) return [];
   return hosts.map((h) => {
     const current = h.id === activeId;
-    const status = !h.remoteEnabled ? 'Remote is off'
-      : hostPaused(h) ? 'Remote paused on this computer'
+    const status = !h.remoteEnabled || hostPaused(h) ? 'Remote is off'
       : current ? (link === 'ready' ? 'Connected' : 'Connecting')
       : h.online ? 'Online' : 'Offline';
     return { id: h.id, name: h.name, status, current, disabled: !h.remoteEnabled };

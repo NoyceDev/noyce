@@ -59,7 +59,7 @@ import { Running } from '../ui/Running';
 import { MobileHosts } from '../screens/MobileHosts';
 import { Switch } from '../screens/Settings';
 import type { RemoteToggleState } from '../data/source';
-import { remoteToggleError } from '../ui/remote-toggle';
+import { REMOTE_ON_LOCK, REMOTE_SWITCH, remoteToggleError } from '../ui/remote-toggle';
 import { usePref } from '../ui/prefs';
 import { usePopoverFocus } from '../ui/popover-focus';
 
@@ -126,7 +126,7 @@ function DesktopRemotePill({
         aria-expanded={open}
         title={remoteToggle.effective_enabled
           ? `${label}. Your phone can reach the chats you share with it.`
-          : `${label}. Paused: no phone access and no push notifications.`}
+          : `${label}. No phone access and no push notifications.`}
         onClick={() => setOpen((v) => !v)}
       >
         <Icon name={!remoteToggle.effective_enabled ? 'cloud-off' : remoteToggle.screen_locked && !remoteToggle.enabled ? 'lock' : 'cloud'} size={16} />
@@ -137,29 +137,28 @@ function DesktopRemotePill({
         <div className="menu desktop-remote-popover" role="dialog" aria-label="Remote access">
           <div className="desktop-remote-row">
             <div className="grow">
-              <strong>Remote access</strong>
+              <strong>{REMOTE_SWITCH}</strong>
               <div className="set-desc">
                 {remoteToggle.effective_enabled
-                  ? 'Phone & web can reach exposed chats.'
-                  : 'Paused - zero phone pushes or remote access.'}
+                  ? 'Your phone can reach the chats you share with Remote.'
+                  : 'Off: no phone access and no push notifications.'}
               </div>
             </div>
             <Switch
               on={remoteToggle.enabled}
               disabled={busy}
-              label="Enable Remote access"
+              label={REMOTE_SWITCH}
               onChange={(enabled) => void update({ enabled })}
             />
           </div>
           <div className="desktop-remote-row">
             <div className="grow">
-              <strong>Auto on lock</strong>
-              <div className="set-desc">Temporarily enable Remote when you lock your screen.</div>
+              <strong>{REMOTE_ON_LOCK}</strong>
             </div>
             <Switch
               on={remoteToggle.auto_on_lock}
               disabled={busy}
-              label="Auto-enable Remote on screen lock"
+              label={REMOTE_ON_LOCK}
               onChange={(auto_on_lock) => void update({ auto_on_lock })}
             />
           </div>
@@ -171,7 +170,7 @@ function DesktopRemotePill({
             onClick={() => { setOpen(false); onOpenSettings(); }}
           >
             <Icon name="settings" size={14} />
-            <span className="grow">Devices &amp; Remote settings...</span>
+            <span className="grow">Devices and phone settings...</span>
           </button>
         </div>
       )}
