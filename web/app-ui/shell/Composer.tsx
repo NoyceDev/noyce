@@ -235,7 +235,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const [menu, setMenu] = useState<'agent' | 'limits' | 'folder' | 'options' | 'later' | 'effort' | 'profile' | 'dictate' | 'approvals' | null>(null);
+  const [menu, setMenu] = useState<'agent' | 'limits' | 'folder' | 'options' | 'later' | 'effort' | 'profile' | 'dictate' | 'approvals' | 'more' | null>(null);
+  const moreTrigger = useRef<HTMLButtonElement>(null);
   const [focused, setFocused] = useState(false);
   const [trust, setTrust] = useState<TrustState | null>(null);
   const [dictModel, setDictModel] = useState('whisper-tiny-en');
@@ -755,6 +756,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
   // Files of the send in flight: they leave the box at once, but Cancel stays until they are up.
   const [uploading, setUploading] = useState(false);
+  const showSchedule = Boolean(canSchedule && (compact || text.trim()));
+  // In a narrow composer the less used controls fold into one More menu, so Send always fits.
+  const foldExtras = [compactAvailable, dictAvailable, showSchedule].filter(Boolean).length > 1 ? ' bar-extra' : '';
   const canSendNow = Boolean(sessionId && source.sendWithReceipt && (running || hasQueued) && (text.trim() || files.length) && !/^[!/$]/.test(text.trimStart()));
   const send = async (dueAt?: number, sendNow = false) => {
     if (busy || sending || disabled || (sendBlocked && !dueAt)) return;
@@ -1292,7 +1296,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               <Icon name="chevronDown" size={14} />
             </button>
           )}
-          {compactAvailable && <button type="button" className="icon-btn" ref={compactTrigger}
+          {compactAvailable && <button type="button" className={`icon-btn${foldExtras}`} ref={compactTrigger}
             aria-label="Compact context" title={compactReason || 'Compact context'} disabled={compactBlocked}
             onClick={() => setCompactConfirm(true)}><Icon name="compact" size={17} /></button>}
           {levels.length > 0 && <button type="button" className="model-btn effort-btn" ref={effortTrigger}
@@ -1354,7 +1358,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           </div>}
           {planModeControl}
           <span className="grow" />
-          {dictAvailable && <button type="button" className="btn sm dictate-btn" aria-haspopup="dialog" aria-expanded={menu === 'dictate'}
+          {dictAvailable && <button type="button" className={`btn sm dictate-btn${foldExtras}`} aria-haspopup="dialog" aria-expanded={menu === 'dictate'}
             aria-label={dictRecording ? 'Recording...' : 'Dictate'} onClick={() => setMenu(menu === 'dictate' ? null : 'dictate')}>
             <Icon name="mic" size={16} /><span className="dictate-label">{dictRecording ? 'Recording...' : 'Dictate'}</span>
           </button>}
@@ -1407,8 +1411,16 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               {(trust?.level === 'edits' || trust?.level === 'full') && <span className="trust-dot" aria-hidden="true" />}
             </button>
           )}
-          {canSchedule && (compact || text.trim()) && (
-            <button type="button" className="icon-btn schedule-btn" aria-label="Send later" aria-haspopup="dialog" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>
+          {foldExtras && <button type="button" className="icon-btn bar-more" ref={moreTrigger} aria-label="More actions"
+            aria-haspopup="menu" aria-expanded={menu === 'more'} onClick={() => setMenu(menu === 'more' ? null : 'more')}><Icon name="more" size={17} /></button>}
+          {menu === 'more' && <div data-popover role="menu" aria-label="More actions" className="menu" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 220, maxWidth: 'calc(100vw - 32px)' }}>
+            {compactAvailable && <button type="button" role="menuitem" className="menu-item" disabled={compactBlocked} title={compactReason || undefined}
+              onClick={() => { setMenu(null); setCompactConfirm(true); }}><Icon name="compact" size={16} /><span className="grow">Compact context</span></button>}
+            {dictAvailable && <button type="button" role="menuitem" className="menu-item" onClick={() => setMenu('dictate')}><Icon name="mic" size={16} /><span className="grow">Dictate</span></button>}
+            {showSchedule && <button type="button" role="menuitem" className="menu-item" onClick={() => setMenu('later')}><Icon name="clock" size={16} /><span className="grow">Send later</span></button>}
+          </div>}
+          {showSchedule && (
+            <button type="button" className={`icon-btn schedule-btn${foldExtras}`} aria-label="Send later" aria-haspopup="dialog" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>
           )}
           {sending && uploading && (
             <button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button>
@@ -1446,7 +1458,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         body="Ask the agent to summarize its context. This can use your agent quota. Noyce keeps your conversation history."
         action="Compact now" disabled={compactBlocked}
         onConfirm={compactContext}
-        onCancel={() => { setCompactConfirm(false); compactTrigger.current?.focus(); }} />}
+        onCancel={() => { setCompactConfirm(false); (compactTrigger.current?.checkVisibility() ? compactTrigger : moreTrigger).current?.focus(); }} />}
     </div>
   );
 }

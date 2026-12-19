@@ -21,7 +21,8 @@ test('worker chat pane collapses Open as main chat label at <= 480px', () => {
 
 test('composer bar keeps right-alignment without dictate-btn, shrinks model-btn, and avoids 44px effort-btn inflation', () => {
   assert.doesNotMatch(css, /\.composer \.bar > \.grow\s*\{\s*display:\s*none;\s*\}/);
-  assert.match(css, /\.composer \.bar > \.model-btn\[aria-haspopup='menu'\]\s*\{\s*flex:\s*0 0 auto;/);
+  // A narrow composer shortens the model name before anything wraps (e2e/narrow-chat-pane.spec.ts).
+  assert.match(css, /\.composer \.bar > \.model-btn\[aria-haspopup='menu'\]\s*\{\s*flex:\s*1000 1 0;\s*min-width:\s*48px;\s*max-width:\s*max-content;/);
   assert.doesNotMatch(css, /\.composer \.bar > \.effort-btn\s*\{[^}]*44px/);
 });
 

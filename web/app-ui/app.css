@@ -439,6 +439,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 .chip:hover { background: var(--hover); color: var(--text); }
 .composer textarea { width: 100%; min-height: 44px; max-height: 240px; resize: none; border: 0; background: transparent; font-size: var(--t-read); line-height: 1.5; padding: 10px 0; outline: none; }
 .composer textarea::placeholder { color: var(--faint); }
+/* One line, cut with an ellipsis: a wrapped placeholder clips mid-word and puts a scrollbar in an empty box. */
+.composer textarea:placeholder-shown { overflow: hidden; text-overflow: ellipsis; }
+.composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer .bar { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; }
 .composer .bar .grow { flex: 1 1 0; min-width: 0; }
 .composer .bar > * { flex-shrink: 0; }
@@ -466,14 +469,29 @@ a.btn { text-decoration: none; cursor: pointer; }
 .composer .plan-toggle { height: 32px; padding: 0 10px; border-radius: 999px; font-size: var(--t-small); color: var(--muted); gap: 5px; background: transparent; border: 0; }
 .composer .plan-toggle:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .composer .plan-toggle[aria-pressed='true'] { background: color-mix(in srgb, var(--attention) 16%, transparent); color: var(--text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--attention) 42%, transparent); }
+/* A narrow composer folds Compact, Dictate and Send later into More, shortens the model name, and
+   wraps to a second row before Send could leave the box. */
+.composer .bar > .bar-more { display: none; }
+.composer .bar > .model-btn > :is(svg, .agent-mark) { flex: none; }
 @container (max-width: 520px) {
   .composer .plan-toggle { width: 32px; padding: 0; justify-content: center; }
   .composer .plan-toggle-label { display: none; }
+  .composer .dictate-btn { width: 34px; padding: 0; justify-content: center; }
+  .composer .dictate-label { display: none; }
+  .composer .bar > .bar-extra { display: none; }
+  .composer .bar > .bar-more { display: grid; }
+  .composer .bar { flex-wrap: wrap; row-gap: 4px; }
+  /* The model name gives way before anything wraps: it grows from zero up to its own width. */
+  .composer .bar > .model-btn[aria-haspopup='menu'] { flex: 1000 1 0; min-width: 48px; max-width: max-content; }
+  .composer .bar > .send { margin-inline-start: auto; }
+}
+/* The narrowest box keeps the agent mark; the model name stays in the button's label and menu. */
+@container (max-width: 300px) {
+  .composer .bar > .model-btn[aria-haspopup='menu'] > .ellipsis { display: none; }
 }
 @container (max-width: 380px) {
   .composer .bar { gap: 2px; }
-  .composer .bar > .model-btn[aria-haspopup='menu'] { flex: 0 0 auto; padding: 0 6px; }
-  .composer:has(.plan-toggle) .bar > .model-btn[aria-haspopup='menu'] { max-width: 122px; }
+  .composer .bar > .model-btn[aria-haspopup='menu'] { padding: 0 6px; }
   .composer .bar > .model-btn[aria-haspopup='dialog'] { padding: 0 6px; }
   .composer .bar > .icon-btn, .composer .bar > .plan-toggle, .composer .bar > .effort-btn, .composer .bar > .send { width: 30px; height: 30px; }
   .dictate-btn, .profile-btn { width: 34px; padding: 0; justify-content: center; }
@@ -1535,6 +1553,13 @@ span.diff-ln { cursor: default; }
 .ask-peek { display: none; position: fixed; transform: translate(calc(-100% - 28px), -50%); max-width: 320px; padding: 8px 12px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow); color: var(--text); font-size: var(--t-small); text-align: left; white-space: normal; pointer-events: none; }
 .ask-tick:hover .ask-peek, .ask-tick:focus-visible .ask-peek { display: block; }
 @media (max-width: 720px) { .ask-rail { display: none; } }
+/* A narrow pane keeps its width for the messages; the rail would sit on the text and the scrollbar. */
+.panel.chat { container-type: inline-size; }
+@container (max-width: 560px) { .ask-rail { display: none; } }
+@container (max-width: 480px) {
+  .panel.chat :is(.chat-scroll, .chat-composer) { padding-inline: var(--s3); }
+  .panel.chat .composer { padding-left: var(--s3); }
+}
 .file-md { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s4) var(--s5); }
 .bubble-wrap { align-self: flex-end; max-width: 80%; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; animation: gc-fade-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .bubble-wrap .bubble { max-width: 100%; align-self: auto; animation: none; }

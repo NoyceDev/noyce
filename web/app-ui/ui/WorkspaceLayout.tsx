@@ -26,6 +26,9 @@ import {
 } from './workspace-layout';
 
 const edges: DockEdge[] = ['left', 'right', 'top', 'bottom'];
+/** A chat pane's cell is never dragged narrower than this: below it the header and message box no longer fit one row. */
+const CHAT_MIN_WIDTH = 320;
+const isChatPane = (pane: WorkspacePane) => pane === 'chat' || pane.startsWith('chat:');
 
 /** Layout command names, shared by the Overview layout menu and the command palette so both read the same. */
 export const layoutText = {
@@ -496,7 +499,10 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge,
   };
   return <>
     {colDividers.map((d) => {
-      const resize = (next: number, undo = false) => {
+      const resize = (next: number, span: number, undo = false) => {
+        const floor = span > 0 ? Math.min(0.5, CHAT_MIN_WIDTH / span) : 0;
+        if (isChatPane(d.leftPane)) next = Math.max(next, floor);
+        if (isChatPane(d.rightPane)) next = Math.min(next, 1 - floor);
         layout.apply({ ...layout.saved, grid: resizeGridColumn(layout.saved.grid, d.row, { left: d.leftPane, right: d.rightPane, open: d.open }, next) }, undo, undo);
       };
       return <button key={`col-${d.row}-${d.index}-${d.leftPane}-${d.rightPane}`} type="button" role="separator"
@@ -522,7 +528,7 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge,
           const next = start.ratio + (event.clientX - start.start) / start.span;
           if (next < 0.08 && d.leftPane !== 'chat') { closeResizedPane(event, d.leftPane); return; }
           if (next > 0.92 && d.rightPane !== 'chat') { closeResizedPane(event, d.rightPane); return; }
-          resize(next);
+          resize(next, start.span);
         }}
         onLostPointerCapture={(event) => {
           if (pointer.current) layout.commit();
@@ -532,8 +538,9 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge,
         }}
         onKeyDown={(event) => {
           const direction = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
-          if (direction) { event.preventDefault(); resize(d.ratio + direction * 0.03, true); }
-          else if (event.key === 'Home') { event.preventDefault(); resize(0.5, true); }
+          const span = (event.currentTarget.parentElement?.getBoundingClientRect().width ?? 0) * d.span / 100;
+          if (direction) { event.preventDefault(); resize(d.ratio + direction * 0.03, span, true); }
+          else if (event.key === 'Home') { event.preventDefault(); resize(0.5, span, true); }
         }} />;
     })}
     {rowDividers.map((d) => {
