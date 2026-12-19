@@ -19,7 +19,7 @@ Agents can drive your Android phone from the Device pane, pairing over Wi-Fi wit
 - A chat whose turn ended while background subagents still run shows Idle with the subagent count, not Working. The footer under Claude Code's prompt is never read as the step.
 - A long pasted message that quotes a `>` is sent, not left waiting for Enter.
 - Noyce no longer rewrites Claude Code's settings when it starts. A moved Noyce is reported in the Home checklist and in Settings, and repaired only through Set up or `noyce integrate`. Hooks are never set up from a temporary Noyce folder.
-- The chat pane works at any width: Send and Stop stay in the box, Compact, Dictate and Send later fold into a More menu, and the placeholder stays on one line.
+- The chat pane works at any width: Send and Stop stay in the box, Compact, Dictate and Send later fold into a More menu, and the hint in an empty message box stays on one line.
 - The browser address bar follows the page that is open, a page-started navigation leaves no stale error, and New tab sits right after the last tab.
 - Device: live video works in the desktop app and says why it fell back to screenshots, logs come from one app, a WebView app's whole UI tree is read the first time, and Wi-Fi pair and connect failures are reported as failures.
 - Phone and Remote: Insights and Limits load over the link instead of showing zero, the chat list loads faster and says when it did not load, one Remote switch, stale desktops can be removed, the phone tabs hide while you type, Android keyboards no longer type terminal text twice, and integrations are listed in phone Settings.
