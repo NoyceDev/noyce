@@ -17,7 +17,7 @@ export interface Target {
   label: string;
   /** An SSH target: its project folder there, and the agents its last Test found (null until the
    * machine list is read, so nothing says "no agent found" before it is known). */
-  ssh?: { id: string; folder: string; agents: string[] | null };
+  ssh?: { id: string; folder: string; agents: string[] | null; signedOut?: string[] };
 }
 
 /** A WSL distribution as `wsl_distros` lists it. `running` is absent from older desktops. */
@@ -139,7 +139,7 @@ function targetOf(place: Place, distros: readonly Distro[] | null, machines: rea
   }
   const found = findMachine(machines, place.machine_id);
   if (!found) return { distro: null, label: place.machine, ssh: { id: place.machine_id, folder: place.folder, agents: null } };
-  return { distro: null, label: found.name, ssh: { id: found.id, folder: found.folder || '', agents: found.blocked ? null : found.agents } };
+  return { distro: null, label: found.name, ssh: { id: found.id, folder: found.folder || '', agents: found.blocked ? null : found.agents, signedOut: found.signedOut } };
 }
 
 /**

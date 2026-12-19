@@ -856,13 +856,14 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {shownCards.map((card) => {
             const p = limitsForOrigin(limits, card.provider, runOrigin);
             const missing = rowOf(card.provider) === 'disabled';
-            const sub = missing ? (target?.ssh ? `Not found on ${target?.label}` : 'Not installed') : p ? leftText(p) : noLimitsText(card.name, runWhere);
+            const signedOut = target?.ssh?.signedOut?.includes(card.provider) ? `Not signed in on ${target?.label}` : '';
+            const sub = missing ? (target?.ssh ? `Not found on ${target?.label}` : 'Not installed') : signedOut || (p ? leftText(p) : noLimitsText(card.name, runWhere));
             return (
             <button key={card.provider} type="button" role="menuitemradio" aria-checked={card.provider === agent} className="menu-item" data-active={card.provider === agent} disabled={missing}
               aria-describedby={card.provider === agent && modelNotes[agent] && !models.some((m) => m.agent === agent) ? `${slashId}-agent-note` : undefined}
               title={missing ? (target?.ssh ? `Install it on ${target?.label}, then press Test for that machine in Settings, Machines.` : catalogAgents?.[card.provider]?.message) : undefined} onClick={() => { onAgent(card.provider, null); if (card.provider === agent) setMenu(null); }}>
               <span className="grow">{card.name}{p?.plan && <span className="sub"> {p.plan}</span>}</span>
-              {sub && <span className={`sub left ${leftTone(p?.headline?.leftPct ?? null)}`} title={sub}>{missing || /% left$/.test(sub) ? sub : 'No reading yet'}</span>}
+              {sub && <span className={`sub left ${leftTone(p?.headline?.leftPct ?? null)}`} title={sub}>{missing || signedOut || /% left$/.test(sub) ? sub : 'No reading yet'}</span>}
               <span style={{ width: 16, color: 'var(--accent)' }}>{card.provider === agent && !model && <Icon name="check" />}</span>
             </button>
             );
@@ -912,6 +913,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                     title={`Runs ${a.cli} on ${target.label}. Your first message is typed into it once it starts.`}
                     onClick={() => { onAgent(a.agent, null); setMenu(null); }}>
                     <span className="grow ellipsis">{a.name}</span>
+                    {target.ssh?.signedOut?.includes(a.agent) && <span className="sub left">Not signed in on {target.label}</span>}
                     <span style={{ width: 16, color: 'var(--accent)' }}>{agent === a.agent && <Icon name="check" />}</span>
                   </button>
                 ))}
@@ -1027,7 +1029,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               // A saved machine that cannot take a chat now stays listed with its status and the reason.
               <button key={m.id} type="button" role="menuitemradio" aria-checked={target?.ssh?.id === m.id} aria-disabled={m.blocked ? true : undefined} className="menu-item machine-item" data-active={target?.ssh?.id === m.id} title={`${m.address}:${m.folder}`}
                 aria-describedby={m.blocked ? `${machineIds}-why-${m.id}` : undefined}
-                onClick={() => { if (m.blocked) return; onTarget?.({ distro: null, label: m.name, ssh: { id: m.id, folder: m.folder || '', agents: m.agents } }); setMenu(null); }}>
+                onClick={() => { if (m.blocked) return; onTarget?.({ distro: null, label: m.name, ssh: { id: m.id, folder: m.folder || '', agents: m.agents, signedOut: m.signedOut } }); setMenu(null); }}>
                 <Icon name={m.status === 'offline' ? 'wifi-off' : 'server'} />
                 <span className="grow">
                   <span className="ellipsis">{m.name}</span>

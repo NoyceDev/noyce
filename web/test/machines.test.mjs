@@ -24,6 +24,14 @@ test('the inventory lists this computer first, then every saved machine with its
   assert.equal(machines[3].folder, '~/app');
 });
 
+test('a machine names the agents its last Test found not signed in (finding 19)', () => {
+  const [, m] = buildInventory([target()], { t1: check() }, { t1: { agents: ['codex', 'claude-code'], signed_out: ['claude-code'], blocked: null } });
+  assert.deepEqual([m.agents, m.signedOut], [['codex', 'claude-code'], ['claude-code']]);
+  // An older desktop does not say: nothing is called signed out.
+  const [, old] = buildInventory([target()], { t1: check() }, { t1: ready });
+  assert.deepEqual(old.signedOut, []);
+});
+
 test('whether a new chat may start on a machine, and with which agents, is the daemon answer as it is', () => {
   // The daemon decides from the last Test (ssh_remote.rs launch_view); the console only shows it.
   const { machines } = parseInventory({

@@ -97,13 +97,15 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   }, [source, projectsHeard]);
 
   const [model, setModel] = useState<string | null>(null);
-  // On a machine without the picked agent, switch to one its last Test found.
+  // On a machine without the picked agent signed in, switch to one its last Test found (signed-in ones come first).
   const machineAgents = target.ssh?.agents?.join() ?? '';
+  const signedOut = target.ssh?.signedOut?.join() ?? '';
   useEffect(() => {
     const found = machineAgents ? machineAgents.split(',') : [];
-    if (found[0] && !found.includes(agent)) { onAgent(found[0]); setModel(null); }
+    const out = signedOut ? signedOut.split(',') : [];
+    if (found[0] && (!found.includes(agent) || (out.includes(agent) && !out.includes(found[0])))) { onAgent(found[0]); setModel(null); }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the machine or what it has changes
-  }, [machineAgents]);
+  }, [machineAgents, signedOut]);
   const [compareWith, setCompareWithState] = useState('');
   // The second agent's own model, thinking effort and account profile: the first agent's
   // choices belong to another provider, so they cannot carry over.

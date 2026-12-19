@@ -1231,12 +1231,26 @@ pub(crate) fn check_view(check: &TargetCheck) -> Value {
 /// agents Noyce can start there, by app id, and otherwise why not in plain words. The console
 /// shows this as it is; `launch` still looks again right before starting.
 pub(crate) fn launch_view(check: Option<&TargetCheck>) -> Value {
-    let agents: Vec<&str> = check
-        .filter(|c| c.reachable && c.folder_exists)
+    let usable = check.filter(|c| c.reachable && c.folder_exists);
+    let signed_out = |c: &TargetCheck, a: &RemoteAgent| c.signed_in(a.cli) == Some("no");
+    // Agents signed in there (or with no sign-in check) first, so a new chat starts with one.
+    let mut found: Vec<&RemoteAgent> = usable
         .map(|c| {
             AGENTS
                 .iter()
                 .filter(|a| c.agent_path(a.cli).is_some())
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(c) = usable {
+        found.sort_by_key(|a| signed_out(c, a));
+    }
+    let agents: Vec<&str> = found.iter().map(|a| a.id).collect();
+    let not_signed_in: Vec<&str> = usable
+        .map(|c| {
+            found
+                .iter()
+                .filter(|a| signed_out(c, a))
                 .map(|a| a.id)
                 .collect()
         })
@@ -1254,7 +1268,7 @@ pub(crate) fn launch_view(check: Option<&TargetCheck>) -> Value {
         }
         Some(_) => None,
     };
-    json!({"agents": agents, "blocked": blocked})
+    json!({"agents": agents, "signed_out": not_signed_in, "blocked": blocked})
 }
 
 pub(crate) fn load_checks(db: &Database) -> BTreeMap<String, TargetCheck> {
@@ -3114,7 +3128,15 @@ mod tests {
         // Agents in Noyce's order, by app id; a CLI Noyce cannot start is not offered.
         assert_eq!(
             launch_view(Some(&ready)),
-            json!({"agents": ["claude-code", "codex"], "blocked": null})
+            json!({"agents": ["claude-code", "codex"], "signed_out": [], "blocked": null})
+        );
+        // An agent its check found signed out goes last and is named, so a new chat there
+        // starts with one that is signed in (finding 19).
+        let mut claude_out = ready.clone();
+        claude_out.agents[1].signed_in = Some("no".into());
+        assert_eq!(
+            launch_view(Some(&claude_out)),
+            json!({"agents": ["codex", "claude-code"], "signed_out": ["claude-code"], "blocked": null})
         );
         let blocked = |check: Option<&TargetCheck>| {
             let view = launch_view(check);

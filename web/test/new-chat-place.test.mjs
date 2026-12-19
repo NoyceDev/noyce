@@ -12,7 +12,7 @@ const {
 const UNC = '\\\\wsl.localhost\\Ubuntu-22.04\\home\\a\\shop';
 const ssh = (id, folder, machine = id) => ({ kind: 'ssh', machine_id: id, machine, folder, workspace: `ssh://dev@${id}${folder}` });
 const project = (id, folder, place) => ({ id, name: id, folder, archived: false, ...(place ? { place } : {}) });
-const machine = (id, over = {}) => ({ id, kind: 'ssh', name: id, address: `dev@${id}`, folder: `/home/dev`, status: 'online', statusText: 'Online', checkedAt: null, agents: ['claude-code', 'codex'], blocked: null, ...over });
+const machine = (id, over = {}) => ({ id, kind: 'ssh', name: id, address: `dev@${id}`, folder: `/home/dev`, status: 'online', statusText: 'Online', checkedAt: null, agents: ['claude-code', 'codex'], signedOut: [], blocked: null, ...over });
 
 const local = project('site', 'C:\\work\\site', { kind: 'local' });
 const wsl = project('shop', UNC, { kind: 'wsl', distro: 'Ubuntu-22.04' });
@@ -68,7 +68,7 @@ test('the last project picks the place it lives in, for every place', () => {
   assert.deepEqual(seedPlace(wsl).target, { distro: 'Ubuntu-22.04', label: 'WSL: Ubuntu-22.04' });
   // Before the machine list is read, what the machine has is not known (never "none found").
   assert.deepEqual(seedPlace(remote).target, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev/api', agents: null } });
-  assert.deepEqual(seedPlace(remote, distros, machines).target, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev', agents: ['claude-code', 'codex'] } });
+  assert.deepEqual(seedPlace(remote, distros, machines).target, { distro: null, label: 'oracle-vm', ssh: { id: 'vm1', folder: '/home/dev', agents: ['claude-code', 'codex'], signedOut: [] } });
   assert.deepEqual(seedPlace(null), { target: THIS_COMPUTER, folder: null, touched: false });
 });
 
