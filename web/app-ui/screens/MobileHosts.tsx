@@ -139,7 +139,7 @@ export function MobileHosts({
               <Row
                 title={canToggle ? REMOTE_SWITCH : `Remote access (${remoteToggle.host_name || 'this computer'})`}
                 desc={!canToggle
-                  ? `Shared chats on this computer can be reached from here. To turn Remote off, use ${REMOTE_SWITCH_PLACE} in Noyce on that computer.`
+                  ? `Shared chats on this computer can be reached from here. To see another chat here, choose Share with Remote in its menu on that computer. To turn Remote off, use ${REMOTE_SWITCH_PLACE} in Noyce on that computer.`
                   : remoteToggle.effective_enabled
                     ? 'Your phone can reach the chats you share with Remote.'
                     : 'Off: no phone push notifications or Remote connections leave this computer.'}
