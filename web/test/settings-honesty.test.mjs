@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { checkRank, checkStatus, codeSegments, limitsRow, stepAction, stepState } from '../app-ui/ui/setup-steps.ts';
+import { checkRank, checkStatus, codeSegments, limitsRow, placeLines, stepAction, stepState } from '../app-ui/ui/setup-steps.ts';
 import { autoUpdateCopy, describeUpdate, NPM_UPDATE } from '../app-ui/ui/update-status.ts';
 
 const source = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
@@ -108,4 +108,17 @@ test('each agent card says where its limits come from and offers exact limits on
   const on = limitsRow('codex', 'Codex', overview, [{ id: 'codex', enabled: true }]);
   assert.deepEqual([on.showSwitch, on.on], [true, true]);
   assert.equal(limitsRow('opencode', 'OpenCode', overview, exact).text, 'OpenCode does not report plan limits.');
+});
+
+test('each place reads on its own line, and a place nobody uses is neutral', () => {
+  assert.deepEqual(placeLines([
+    { place: 'this computer', state: 'idle', text: 'Not signed in on this computer' },
+    { place: 'WSL Ubuntu', state: 'ok', text: '' },
+    { place: 'WSL Debian', state: 'needs_attention', text: 'HTTP 500' },
+  ]), [
+    { text: 'Not signed in on this computer', tone: '' },
+    { text: 'WSL Ubuntu: limits read', tone: 'ok' },
+    { text: 'WSL Debian: HTTP 500', tone: 'warn' },
+  ]);
+  assert.deepEqual(placeLines(undefined), []);
 });

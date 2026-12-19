@@ -33,7 +33,7 @@ import { bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton } from '../ui/Copy';
-import { checkRank, checkStatus, codeSegments, limitsRow, stepAction, stepState, type LimitsOverviewRow, type SetupStep } from '../ui/setup-steps';
+import { checkRank, checkStatus, codeSegments, limitsRow, placeLines, stepAction, stepState, type LimitsOverviewRow, type SetupStep } from '../ui/setup-steps';
 import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-status';
 import { remoteTiming } from '../data/remote-timing';
 import { GenericCliSettings } from './GenericCliSettings';
@@ -738,6 +738,7 @@ function Agents({ api }: { api: DesktopApi }) {
           {overview.value && exact.value && (
             <Row title="Limits" desc={<>
               <span className="desc-line" data-testid={`agent-limits-${p.provider}`}>{limits.text}</span>
+              {limits.on && placeLines(exact.value.providers.find((x) => x.id === p.provider)?.places).map((line) => <span key={line.text} className="desc-line">{line.text}</span>)}
               {limits.terms && <span className="desc-line">{limits.terms}</span>}
             </>}>
               {limits.showSwitch && <Switch label={`Exact limits for ${p.name}`} on={limits.on} onChange={(on) => void setExact(p.provider, on)} />}

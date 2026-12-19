@@ -5,13 +5,16 @@ import { useCallback, useEffect, useState } from 'react';
 import type { DesktopApi } from '../data/source';
 import { SkRows } from '../ui/Skeleton';
 import { ago, reason } from '../ui/format';
+import { placeLines, type LimitsPlace } from '../ui/setup-steps';
 import { Group, Row, Switch } from './Settings';
 
-export type LimitsSource = { id: string; name: string; enabled: boolean; last_refreshed: string | null; issue: string | null; fallback: string };
+export type LimitsSource = { id: string; name: string; enabled: boolean; last_refreshed: string | null; issue: string | null; fallback: string; places?: LimitsPlace[] };
 
 export function limitsStatus(source: LimitsSource): { text: string; tone: string } {
   if (!source.enabled) return { text: 'Off', tone: '' };
   if (source.issue) return { text: 'Needs attention', tone: 'warn' };
+  // Every place read idle: nothing to fix, it is just not signed in anywhere it was used.
+  if (source.places?.length && source.places.every((p) => p.state === 'idle')) return { text: 'Not signed in', tone: '' };
   if (source.last_refreshed) return { text: `Refreshed ${ago(source.last_refreshed)}`, tone: 'ok' };
   return { text: 'Waiting for the first reading', tone: '' };
 }
@@ -54,7 +57,8 @@ export function LimitsSettings({ api }: { api: DesktopApi }) {
               desc={<>
                 <span className="desc-line">Reads your {s.name} limits from the provider every minute with its own sign-in, even when no {s.name} agent is running, so an early reset shows up. Never a model request.</span>
                 <span className="desc-line" data-testid={`limits-terms-${s.id}`}>Your {s.name} sign-in is used by Noyce, not by {s.name}&apos;s own app. The provider may not allow that, and it could affect your account. Without this, Noyce estimates your limits.</span>
-                {s.enabled && s.issue && <span className="desc-line" role="status" data-testid={`limits-issue-${s.id}`}>{s.issue}</span>}
+                {s.enabled && placeLines(s.places).map((line) => <span key={line.text} className={`desc-line${line.tone === 'warn' ? ' warn' : ''}`}>{line.text}</span>)}
+                {s.enabled && s.issue && !s.places?.length && <span className="desc-line" role="status" data-testid={`limits-issue-${s.id}`}>{s.issue}</span>}
               </>}
             >
               <span className={`status ${status.tone}`}>{status.text}</span>

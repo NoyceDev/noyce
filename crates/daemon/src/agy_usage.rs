@@ -74,7 +74,16 @@ async fn fallback_with(
 
 /// Each running WSL distro's Antigravity usage through its own `agy`, tagged `wsl:<distro>`.
 /// A distro without a working agy is skipped quietly; each probe is bounded like the host's.
-pub(crate) async fn wsl() -> Vec<(String, Result<Vec<QuotaSnapshot>, String>)> {
+/// Files an Antigravity at `gemini` (`~/.gemini`) changes as it is used.
+pub(crate) fn activity(gemini: &std::path::Path) -> Vec<std::path::PathBuf> {
+    ["antigravity-cli", "antigravity"]
+        .into_iter()
+        .map(|surface| gemini.join(surface).join("conversations"))
+        .collect()
+}
+
+/// `(origin, used lately, reading)` per distro.
+pub(crate) async fn wsl() -> Vec<(String, bool, Result<Vec<QuotaSnapshot>, String>)> {
     // wsl.exe, registry and WSL file reads: off the async workers, which answer /health.
     let commands = tokio::task::spawn_blocking(|| {
         noyce_platform::wsl::running_distros()
@@ -90,14 +99,20 @@ pub(crate) async fn wsl() -> Vec<(String, Result<Vec<QuotaSnapshot>, String>)> {
                     arguments: Vec::new(),
                 };
                 let wrapped = noyce_pty::wsl::wrap_with_env(&distro, "/tmp", &inner, &[]).ok()?;
-                Some((format!("wsl:{distro}"), wrapped))
+                let used =
+                    noyce_platform::wsl::distro_homes(&noyce_platform::wsl::distro_share(&distro))
+                        .iter()
+                        .any(|home| {
+                            crate::vendor_limits::used_lately(&activity(&home.join(".gemini")))
+                        });
+                Some((format!("wsl:{distro}"), used, wrapped))
             })
             .collect::<Vec<_>>()
     })
     .await
     .unwrap_or_default();
     let mut out = Vec::new();
-    for (origin, wrapped) in commands {
+    for (origin, used, wrapped) in commands {
         let command = || {
             let mut command = Command::new(&wrapped.executable);
             command.args(&wrapped.arguments);
@@ -108,7 +123,7 @@ pub(crate) async fn wsl() -> Vec<(String, Result<Vec<QuotaSnapshot>, String>)> {
             }
             command
         };
-        out.push((origin, probe(command, Duration::from_secs(8)).await));
+        out.push((origin, used, probe(command, Duration::from_secs(8)).await));
     }
     out
 }

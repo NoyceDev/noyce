@@ -24,7 +24,8 @@ export function codeSegments(text: string): { code: boolean; text: string }[] {
   return parts.map((part, i) => ({ code: i % 2 === 1, text: part })).filter((part) => part.text !== '');
 }
 
-export type SetupStep = { id: string; label: string; note?: string; state: string; optional: boolean; command?: string | null };
+/** `missing`: the daemon's checklist words when a step needs doing again (Noyce moved). */
+export type SetupStep = { id: string; label: string; note?: string; state: string; optional: boolean; command?: string | null; missing?: string | null };
 
 /** What a setup row offers: a daemon button, a command to copy, a download page, or only its state. */
 export type StepAction =
@@ -94,4 +95,20 @@ export function limitsRow(agent: string, agentName: string, overview: LimitsOver
           : `From ${agentName}'s own logs, after each request.${waiting}`;
   const terms = showSwitch ? `Exact limits use your ${agentName} sign-in from Noyce, not from ${agentName}'s own app. The provider may not allow that, and it could affect your account.` : null;
   return { text, terms, showSwitch, on };
+}
+
+/** One place's exact-limits state from the desktop: this computer or a WSL distro. */
+export type LimitsPlace = { place: string; state: 'ok' | 'idle' | 'needs_attention'; text: string };
+
+/**
+ * A line per place, so a place nobody uses ("Not signed in on this computer") reads as neutral
+ * beside one that works, and only a place in use with a problem is named as one.
+ */
+export function placeLines(places: LimitsPlace[] | undefined): { text: string; tone: string }[] {
+  const cap = (place: string) => place.charAt(0).toUpperCase() + place.slice(1);
+  return (places || []).map((p) => p.state === 'ok'
+    ? { text: `${cap(p.place)}: limits read`, tone: 'ok' }
+    : p.state === 'idle'
+      ? { text: p.text, tone: '' }
+      : { text: `${cap(p.place)}: ${p.text}`, tone: 'warn' });
 }
