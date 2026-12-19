@@ -67,3 +67,31 @@ export function stepAction(step: SetupStep, agentName: string): StepAction {
   };
   return { kind: 'command', command, what: what[step.id] || `Run it in a terminal${then}, then select Check again.` };
 }
+
+/** A `providers/overview` row, as much of it as the Limits row reads. */
+export type LimitsOverviewRow = { provider: string; source_label?: string; enable_hint?: string | null; enable_command?: string | null; windows?: unknown[] };
+
+/**
+ * The Limits row of one agent in Settings > Agents: where its limits come from, in plain words,
+ * and whether the Exact limits switch belongs there (on, or off with no other source). Reads the
+ * same `limits` and `providers/overview` answers as Insights and Settings > Advanced.
+ */
+export function limitsRow(agent: string, agentName: string, overview: LimitsOverviewRow[], exact: { id: string; enabled: boolean }[]): { text: string; terms: string | null; showSwitch: boolean; on: boolean } {
+  const row = overview.find((r) => r.provider === (agent === 'claude' ? 'claude-code' : agent));
+  const source = exact.find((s) => s.id === agent);
+  const on = Boolean(source?.enabled);
+  const off = !on && Boolean(row?.enable_command);
+  const showSwitch = Boolean(source) && (on || off);
+  const waiting = !row?.windows?.length && row?.enable_hint ? ` ${row.enable_hint}` : '';
+  const text = !row
+    ? `${agentName} does not report plan limits.`
+    : off
+      ? `${row.enable_hint || `Limits are off for ${agentName}.`} Turn on exact limits to see them.`
+      : on
+        ? `Exact limits, read every minute with your ${agentName} sign-in.${waiting}`
+        : row.source_label === 'Status line'
+          ? `From the ${agentName} status line.${waiting}`
+          : `From ${agentName}'s own logs, after each request.${waiting}`;
+  const terms = showSwitch ? `Exact limits use your ${agentName} sign-in from Noyce, not from ${agentName}'s own app. The provider may not allow that, and it could affect your account.` : null;
+  return { text, terms, showSwitch, on };
+}

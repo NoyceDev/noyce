@@ -33,7 +33,7 @@ import { bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton } from '../ui/Copy';
-import { checkRank, checkStatus, codeSegments, stepAction, stepState, type SetupStep } from '../ui/setup-steps';
+import { checkRank, checkStatus, codeSegments, limitsRow, stepAction, stepState, type LimitsOverviewRow, type SetupStep } from '../ui/setup-steps';
 import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-status';
 import { remoteTiming } from '../data/remote-timing';
 import { GenericCliSettings } from './GenericCliSettings';
@@ -48,7 +48,7 @@ import { DiscordSettings } from './DiscordSettings';
 import { ProfilesSettings } from './ProfilesSettings';
 import { McpServersSettings } from './McpServersSettings';
 import { ClaudeTokenSettings } from './ClaudeTokenSettings';
-import { LimitsSettings } from './LimitsSettings';
+import { LimitsSettings, type LimitsSource } from './LimitsSettings';
 import { useDataChanged, type ChangeFeed } from '../data/changes';
 import { deleteAccount, exportAccountData } from '../data/account-privacy';
 import { saveToDevice } from '../ui/save';
@@ -694,6 +694,9 @@ function Agents({ api }: { api: DesktopApi }) {
   const status = useSetting<{ providers: ProviderStatus[] }>(api, 'onboarding/status');
   const approvals = useSetting<{ projects: string[] }>(api, 'approvals');
   const features = useSetting<Record<string, boolean>>(api, 'settings/features');
+  const exact = useSetting<{ providers: LimitsSource[] }>(api, 'limits');
+  const overview = useSetting<LimitsOverviewRow[]>(api, 'providers/overview');
+  const setExact = (id: string, on: boolean) => exact.save(async () => { await api.post(`limits/${id}`, { enabled: on }); overview.reload(); });
   if (status.value === null) return <LoadingState loading={!status.error} error={status.loadReason} what="agent settings" onRetry={status.reload} skeleton={<SkSettings rows={3} />} />;
   return (
     <>
@@ -702,9 +705,12 @@ function Agents({ api }: { api: DesktopApi }) {
           <button type="button" className="btn outline" onClick={() => openSetup()}>Run setup again</button>
         </Row>
       </Group>
-      {(status.value?.providers || []).map((p) => (
+      {(status.value?.providers || []).map((p) => {
+        const limits = limitsRow(p.provider, p.name, overview.value || [], exact.value?.providers || []);
+        return (
         <Group key={p.provider} title={p.name}>
-          {p.steps.map((s) => {
+          {/* Exact limits have their own row below, with the same switch as Settings > Advanced. */}
+          {p.steps.filter((s) => s.id !== 'limits').map((s) => {
             const action = stepAction(s, p.name);
             const state = stepState(s);
             return (
@@ -729,8 +735,17 @@ function Agents({ api }: { api: DesktopApi }) {
               </Row>
             );
           })}
+          {overview.value && exact.value && (
+            <Row title="Limits" desc={<>
+              <span className="desc-line" data-testid={`agent-limits-${p.provider}`}>{limits.text}</span>
+              {limits.terms && <span className="desc-line">{limits.terms}</span>}
+            </>}>
+              {limits.showSwitch && <Switch label={`Exact limits for ${p.name}`} on={limits.on} onChange={(on) => void setExact(p.provider, on)} />}
+            </Row>
+          )}
         </Group>
-      ))}
+        );
+      })}
       <ClaudeTokenSettings api={api} />
       {(status.value?.providers || []).some((p) => !p.ready || p.steps.some((s) => s.state !== 'done')) && (
         <Group>
