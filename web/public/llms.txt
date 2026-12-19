@@ -35,6 +35,7 @@ Anthropic Claude Code, OpenAI Codex and Google Antigravity are first-class: Noyc
 - [What to do when Claude Code or Codex hits its limit](https://noyce.dev/docs/switch-when-limit-reached): automatic and manual switching.
 - [Resume after a limit resets](https://noyce.dev/docs/auto-resume-after-limit-reset), [Codex limit reached](https://noyce.dev/docs/codex-limit-reached) and [Antigravity quota reached](https://noyce.dev/docs/antigravity-quota-reached): waiting for the reset or handing the task to another agent.
 - [Codex on a Linux host from your phone](https://noyce.dev/docs/codex-remote-linux-phone): Noyce Remote on a Linux machine.
+- [Reach your agents from your phone with your computer off](https://noyce.dev/docs/always-on-agents-from-phone): run Noyce headless on a server that stays on.
 - [Model switching](https://noyce.dev/docs/model-switching): how the handoff is built and what carries over.
 - [Approve prompts from your phone](https://noyce.dev/docs/approve-from-phone): pairing, notifications and approvals.
 - [Noyce for Android](https://noyce.dev/docs/android-app): install and pair the app.
