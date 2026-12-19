@@ -307,7 +307,9 @@ test('Device pane renders genuine Android and iOS mockups, Pause/Resume icon, fl
     await page.setViewportSize({ width, height: 844 });
     const slot = (await page.locator('[data-pane="device"]').boundingBox())!;
     const box = (await pane.boundingBox())!;
-    expect(Math.abs(box.width - slot.width)).toBeLessThan(2);
+    // The slot draws a 1 px border on each side; the pane fills what is inside it.
+    const inner = await page.locator('[data-pane="device"]').evaluate((el) => el.clientWidth);
+    expect(Math.abs(box.width - inner)).toBeLessThan(1);
     const center = slot.x + slot.width / 2;
     for (const part of ['.device-bezel', '.device-nav-dock']) {
       const partBox = (await pane.locator(part).boundingBox())!;
