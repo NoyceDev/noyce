@@ -164,6 +164,29 @@ fn validate_device_ready<'a>(
     }
 }
 
+/// Reads the result of `adb pair`, `connect` or `disconnect`. adb exits 0 even when it prints
+/// "failed to connect" (and sometimes reports failures on stdout), so the text decides too.
+fn adb_host_result(ok: bool, out: &str, err: &str) -> Result<String, String> {
+    let out = out.trim();
+    let err = err.trim();
+    let lower = out.to_ascii_lowercase();
+    let failed = !ok
+        || lower.starts_with("failed")
+        || lower.contains("failed to connect")
+        || lower.contains("cannot connect")
+        || lower.contains("unable to connect")
+        || lower.starts_with("error");
+    if !failed {
+        return Ok(out.to_owned());
+    }
+    let msg = if err.is_empty() { out } else { err };
+    Err(if msg.is_empty() {
+        "adb reported a failure with no message.".to_owned()
+    } else {
+        msg.to_owned()
+    })
+}
+
 /// True only for `host:port` (IPv4 or hostname with a numeric port); mDNS serials and
 /// emulators are never reconnected with `adb connect`.
 fn is_wifi_serial(serial: &str) -> bool {
@@ -408,10 +431,15 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                         return json!({"type":"error","message":"Provide host:port and 6-digit pairing code."});
                     }
                     return match run_adb_text(&["pair", host, code]).await {
-                        Ok((true, out, _)) => {
-                            json!({"type":"android_action_ack","action":"pair","output":out.trim()})
-                        }
-                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Ok((ok, out, err)) => match adb_host_result(ok, &out, &err) {
+                            Ok(out) => {
+                                json!({"type":"android_action_ack","action":"pair","output":out})
+                            }
+                            Err(msg) => {
+                                tracing::warn!(action = "pair", reason = ?msg, "adb Wi-Fi action failed");
+                                json!({"type":"error","message":msg})
+                            }
+                        },
                         Err(msg) => json!({"type":"error","message":msg}),
                     };
                 }
@@ -425,10 +453,15 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                         return json!({"type":"error","message":"Invalid host:port for adb connect."});
                     }
                     return match run_adb_text(&["connect", host]).await {
-                        Ok((true, out, _)) => {
-                            json!({"type":"android_action_ack","action":"connect","output":out.trim()})
-                        }
-                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Ok((ok, out, err)) => match adb_host_result(ok, &out, &err) {
+                            Ok(out) => {
+                                json!({"type":"android_action_ack","action":"connect","output":out})
+                            }
+                            Err(msg) => {
+                                tracing::warn!(action = "connect", reason = ?msg, "adb Wi-Fi action failed");
+                                json!({"type":"error","message":msg})
+                            }
+                        },
                         Err(msg) => json!({"type":"error","message":msg}),
                     };
                 }
@@ -442,10 +475,15 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                         return json!({"type":"error","message":"Invalid host:port for adb disconnect."});
                     }
                     return match run_adb_text(&["disconnect", host]).await {
-                        Ok((true, out, _)) => {
-                            json!({"type":"android_action_ack","action":"disconnect","output":out.trim()})
-                        }
-                        Ok((false, _, err)) => json!({"type":"error","message":err.trim()}),
+                        Ok((ok, out, err)) => match adb_host_result(ok, &out, &err) {
+                            Ok(out) => {
+                                json!({"type":"android_action_ack","action":"disconnect","output":out})
+                            }
+                            Err(msg) => {
+                                tracing::warn!(action = "disconnect", reason = ?msg, "adb Wi-Fi action failed");
+                                json!({"type":"error","message":msg})
+                            }
+                        },
                         Err(msg) => json!({"type":"error","message":msg}),
                     };
                 }
@@ -937,6 +975,43 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adb_wifi_results_read_failures_from_text_and_exit_code() {
+        assert_eq!(
+            adb_host_result(true, "connected to 192.168.1.42:41234\r\n", ""),
+            Ok("connected to 192.168.1.42:41234".to_owned())
+        );
+        assert_eq!(
+            adb_host_result(
+                true,
+                "Successfully paired to 192.168.1.42:37123 [guid=adb-x]",
+                ""
+            ),
+            Ok("Successfully paired to 192.168.1.42:37123 [guid=adb-x]".to_owned())
+        );
+        assert_eq!(
+            adb_host_result(
+                true,
+                "failed to connect to '192.168.1.42:5555': No connection could be made",
+                ""
+            ),
+            Err("failed to connect to '192.168.1.42:5555': No connection could be made".to_owned())
+        );
+        assert_eq!(
+            adb_host_result(
+                false,
+                "Failed: Wrong password or connection was dropped.",
+                ""
+            ),
+            Err("Failed: Wrong password or connection was dropped.".to_owned())
+        );
+        assert_eq!(
+            adb_host_result(true, "cannot connect to 10.0.0.2:5555: timed out", ""),
+            Err("cannot connect to 10.0.0.2:5555: timed out".to_owned())
+        );
+        assert!(adb_host_result(false, "", "").is_err());
+    }
 
     #[tokio::test]
     async fn handles_unplug_unauthorized_and_cancellation() {
