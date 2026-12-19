@@ -7785,6 +7785,22 @@ mod remote_sharing_tests {
         let local_list = dispatch(&db, json!({"type":"sessions","limit":50})).await;
         assert!(local_list.get("unshared_count").is_none(), "{local_list}");
     }
+
+    /// Live ingest announces a burst over 256 chats as "*" (every chat). A phone asking for the
+    /// changes since its cursor must then get the whole list, not an empty delta that keeps its
+    /// old rows for good.
+    #[tokio::test]
+    async fn every_chat_notice_sends_the_whole_list() {
+        let db = fixture();
+        let req = json!({"type":"sessions","page":1,"limit":200,"include_subagents":true});
+        let full = remote(&db, req.clone()).await;
+        let mut since = req;
+        since["since"] = full["cursor"].clone();
+        crate::changes::notify_messages(vec!["*".into()]);
+        let after = remote(&db, since).await;
+        assert_eq!(after["delta"], false, "{after}");
+        assert_eq!(after["sessions"][0]["id"], "codex:shared", "{after}");
+    }
 }
 
 #[cfg(test)]
