@@ -84,9 +84,15 @@ export function toolbarPosition(selection: Rect, size: { width: number; height: 
 /** Elements whose selected text is not chat history: the message box, terminals and editors. */
 export const NOT_HISTORY = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], .xterm, .monaco-editor, .chat-composer, .side-toolbar';
 
+/** Whether a chat can only be watched: one Noyce did not start, or a subagent, which only its parent chat drives. */
+export function watchOnly(chat: Pick<Chat, 'managed' | 'parentSessionId'>, knownManaged?: boolean): boolean {
+  return Boolean(chat.parentSessionId) || (chat.managed ?? knownManaged) === false;
+}
+
 /** Whether a chat has a message box to quote into, and if not, why, in plain words. */
-export function quoteBlocked(chat: Pick<Chat, 'agent' | 'managed' | 'surface' | 'canContinueHere'>, remote: boolean): string | null {
+export function quoteBlocked(chat: Pick<Chat, 'agent' | 'managed' | 'surface' | 'canContinueHere' | 'parentSessionId'>, remote: boolean): string | null {
   if (remote || chat.agent === 'generic-cli') return 'This chat runs in its terminal, so it has no message box to quote into. Copy the text and paste it into the agent terminal, or ask in a side chat.';
+  if (chat.parentSessionId) return 'This subagent is run by its parent chat, so it has no message box to quote into. Quote it in the parent chat, or ask in a side chat.';
   if (chat.managed === false) {
     const where = chat.surface || 'another app';
     return chat.canContinueHere === false

@@ -3156,6 +3156,9 @@ test('a subagent chat names its parent and opens it; the parent lists its subage
   ], total: 2 } }));
   await page.setViewportSize({ width: 1280, height: 800 });
   await openApp('#/chat/c1');
+  // A subagent is driven by its parent, so it offers no message box, only words saying so.
+  await expect(page.locator('.watch-bar')).toContainText('This subagent is run by its parent chat');
+  await expect(page.locator('.chat-composer textarea')).toHaveCount(0);
   const lineage = page.getByRole('region', { name: 'Parent chat' });
   await expect(lineage).toContainText('Plan the release');
   await expect(lineage).not.toContainText('Review the tests');
