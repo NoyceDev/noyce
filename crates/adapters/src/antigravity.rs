@@ -24,6 +24,8 @@ pub struct AntigravityAdapter {
     seen_dedup_keys: HashSet<String>,
     active_model: Option<String>,
     parent_session_id: Option<String>,
+    /// The parent's conversation id, the `sender=` of the messages it sends this subagent.
+    parent_conversation: Option<String>,
     subagent_title: Option<String>,
     usage_from_trajectory: bool,
 }
@@ -140,6 +142,7 @@ impl SourceAdapter for AntigravityAdapter {
                     if sender.len() >= 32 && sender != conv_id {
                         self.parent_session_id =
                             Some(Session::compose_id(AgentId::Antigravity, &sender));
+                        self.parent_conversation = Some(sender);
                         if self.subagent_title.is_none() {
                             self.subagent_title = Some("Subagent".to_owned());
                         }
@@ -163,6 +166,14 @@ impl SourceAdapter for AntigravityAdapter {
                     let prompt = extract_antigravity_user_prompt(raw_content).unwrap_or_default();
                     Some(noyce_core::chat_meta::with_image_markers(prompt, images))
                         .filter(|t| !t.is_empty())
+                        .map(|t| (ChatRole::User, t))
+                } else if step_type == "SYSTEM_MESSAGE" {
+                    // The task and follow-ups the parent sent this subagent; its own background
+                    // tasks and system notices are not messages to it.
+                    self.parent_conversation
+                        .as_deref()
+                        .and_then(|parent| message_from_lead(raw_content, parent))
+                        .map(|t| (ChatRole::User, t))
                 } else if source == "MODEL" && matches!(step_type, "GENERIC" | "PLANNER_RESPONSE") {
                     if is_antigravity_tool_output(raw_content) {
                         None
@@ -171,19 +182,14 @@ impl SourceAdapter for AntigravityAdapter {
                         if trimmed.is_empty() {
                             None
                         } else {
-                            Some(trimmed.to_owned())
+                            Some((ChatRole::Assistant, trimmed.to_owned()))
                         }
                     }
                 } else {
                     None
                 };
 
-                if let Some(content) = clean {
-                    let role = if step_type == "USER_INPUT" {
-                        ChatRole::User
-                    } else {
-                        ChatRole::Assistant
-                    };
+                if let Some((role, content)) = clean {
                     batch.chat_events.push(ChatEvent {
                         event_id: format!("{session_id}:{step_idx}"),
                         session_id: session_id.clone(),
@@ -828,6 +834,24 @@ fn prompt_title(prompt: &str) -> Option<String> {
         return None;
     }
     Some(line.chars().take(80).collect())
+}
+
+/// The text of a `[Message]` its parent conversation sent this subagent (`sender=<parent>`), the
+/// task it was given or a follow-up; `None` for any other sender.
+fn message_from_lead(content: &str, parent: &str) -> Option<String> {
+    let start = content.find("[Message]")?;
+    let message = &content[start..];
+    let (head, body) = message.split_once(" content=")?;
+    let sender = head.split_once("sender=")?.1.split_whitespace().next()?;
+    if sender != parent {
+        return None;
+    }
+    let body = body
+        .split("</SYSTEM_MESSAGE>")
+        .next()
+        .unwrap_or(body)
+        .trim();
+    (!body.is_empty()).then(|| body.to_owned())
 }
 
 /// Extracts a clean user prompt from an Antigravity `USER_INPUT` content string.

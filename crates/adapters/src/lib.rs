@@ -692,6 +692,63 @@ mod tests {
     }
 
     #[test]
+    fn codex_subagent_shows_the_messages_its_lead_sent_and_the_lead_does_not() {
+        use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        let user_texts = |bytes: &[u8]| {
+            CodexAdapter::new()
+                .parse(&FileCtx::default(), bytes)
+                .chat_events
+                .into_iter()
+                .filter(|e| e.role == noyce_core::ChatRole::User)
+                .map(|e| e.content)
+                .collect::<Vec<_>>()
+        };
+        let child = user_texts(include_bytes!(
+            "../../../fixtures/codex/v0.177/subagent-messages.jsonl"
+        ));
+        assert_eq!(
+            child,
+            [
+                "The lead chat sent this subagent its task. Codex stores the text encrypted, so it cannot be shown.",
+                "The lead chat sent this subagent a message. Codex stores the text encrypted, so it cannot be shown.",
+                "Also check the settings page.",
+            ]
+        );
+        // Reports from subagents to the lead are not messages the lead chat was sent.
+        let lead = user_texts(include_bytes!(
+            "../../../fixtures/codex/v0.177/lead-receives-reports.jsonl"
+        ));
+        assert!(lead.is_empty(), "{lead:?}");
+    }
+
+    #[test]
+    fn antigravity_subagent_shows_the_messages_its_lead_sent() {
+        use super::{FileCtx, SourceAdapter, antigravity::AntigravityAdapter};
+        let ctx = FileCtx {
+            source_path: "/h/.gemini/antigravity/brain/5b0c3f6e-2d7a-4c1e-9f4b-8a6d2e1c7b30/.system_generated/logs/transcript.jsonl".into(),
+            ..FileCtx::default()
+        };
+        let batch = AntigravityAdapter::new().parse(
+            &ctx,
+            include_bytes!("../../../fixtures/antigravity/app-2.31.2/subagent-messages.jsonl"),
+        );
+        let users: Vec<_> = batch
+            .chat_events
+            .iter()
+            .filter(|e| e.role == noyce_core::ChatRole::User)
+            .map(|e| e.content.as_str())
+            .collect();
+        assert_eq!(
+            users,
+            [
+                "Open the sample site and report the page title.",
+                "The user is now signed in. Continue with the settings page.",
+                "is it done?",
+            ]
+        );
+    }
+
+    #[test]
     fn codex_forked_rollout_keeps_its_own_identity() {
         use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
         let log = br#"{"type":"session_meta","ordinal":0,"timestamp":"2026-11-09T19:56:59Z","payload":{"id":"01a1c1e2-a983-7782-a159-fb9a11f1cb56","forked_from_id":"01a1c1df-7203-7a32-97f4-1de4edf53491","parent_thread_id":"01a1c1df-7203-7a32-97f4-1de4edf53491","cwd":"/w"}}
