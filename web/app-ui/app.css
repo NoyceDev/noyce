@@ -1047,6 +1047,8 @@ a.btn { text-decoration: none; cursor: pointer; }
   .chat-workspace .pane-actions, .chat-workspace .add-pane, .titlebar .history-button { display: none; }
   /* In an open chat the tabs are hidden; Show sidebar opens the chat list, where they return. */
   .tabs[data-in-chat='true'] { display: none; }
+  /* While the composer has focus the keyboard is open; the tabs step aside so it sits right above the keyboard. */
+  .app:has(.composer:focus-within) > .tabs { display: none; }
   /* Compact composer: one row when idle (attach, input, send); expands on focus. */
   .composer[data-compact='true']:not([data-expanded='true']) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 8px; }
   .composer[data-compact='true']:not([data-expanded='true']) textarea { order: 2; flex: 1 1 0; min-width: 0; width: auto; min-height: 44px; padding: 10px 4px; }
@@ -2979,7 +2981,7 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .sp-row-text .sub { font-size: var(--t-small); }
 .sp-row-meta { flex: none; font-variant-numeric: tabular-nums; font-size: var(--t-small); }
 @media (hover: none) { .sp-row .icon-btn { opacity: 1; } }
-/* Phones hide the status bar but keep the player, which controls the connected computer. */
+/* A narrow desktop window hides the status bar but keeps the player. Remote clients have no player. */
 @media (max-width: 760px) {
   .status-bar:has(.media) { display: flex; }
   .status-bar:has(.media) > .status-usage, .status-bar:has(.media) > .status-hosts { display: none; }

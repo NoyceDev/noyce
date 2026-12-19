@@ -12,3 +12,11 @@ test('the media bar and its setting are hidden on a Remote source', () => {
   assert.match(bar, /\{mediaOn && <MediaPlayer /);
   assert.match(src('screens/Settings.tsx'), /source\?\.kind !== 'account' && <Group title="Status bar">/);
 });
+
+// Live test: with the phone keyboard open the bottom tabs sat above it and covered the composer's
+// agent chip and Send button. The tabs hide while the composer has focus.
+test('the phone tabs hide while the composer has focus', () => {
+  const css = readFileSync(new URL('../app-ui/app.css', import.meta.url), 'utf8');
+  const phone = css.slice(css.indexOf(".tabs[data-in-chat='true'] { display: none; }"));
+  assert.match(phone, /^[^@]*\.app:has\(\.composer:focus-within\) > \.tabs \{ display: none; \}/);
+});
