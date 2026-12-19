@@ -721,8 +721,13 @@ pub(crate) async fn scoped_launch(
 /// chat on this computer.
 pub(crate) async fn type_task(db: &Db, session_id: &str, text: &str) -> Option<Result<(), String>> {
     find_session(db, session_id).await?;
-    crate::ssh_remote::type_first_message(session_id.to_owned(), text.to_owned()).await;
-    Some(Ok(()))
+    Some(
+        if crate::ssh_remote::type_first_message(db, session_id, text).await {
+            Ok(())
+        } else {
+            Err("The task did not reach the agent on the machine: it was still starting or waiting on a question in its terminal. Open the agent terminal, answer any question there, then send the task again.".to_owned())
+        },
+    )
 }
 
 /// Ends a remote chat's agent and its tmux session; `None` for a chat on this computer.

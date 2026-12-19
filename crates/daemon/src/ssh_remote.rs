@@ -2002,7 +2002,12 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     ensure_watcher(db, &id);
     let typed = prompt.filter(|_| agent.first_message == FirstMessage::Typed);
     if let Some(text) = typed {
-        tokio::spawn(type_first_message(id.clone(), text.to_owned()));
+        tokio::spawn(deliver_first_message(
+            Arc::clone(db),
+            id.clone(),
+            agent.name,
+            text.to_owned(),
+        ));
     }
     json!({
         "type": "ssh_launched",
@@ -2524,20 +2529,39 @@ pub(crate) fn typed_message(text: &str, bracketed: bool) -> String {
 /// Types the first message into an agent that does not take it as an argument, once the
 /// agent has drawn its screen and its output has been quiet for a moment. While the agent shows
 /// a question first (folder trust, sign-in), its host refuses the message and it waits for the
-/// person to answer, up to ten minutes.
-pub(crate) async fn type_first_message(id: String, text: String) {
+/// person to answer, up to ten minutes, across a reconnect of the chat's ssh client. Returns
+/// whether the message went in; it stops early once the chat has ended.
+pub(crate) async fn type_first_message(db: &AsyncMutex<Database>, id: &str, text: &str) -> bool {
     const QUIET: Duration = Duration::from_millis(1500);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     let mut cursor: Option<u64> = None;
+    let mut host_pid = None;
     let mut bracketed = false;
     let mut changed = tokio::time::Instant::now();
     loop {
+        if tokio::time::Instant::now() >= deadline {
+            tracing::warn!(%id, "remote agent never took its first message");
+            return false;
+        }
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let Ok(record) = noyce_pty::load_session_record(&id) else {
-            return;
+        let record = noyce_pty::load_session_record(id)
+            .ok()
+            .filter(|record| noyce_pty::is_pid_alive(record.host_pid));
+        let Some(record) = record else {
+            // Between ssh clients (the watcher reconnects), unless the chat is over.
+            if find_session(db, id)
+                .await
+                .is_none_or(|(session, _)| session.state == "ended")
+            {
+                return false;
+            }
+            continue;
         };
-        if !noyce_pty::is_pid_alive(record.host_pid) {
-            return;
+        // A new client replays the screen from its start.
+        if host_pid != Some(record.host_pid) {
+            host_pid = Some(record.host_pid);
+            cursor = None;
+            changed = tokio::time::Instant::now();
         }
         if let Ok(output) = noyce_pty::terminal_output(&record, cursor, None, None).await {
             let next = output.get("cursor").and_then(Value::as_u64);
@@ -2558,15 +2582,10 @@ pub(crate) async fn type_first_message(id: String, text: String) {
                 }
             }
         }
-        let now = tokio::time::Instant::now();
-        if now >= deadline {
-            tracing::warn!(%id, "remote agent never took its first message");
-            return;
-        }
-        if cursor.unwrap_or(0) == 0 || now.duration_since(changed) < QUIET {
+        if cursor.unwrap_or(0) == 0 || tokio::time::Instant::now().duration_since(changed) < QUIET {
             continue;
         }
-        let message = typed_message(&text, bracketed);
+        let message = typed_message(text, bracketed);
         let mut chunks = message.as_bytes().chunks(1024);
         match chunks
             .next()
@@ -2575,19 +2594,33 @@ pub(crate) async fn type_first_message(id: String, text: String) {
             Some(sent) => match sent.await {
                 Ok(()) => {}
                 Err(noyce_pty::Error::NotReady) => continue,
-                Err(_) => return,
+                Err(_) => return false,
             },
-            None => return,
+            None => return false,
         }
         for chunk in chunks {
             if noyce_pty::send_input(&record, chunk).await.is_err() {
-                return;
+                return false;
             }
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let _ = noyce_pty::send_input(&record, b"\r").await;
+        return noyce_pty::send_input(&record, b"\r").await.is_ok();
+    }
+}
+
+/// Types the first message of a chat just started (see [`type_first_message`]) and, when it
+/// never went in, says so in the chat, so nobody waits on an answer to a message never sent.
+async fn deliver_first_message(db: Db, id: String, agent: &'static str, text: String) {
+    if type_first_message(&db, &id, &text).await {
         return;
     }
+    let notice = format!(
+        "Your first message did not reach {agent}: it was still starting or waiting on a question in its terminal. Open the agent terminal, answer any question there, then send the message again."
+    );
+    let _ = db
+        .lock()
+        .await
+        .automation_notice(&format!("ssh-first-message:{id}"), &id, &notice);
 }
 
 pub(crate) async fn end(db: &AsyncMutex<Database>, id: &str) -> Value {
@@ -3038,6 +3071,28 @@ mod tests {
             ..ready
         };
         assert!(blocked(Some(&no_agent)).starts_with("No supported agent"));
+    }
+
+    /// A first message that cannot go in (the chat ended before its agent took it) is reported
+    /// as not delivered, and the chat says so, instead of being dropped without a word.
+    #[tokio::test]
+    async fn an_undelivered_first_message_is_said_in_the_chat() {
+        let db = Arc::new(tokio::sync::Mutex::new(
+            Database::open_in_memory().expect("db"),
+        ));
+        assert!(!type_first_message(&db, "ssh-gone-1", "hello").await);
+        deliver_first_message(
+            Arc::clone(&db),
+            "ssh-gone-1".into(),
+            "Codex",
+            "hello".into(),
+        )
+        .await;
+        let notices = db.lock().await.automation_notices().expect("notices");
+        assert!(notices.iter().any(|n| {
+            n.message
+                .starts_with("Your first message did not reach Codex")
+        }));
     }
 
     #[tokio::test]
