@@ -408,8 +408,7 @@ impl SourceAdapter for ClaudeAdapter {
             if obj.get("type").and_then(Value::as_str) == Some("attachment")
                 && let Some(queued) = obj.get("attachment")
                 && queued.get("type").and_then(Value::as_str) == Some("queued_command")
-                && queued.get("commandMode").and_then(Value::as_str) == Some("prompt")
-                && queued.pointer("/origin/kind").and_then(Value::as_str) == Some("human")
+                && is_message_to_agent(obj, queued)
                 && let Some(text) = queued.get("prompt").and_then(queued_prompt_text)
                 && !text.trim().is_empty()
             {
@@ -926,6 +925,21 @@ fn queued_prompt_text(prompt: &Value) -> Option<String> {
     Some(text)
 }
 
+/// Whether a `queued_command` is a message for the agent rather than a task notification: a
+/// person's mid-turn prompt, or (in a subagent's own log) a follow-up its lead chat sent it,
+/// recorded without a mode as from the `coordinator` or forwarded `unclassified` (seen in 2.1.353).
+fn is_message_to_agent(line: &serde_json::Map<String, Value>, queued: &Value) -> bool {
+    let mode = queued.get("commandMode").and_then(Value::as_str);
+    match queued.pointer("/origin/kind").and_then(Value::as_str) {
+        Some("human") => mode == Some("prompt"),
+        Some("coordinator" | "unclassified") => {
+            line.get("isSidechain").and_then(Value::as_bool) == Some(true)
+                && mode.is_none_or(|m| m == "prompt")
+        }
+        _ => false,
+    }
+}
+
 /// What is new in a user line after mid-turn prompts already shown from `queued_command`
 /// rows. When the person interrupts a turn (Noyce's Send now does), Claude Code puts the
 /// prompts queued in it back and submits them again as one user line, run together with no
@@ -1147,6 +1161,50 @@ mod tests {
         assert_eq!(
             texts,
             ["plain string", "use tokens wisely", "see this\n[1 image]"]
+        );
+    }
+
+    #[test]
+    fn a_subagent_shows_the_follow_ups_its_lead_sent() {
+        let mut adapter = ClaudeAdapter::new();
+        let sid = "41d9e154-8329-4c19-be76-f7f0ca88fa02";
+        let line = |uuid: &str, sidechain: bool, kind: &str, mode: &str, prompt: &str| {
+            format!(
+                "{{\"type\":\"attachment\",\"isSidechain\":{sidechain},\"attachment\":{{\"type\":\"queued_command\",\"prompt\":\"{prompt}\",{mode}\"origin\":{{\"kind\":\"{kind}\"}}}},\"uuid\":\"{uuid}\",\"timestamp\":\"2026-12-19T16:44:10.181Z\",\"cwd\":\"/repo\",\"sessionId\":\"{sid}\"}}\n"
+            )
+        };
+        let jsonl = [
+            line(
+                "b1",
+                true,
+                "coordinator",
+                "",
+                "Added scope: redesign the page",
+            ),
+            line("b2", true, "unclassified", "", "make it less overwhelming"),
+            line(
+                "b3",
+                true,
+                "task",
+                "\"commandMode\":\"task-notification\",",
+                "task finished",
+            ),
+            line("b4", false, "coordinator", "", "not a subagent log"),
+        ]
+        .concat();
+        let batch = adapter.parse(&FileCtx::default(), jsonl.as_bytes());
+        let texts: Vec<_> = batch
+            .chat_events
+            .iter()
+            .filter(|e| e.role == ChatRole::User)
+            .map(|e| e.content.as_str())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "Added scope: redesign the page",
+                "make it less overwhelming"
+            ]
         );
     }
 }
