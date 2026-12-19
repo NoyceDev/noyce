@@ -289,7 +289,13 @@ pub(crate) fn ingest_trajectories(db: &mut Database, catalog: &Catalog) -> Resul
         let rows = match read_trajectory(&t.path, after) {
             Ok(rows) => rows,
             Err(error) => {
-                tracing::warn!("Antigravity trajectory unreadable: {error}");
+                // Antigravity holds the file while it writes: expected, and tried again later
+                // from the same checkpoint, so nothing is lost.
+                if error.is_locked() {
+                    tracing::debug!("Antigravity trajectory busy, trying later: {error}");
+                } else {
+                    tracing::warn!("Antigravity trajectory unreadable: {error}");
+                }
                 note_unreadable(&path_str);
                 continue;
             }
