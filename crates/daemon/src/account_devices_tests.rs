@@ -729,6 +729,18 @@ async fn without_phone_access_the_heartbeat_never_says_it_accepts() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["accepting"], false, "{sent:?}");
     assert_eq!(sent[0]["remote_enabled"], false, "{sent:?}");
-    // Without phone access the computer's name stays off the account.
-    assert!(sent[0].get("name").is_none(), "{sent:?}");
+    // Without phone access the account gets only the generic name, never the host name.
+    assert!(
+        sent[0]["name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("Desktop ")),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn heartbeat_name_turns_generic_when_phone_access_is_off() {
+    let desktop = "0123456789abcdef0123456789abcdef";
+    assert_eq!(heartbeat_name(false, desktop), "Desktop cdef");
+    assert_eq!(heartbeat_name(true, desktop), desktop_name(desktop));
 }
