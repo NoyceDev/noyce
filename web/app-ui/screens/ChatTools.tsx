@@ -151,7 +151,8 @@ export function PlanModeToggle({ source, chat, on, onChanged, onError }: { sourc
 /* ---------- Agent terminal ---------- */
 
 type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string, callback?: () => void) => void; scrollToBottom: () => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean };
-  attachCustomKeyEventHandler: (fn: (e: KeyboardEvent) => boolean) => void; getSelection: () => string; hasSelection: () => boolean; clearSelection: () => void; paste: (text: string) => void };
+  attachCustomKeyEventHandler: (fn: (e: KeyboardEvent) => boolean) => void; getSelection: () => string; hasSelection: () => boolean; clearSelection: () => void; paste: (text: string) => void;
+  input: (data: string) => void; textarea?: HTMLTextAreaElement };
 
 /** Keys a phone keyboard lacks, with what each sends (arrows depend on the terminal's cursor mode). */
 const TERM_KEYS: { key: string; label: string; name: string }[] = [
@@ -303,7 +304,20 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
         if (!read) { setError('This browser does not let Noyce read the clipboard. Press Ctrl+V to paste.'); return; }
         read.then((text) => { if (text) term?.paste(text); }).catch(() => setError('Noyce could not read the clipboard. Press Ctrl+V to paste.'));
       };
+      // An Android keyboard sends each key as keydown 229 followed by the text in an input event.
+      // xterm compares the whole textarea before and after on a timer, so keys that arrive before
+      // the timer runs are sent again ("hello" became "hellellolloloo"). Send the input's own text.
+      let imeKey = false;
+      const onImeInput = (e: Event) => {
+        const ev = e as InputEvent;
+        if (!imeKey || ev.isComposing) return;
+        if (ev.inputType === 'insertText' && ev.data) term?.input(ev.data);
+        else if (ev.inputType === 'deleteContentBackward') term?.input('\x7f');
+      };
+      term.textarea?.addEventListener('input', onImeInput);
       term.attachCustomKeyEventHandler((e) => {
+        if (e.type === 'keyup') imeKey = false;
+        if (e.type === 'keydown' && e.keyCode === 229 && !e.isComposing) { imeKey = true; return false; }
         if (e.type !== 'keydown') return true;
         const key = e.key.toLowerCase();
         const mod = e.ctrlKey || e.metaKey;

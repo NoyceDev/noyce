@@ -703,6 +703,48 @@ test.describe('on a touch phone', () => {
     await keys.getByRole('button', { name: 'Escape' }).tap();
     await expect.poll(() => sent.join('')).toBe('\x1b[A\x1b');
   });
+
+  test('fast typing on an Android keyboard reaches the agent once, in order', async ({ page, openApp }) => {
+    await managedTerminalFixture(page);
+    const sent: string[] = [];
+    await page.route('**/api/v1/command', (route) => {
+      const body = route.request().postDataJSON?.() ?? {};
+      if (body.type === 'terminal_screen') return route.fulfill({ json: { type: 'terminal_screen', session_id: body.session_id, terminal_data: [], cursor: 1, reset: false } });
+      if (body.type === 'terminal_input') { sent.push(body.text); return route.fulfill({ json: { type: 'terminal_input_ack', session_id: body.session_id, request_id: body.request_id } }); }
+      return route.continue();
+    });
+    await openApp();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+    await page.getByRole('button', { name: 'Show overview' }).click();
+    await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Agent terminal' }).click();
+    const box = page.locator('.term-host .xterm-helper-textarea');
+    await expect(box).toBeAttached();
+    // Gboard sends every key as keydown 229 and an insertText input. Keys that land before the page
+    // runs its timers (fast typing, a busy phone, adb input text) used to be sent again, so
+    // "hello" reached the agent as "hellellolloloo".
+    await box.evaluate((el: HTMLTextAreaElement, text) => {
+      el.focus();
+      const key = (type: string) => {
+        const e = new KeyboardEvent(type, { key: 'Unidentified', bubbles: true, cancelable: true, composed: true });
+        Object.defineProperty(e, 'keyCode', { get: () => 229 });
+        el.dispatchEvent(e);
+      };
+      for (const ch of text) {
+        key('keydown');
+        el.value += ch;
+        el.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true, composed: true }));
+        key('keyup');
+      }
+      key('keydown');
+      el.value = el.value.slice(0, -1);
+      el.dispatchEvent(new InputEvent('input', { inputType: 'deleteContentBackward', bubbles: true, composed: true }));
+      key('keyup');
+    }, 'hello');
+    await expect.poll(() => sent.join('')).toBe('hello\x7f');
+    await page.waitForTimeout(300);
+    expect(sent.join('')).toBe('hello\x7f');
+  });
 });
 
 test('the terminal pastes with Ctrl+V and right-click, and Ctrl+C with nothing selected interrupts', async ({ page, context, openApp }) => {
