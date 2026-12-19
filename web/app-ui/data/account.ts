@@ -43,6 +43,8 @@ type Snapshot = {
 };
 
 const NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+/** Said instead of zero when neither the desktop nor its published snapshot has usage totals. */
+const USAGE_UNAVAILABLE = 'Usage is not available here. Connect to your desktop, or turn on Settings > Account > Publish usage to your account in Noyce on it.';
 const LAST_LINK_KEY = 'noyce-last-link';
 
 function readLastLink(): OfflineScope | null {
@@ -486,6 +488,14 @@ export class AccountSource implements Source {
       }
     }
     const scope = syncScope ?? await this.resolveScope();
+    // Over a live link the desktop answers with the same cards its own Limits shows, so they do
+    // not depend on the published snapshot (off unless usage is published to the account).
+    const live = this.live ? await this.link.request({ type: 'provider_usage' }, 'provider_usage').catch(() => null) : null;
+    if (Array.isArray(live?.providers)) {
+      const result = limitsFromViews(live.providers as RawProvider[]);
+      if (scope && isOfflineHistoryEnabled()) void offlineChatStore.saveTopic(scope, 'limits', result).catch(() => undefined);
+      return result;
+    }
     try {
       const views = (await this.snap()).quota || [];
       const byProvider = new Map<string, RawProvider>();
@@ -516,7 +526,10 @@ export class AccountSource implements Source {
   }
 
   async today(): Promise<Today> {
-    const t = (await this.snap()).timelines?.today || {};
+    const live = this.live ? await this.link.request({ type: 'insights', range: 'today' }, 'insights').catch(() => null) : null;
+    const t = (live?.timeline as { total_tokens?: number; total_cost_usd?: number; priced_turns?: number; unpriced_turns?: number; cost_basis?: string } | undefined) ?? (await this.snap()).timelines?.today;
+    // No reading is not zero usage.
+    if (!t) throw new Error(USAGE_UNAVAILABLE);
     return { tokens: t.total_tokens ?? 0, ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis) };
   }
 
@@ -866,19 +879,43 @@ export class AccountSource implements Source {
   }
 
   async insights(range: Range): Promise<Insights> {
-    const s = await this.snap();
-    const t = s.timelines?.[range === 'all' ? 'all' : range] || {};
-    const roi = new Map((s.roi_by_timeline?.[range]?.roi_by_provider || []).map((r) => [r.provider, r]));
-    // Desktops from 1.4.1 send the real per-range totals; older ones only the newest sessions.
-    const reported = s.projects_by_timeline?.[range === 'all' ? 'all' : range];
-    const projects = projectTotals(reported || (s.sessions || []).map((row) => ({ name: row.project_name || 'No project', sessions: 1, total_tokens: row.total_tokens, cost_usd: row.total_cost_usd, priced_turns: row.priced_turns, unpriced_turns: row.unpriced_turns })));
+    type Timeline = NonNullable<NonNullable<Snapshot['timelines']>[string]>;
+    type Roi = NonNullable<NonNullable<Snapshot['roi_by_timeline']>[string]['roi_by_provider']>;
+    let t: Timeline | undefined;
+    let roiList: Roi = [];
+    let heat: Snapshot['activity_heatmap'];
+    let reported: ProjectReportRow[] | undefined;
+    let sessions: RawSession[] = [];
+    // Over a live link the desktop answers for itself, so Insights does not depend on the
+    // published snapshot, which is off unless usage is published to the account.
+    const live = this.live
+      ? await this.link.request({ type: 'insights', range }, 'insights', undefined, 60000).catch(() => null)
+      : null;
+    if (live?.timeline) {
+      t = live.timeline as Timeline;
+      roiList = (live.roi_by_provider as Roi | undefined) || [];
+      heat = live.activity_heatmap as Snapshot['activity_heatmap'];
+      reported = live.projects as ProjectReportRow[] | undefined;
+    } else {
+      const s = await this.snap();
+      t = s.timelines?.[range];
+      roiList = s.roi_by_timeline?.[range]?.roi_by_provider || [];
+      heat = s.activity_heatmap;
+      // Desktops from 1.4.1 send the real per-range totals; older ones only the newest sessions.
+      reported = s.projects_by_timeline?.[range];
+      sessions = s.sessions || [];
+    }
+    // No reading is not zero usage: say it is not available instead of showing 0 tokens.
+    if (!t) throw new Error(USAGE_UNAVAILABLE);
+    const roi = new Map(roiList.map((r) => [r.provider, r]));
+    const projects = projectTotals(reported || sessions.map((row) => ({ name: row.project_name || 'No project', sessions: 1, total_tokens: row.total_tokens, cost_usd: row.total_cost_usd, priced_turns: row.priced_turns, unpriced_turns: row.unpriced_turns })));
     return {
       tokens: t.total_tokens ?? 0,
       ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis),
       cacheSavedUsd: t.total_cache_savings_usd ?? 0,
-      days: (s.activity_heatmap?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
-      activeDays: s.activity_heatmap?.stats.active_days ?? 0,
-      streak: s.activity_heatmap?.stats.current_streak ?? 0,
+      days: (heat?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
+      activeDays: heat?.stats.active_days ?? 0,
+      streak: heat?.stats.current_streak ?? 0,
       agents: (t.providers || []).map((p) => {
         const r = roi.get(p.provider);
         return { name: p.provider, ...reportCost(p.total_cost_usd, p.priced_turns, p.unpriced_turns), planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };

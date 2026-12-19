@@ -224,3 +224,30 @@ after(async () => {
   void supabase.auth.stopAutoRefresh();
   setTimeout(() => process.exit(0), 200).unref();
 });
+
+test('phone Insights and Limits read the desktop over the link and never show a missing reading as zero', async () => {
+  const { source, restore } = harness();
+  try {
+    source.link.state = 'ready';
+    source.link.desktopId = 'dA';
+    const asked = [];
+    source.link.request = async (req) => {
+      asked.push(req.type);
+      if (req.type === 'insights') return { type: 'insights', timeline: { total_tokens: 1234, providers: [] }, roi_by_provider: [], activity_heatmap: { days: [], stats: { active_days: 3, current_streak: 1 } }, projects: [] };
+      if (req.type === 'provider_usage') return { type: 'provider_usage', providers: [{ provider: 'codex', display_name: 'Codex', plan: null, windows: [], headline_window: null, enable_hint: null }] };
+      throw new Error('unexpected');
+    };
+    const live = await source.insights('30d');
+    assert.equal(live.tokens, 1234);
+    assert.equal(live.activeDays, 3);
+    assert.deepEqual((await source.limits()).map((p) => p.provider), ['codex']);
+    assert.ok(asked.includes('insights') && asked.includes('provider_usage'));
+
+    // The desktop does not answer and publishes no usage: say so, never 0 tokens.
+    source.link.request = async () => { throw new Error('Your desktop did not answer.'); };
+    await assert.rejects(source.insights('30d'), /not available/);
+    await assert.rejects(source.today(), /not available/);
+  } finally {
+    restore();
+  }
+});

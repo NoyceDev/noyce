@@ -1658,6 +1658,24 @@ async fn dispatch_request(
             "type": "error",
             "message": "Media controls work only in Noyce on your desktop."
         }),
+        Some("insights") => {
+            let range = request
+                .get("range")
+                .and_then(Value::as_str)
+                .unwrap_or("30d");
+            if !["today", "7d", "30d", "month", "all"].contains(&range) {
+                return json!({"type":"error","message":"Choose today, 7d, 30d, month or all."});
+            }
+            let range = range.to_owned();
+            match crate::reads::read(db, move |guard| crate::sync::remote_insights(guard, &range))
+                .await
+            {
+                Some(Ok(reply)) => reply,
+                _ => {
+                    json!({"type":"error","message":"Could not read usage on this computer. Try again."})
+                }
+            }
+        }
         // OS media controls (footer player). Track names go to the console only, never to logs.
         Some("media") => {
             let player = request["player"]
@@ -4403,6 +4421,18 @@ mod tests {
             agent_exit_info(&db, "exit-chat", hosted, |_| Some(resumed.clone())),
             Some(resumed)
         );
+    }
+
+    #[tokio::test]
+    async fn insights_answers_over_remote_without_the_published_snapshot() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let reply = dispatch(&db, json!({"type": "insights", "range": "30d"})).await;
+        assert_eq!(reply["type"], "insights", "{reply}");
+        assert!(reply["timeline"]["total_tokens"].is_number(), "{reply}");
+        assert!(reply["activity_heatmap"]["days"].is_array(), "{reply}");
+        assert!(reply["projects"].is_array(), "{reply}");
+        let bad = dispatch(&db, json!({"type": "insights", "range": "1y"})).await;
+        assert_eq!(bad["type"], "error", "{bad}");
     }
 
     #[tokio::test]

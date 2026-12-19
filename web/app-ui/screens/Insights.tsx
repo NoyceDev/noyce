@@ -57,7 +57,8 @@ function Limits({ limits, error, onRetry, children }: { limits: ProviderLimits[]
           ))}
         </section>
       ))}
-      {limits && <p className="faint small">Run-out times are estimates at your current pace.</p>}
+      {limits?.length === 0 && <p className="faint small">No limit readings are available.</p>}
+      {limits && limits.length > 0 && <p className="faint small">Run-out times are estimates at your current pace.</p>}
       {children}
     </aside>
   );
