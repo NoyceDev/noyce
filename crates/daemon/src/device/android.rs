@@ -212,6 +212,9 @@ struct QrPairing {
     deadline: tokio::time::Instant,
 }
 
+// shortcut: one QR pairing per daemon. A second console window that starts one replaces the
+// first, which then reads "no longer active"; two people pairing phones at the same moment on one
+// computer is rare enough not to key pairings by caller.
 static QR_PAIRING: LazyLock<Mutex<Option<QrPairing>>> = LazyLock::new(|| Mutex::new(None));
 
 const MDNS_BLOCKED: &str = "Make sure the phone and this computer are on the same Wi-Fi; some \

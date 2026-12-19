@@ -72,8 +72,6 @@ async fn fallback_with(
     probe(command, deadline).await
 }
 
-/// Each running WSL distro's Antigravity usage through its own `agy`, tagged `wsl:<distro>`.
-/// A distro without a working agy is skipped quietly; each probe is bounded like the host's.
 /// Files an Antigravity at `gemini` (`~/.gemini`) changes as it is used.
 pub(crate) fn activity(gemini: &std::path::Path) -> Vec<std::path::PathBuf> {
     ["antigravity-cli", "antigravity"]
@@ -82,29 +80,32 @@ pub(crate) fn activity(gemini: &std::path::Path) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+/// Each running WSL distro's Antigravity usage through its own `agy`, tagged `wsl:<distro>`.
+/// A distro without a working agy is skipped quietly; each probe is bounded like the host's.
 /// `(origin, used lately, reading)` per distro.
 pub(crate) async fn wsl() -> Vec<(String, bool, Result<Vec<QuotaSnapshot>, String>)> {
     // wsl.exe, registry and WSL file reads: off the async workers, which answer /health.
     let commands = tokio::task::spawn_blocking(|| {
         noyce_platform::wsl::running_distros()
             .into_iter()
-            .filter(|distro| {
-                noyce_platform::wsl::distro_homes(&noyce_platform::wsl::distro_share(distro))
-                    .iter()
-                    .any(|home| home.join(".gemini").is_dir())
-            })
             .filter_map(|distro| {
+                let geminis: Vec<_> =
+                    noyce_platform::wsl::distro_homes(&noyce_platform::wsl::distro_share(&distro))
+                        .iter()
+                        .map(|home| home.join(".gemini"))
+                        .filter(|gemini| gemini.is_dir())
+                        .collect();
+                if geminis.is_empty() {
+                    return None;
+                }
                 let inner = noyce_pty::LaunchCommand {
                     executable: "agy".into(),
                     arguments: Vec::new(),
                 };
                 let wrapped = noyce_pty::wsl::wrap_with_env(&distro, "/tmp", &inner, &[]).ok()?;
-                let used =
-                    noyce_platform::wsl::distro_homes(&noyce_platform::wsl::distro_share(&distro))
-                        .iter()
-                        .any(|home| {
-                            crate::vendor_limits::used_lately(&activity(&home.join(".gemini")))
-                        });
+                let used = geminis
+                    .iter()
+                    .any(|gemini| crate::vendor_limits::used_lately(&activity(gemini)));
                 Some((format!("wsl:{distro}"), used, wrapped))
             })
             .collect::<Vec<_>>()
