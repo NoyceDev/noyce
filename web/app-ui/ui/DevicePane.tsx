@@ -3,7 +3,7 @@ import type { Chat, Source } from '../data/source';
 import { Icon } from './Icon';
 import { Select, SelectOption } from './Select';
 import { SectionHelp } from './SectionHelp';
-import { mapSurfacePointer, selectStreamMode, summarizeReadiness } from './device-pane.mjs';
+import { createVideoChunker, mapSurfacePointer, selectStreamMode, summarizeReadiness } from './device-pane.mjs';
 
 interface AndroidDevice {
   serial: string;
@@ -272,6 +272,9 @@ export function DevicePane({
     let closed = false;
     let frames = 0;
     let lastSec = performance.now();
+    const failStream = (_reason: string) => {
+      setStreamFailed(true);
+    };
 
     try {
       decoder = new VideoDecoder({
@@ -295,39 +298,38 @@ export function DevicePane({
             lastSec = now;
           }
         },
-        error: () => {
-          if (!closed) setStreamFailed(true);
+        error: (e) => {
+          if (!closed) failStream(`The video decoder stopped: ${e.message}`);
         },
       });
-      decoder.configure({ codec: 'avc1.42E01E', optimizeForLatency: true });
+      const nextChunk = createVideoChunker();
 
       ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
       ws.onmessage = (ev) => {
         if (typeof ev.data === 'string') {
           try {
-            const msg = JSON.parse(ev.data) as { type?: string };
-            if (msg.type === 'fallback') setStreamFailed(true);
+            const msg = JSON.parse(ev.data) as { type?: string; reason?: string };
+            if (msg.type === 'fallback') failStream(msg.reason || 'The device stopped sending video.');
           } catch { /* ignore */ }
           return;
         }
-        if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength <= 17 || !decoder) return;
-        const view = new DataView(ev.data);
-        const flags = view.getUint8(0);
-        const isKeyframe = (flags & 2) !== 0;
-        const pts = Number(view.getBigUint64(9, true));
-        const payload = new Uint8Array(ev.data, 17);
-        if (decoder.state === 'configured') {
-          decoder.decode(new EncodedVideoChunk({
-            type: isKeyframe ? 'key' : 'delta',
-            timestamp: pts,
-            data: payload,
-          }));
+        const out = nextChunk(ev.data);
+        if (!out || !decoder || decoder.state === 'closed') return;
+        try {
+          if ('codec' in out) {
+            if (out.codec) decoder.configure({ codec: out.codec, optimizeForLatency: true });
+            else failStream('The phone sent a video format Noyce cannot read.');
+          } else if (decoder.state === 'configured') {
+            decoder.decode(new EncodedVideoChunk(out.chunk));
+          }
+        } catch (e: unknown) {
+          if (!closed) failStream(`The video decoder stopped: ${e instanceof Error ? e.message : String(e)}`);
         }
       };
-      ws.onerror = () => { if (!closed) setStreamFailed(true); };
-    } catch {
-      setStreamFailed(true);
+      ws.onerror = () => { if (!closed) failStream('The connection to the video stream failed.'); };
+    } catch (e: unknown) {
+      failStream(e instanceof Error ? e.message : 'Video could not start.');
     }
 
     return () => {

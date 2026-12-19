@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mapSurfacePointer, selectStreamMode, summarizeReadiness } from '../app-ui/ui/device-pane.mjs';
+import { avcCodecFromConfig, createVideoChunker, mapSurfacePointer, selectStreamMode, summarizeReadiness } from '../app-ui/ui/device-pane.mjs';
 
 test('mapSurfacePointer maps client coordinates to device pixels and rejects outside', () => {
   const rect = { left: 100, top: 50, width: 200, height: 400 };
@@ -43,4 +43,42 @@ test('Device pane is persisted and restored with the workspace resources', async
   assert.match(src, /spotify: spotifyPaneOpen, device: devicePaneOpen \}/);
   assert.match(src, /spotifyPaneOpen, devicePaneOpen, restoringResources, resourceKey\]/);
   assert.match(src, /id: 'device-open-pane', title: 'Device: Open pane'/);
+});
+
+// Builds a daemon stream packet: flags, width u32, height u32, pts u64 (all LE), payload.
+function streamPacket(flags, pts, payload) {
+  const buf = new ArrayBuffer(17 + payload.length);
+  const view = new DataView(buf);
+  view.setUint8(0, flags);
+  view.setUint32(1, 1080, true);
+  view.setUint32(5, 2340, true);
+  view.setBigUint64(9, BigInt(pts), true);
+  new Uint8Array(buf, 17).set(payload);
+  return buf;
+}
+
+const SPS_PPS = [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x20, 0xac, 0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80];
+const IDR = [0, 0, 0, 1, 0x65, 0x88, 0x84];
+
+test('avcCodecFromConfig reads profile, constraints and level from the SPS', () => {
+  assert.equal(avcCodecFromConfig(new Uint8Array(SPS_PPS)), 'avc1.640020');
+  assert.equal(avcCodecFromConfig(new Uint8Array([0, 0, 1, 0x67, 0x42, 0xc0, 0x1e])), 'avc1.42c01e');
+  assert.equal(avcCodecFromConfig(new Uint8Array([0, 0, 0, 1, 0x68, 0xee])), null);
+});
+
+// Issue: the config packet (SPS/PPS) was decoded as a delta chunk; WebCodecs needs a key frame
+// after configure(), so live video never started. The config now goes in front of the keyframe.
+test('createVideoChunker configures from the config packet and prepends it to keyframes', () => {
+  const next = createVideoChunker();
+  assert.equal(next(streamPacket(2, 1, IDR)), null, 'no keyframe before a config packet');
+  assert.deepEqual(next(streamPacket(1, 0, SPS_PPS)), { codec: 'avc1.640020' });
+  assert.equal(next(streamPacket(0, 5, [0, 0, 0, 1, 0x41])), null, 'no delta before the first keyframe');
+  const key = next(streamPacket(2, 10, IDR));
+  assert.equal(key.chunk.type, 'key');
+  assert.equal(key.chunk.timestamp, 10);
+  assert.deepEqual([...key.chunk.data], [...SPS_PPS, ...IDR]);
+  const delta = next(streamPacket(0, 20, [0, 0, 0, 1, 0x41]));
+  assert.equal(delta.chunk.type, 'delta');
+  assert.deepEqual([...delta.chunk.data], [0, 0, 0, 1, 0x41]);
+  assert.equal(next(new ArrayBuffer(10)), null);
 });
