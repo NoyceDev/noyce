@@ -214,6 +214,55 @@ fn integrate_keeps_a_custom_status_line_and_removes_only_its_own() {
     assert_eq!(integrate(true)["statusLine"]["command"], "my-line");
 }
 
+/// Setting up again after Noyce moved replaces the entries that ran the old program, with no
+/// duplicates, and keeps the person's own hooks.
+#[test]
+fn integrate_replaces_entries_of_a_noyce_that_moved() {
+    let config = tempfile::tempdir().expect("config");
+    let settings = config.path().join("settings.json");
+    let old = "/mnt/c/Users/u/AppData/Local/Gnomcode/desktop/resources/bin/noyce.exe";
+    let stale = serde_json::json!({
+        "hooks": {
+            "PreToolUse": [{"hooks": [
+                {"type": "command", "command": old, "args": ["hook"], "timeout": 1},
+                {"type": "command", "command": "mine.sh"}
+            ]}],
+            "PermissionRequest": [{"hooks": [{"type": "command", "command": old, "args": ["hook"]}]}],
+            "Notification": [{"matcher": "permission_prompt", "hooks": [{"type": "command", "command": old, "args": ["hook"]}]}]
+        },
+        "statusLine": {"type": "command", "command": format!("\"{old}\" statusline --origin wsl:U")}
+    });
+    std::fs::write(&settings, stale.to_string()).expect("stale");
+    let output = common::noyce(config.path())
+        .args(["integrate", "claude"])
+        .env("CLAUDE_CONFIG_DIR", config.path())
+        .env_remove("NOYCE_STATUS_ORIGIN")
+        .env_remove("NOYCE_HOOK_EXE")
+        .output()
+        .expect("integrate");
+    assert!(output.status.success());
+    let after: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings).expect("settings")).expect("json");
+    let text = after.to_string();
+    assert!(!text.contains("Gnomcode/desktop"), "{text}");
+    for event in ["PreToolUse", "PermissionRequest", "Notification"] {
+        let ours = after["hooks"][event]
+            .as_array()
+            .expect("event")
+            .iter()
+            .flat_map(|group| group["hooks"].as_array().cloned().unwrap_or_default())
+            .filter(|handler| handler["args"] == serde_json::json!(["hook"]))
+            .count();
+        assert_eq!(ours, 1, "{event}: {text}");
+    }
+    assert!(text.contains("mine.sh"));
+    assert!(
+        after["statusLine"]["command"]
+            .as_str()
+            .is_some_and(|command| command.ends_with("\" statusline"))
+    );
+}
+
 #[test]
 fn doctor_headless_and_profile_bundle_export_import_smoke() {
     let root = tempfile::tempdir().expect("root");

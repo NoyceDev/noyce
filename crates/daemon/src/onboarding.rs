@@ -281,7 +281,7 @@ fn signed_in_step(inputs: &Inputs<'_>, account: Option<&str>) -> Step {
 }
 
 fn integrated_step(inputs: &Inputs<'_>) -> Step {
-    let check = crate::doctor::check_claude_integration(&inputs.claude_dir);
+    let check = crate::doctor::check_claude_integration(&inputs.claude_dir, inputs.distro);
     let hook = check
         .details
         .as_ref()
@@ -289,7 +289,13 @@ fn integrated_step(inputs: &Inputs<'_>) -> Step {
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     let base = step("integrated", "Noyce hook", StepState::Todo, Trust::Exact);
-    if hook {
+    if crate::doctor::check_moved(&check) {
+        Step {
+            note: check.summary,
+            command: Some("noyce integrate claude".into()),
+            ..base
+        }
+    } else if hook {
         Step {
             state: StepState::Done,
             note: check.summary,
@@ -879,6 +885,27 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         assert!(!json.contains("SECRET"));
         assert_eq!(state(&s, "limits"), StepState::Done);
+    }
+
+    #[test]
+    fn a_hook_whose_noyce_moved_needs_setting_up_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        let gone = dir.path().join("old-install").join("noyce");
+        std::fs::write(
+            claude.join("settings.json"),
+            serde_json::json!({"hooks": {"PreToolUse": [{"hooks": [
+                {"command": gone.to_string_lossy(), "args": ["hook"]}
+            ]}]}})
+            .to_string(),
+        )
+        .unwrap();
+        let s = evaluate(&inputs("claude", dir.path()));
+        let step = s.steps.iter().find(|s| s.id == "integrated").unwrap();
+        assert_eq!(step.state, StepState::Todo);
+        assert!(step.note.starts_with("Noyce moved"), "{}", step.note);
+        assert_eq!(step.command.as_deref(), Some("noyce integrate claude"));
     }
 
     #[test]

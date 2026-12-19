@@ -96,6 +96,35 @@ pub fn is_own_status_line(command: &str) -> bool {
     status_line_program(command).is_some_and(|(program, _)| own_program_name(program).is_some())
 }
 
+/// Program paths Noyce's own hook handlers and status line in Claude `settings` run, as written.
+/// A path that no longer exists means Noyce moved since it was set up.
+#[must_use]
+pub fn own_program_paths(settings: &Value) -> Vec<&str> {
+    let mut paths: Vec<&str> = settings
+        .get("hooks")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|hooks| hooks.values())
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|group| group.get("hooks").and_then(Value::as_array))
+        .flatten()
+        .filter(|handler| is_own_hook_handler(handler))
+        .filter_map(|handler| handler.get("command").and_then(Value::as_str))
+        .collect();
+    if let Some((program, _)) = settings
+        .pointer("/statusLine/command")
+        .and_then(Value::as_str)
+        .and_then(status_line_program)
+        .filter(|(program, _)| own_program_name(program).is_some())
+    {
+        paths.push(program);
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
 /// Swaps a Gnomcode-era program path for its renamed sibling when `exists` says it is there.
 /// When there is no sibling (an npm install puts Noyce in a different package folder), the renamed
 /// program in `fallback_dir`, the folder of the running Noyce, is used instead.
@@ -352,6 +381,26 @@ mod tests {
             exists,
             Some(&running)
         ));
+    }
+
+    #[test]
+    fn own_program_paths_lists_hook_and_status_line_programs_only() {
+        let old = "/mnt/c/Users/u/AppData/Local/Gnomcode/desktop/resources/bin/noyce.exe";
+        let settings = json!({
+            "hooks": {
+                "PreToolUse": [{"hooks": [
+                    {"type": "command", "command": old, "args": ["hook"]},
+                    {"type": "command", "command": "/usr/bin/other", "args": ["hook"]}
+                ]}],
+                "Notification": [{"matcher": "permission_prompt", "hooks": [
+                    {"type": "command", "command": old, "args": ["hook"]}
+                ]}]
+            },
+            "statusLine": {"type": "command", "command": "\"C:\\N\\noyce-hook.exe\" statusline --origin wsl:U"}
+        });
+        assert_eq!(own_program_paths(&settings), [old, "C:\\N\\noyce-hook.exe"]);
+        let custom = json!({"statusLine": {"command": "my-line"}, "hooks": "bad"});
+        assert!(own_program_paths(&custom).is_empty());
     }
 
     #[test]
