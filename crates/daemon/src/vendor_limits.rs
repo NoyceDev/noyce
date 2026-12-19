@@ -1016,16 +1016,18 @@ async fn check_detailed(provider: &str) -> Result<PollOutcome, PollFailure> {
                 message,
                 origin_failures: Vec::new(),
             }),
-        "antigravity" => crate::agy_usage::fallback(fetch_antigravity().await)
-            .await
-            .map(|snapshots| PollOutcome {
-                snapshots,
-                origin_failures: Vec::new(),
-            })
-            .map_err(|message| PollFailure {
-                message,
-                origin_failures: Vec::new(),
-            }),
+        "antigravity" => crate::agy_usage::merge_origins(
+            crate::agy_usage::fallback(fetch_antigravity().await).await,
+            crate::agy_usage::wsl().await,
+        )
+        .map(|snapshots| PollOutcome {
+            snapshots,
+            origin_failures: Vec::new(),
+        })
+        .map_err(|message| PollFailure {
+            message,
+            origin_failures: Vec::new(),
+        }),
         _ => Err(PollFailure {
             message: format!("unsupported provider {provider}"),
             origin_failures: Vec::new(),
