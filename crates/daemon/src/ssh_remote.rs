@@ -248,9 +248,11 @@ async fn machine_terminal(target: &SshTarget, close: bool) -> Value {
 /// them as `\'`. Inside single quotes fish reads `\\` and `\'` as escapes, so a `\` that
 /// another `\`, a `'` or the end follows is written outside them too, as `\\`; any other `\`
 /// stays inside, where both read it as itself. Quotes open only around the rest, so a run of
-/// escapes costs two bytes a character.
+/// escapes costs two bytes a character. A word starting with `=` is quoted too: zsh expands an
+/// unquoted `=cmd` to the path of `cmd`.
 pub(crate) fn sh_quote(value: &str) -> String {
     if !value.is_empty()
+        && !value.starts_with('=')
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_./=:@,+%".contains(&b))
@@ -304,6 +306,7 @@ for a in {agents}; do p=$(noyce_find "$a") && printf 'agent=%s=%s\n' "$a" "$p"; 
 t=; command -v timeout >/dev/null 2>&1 && t="timeout 10"
 {checks}
 p=$(command -v tmux 2>/dev/null) && printf 'tmux=%s\n' "$p"
+command -v tmux >/dev/null 2>&1 && printf 'tmux_version=%s\n' "$(tmux -V 2>/dev/null)"
 command -v git >/dev/null 2>&1 && echo git=yes
 if [ -d "$d" ]; then echo folder_exists=yes; git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1 && echo git_repo=yes; fi
 printf 'system=%s\n' "$(uname -sm 2>/dev/null)"
@@ -588,6 +591,9 @@ pub(crate) struct TargetCheck {
     pub agents: Vec<FoundAgent>,
     #[serde(default)]
     pub tmux: Option<String>,
+    /// What `tmux -V` printed there (`tmux 3.4`).
+    #[serde(default)]
+    pub tmux_version: Option<String>,
     #[serde(default)]
     pub git: bool,
     /// The project folder with `~` expanded.
@@ -679,6 +685,9 @@ pub(crate) fn parse_check(stdout: &str, checked_at: &str) -> Option<TargetCheck>
                 }
             }
             "tmux" if value.starts_with('/') => check.tmux = Some(value.to_owned()),
+            "tmux_version" if !value.trim().is_empty() => {
+                check.tmux_version = Some(value.trim().to_owned());
+            }
             "git" => check.git = value == "yes",
             "folder_exists" => check.folder_exists = value == "yes",
             "git_repo" => check.git_repo = value == "yes",
@@ -767,6 +776,7 @@ fn launch_line(path: &str, args: &[String]) -> String {
 const AGENT_PATH_SCRIPT: &str = r#"case ":$PATH:" in (*:"${0%/*}":*) ;; (*) PATH=${0%/*}${PATH:+:$PATH}; export PATH;; esac; exec "$0" "$@""#;
 
 const PROMPT_TOO_LONG: &str = "The first message is too long to start a remote agent with. Shorten it, then send the rest in the agent terminal.";
+const START_TOO_LONG: &str = "The folder path is too long for the command that starts the agent on this machine. Start the chat in a folder with a shorter path, or update tmux there.";
 
 /// Removes the files copied to the host for a chat that did not start.
 async fn remove_attachments(target: &SshTarget, id: &str, paths: &[String]) {
@@ -779,6 +789,29 @@ async fn remove_attachments(target: &SshTarget, id: &str, paths: &[String]) {
 /// tmux sends a command to its server as one message of at most 16 KiB, which leaves 16,364
 /// bytes for the command's words with a NUL after each (measured with tmux 3.2a and 3.4).
 const TMUX_COMMAND_MAX: usize = 16_364;
+/// tmux 1.8 and older (CentOS 7) take 2,048 bytes of words, measured the same way with 1.8.
+/// tmux 1.9 changed the client's protocol.
+const OLD_TMUX_COMMAND_MAX: usize = 2_048;
+
+/// Most bytes of command words the host's tmux takes, from its `tmux -V` (`tmux 1.8`,
+/// `tmux 3.4`, `tmux next-3.6`). An unknown version is taken as a current one.
+fn tmux_command_max(version: Option<&str>) -> usize {
+    let number = version
+        .and_then(|v| v.split_whitespace().nth(1))
+        .map(|v| v.trim_start_matches(|c: char| !c.is_ascii_digit()));
+    let old = number
+        .and_then(|v| {
+            let (major, rest) = v.split_once('.')?;
+            let minor: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?))
+        })
+        .is_some_and(|version| version < (1, 9));
+    if old {
+        OLD_TMUX_COMMAND_MAX
+    } else {
+        TMUX_COMMAND_MAX
+    }
+}
 
 /// The ssh command goes JSON-escaped into the pty host's launch variable and into the ssh
 /// command line. Windows holds each to 32,767 characters; Linux holds one argument or variable
@@ -792,9 +825,9 @@ const SSH_COMMAND_MAX: usize = if cfg!(windows) {
     UNIX_COMMAND_MAX
 };
 
-/// Whether a chat started by `line` in `folder` fits what tmux takes and an ssh command of at
-/// most `max` characters (escaped) holds.
-fn start_fits(folder: &str, tmux: Option<&str>, line: &str, max: usize) -> bool {
+/// Whether a chat started by `line` in `folder` fits what tmux takes (`tmux_max` bytes of
+/// words) and an ssh command of at most `max` characters (escaped) holds.
+fn start_fits(folder: &str, tmux: Option<&str>, line: &str, tmux_max: usize, max: usize) -> bool {
     let tmux_fits = tmux.is_none_or(|name| {
         // The launch script's tmux words.
         let words = [
@@ -810,7 +843,7 @@ fn start_fits(folder: &str, tmux: Option<&str>, line: &str, max: usize) -> bool 
             "status",
             "off",
         ];
-        words.iter().map(|word| word.len() + 1).sum::<usize>() <= TMUX_COMMAND_MAX
+        words.iter().map(|word| word.len() + 1).sum::<usize>() <= tmux_max
     });
     let remote = remote_sh(&launch_script(), &[folder, tmux.unwrap_or(""), line]);
     let escaped: usize = remote
@@ -822,6 +855,34 @@ fn start_fits(folder: &str, tmux: Option<&str>, line: &str, max: usize) -> bool 
         })
         .sum();
     tmux_fits && escaped <= max
+}
+
+/// The agent line a chat starts with, and the first message to type once the agent is ready.
+/// The message goes as the CLI's argument when the agent takes one and the start command still
+/// `fits`; otherwise (many apostrophes, an old tmux) it is typed. `None` when even the line
+/// without the message does not fit.
+fn start_plan<'a>(
+    agent: &RemoteAgent,
+    path: &str,
+    words: &[String],
+    model: Option<&str>,
+    prompt: Option<&'a str>,
+    fits: impl Fn(&str) -> bool,
+) -> Option<(String, Option<&'a str>)> {
+    let line = |prompt| {
+        let mut all = words.to_vec();
+        all.extend(launch_words(agent, model, prompt));
+        launch_line(path, &all)
+    };
+    let with = line(prompt);
+    if fits(&with) {
+        return Some((
+            with,
+            prompt.filter(|_| agent.first_message == FirstMessage::Typed),
+        ));
+    }
+    let without = line(None);
+    fits(&without).then_some((without, prompt))
 }
 
 /// The agent's command line on the host, as shell words.
@@ -1907,13 +1968,14 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
             _ => {}
         }
     }
-    words.extend(launch_words(agent, model, prompt));
-    let line = launch_line(&agent_path, &words);
     // Checked with the attached files listed, before a worktree is made.
-    if !start_fits(&folder, tmux.as_deref(), &line, SSH_COMMAND_MAX) {
+    let tmux_max = tmux_command_max(check.tmux_version.as_deref());
+    let Some((line, typed)) = start_plan(agent, &agent_path, &words, model, prompt, |line| {
+        start_fits(&folder, tmux.as_deref(), line, tmux_max, SSH_COMMAND_MAX)
+    }) else {
         remove_attachments(&target, &id, &paths).await;
-        return refuse("bad_prompt", PROMPT_TOO_LONG);
-    }
+        return refuse("start_too_long", START_TOO_LONG);
+    };
     let worktree = if isolate {
         match create_worktree(&target, &folder, &id).await {
             Ok(tree) => Some(tree),
@@ -1934,19 +1996,23 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         &[&run_in, tmux.as_deref().unwrap_or(""), &line],
     );
     let workspace = workspace_label(&target, &run_in);
+    // What this start made on the host, removed when the chat does not start or is not saved.
+    let undo = async || {
+        if let Some(tree) = &worktree {
+            let _ = run(
+                &target,
+                &worktree_remove_script(),
+                &[&folder, &tree.path, "yes"],
+                CHECK_TIMEOUT,
+            )
+            .await;
+        }
+        remove_attachments(&target, &id, &paths).await;
+    };
     let record = match start_client(&id, &target, &workspace, remote, Some(agent.id)).await {
         Ok(record) => record,
         Err(message) => {
-            if let Some(tree) = &worktree {
-                let _ = run(
-                    &target,
-                    &worktree_remove_script(),
-                    &[&folder, &tree.path, "yes"],
-                    CHECK_TIMEOUT,
-                )
-                .await;
-            }
-            remove_attachments(&target, &id, &paths).await;
+            undo().await;
             return refuse("launch_failed", message);
         }
     };
@@ -1994,13 +2060,13 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         if let Some(name) = &tmux {
             let _ = run(&target, KILL_SCRIPT, &[name], CHECK_TIMEOUT).await;
         }
+        undo().await;
         return refuse(
             "storage",
             "The remote chat could not be saved because local storage failed. Restart Noyce and retry.",
         );
     }
     ensure_watcher(db, &id);
-    let typed = prompt.filter(|_| agent.first_message == FirstMessage::Typed);
     if let Some(text) = typed {
         tokio::spawn(deliver_first_message(
             Arc::clone(db),
@@ -3073,6 +3139,63 @@ mod tests {
         assert!(blocked(Some(&no_agent)).starts_with("No supported agent"));
     }
 
+    /// A first message too long for the start command (#747: apostrophes, tmux 1.8) is typed
+    /// in once the agent is ready instead of refused; a short one stays the CLI's argument.
+    #[test]
+    fn a_first_message_too_long_to_start_with_is_typed() {
+        let claude = remote_agent("claude-code").expect("claude");
+        let fits = |line: &str| {
+            start_fits(
+                "/srv/app",
+                Some(&tmux_name("ssh-1")),
+                line,
+                OLD_TMUX_COMMAND_MAX,
+                WINDOWS_COMMAND_MAX,
+            )
+        };
+        let short = start_plan(claude, "/usr/bin/claude", &[], None, Some("hi"), fits);
+        assert!(matches!(short, Some((ref line, None)) if line.ends_with(" hi")));
+        let quotes = "'".repeat(8_000);
+        let (line, typed) =
+            start_plan(claude, "/usr/bin/claude", &[], None, Some(&quotes), fits).expect("plan");
+        assert_eq!(typed, Some(quotes.as_str()));
+        assert!(line.len() < 1_000, "{line}");
+        let long = "x".repeat(3_000);
+        assert!(start_plan(claude, &long, &[], None, Some("hi"), fits).is_none());
+    }
+
+    /// tmux before 1.9 takes far shorter commands; any other or unknown version the usual size.
+    #[test]
+    fn old_tmux_takes_shorter_commands() {
+        for old in ["tmux 1.8", "tmux 1.6", "tmux 0.9"] {
+            assert_eq!(tmux_command_max(Some(old)), OLD_TMUX_COMMAND_MAX, "{old}");
+        }
+        for new in [
+            "tmux 1.9",
+            "tmux 1.9a",
+            "tmux 3.4",
+            "tmux next-3.6",
+            "tmux master",
+            "",
+        ] {
+            assert_eq!(tmux_command_max(Some(new)), TMUX_COMMAND_MAX, "{new}");
+        }
+        assert_eq!(tmux_command_max(None), TMUX_COMMAND_MAX);
+        let check = parse_check(
+            "\u{1e}NOYCE-CHECK\u{1e}\ntmux=/usr/bin/tmux\ntmux_version=tmux 1.8\n",
+            "now",
+        )
+        .expect("check");
+        assert_eq!(check.tmux_version.as_deref(), Some("tmux 1.8"));
+    }
+
+    /// zsh, as tmux's default shell, expands an unquoted `=word` to a command's path (#747).
+    #[test]
+    fn a_word_starting_with_equals_is_quoted() {
+        assert_eq!(sh_quote("=2+2"), "'=2+2'");
+        assert_eq!(sh_quote("a=b"), "a=b");
+    }
+
     /// Deleting a chat on an SSH machine ends its agent there (finding 9), so its tmux session
     /// is not left running with no chat. A chat whose machine is gone is marked ended.
     #[tokio::test]
@@ -3370,7 +3493,13 @@ mod tests {
             let fits = |n: usize| {
                 let text = unit.repeat(n / unit.len() + 1)[..n].to_owned();
                 let line = launch_line("/usr/bin/claude", &[text]);
-                start_fits("/srv/app", None, &line, WINDOWS_COMMAND_MAX)
+                start_fits(
+                    "/srv/app",
+                    None,
+                    &line,
+                    TMUX_COMMAND_MAX,
+                    WINDOWS_COMMAND_MAX,
+                )
             };
             (0..20_000usize)
                 .collect::<Vec<_>>()
@@ -3390,27 +3519,54 @@ mod tests {
         let name = tmux_name("ssh-1765000000000000000");
         let line =
             |n: usize| launch_line("/bin/sh", &["-c".into(), "sleep 5".into(), "x".repeat(n)]);
-        let longest = (0..20_000usize)
-            .collect::<Vec<_>>()
-            .partition_point(|&n| start_fits("/srv/app", Some(&name), &line(n), UNIX_COMMAND_MAX))
-            - 1;
-        assert!(longest > 15_000, "{longest}");
+        let longest_for = |tmux_max| {
+            (0..20_000usize).collect::<Vec<_>>().partition_point(|&n| {
+                start_fits(
+                    "/srv/app",
+                    Some(&name),
+                    &line(n),
+                    tmux_max,
+                    UNIX_COMMAND_MAX,
+                )
+            }) - 1
+        };
+        assert!(longest_for(TMUX_COMMAND_MAX) > 15_000);
+        // tmux 1.8 (CentOS 7) takes 2,048 bytes: about 1,900 of them for the line.
+        let old = longest_for(tmux_command_max(Some("tmux 1.8")));
+        assert!((1_800..2_048).contains(&old), "{old}");
         for max in [WINDOWS_COMMAND_MAX, UNIX_COMMAND_MAX] {
-            assert!(start_fits("/srv/app", None, &line(20_000), max));
+            assert!(start_fits(
+                "/srv/app",
+                None,
+                &line(20_000),
+                TMUX_COMMAND_MAX,
+                max
+            ));
         }
         // Each quote counts about 7 times once quoted twice and escaped: Windows' limit is
         // reached at about 4,200 of them, Linux's and macOS's far later.
         let quotes = launch_line("/bin/sh", &["'".repeat(6_000)]);
-        assert!(!start_fits("/srv/app", None, &quotes, WINDOWS_COMMAND_MAX));
-        assert!(start_fits("/srv/app", None, &quotes, UNIX_COMMAND_MAX));
+        assert!(!start_fits(
+            "/srv/app",
+            None,
+            &quotes,
+            TMUX_COMMAND_MAX,
+            WINDOWS_COMMAND_MAX
+        ));
+        assert!(start_fits(
+            "/srv/app",
+            None,
+            &quotes,
+            TMUX_COMMAND_MAX,
+            UNIX_COMMAND_MAX
+        ));
 
-        if std::process::Command::new("tmux")
-            .arg("-V")
-            .output()
-            .is_err()
-        {
+        let Ok(version) = std::process::Command::new("tmux").arg("-V").output() else {
             return;
-        }
+        };
+        let longest = longest_for(tmux_command_max(Some(&String::from_utf8_lossy(
+            &version.stdout,
+        ))));
         let root = tempfile::tempdir().expect("root");
         let tmux = |args: &[&str]| {
             std::process::Command::new("tmux")
