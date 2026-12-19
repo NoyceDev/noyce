@@ -657,18 +657,18 @@ async fn record_poll_outcome(
             }
             record_issue(provider, issue);
             let mut cleared_any = false;
-            if place_matters(provider, "")
-                && let Some(state) = classify_auth_error(&reason)
-            {
-                record_auth_issue(provider, "", state, reason);
+            // A dead sign-in's old readings go either way; only a place in use gets the warning.
+            if let Some(state) = classify_auth_error(&reason) {
+                if place_matters(provider, "") {
+                    record_auth_issue(provider, "", state, reason);
+                }
                 let _ = db.lock().await.clear_quota_snapshots(provider, Some(""));
                 cleared_any = true;
             }
             for (origin, state, msg) in origin_failures {
-                if !place_matters(provider, &origin) {
-                    continue;
+                if place_matters(provider, &origin) {
+                    record_auth_issue(provider, &origin, state, msg);
                 }
-                record_auth_issue(provider, &origin, state, msg);
                 let _ = db
                     .lock()
                     .await
@@ -707,10 +707,9 @@ async fn record_poll_outcome(
         }
     }
     for (origin, state, msg) in origin_failures {
-        if !place_matters(provider, &origin) {
-            continue;
+        if place_matters(provider, &origin) {
+            record_auth_issue(provider, &origin, state, msg);
         }
-        record_auth_issue(provider, &origin, state, msg);
         let _ = db
             .lock()
             .await
@@ -1021,12 +1020,12 @@ async fn fetch_codex(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, Str
     Ok(rows)
 }
 
-/// Asks a running Antigravity language server (loopback only) for per-model quota.
 fn gemini_home() -> PathBuf {
     noyce_core::env::user_dir("GEMINI_HOME")
         .unwrap_or_else(|| noyce_platform::user_home_dir().join(".gemini"))
 }
 
+/// Asks a running Antigravity language server (loopback only) for per-model quota.
 async fn fetch_antigravity() -> Result<Vec<QuotaSnapshot>, String> {
     let gemini = gemini_home();
     let mut hubs: Vec<_> = ["antigravity", "antigravity-cli"]
