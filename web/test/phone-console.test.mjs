@@ -47,3 +47,11 @@ test('no form in the console takes the dialog role', () => {
   assert.doesNotMatch(src('shell/Composer.tsx'), /<form[^>]*role="dialog"/);
   assert.match(src('shell/Composer.tsx'), /<div data-popover className="menu" role="dialog" aria-label="Send later"[^>]*>\s*<form onSubmit=/);
 });
+
+// Issue #749: for an SSH machine the setup card said "Run an install command on {machine}" but listed
+// none there; it now points to Settings, Machines, which lists each agent's install command.
+test('the SSH install step says where the install commands are', () => {
+  const composer = src('shell/Composer.tsx');
+  assert.doesNotMatch(composer, /Run an install command on \$\{target\.label\}/);
+  assert.match(composer, /Settings, Machines lists the install command for each agent on \$\{target\.label\}/);
+});

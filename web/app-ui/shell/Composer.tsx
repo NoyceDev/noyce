@@ -344,7 +344,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   }, [catalogAgents, agent]);
   // The step after an install, in the same words in the setup card and under More agents.
   const installHow = target?.ssh
-    ? `Run an install command on ${target.label}, then press Test for that machine in Settings, Machines.`
+    ? `Settings, Machines lists the install command for each agent on ${target.label}. Install one there, then press Test for that machine.`
     : `Run an install command in ${target?.distro ? `a ${target.label} terminal` : 'a terminal'}, then refresh.`;
   const installNote = (role?: 'menuitem') => noAgentFound && (
     <>
