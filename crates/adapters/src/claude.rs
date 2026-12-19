@@ -26,7 +26,13 @@ pub struct ClaudeAdapter {
     /// Prompts typed mid-turn and shown from their `queued_command` rows since the last
     /// typed prompt; an interrupted turn hands them back as one new user line.
     queued_since_prompt: Vec<String>,
+    /// The last tool called was the subagent's hand-back to its parent, which ends its run.
+    handed_back: bool,
 }
+
+/// The tool a subagent calls to return its report to the parent chat; nothing follows it but
+/// its result line, so the transcript has no closing `end_turn`.
+const HANDBACK_TOOL: &str = "SubagentHandback";
 
 impl ClaudeAdapter {
     /// Creates a new Claude Code adapter instance.
@@ -375,7 +381,10 @@ impl SourceAdapter for ClaudeAdapter {
                         }
                     }
                 } else {
-                    sess.state = SessionState::Thinking;
+                    // The hand-back's own result does not start new work.
+                    if !(self.handed_back && has_tool_result) {
+                        sess.state = SessionState::Thinking;
+                    }
                     (role, text, None)
                 };
                 if !text.is_empty() {
@@ -438,8 +447,11 @@ impl SourceAdapter for ClaudeAdapter {
                             let detail = extract_tool_detail(block.get("input"));
                             let summary = redact_summary(name, &detail);
                             let kind = classify_tool_kind(name);
+                            self.handed_back = name == HANDBACK_TOOL;
                             sess.state = if name == "AskUserQuestion" {
                                 SessionState::AwaitingApproval
+                            } else if self.handed_back {
+                                SessionState::Idle
                             } else {
                                 SessionState::Tool
                             };
@@ -1029,6 +1041,30 @@ mod tests {
             later.sessions.is_empty(),
             "a chunk of bookkeeping leaves the session as the prompt left it"
         );
+    }
+
+    /// Issue: a subagent that handed its report back stayed "Working · Using SubagentHandback"
+    /// and its parent kept "1 subagent running". The hand-back is the subagent's last act.
+    #[test]
+    fn a_subagent_that_hands_back_its_report_is_finished() {
+        let bytes =
+            include_bytes!("../../../fixtures/claude-code/v2.1.353/subagent-handback.jsonl");
+        let lines: Vec<&[u8]> = bytes.split_inclusive(|byte| *byte == b'\n').collect();
+        // With the hand-back's result line, without it (not written yet), and read as a live
+        // tail in two chunks.
+        for chunks in [
+            vec![lines.concat()],
+            vec![lines[..lines.len() - 1].concat()],
+            vec![lines[..4].concat(), lines[4..].concat()],
+        ] {
+            let mut adapter = ClaudeAdapter::new();
+            let mut state = None;
+            for chunk in chunks {
+                let batch = adapter.parse(&FileCtx::default(), &chunk);
+                state = Some(batch.sessions[0].state);
+            }
+            assert_eq!(state, Some(SessionState::Idle));
+        }
     }
 
     /// Issue: after an interrupt, each mid-turn prompt showed twice, and the second copy
