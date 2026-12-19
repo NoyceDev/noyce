@@ -227,3 +227,9 @@ export function projectsChanged(state: NewChatPlace, projects: readonly Project[
   if (state.folder || state.touched || !projects[0]) return state;
   return seedPlace(projects[0], distros, machines, projects);
 }
+
+/** Where Browse folders starts: the WSL share root while a distro is chosen on this computer. Over
+ * Remote it starts at the project list, because a phone may browse only inside known projects. */
+export function browseStart(kind: 'local' | 'account', distro: string | null | undefined): string | undefined {
+  return distro && kind === 'local' ? `\\\\wsl.localhost\\${distro}\\` : undefined;
+}

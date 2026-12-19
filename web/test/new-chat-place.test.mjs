@@ -5,7 +5,7 @@ import { register } from 'node:module';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
 const {
-  THIS_COMPUTER, belongsTo, foldersFor, isRemoteProject, pickFolder, pickTarget, placeBlock, placeOf, projectHere, projectsChanged,
+  THIS_COMPUTER, belongsTo, browseStart, foldersFor, isRemoteProject, pickFolder, pickTarget, placeBlock, placeOf, projectHere, projectsChanged,
   projectsFromRows, recentFolders, seedPlace, settlePlace, stoppedDistro, targetFor, trustFolder,
 } = await import(new URL('../app-ui/data/new-chat-place.ts', import.meta.url));
 
@@ -178,4 +178,11 @@ test('scratch, temp, agent and archived folders are left out, and at most eight 
   const temp = ['C:\\Users\\u\\antigravity-3f9a2c1b7d', '/tmp/codex-cwd', '/home/u/scratch-1', '/home/u/agent-a1b2c3d4'].map((f) => folderRow(f));
   assert.deepEqual(rows([...temp, folderRow('/home/u/old', true), folderRow('/home/u/antigravity-cli')]), [['/home/u/antigravity-cli', '']]);
   assert.equal(recentFolders(Array.from({ length: 12 }, (_, i) => folderRow(`/home/u/p${i}`))).length, 8);
+});
+
+test('Browse starts at the WSL share root on this computer and at the project list over Remote', () => {
+  assert.equal(browseStart('local', 'Ubuntu-22.04'), '\\\\wsl.localhost\\Ubuntu-22.04\\');
+  assert.equal(browseStart('local', null), undefined);
+  // A phone may browse only inside known projects; the distro root is refused there.
+  assert.equal(browseStart('account', 'Ubuntu-22.04'), undefined);
 });

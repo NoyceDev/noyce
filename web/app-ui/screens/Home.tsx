@@ -1,6 +1,6 @@
 // Home: a greeting, at most two ways to pick up where you left off, and the message box. The folder
 // and agent come preselected; every other choice is one click away in the box (issue #709).
-import { foldersFor, pickFolder, pickTarget, placeBlock, projectsChanged, seedPlace, settlePlace, stoppedDistro, type Distro, type NewChatPlace, type Place } from '../data/new-chat-place';
+import { browseStart, foldersFor, pickFolder, pickTarget, placeBlock, projectsChanged, seedPlace, settlePlace, stoppedDistro, type Distro, type NewChatPlace, type Place } from '../data/new-chat-place';
 import { loadMachines, type Machine } from '../data/machines';
 import { Select, SelectOption } from '../ui/Select';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
@@ -20,10 +20,6 @@ import type { TrustState } from '../ui/project-trust';
 
 const AGENT_NAMES: Record<string, string> = Object.fromEntries(REMOTE_AGENTS.map((a) => [a.agent, a.name]));
 
-/** The Windows share root of a WSL distribution, where Browse starts while that distro is chosen. */
-function wslRoot(distro: string): string {
-  return `\\\\wsl.localhost\\${distro}\\`;
-}
 
 import type { InitialLaunch } from './new-chat-seed';
 
@@ -533,7 +529,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           onCancel={() => setNoTmux(null)} onConfirm={() => { const { text, files, folder: there } = noTmux; setNoTmux(null); void startRemote(text, false, files, there); }} />}
         {trustAsk && <ProjectTrustDialog source={source} folder={trustAsk.folder} name={trustAsk.name} mode="first" initial={trustAsk.state}
           onCancel={() => { trustAsk.resolve(false); setTrustAsk(null); }} onDone={() => { trustAsk.resolve(true); setTrustAsk(null); }} />}
-        {browsing && <FolderBrowser source={source} start={target.distro ? wslRoot(target.distro) : undefined} onClose={() => setBrowsing(false)} onPick={(path) => { useFolder(path); setBrowsing(false); }} />}
+        {browsing && <FolderBrowser source={source} start={browseStart(source.kind, target.distro)} onClose={() => setBrowsing(false)} onPick={(path) => { useFolder(path); setBrowsing(false); }} />}
       </div>
     </main>
   );
