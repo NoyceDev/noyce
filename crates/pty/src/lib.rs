@@ -3410,6 +3410,35 @@ async fn launch_session_with_resume_and_env(
     effort: Option<&str>,
     env_overrides: &[(String, String)],
 ) -> Result<SessionRecord, Error> {
+    let launched = start_host(
+        session_id,
+        agent,
+        repo,
+        model,
+        resume_id,
+        effort,
+        env_overrides,
+    )
+    .await;
+    // A launch that failed leaves no trust note behind, whoever wrote it (the trust lookup
+    // below, or the daemon for a run nobody watches). A host that is running keeps its note.
+    if launched.is_err() && valid_session_id(session_id) && !session_file_path(session_id).exists()
+    {
+        let _ = fs::remove_file(sessions_dir().join(format!("{session_id}.trust")));
+    }
+    launched
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_host(
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+    model: Option<&str>,
+    resume_id: Option<&str>,
+    effort: Option<&str>,
+    env_overrides: &[(String, String)],
+) -> Result<SessionRecord, Error> {
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
     }
@@ -7091,6 +7120,20 @@ mod startup_tests {
         for file in &files {
             assert!(!file.exists(), "{}", file.display());
         }
+    }
+
+    /// A launch that fails before its host starts (here the agent is not installed) removes the
+    /// trust note written for it, by the daemon or by the trust lookup (#750).
+    #[tokio::test]
+    async fn a_launch_that_fails_early_removes_its_trust_note() {
+        let repo = tempfile::tempdir().expect("repo");
+        let id = "startup-test-trust-note";
+        let note = sessions_dir().join(format!("{id}.trust"));
+        fs::create_dir_all(sessions_dir()).expect("sessions");
+        fs::write(&note, "edits").expect("note");
+        let launched = launch_session_with_env(id, "claude", repo.path(), None, None, &[]).await;
+        assert!(launched.is_err());
+        assert!(!note.exists());
     }
 
     /// A session host that exits while starting reports the error it printed at once, not after
