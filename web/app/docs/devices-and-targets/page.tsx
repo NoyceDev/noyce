@@ -25,6 +25,8 @@ export default function Page() {
         <h2>{"Android"}</h2>
         <p>{"Needs adb (Android platform tools) on your PATH or in your Android SDK folder, and a phone with USB debugging turned on, or a running emulator. The pane shows the screen live; click to tap, drag to swipe, and type to send keys. Back, Home and Recents are in the bar under the screen, with Screenshot, Logs (the recent log lines, with a note when the app crashed) and UI tree (the on-screen layout)."}</p>
         <p>{"When nothing is connected the pane says No device connected. Select Open setup guide: it lists what is missing, such as adb or an authorized device, and shows how to connect a phone over USB or pair one over Wi-Fi."}</p>
+        <p>{"To pair over Wi-Fi with a QR code, open Setup, choose Wi-Fi, then QR code, and select Show QR code. On the phone open Developer options > Wireless debugging > Pair device with QR code and scan it. The pane says Waiting for the phone to scan, then Pairing, and connects the phone; the phone and the computer must be on the same Wi-Fi. The code works for 90 seconds and its password stays on your computer. Some networks, such as guest or office Wi-Fi and VPNs, block the discovery this needs; then choose Pairing code and type the address and code the phone shows under Pair device with pairing code."}</p>
+        <p>{"A phone on Wi-Fi shows a Disconnect button in Setup. It stays paired, so next time it only needs to reconnect. The Use button next to the package name offers the app open on the phone, never the home screen or Settings."}</p>
       </section>
       <section>
         <h2>{"iOS"}</h2>

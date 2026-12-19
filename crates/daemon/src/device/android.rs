@@ -1,10 +1,11 @@
 //! Android ADB device discovery, actions, and scoped automation.
 
 use noyce_core::device::{
-    AndroidDevice, DisplayInfo, UiNode, UiSelector, default_android_serial, detect_crash_in_logs,
-    find_element_center, map_rotated_tap, parse_adb_devices, parse_display_info,
-    parse_uiautomator_xml, ui_tree_hash, uiautomator_has_empty_webview, validate_adb_serial,
-    validate_package_name,
+    ADB_CONNECT_SERVICE, AndroidDevice, DisplayInfo, UiNode, UiSelector, adb_qr_pairing_payload,
+    default_android_serial, detect_crash_in_logs, find_connect_service, find_element_center,
+    find_qr_pairing_service, map_rotated_tap, parse_adb_devices, parse_adb_mdns_services,
+    parse_display_info, parse_uiautomator_xml, render_qr_svg, ui_tree_hash,
+    uiautomator_has_empty_webview, validate_adb_serial, validate_package_name,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -195,6 +196,223 @@ fn pair_failure_message(adb: &str) -> String {
         "Pairing failed. Keep Pair device with pairing code open on the phone and enter the \
          IP:port and code it shows now; both change each time it opens. adb said: {adb}"
     )
+}
+
+/// How long the phone has to scan the QR code, and then to advertise its connect address.
+const QR_SCAN_WINDOW: Duration = Duration::from_secs(90);
+const QR_CONNECT_WINDOW: Duration = Duration::from_secs(30);
+
+/// The one QR pairing in progress. The password lives only here and in the QR code, and is
+/// dropped once `adb pair` has run or the flow ends.
+struct QrPairing {
+    name: String,
+    password: Option<String>,
+    pair_address: Option<String>,
+    host: String,
+    deadline: tokio::time::Instant,
+}
+
+static QR_PAIRING: LazyLock<Mutex<Option<QrPairing>>> = LazyLock::new(|| Mutex::new(None));
+
+const MDNS_BLOCKED: &str = "Make sure the phone and this computer are on the same Wi-Fi; some \
+     networks (guest or office Wi-Fi, VPNs, firewalls) block the discovery it needs. Use Pair \
+     device with pairing code instead.";
+
+/// `len` random characters from `[a-z0-9]` (and `[A-Z]` when `upper`).
+fn random_text(len: usize, upper: bool) -> Result<String, String> {
+    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let pool = if upper { CHARS } else { &CHARS[..36] };
+    let mut bytes = vec![0u8; len];
+    getrandom::fill(&mut bytes).map_err(|_| "Could not make a pairing password.".to_owned())?;
+    Ok(bytes
+        .iter()
+        .map(|b| pool[usize::from(*b) % pool.len()] as char)
+        .collect())
+}
+
+/// Reads `adb mdns services` into the services adb sees now.
+async fn mdns_services() -> Result<Vec<noyce_core::device::AdbMdnsService>, String> {
+    match run_adb_text(&["mdns", "services"]).await? {
+        (true, out, _) => Ok(parse_adb_mdns_services(&out)),
+        (false, _, err) => Err(format!("adb could not list mDNS services: {}", err.trim())),
+    }
+}
+
+/// Ends the QR pairing named `name`, if it is still the current one.
+async fn end_qr_pairing(name: &str) {
+    let mut st = QR_PAIRING.lock().await;
+    if st.as_ref().is_some_and(|p| p.name == name) {
+        *st = None;
+    }
+}
+
+/// Pair device with QR code (issue 759): `qr_pair_start` shows a code, `qr_pair_poll` moves the
+/// flow one step (`waiting`, `found`, `paired`, `connected`), `qr_pair_cancel` ends it.
+async fn qr_pair_command(action: &str, request: &Value) -> Value {
+    let name = request
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    match action {
+        "qr_pair_start" => {
+            let check = run_adb_text(&["mdns", "check"]).await;
+            let available = matches!(&check, Ok((true, out, _))
+                if !out.to_ascii_lowercase().contains("unavailable")
+                    && !out.trim_start().to_ascii_lowercase().starts_with("error"));
+            if !available {
+                let said = match check {
+                    Ok((_, out, err)) => format!("{} {}", out.trim(), err.trim()).trim().to_owned(),
+                    Err(msg) => msg,
+                };
+                return json!({"type":"error","message":format!(
+                    "adb's mDNS discovery is not running on this computer, so pairing with a QR \
+                     code cannot find the phone. Use Pair device with pairing code instead. adb said: {said}"
+                )});
+            }
+            let (name, password) = match (random_text(10, false), random_text(12, true)) {
+                (Ok(n), Ok(p)) => (format!("noyce-{n}"), p),
+                (Err(msg), _) | (_, Err(msg)) => return json!({"type":"error","message":msg}),
+            };
+            let svg = match render_qr_svg(&adb_qr_pairing_payload(&name, &password)) {
+                Ok(svg) => svg,
+                Err(msg) => return json!({"type":"error","message":msg}),
+            };
+            let deadline = tokio::time::Instant::now() + QR_SCAN_WINDOW;
+            *QR_PAIRING.lock().await = Some(QrPairing {
+                name: name.clone(),
+                password: Some(password),
+                pair_address: None,
+                host: String::new(),
+                deadline,
+            });
+            // Drop the password when the window ends, even if the console stops asking.
+            let expiring = name.clone();
+            tokio::spawn(async move {
+                loop {
+                    let deadline = match QR_PAIRING.lock().await.as_ref() {
+                        Some(p) if p.name == expiring => p.deadline,
+                        _ => return,
+                    };
+                    tokio::time::sleep_until(deadline + Duration::from_secs(5)).await;
+                    let mut st = QR_PAIRING.lock().await;
+                    if st.as_ref().is_some_and(|p| {
+                        p.name == expiring && p.deadline <= tokio::time::Instant::now()
+                    }) {
+                        *st = None;
+                        return;
+                    }
+                }
+            });
+            json!({"type":"android_action_ack","action":"qr_pair_start","name":name,"svg":svg,
+                   "expires_in_ms": QR_SCAN_WINDOW.as_millis() as u64})
+        }
+        "qr_pair_cancel" => {
+            end_qr_pairing(&name).await;
+            json!({"type":"android_action_ack","action":"qr_pair_cancel","name":name})
+        }
+        "qr_pair_poll" => {
+            let (password, pair_address, host) = {
+                let mut st = QR_PAIRING.lock().await;
+                let Some(p) = st.as_ref().filter(|p| p.name == name) else {
+                    return json!({"type":"error","message":"This QR code is no longer active. Show a new one."});
+                };
+                if tokio::time::Instant::now() >= p.deadline {
+                    let paired = p.password.is_none();
+                    *st = None;
+                    return json!({"type":"error","message": if paired {
+                        format!("The phone paired but did not announce its connect address. Enter the IP address and port from Wireless debugging in Connect IP:port below and select Pair and connect. {MDNS_BLOCKED}")
+                    } else {
+                        format!("The phone did not appear within {} seconds. Scan the code from Developer options > Wireless debugging > Pair device with QR code. {MDNS_BLOCKED}", QR_SCAN_WINDOW.as_secs())
+                    }});
+                }
+                (p.password.clone(), p.pair_address.clone(), p.host.clone())
+            };
+            let state = |state: &str| json!({"type":"android_action_ack","action":"qr_pair_poll","name":name,"state":state});
+            match (password, pair_address) {
+                (Some(password), Some(address)) => {
+                    let result = run_adb_text(&["pair", &address, &password])
+                        .await
+                        .and_then(|(ok, out, err)| adb_host_result(ok, &out, &err));
+                    let mut st = QR_PAIRING.lock().await;
+                    let Some(p) = st.as_mut().filter(|p| p.name == name) else {
+                        return state("cancelled");
+                    };
+                    match result {
+                        Ok(_) => {
+                            p.password = None;
+                            p.deadline = tokio::time::Instant::now() + QR_CONNECT_WINDOW;
+                            state("paired")
+                        }
+                        Err(msg) => {
+                            *st = None;
+                            tracing::warn!(action = "qr_pair", reason = ?msg, "adb Wi-Fi action failed");
+                            json!({"type":"error","message":format!("Pairing failed. Show a new QR code and scan it again. adb said: {msg}")})
+                        }
+                    }
+                }
+                (Some(_), None) => {
+                    let services = match mdns_services().await {
+                        Ok(s) => s,
+                        Err(msg) => {
+                            end_qr_pairing(&name).await;
+                            return json!({"type":"error","message":msg});
+                        }
+                    };
+                    let Some(found) = find_qr_pairing_service(&services, &name) else {
+                        return state("waiting");
+                    };
+                    let mut st = QR_PAIRING.lock().await;
+                    let Some(p) = st.as_mut().filter(|p| p.name == name) else {
+                        return state("cancelled");
+                    };
+                    p.pair_address = Some(found.address.clone());
+                    p.host = found.host().to_owned();
+                    state("found")
+                }
+                (None, _) => {
+                    let services = match mdns_services().await {
+                        Ok(s) => s,
+                        Err(msg) => {
+                            end_qr_pairing(&name).await;
+                            return json!({"type":"error","message":msg});
+                        }
+                    };
+                    let Some(found) = find_connect_service(&services, &host) else {
+                        return state("paired");
+                    };
+                    // adb may already have connected to the phone by its mDNS name.
+                    let mdns_serial = format!("{}.{ADB_CONNECT_SERVICE}", found.instance);
+                    let already =
+                        run_adb_text(&["devices", "-l"])
+                            .await
+                            .is_ok_and(|(_, out, _)| {
+                                parse_adb_devices(&out)
+                                    .iter()
+                                    .any(|d| d.serial == mdns_serial && d.state == "device")
+                            });
+                    let serial = if already {
+                        mdns_serial
+                    } else {
+                        let result = run_adb_text(&["connect", &found.address])
+                            .await
+                            .and_then(|(ok, out, err)| adb_host_result(ok, &out, &err));
+                        if let Err(msg) = result {
+                            end_qr_pairing(&name).await;
+                            tracing::warn!(action = "qr_connect", reason = ?msg, "adb Wi-Fi action failed");
+                            return json!({"type":"error","message":format!("Paired, but connecting failed. Enter the IP address and port from Wireless debugging in Connect IP:port below. adb said: {msg}")});
+                        }
+                        found.address.clone()
+                    };
+                    end_qr_pairing(&name).await;
+                    let mut ack = state("connected");
+                    ack["serial"] = json!(serial);
+                    ack
+                }
+            }
+        }
+        _ => json!({"type":"error","message":"Unsupported QR pairing action"}),
+    }
 }
 
 /// True only for `host:port` (IPv4 or hostname with a numeric port); mDNS serials and
@@ -482,6 +700,9 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                         },
                         Err(msg) => json!({"type":"error","message":msg}),
                     };
+                }
+                "qr_pair_start" | "qr_pair_poll" | "qr_pair_cancel" => {
+                    return qr_pair_command(action, request).await;
                 }
                 "mdns_services" => {
                     return match run_adb_text(&["mdns", "services"]).await {
@@ -1238,6 +1459,35 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// A QR pairing ends when its window runs out, and its password is dropped with it.
+    #[tokio::test]
+    async fn qr_pairing_expires_and_refuses_unknown_names() {
+        let poll = |name: &str| json!({"type":"android_action","action":"qr_pair_poll","op_id":format!("qr-{name}"),"name":name});
+        *QR_PAIRING.lock().await = Some(QrPairing {
+            name: "noyce-test1".into(),
+            password: Some("secret".into()),
+            pair_address: None,
+            host: String::new(),
+            deadline: tokio::time::Instant::now(),
+        });
+        let other = remote_command(&poll("noyce-other")).await;
+        assert!(
+            other["message"]
+                .as_str()
+                .unwrap()
+                .contains("no longer active"),
+            "{other}"
+        );
+        let expired = remote_command(&poll("noyce-test1")).await;
+        let msg = expired["message"].as_str().unwrap();
+        assert!(msg.contains("did not appear within 90 seconds"), "{msg}");
+        assert!(msg.contains("pairing code"), "{msg}");
+        assert!(!msg.contains("secret"), "{msg}");
+        assert!(QR_PAIRING.lock().await.is_none());
+        let again = remote_command(&poll("noyce-test1")).await;
+        assert_eq!(again["type"], "error", "{again}");
     }
 
     #[tokio::test]

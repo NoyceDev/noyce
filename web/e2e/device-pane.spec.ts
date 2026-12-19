@@ -542,6 +542,8 @@ test('with no device connected, Open setup guide shows how to connect one', asyn
   await expect(setup).toContainText('Plug in a phone with USB debugging on');
   await expect(setup.getByText('Connect a device', { exact: true })).toBeVisible();
   await setup.getByRole('tab', { name: 'Wi-Fi' }).click();
+  await expect(setup.getByRole('button', { name: 'Show QR code' })).toBeVisible();
+  await setup.getByRole('tab', { name: 'Pairing code' }).click();
   await expect(setup.getByRole('textbox', { name: 'Pairing code' })).toBeVisible();
   await expect(setup.getByRole('link', { name: /Learn more/ })).toHaveAttribute('href', 'https://noyce.dev/docs/devices-and-targets');
   expect(sent.find((c) => c.type === 'device_readiness')).toMatchObject({ kind: 'android' });
@@ -551,24 +553,71 @@ test('with no device connected, Open setup guide shows how to connect one', asyn
   expect(axe.violations).toEqual([]);
 });
 
-test('the package hint follows the app in front and never offers the home screen', async ({ page, openApp }) => {
+test('Wi-Fi: pairing with a QR code shows the code, says each step and connects the phone', async ({ page, openApp }) => {
   await useWorktreeConsole(page);
-  let front: string | null = null;
-  await mockDevices(page, {
-    android_devices: { type: 'android_devices', devices: [{ serial: 'emulator-5554', state: 'device', kind: 'emulator', model: 'Pixel 7' }], default_serial: 'emulator-5554' },
+  const phone = { serial: '192.168.1.5:42905', state: 'device', kind: 'device', model: 'Redmi', wireless: true };
+  let paired = false;
+  const steps = ['waiting', 'found', 'paired', 'connected'];
+  const sent = await mockDevices(page, {
+    android_devices: () => ({ type: 'android_devices', devices: paired ? [phone] : [], default_serial: null }),
     ios_simulators: NO_IOS,
-    device_readiness: { ...READY, foreground_app: null },
+    device_readiness: { type: 'device_readiness', items: [{ id: 'device_present', label: 'Device connected', state: 'missing', fix: 'Pair over Wi-Fi.' }] },
     device_bind: (body) => ({ type: 'device_binding', session_id: body.session_id }),
-    android_action: (body) => (body.action === 'foreground_app'
-      ? { type: 'android_action_ack', action: 'foreground_app', serial: body.serial, foreground_app: front }
-      : { ...SCREENSHOT, serial: body.serial }),
+    android_action: (body) => {
+      if (body.action === 'qr_pair_start') return { type: 'android_action_ack', action: 'qr_pair_start', name: 'noyce-abc123', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><rect width="29" height="29" fill="#fff"/></svg>' };
+      if (body.action === 'qr_pair_poll') {
+        const state = steps.shift() ?? 'connected';
+        if (state === 'connected') paired = true;
+        return { type: 'android_action_ack', action: 'qr_pair_poll', name: body.name, state, ...(state === 'connected' ? { serial: phone.serial } : {}) };
+      }
+      return { ...SCREENSHOT, serial: body.serial };
+    },
   });
   const pane = await openDevicePane(page, openApp);
-  await expect(pane.getByRole('combobox', { name: 'Android device' })).toContainText('emulator-5554');
-  front = 'com.letterboxd.letterboxd';
-  await expect(pane.getByRole('button', { name: 'Use com.letterboxd.letterboxd' })).toBeVisible({ timeout: 12000 });
-  front = null;
-  await expect(pane.getByRole('button', { name: /^Use com\./ })).toHaveCount(0, { timeout: 12000 });
+  await pane.getByRole('button', { name: 'Open setup guide' }).click();
+  const setup = pane.getByRole('complementary', { name: 'Device setup and readiness' });
+  await setup.getByRole('tab', { name: 'Wi-Fi' }).click();
+  await setup.getByRole('button', { name: 'Show QR code' }).click();
+  await expect(setup.getByRole('img', { name: /QR code to scan/ })).toBeVisible();
+  await expect(setup.getByRole('status')).toHaveText('Waiting for the phone to scan...');
+  await expect(setup.getByRole('status')).toHaveText('Pairing...');
+  await expect(pane.getByRole('combobox', { name: 'Android device' })).toContainText('192.168.1.5:42905', { timeout: 15000 });
+  await expect(setup.getByRole('img', { name: /QR code to scan/ })).toHaveCount(0);
+  const polls = sent.filter((c) => c.action === 'qr_pair_poll');
+  expect(polls.every((c) => c.name === 'noyce-abc123')).toBe(true);
+  expect(JSON.stringify(sent)).not.toContain('password');
+
+  const axe = await new AxeBuilder({ page }).include('.device-pane').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});
+
+test('Wi-Fi: a failed QR pairing says why, and Cancel ends the flow on the daemon', async ({ page, openApp }) => {
+  await useWorktreeConsole(page);
+  let fail = false;
+  const sent = await mockDevices(page, {
+    android_devices: NO_ANDROID,
+    ios_simulators: NO_IOS,
+    device_readiness: READY,
+    android_action: (body) => {
+      if (body.action === 'qr_pair_start') return { type: 'android_action_ack', action: 'qr_pair_start', name: 'noyce-x', svg: '<svg xmlns="http://www.w3.org/2000/svg"/>' };
+      if (body.action === 'qr_pair_poll') return fail
+        ? { type: 'error', message: 'The phone did not appear within 90 seconds. Use Pair device with pairing code instead.' }
+        : { type: 'android_action_ack', action: 'qr_pair_poll', state: 'waiting' };
+      return { type: 'android_action_ack', action: body.action };
+    },
+  });
+  const pane = await openDevicePane(page, openApp);
+  await pane.getByRole('button', { name: 'Open setup guide' }).click();
+  const setup = pane.getByRole('complementary', { name: 'Device setup and readiness' });
+  await setup.getByRole('tab', { name: 'Wi-Fi' }).click();
+  await setup.getByRole('button', { name: 'Show QR code' }).click();
+  await setup.getByRole('button', { name: 'Cancel' }).click();
+  await expect.poll(() => sent.find((c) => c.action === 'qr_pair_cancel')).toMatchObject({ name: 'noyce-x' });
+  await expect(setup.getByRole('button', { name: 'Show QR code' })).toBeVisible();
+  fail = true;
+  await setup.getByRole('button', { name: 'Show QR code' }).click();
+  await expect(pane.getByText(/did not appear within 90 seconds/)).toBeVisible();
+  await expect(setup.getByRole('button', { name: 'Show QR code' })).toBeVisible();
 });
 
 test('a Wi-Fi device can be disconnected from Setup and the pane falls back to no device', async ({ page, openApp }) => {

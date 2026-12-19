@@ -4105,6 +4105,9 @@ html[data-resizing='true'] body { user-select: none; }
 .device-steps { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--text-2); display: flex; flex-direction: column; gap: 6px; }
 .device-wifi-form { display: flex; flex-direction: column; gap: 6px; }
 .device-wifi-form input { height: 30px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--canvas); color: var(--text); font-size: 12px; }
+.device-qr { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.device-qr img { background: #fff; border-radius: 6px; image-rendering: pixelated; }
+.device-qr-status { margin: 0; font-size: var(--t-small); color: var(--text); }
 .device-wifi-row { display: flex; align-items: center; gap: var(--s2); font-size: var(--t-small); color: var(--muted); border-top: 1px solid var(--line); padding-top: var(--s2); }
 .device-wifi-row code { overflow-wrap: anywhere; }
 .device-crash-banner { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--danger); color: var(--danger); font-size: 12px; font-weight: 600; }

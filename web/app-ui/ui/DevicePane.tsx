@@ -88,6 +88,13 @@ export function DevicePane({
   const [pairHost, setPairHost] = useState('');
   const [pairCode, setPairCode] = useState('');
   const [connectHost, setConnectHost] = useState('');
+  const [wifiMethod, setWifiMethod] = useState<'qr' | 'code'>('qr');
+  // Pair device with QR code: the daemon's code and where the flow is, in plain words.
+  const [qr, setQr] = useState<{ name: string; svg: string } | null>(null);
+  const [qrStatus, setQrStatus] = useState('');
+  const qrRun = useRef(0);
+  const qrNameRef = useRef('');
+  qrNameRef.current = qr?.name ?? '';
 
   const [drawer, setDrawer] = useState<'none' | 'logs' | 'tree'>('none');
   const [logs, setLogs] = useState<string[]>([]);
@@ -508,6 +515,60 @@ export function DevicePane({
     }
   };
 
+  const cancelQrPairing = useCallback((name: string) => {
+    qrRun.current += 1;
+    setQr(null);
+    setQrStatus('');
+    if (name) void source.command({ type: 'android_action', action: 'qr_pair_cancel', name }, 'android_action_ack', 5000).catch(() => {});
+  }, [source]);
+
+  // The daemon moves the flow one step per poll; the password lives only in the daemon and the QR code.
+  const startQrPairing = async () => {
+    setError('');
+    const run = ++qrRun.current;
+    const steps: Record<string, string> = { waiting: 'Waiting for the phone to scan...', found: 'Pairing...', paired: 'Paired. Connecting...' };
+    try {
+      const res = await source.command({ type: 'android_action', action: 'qr_pair_start' }, 'android_action_ack', 15000);
+      const name = typeof res.name === 'string' ? res.name : '';
+      if (run !== qrRun.current) {
+        cancelQrPairing(name);
+        return;
+      }
+      setQr({ name, svg: typeof res.svg === 'string' ? res.svg : '' });
+      setQrStatus(steps.waiting);
+      while (run === qrRun.current) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        if (run !== qrRun.current) return;
+        const step = await source.command({ type: 'android_action', action: 'qr_pair_poll', name, op_id: `qr-${name}` }, 'android_action_ack', 20000);
+        if (run !== qrRun.current || step.state === 'cancelled') return;
+        if (step.state === 'connected') {
+          qrRun.current += 1;
+          setQr(null);
+          setQrStatus('');
+          onToast?.('Connected over Wi-Fi.');
+          if (typeof step.serial === 'string') {
+            setKind('android');
+            setDeviceId(step.serial);
+          }
+          await refreshDevices();
+          return;
+        }
+        setQrStatus(steps[String(step.state)] ?? steps.waiting);
+      }
+    } catch (e: unknown) {
+      if (run !== qrRun.current) return;
+      qrRun.current += 1;
+      setQr(null);
+      setQrStatus('');
+      setError(e instanceof Error ? e.message : 'Pairing with a QR code failed');
+    }
+  };
+
+  // Leaving the pane ends a QR pairing, so its password does not outlive the code on screen.
+  useEffect(() => () => {
+    if (qrNameRef.current) cancelQrPairing(qrNameRef.current);
+  }, [cancelQrPairing]);
+
   // adb disconnect: the phone stays paired, so next time it only reconnects.
   const disconnectWifi = async (serial: string) => {
     setError('');
@@ -868,11 +929,33 @@ export function DevicePane({
                   </ol>
                 ) : (
                   <div className="device-wifi-form">
-                    <p className="device-check-fix">Developer options &gt; Wireless debugging &gt; Pair device with pairing code:</p>
-                    <input type="text" aria-label="Pairing address" placeholder="IP:pairing-port (e.g. 192.168.1.42:37123)" value={pairHost} onChange={(e) => setPairHost(e.target.value)} />
-                    <input type="text" inputMode="numeric" aria-label="Pairing code" placeholder="6-digit pairing code" value={pairCode} onChange={(e) => setPairCode(e.target.value)} />
-                    <input type="text" aria-label="Connect address" placeholder="Connect IP:port (from Wireless debugging)" value={connectHost} onChange={(e) => setConnectHost(e.target.value)} />
-                    <button type="button" className="btn sm" disabled={!pairHost.trim() || !pairCode.trim()} onClick={() => { void handlePairWifi(); }}>Pair and connect</button>
+                    <div className="dev-tabs" role="tablist" aria-label="Wi-Fi pairing method">
+                      <button type="button" role="tab" className="dev-tab" aria-selected={wifiMethod === 'qr'} onClick={() => setWifiMethod('qr')}>QR code</button>
+                      <button type="button" role="tab" className="dev-tab" aria-selected={wifiMethod === 'code'} onClick={() => { cancelQrPairing(qr?.name ?? ''); setWifiMethod('code'); }}>Pairing code</button>
+                    </div>
+                    {wifiMethod === 'qr' ? (
+                      qr ? (
+                        <div className="device-qr">
+                          <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qr.svg)}`} alt="QR code to scan with Pair device with QR code on the phone" width={180} height={180} />
+                          <p className="device-check-fix">On the phone: Developer options &gt; Wireless debugging &gt; Pair device with QR code, then scan this code. The phone and this computer must be on the same Wi-Fi.</p>
+                          <p role="status" className="device-qr-status">{qrStatus}</p>
+                          <button type="button" className="btn sm outline" onClick={() => cancelQrPairing(qr.name)}>Cancel</button>
+                        </div>
+                      ) : (
+                        <>
+                          <p className="device-check-fix">Show a code here, then scan it from Developer options &gt; Wireless debugging &gt; Pair device with QR code. If it cannot find the phone, use Pairing code.</p>
+                          <button type="button" className="btn sm" onClick={() => { void startQrPairing(); }}>Show QR code</button>
+                        </>
+                      )
+                    ) : (
+                      <>
+                        <p className="device-check-fix">Developer options &gt; Wireless debugging &gt; Pair device with pairing code:</p>
+                        <input type="text" aria-label="Pairing address" placeholder="IP:pairing-port (e.g. 192.168.1.42:37123)" value={pairHost} onChange={(e) => setPairHost(e.target.value)} />
+                        <input type="text" inputMode="numeric" aria-label="Pairing code" placeholder="6-digit pairing code" value={pairCode} onChange={(e) => setPairCode(e.target.value)} />
+                        <input type="text" aria-label="Connect address" placeholder="Connect IP:port (from Wireless debugging)" value={connectHost} onChange={(e) => setConnectHost(e.target.value)} />
+                        <button type="button" className="btn sm" disabled={!pairHost.trim() || !pairCode.trim()} onClick={() => { void handlePairWifi(); }}>Pair and connect</button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>

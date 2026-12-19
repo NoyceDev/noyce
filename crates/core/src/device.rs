@@ -158,6 +158,115 @@ pub fn is_wireless_adb_serial(serial: &str) -> bool {
             .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok())
 }
 
+/// mDNS service type a phone advertises while Pair device with QR code is open.
+pub const ADB_PAIRING_SERVICE: &str = "_adb-tls-pairing._tcp";
+/// mDNS service type a phone advertises while wireless debugging is on.
+pub const ADB_CONNECT_SERVICE: &str = "_adb-tls-connect._tcp";
+
+/// One line of `adb mdns services`: instance name, service type and `host:port`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdbMdnsService {
+    /// Instance name (the QR service name for pairing, `adb-<serial>-<id>` for connect).
+    pub instance: String,
+    /// Service type without a trailing dot, e.g. `_adb-tls-pairing._tcp`.
+    pub service: String,
+    /// `host:port` to pass to `adb pair` or `adb connect`.
+    pub address: String,
+}
+
+impl AdbMdnsService {
+    /// The host part of [`Self::address`].
+    #[must_use]
+    pub fn host(&self) -> &str {
+        self.address
+            .rsplit_once(':')
+            .map_or(self.address.as_str(), |(h, _)| h)
+    }
+}
+
+/// Parses `adb mdns services`. Skips the header, blank and malformed lines.
+#[must_use]
+pub fn parse_adb_mdns_services(stdout: &str) -> Vec<AdbMdnsService> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let (instance, service, address) = (parts.next()?, parts.next()?, parts.next()?);
+            let service = service.trim_end_matches('.');
+            if !service.starts_with("_adb") || validate_adb_serial(address).is_err() {
+                return None;
+            }
+            address.rsplit_once(':')?.1.parse::<u16>().ok()?;
+            Some(AdbMdnsService {
+                instance: instance.to_owned(),
+                service: service.to_owned(),
+                address: address.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The pairing service the phone advertises after scanning the QR code named `name`.
+#[must_use]
+pub fn find_qr_pairing_service<'a>(
+    services: &'a [AdbMdnsService],
+    name: &str,
+) -> Option<&'a AdbMdnsService> {
+    services
+        .iter()
+        .find(|s| s.service == ADB_PAIRING_SERVICE && s.instance == name)
+}
+
+/// The connect service the phone at `host` advertises once wireless debugging is on.
+#[must_use]
+pub fn find_connect_service<'a>(
+    services: &'a [AdbMdnsService],
+    host: &str,
+) -> Option<&'a AdbMdnsService> {
+    services
+        .iter()
+        .find(|s| s.service == ADB_CONNECT_SERVICE && s.host() == host)
+}
+
+/// The text of Android's Pair device with QR code: `WIFI:T:ADB;S:<name>;P:<password>;;`,
+/// with `\`, `;`, `,`, `"` and `:` escaped by a backslash as the `WIFI:` QR format requires.
+#[must_use]
+pub fn adb_qr_pairing_payload(name: &str, password: &str) -> String {
+    let esc = |v: &str| {
+        let mut out = String::with_capacity(v.len());
+        for c in v.chars() {
+            if matches!(c, '\\' | ';' | ',' | '"' | ':') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out
+    };
+    format!("WIFI:T:ADB;S:{};P:{};;", esc(name), esc(password))
+}
+
+/// Renders `text` as a black-on-white SVG QR code with a four-module quiet zone.
+///
+/// # Errors
+/// Returns an error if `text` does not fit in a QR code.
+pub fn render_qr_svg(text: &str) -> Result<String, String> {
+    let qr = qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium)
+        .map_err(|e| format!("Could not encode QR code: {e}"))?;
+    let size = qr.size();
+    let full = size + 8;
+    let mut path = String::new();
+    for y in 0..size {
+        for x in 0..size {
+            if qr.get_module(x, y) {
+                path.push_str(&format!("M{} {}h1v1h-1z", x + 4, y + 4));
+            }
+        }
+    }
+    Ok(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {full} {full}\" shape-rendering=\"crispEdges\"><rect width=\"{full}\" height=\"{full}\" fill=\"#fff\"/><path d=\"{path}\" fill=\"#000\"/></svg>"
+    ))
+}
+
 /// The focused app's package from `adb shell dumpsys window` (`mCurrentFocus` or
 /// `mFocusedApp`), or `None` when no app window has focus.
 #[must_use]
@@ -1395,6 +1504,44 @@ emulator-5554\toffline
         let auth = checks.iter().find(|c| c.id == "device_authorized").unwrap();
         assert_eq!(auth.state, ReadinessState::Failed);
         assert!(auth.fix.as_deref().unwrap().contains("Allow"));
+    }
+
+    #[test]
+    fn qr_pairing_payload_escapes_special_characters() {
+        assert_eq!(
+            adb_qr_pairing_payload("noyce-ab12", "Xy7pQ2"),
+            "WIFI:T:ADB;S:noyce-ab12;P:Xy7pQ2;;"
+        );
+        assert_eq!(
+            adb_qr_pairing_payload("a;b,c", r#"p:"q\r"#),
+            r#"WIFI:T:ADB;S:a\;b\,c;P:p\:\"q\\r;;"#
+        );
+        let svg = render_qr_svg("WIFI:T:ADB;S:noyce-ab12;P:Xy7pQ2;;").unwrap();
+        assert!(
+            svg.starts_with("<svg") && svg.contains("<path d=\"M"),
+            "{svg}"
+        );
+    }
+
+    #[test]
+    fn mdns_services_finds_the_qr_name_and_the_same_phone_to_connect() {
+        let out = "List of discovered mdns services\r\n\
+            adb-R5CT123-xYz\t_adb-tls-connect._tcp\t192.168.1.5:42905\r\n\
+            noyce-ab12\t_adb-tls-pairing._tcp.\t192.168.1.5:37123\r\n\
+            other-phone\t_adb-tls-connect._tcp\t192.168.1.9:5555\r\n\
+            noyce-zz99\t_adb-tls-pairing._tcp\t192.168.1.9:40000\r\n\
+            garbage line\n\
+            x\t_adb-tls-pairing._tcp\tnot-an-address\n\n";
+        let services = parse_adb_mdns_services(out);
+        assert_eq!(services.len(), 4, "{services:?}");
+        let pairing = find_qr_pairing_service(&services, "noyce-ab12").unwrap();
+        assert_eq!(pairing.address, "192.168.1.5:37123");
+        assert!(find_qr_pairing_service(&services, "noyce-ab1").is_none());
+        assert!(find_qr_pairing_service(&services, "adb-R5CT123-xYz").is_none());
+        let connect = find_connect_service(&services, pairing.host()).unwrap();
+        assert_eq!(connect.address, "192.168.1.5:42905");
+        assert!(find_connect_service(&services, "192.168.1.6").is_none());
+        assert!(parse_adb_mdns_services("List of discovered mdns services\r\n\r\n").is_empty());
     }
 
     /// Issue: the package hint offered com.android.settings, then the launcher, as the app to test.
