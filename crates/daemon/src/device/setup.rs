@@ -97,6 +97,9 @@ async fn probe_android_with_foreground(
     }
 
     input.stream_ok = super::scrcpy::is_active(ser).await;
+    let stream_failure = (!input.stream_ok)
+        .then(|| super::scrcpy::last_failure(ser))
+        .flatten();
     let foreground_app = super::android::query_foreground_package(ser).await;
 
     if let Some(pkg) = target_package.and_then(|p| validate_package_name(p).ok())
@@ -109,7 +112,9 @@ async fn probe_android_with_foreground(
         input.target_installed = !String::from_utf8_lossy(&pm_out).trim().is_empty();
     }
 
-    (android_readiness(&input), foreground_app)
+    let mut items = android_readiness(&input);
+    explain_stream_failure(&mut items, stream_failure.as_deref());
+    (items, foreground_app)
 }
 
 /// Probes iOS Simulator readiness for an optional UDID and target bundle ID.
@@ -163,6 +168,16 @@ pub(crate) async fn probe_ios(
     ios_readiness(&input)
 }
 
+/// Puts the last recorded reason live video failed into the `stream_ok` item's fix text.
+fn explain_stream_failure(items: &mut [ReadinessItem], reason: Option<&str>) {
+    let Some(reason) = reason else { return };
+    if let Some(item) = items.iter_mut().find(|i| i.id == "stream_ok")
+        && let Some(fix) = item.fix.as_mut()
+    {
+        *fix = format!("{fix} Last failure: {}", reason.trim());
+    }
+}
+
 pub(crate) async fn remote_readiness(request: &Value) -> Value {
     let kind = request
         .get("kind")
@@ -170,6 +185,19 @@ pub(crate) async fn remote_readiness(request: &Value) -> Value {
         .unwrap_or("android");
     let device_id = request.get("device_id").and_then(Value::as_str);
     let target_app = request.get("target_app").and_then(Value::as_str);
+    // The console reports why it could not show live video (blocked socket, decoder error), so
+    // the daemon log and the checklist carry the reason the daemon itself cannot see.
+    if kind != "ios"
+        && let (Some(serial), Some(reason)) = (
+            device_id.and_then(|d| validate_adb_serial(d).ok()),
+            request
+                .get("stream_error")
+                .and_then(Value::as_str)
+                .filter(|r| !r.trim().is_empty()),
+        )
+    {
+        super::scrcpy::record_failure(&serial, "console", reason);
+    }
     let (items, foreground_app) = if kind == "ios" {
         (probe_ios(device_id, target_app).await, None)
     } else {
@@ -181,4 +209,47 @@ pub(crate) async fn remote_readiness(request: &Value) -> Value {
         "items": items,
         "foreground_app": foreground_app,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use noyce_core::device::AndroidReadinessInput;
+
+    #[test]
+    fn stream_item_names_the_last_failure() {
+        let input = AndroidReadinessInput {
+            adb_found: true,
+            adb_version_ok: true,
+            device_present: true,
+            device_authorized: true,
+            screen_unlocked: true,
+            capture_ok: true,
+            ..Default::default()
+        };
+        let mut items = android_readiness(&input);
+        explain_stream_failure(
+            &mut items,
+            Some("The connection to the video stream failed. "),
+        );
+        let fix = items
+            .iter()
+            .find(|i| i.id == "stream_ok")
+            .and_then(|i| i.fix.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            fix,
+            "Video is not running, so the pane shows screenshots instead. Last failure: The connection to the video stream failed."
+        );
+
+        let mut ok = android_readiness(&AndroidReadinessInput {
+            stream_ok: true,
+            ..input
+        });
+        explain_stream_failure(&mut ok, Some("old"));
+        assert!(
+            ok.iter()
+                .all(|i| i.fix.as_deref().is_none_or(|f| !f.contains("old")))
+        );
+    }
 }
