@@ -104,6 +104,24 @@ test('a phone with only unshared chats explains how to share one', () => {
   assert.match(emptyChatListText(1), /1 chat on your computer is not shared/);
   assert.match(emptyChatListText(4), /4 chats on your computer are not shared/);
   assert.match(emptyChatListText(4), /Share with Remote/);
+  assert.match(emptyChatListText(0, true), /Could not load the chat list/);
+  assert.doesNotMatch(emptyChatListText(3, true), /No chats yet/);
+});
+
+test('a chat list that did not load is not reported as no chats', async () => {
+  const { source, restore } = harness();
+  try {
+    source.link.state = 'ready';
+    source.link.desktopId = 'dA';
+    source.link.request = async () => { throw new Error('Your desktop did not answer.'); };
+    assert.deepEqual(await source.chats(), []);
+    assert.deepEqual(source.remoteSharing(), { unshared: 0, failed: true });
+    source.link.request = async () => ({ type: 'sessions', sessions: [], cursor: 'A:1', unshared_count: 2 });
+    await source.chats();
+    assert.deepEqual(source.remoteSharing(), { unshared: 2 });
+  } finally {
+    restore();
+  }
 });
 
 async function openChat(save) {

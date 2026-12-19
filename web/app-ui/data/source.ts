@@ -645,8 +645,8 @@ export interface Source {
   setRemoteToggle?(patch: { enabled?: boolean; auto_on_lock?: boolean }): Promise<RemoteToggleState>;
   /** Marks or unmarks a chat as exposed to paired Remote/mobile devices. */
   setChatRemote?(id: string, exposed: boolean): Promise<boolean>;
-  /** Over Remote: how many chats on the computer are not shared with it, once known. */
-  remoteSharing?(): { unshared: number } | null;
+  /** Over Remote: how many chats on the computer are not shared with it, once known, and whether the last list request failed. */
+  remoteSharing?(): { unshared: number; failed?: boolean } | null;
   /** Why a chat's latest messages (or, without one, any chat's) are not saved for offline reading. */
   offlineSaveProblem?(chatId?: string): string | undefined;
   /** Null when the desktop is not reachable from here. */

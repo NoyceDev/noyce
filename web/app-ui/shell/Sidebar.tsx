@@ -7,6 +7,7 @@ import { Confirm } from '../ui/Confirm';
 import { ChatActions } from '../ui/ChatActions';
 import type { DeleteChatOptions, Source } from '../data/source';
 import { emptyChatListText } from '../ui/link-status';
+import { announceChange } from '../data/changes';
 import { dotState } from '../data/activity';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -205,7 +206,11 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
 
       <div className="tree">
         <LoadingState loading={chats === null} what="your chats" compact skeleton={<SkRows n={9} />} />
-        {chats !== null && groups.length === 0 && <p className="empty">{filtering ? 'No chats match these filters.' : emptyChatListText(source.remoteSharing?.()?.unshared ?? 0)}</p>}
+        {chats !== null && groups.length === 0 && (filtering ? <p className="empty">No chats match these filters.</p> : (() => {
+          const sharing = source.remoteSharing?.();
+          return <p className="empty">{emptyChatListText(sharing?.unshared ?? 0, sharing?.failed)}
+            {sharing?.failed && <> <button type="button" className="btn sm outline" onClick={() => announceChange(source, ['chats'])}>Try again</button></>}</p>;
+        })())}
         {groups.slice(0, projectLimit).map((g, i) => {
           const isOpen = open[g.key] ?? (filtering || i < 3);
           const list = expanded[g.key] ? g.chats : g.chats.slice(0, PER_PROJECT);

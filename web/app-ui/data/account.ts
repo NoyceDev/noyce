@@ -104,6 +104,8 @@ export class AccountSource implements Source {
   private host: OfflineScope = { owner: '', desktopId: '' };
   /** Chats on the selected computer that exist but are not shared with Remote; null until it says. */
   private unsharedCount: number | null = null;
+  /** The last live chat list request failed (timed out or errored), so an empty list says nothing. */
+  private chatsFailed = false;
   /** Why a chat's latest messages are not saved for offline reading, by chat. */
   private saveFailures = new Map<string, string>();
 
@@ -123,6 +125,7 @@ export class AccountSource implements Source {
     this.liveChats = null;
     this.sessionsCursor = '';
     this.unsharedCount = null;
+    this.chatsFailed = false;
     this.titles.clear();
     this.dirtyChats.clear();
     this.saveFailures.clear();
@@ -181,8 +184,9 @@ export class AccountSource implements Source {
   }
 
   /** How many chats on the selected computer are not shared with Remote, once it has said. */
-  remoteSharing(): { unshared: number } | null {
+  remoteSharing(): { unshared: number; failed?: boolean } | null {
     this.syncHost();
+    if (this.chatsFailed) return { unshared: this.unsharedCount ?? 0, failed: true };
     return this.unsharedCount === null ? null : { unshared: this.unsharedCount };
   }
 
@@ -350,6 +354,7 @@ export class AccountSource implements Source {
       ).catch(() => null);
       // Asked of another computer than the one selected now: its answer must not show here.
       if (!this.stillHost(host)) return this.chats();
+      this.chatsFailed = !reply;
       if (reply) {
         if (typeof reply.unshared_count === 'number') this.unsharedCount = reply.unshared_count;
         const scope = syncScope ?? await this.resolveScope();
