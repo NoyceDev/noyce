@@ -202,8 +202,9 @@ function describeStep(messages: Message[]): string | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m.role === 'user') return null;
-    // Plain words only: markdown marks, links and code fences are dropped.
-    const first = m.text.replace(/```[\s\S]*?```/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`#>~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    // Plain words only: markdown marks, links and code fences are dropped. An underscore inside a
+    // word stays (tap_element, my_file.ts); only one used as emphasis goes.
+    const first = m.text.replace(/```[\s\S]*?```/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*`#>~]+/g, '').replace(/(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
     if (m.role === 'tool' && m.tool !== 'image') {
       const verb = STEP.find(([re]) => re.test(m.tool || ''))?.[1];
       return `${verb || (m.tool ? `Using ${m.tool}` : 'Working')}${first ? `: ${first}` : ''}`;
