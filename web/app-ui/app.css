@@ -3856,20 +3856,47 @@ html[data-resizing='true'] body { user-select: none; }
 .command-limits li { display: flex; gap: var(--s2); }
 .slash-tag { flex: none; margin-left: var(--s2); }
 /* Running page: flat reporting rows, same on desktop and phone. */
+.running-page { gap: var(--s5); }
 .running-page .page-head > div { flex: 1 1 320px; }
-.running-page h2 { font-size: 16px; margin: 0 0 var(--s2); }
-.running-page h3, .running-page h4 { font-size: 13px; font-weight: 600; margin: var(--s4) 0 var(--s1); color: var(--muted); }
-.running-page h3.running-sub { font-size: 14px; color: inherit; margin: var(--s3) 0 0; }
 .running-page p { margin: 0; }
 .running-page ul { list-style: none; margin: 0; padding: 0; }
-.running-page li, .running-row { display: flex; align-items: center; gap: var(--s3); padding: 10px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.running-page li > :last-child:not(:first-child) { margin-left: auto; }
-.running-what { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; }
-.running-name { font-weight: 500; }
-.running-meta { display: flex; flex-wrap: wrap; gap: 4px var(--s3); flex: 2 1 260px; }
-.running-section { display: flex; flex-direction: column; gap: var(--s2); }
-.running-chat + .running-chat { margin-top: var(--s3); }
-@media (max-width: 899px), (pointer: coarse) { .running-page li { flex-wrap: wrap; } .running-page .btn.sm { min-height: 44px; } }
+.run-place h2 { font-size: var(--t-small); font-weight: 600; color: var(--muted); margin: 0 0 var(--s1); }
+.run-place > p { margin-top: var(--s2); }
+.run-items { border-top: 1px solid var(--line); }
+.run-items:empty { display: none; }
+.run-item { border-bottom: 1px solid var(--line); }
+.run-row { display: flex; align-items: center; gap: var(--s2); min-height: 48px; }
+.run-toggle { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--s3); padding: 10px var(--s2) 10px 0; border: 0; background: transparent; color: var(--text); text-align: left; font: inherit; cursor: pointer; border-radius: var(--r-sm); }
+.run-toggle:hover .run-name { color: var(--text); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.run-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.run-chevron { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--faint); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform 160ms ease-out; }
+.run-toggle[aria-expanded='true'] .run-chevron { transform: rotate(90deg); }
+.run-name { flex: 0 1 auto; min-width: 0; max-width: 45%; font-weight: 500; }
+.run-summary { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--s3); overflow: hidden; white-space: nowrap; color: var(--text-2); font-size: var(--t-small); font-variant-numeric: tabular-nums; }
+.run-summary > * { flex: none; }
+.run-summary > .ellipsis { flex: 0 1 auto; min-width: 0; }
+.run-port { font-family: var(--mono); font-size: 12px; color: var(--code); }
+.run-failed { color: var(--attention); }
+.run-actions { flex: none; display: flex; gap: var(--s2); }
+.run-details { padding: 0 0 var(--s3) 26px; display: flex; flex-direction: column; gap: var(--s2); }
+.run-details[hidden] { display: none; }
+.run-list li { display: flex; align-items: baseline; gap: var(--s3); padding: 6px 0; font-size: var(--t-small); font-variant-numeric: tabular-nums; min-width: 0; }
+.run-list li + li { border-top: 1px solid var(--hairline); }
+.run-list li > :first-child { flex: 1 1 auto; min-width: 0; }
+.run-list li > span:last-child:not(:first-child), .run-list li > .btn { flex: none; margin-left: auto; }
+.run-what { display: flex; flex-direction: column; gap: 2px; }
+.run-meta { display: flex; flex-wrap: wrap; gap: 2px var(--s3); flex: 2 1 240px; }
+.run-unchecked summary { cursor: pointer; width: max-content; }
+.run-unchecked p { margin-top: var(--s1); }
+@media (max-width: 760px) {
+  .run-row { align-items: flex-start; }
+  .run-toggle { flex-wrap: wrap; row-gap: 2px; }
+  .run-name { max-width: calc(100% - 26px); }
+  .run-summary { flex-basis: 100%; flex-wrap: wrap; row-gap: 2px; white-space: normal; padding-left: 26px; }
+  .run-actions { padding-top: 4px; }
+  .run-details { padding-left: 0; }
+  .run-list li { flex-wrap: wrap; }
+}
 
 .home > .composer-wrap { flex-shrink: 0; }
 /* In a desktop window the hero gives up its height first and scrolls on its own, so the panel never
