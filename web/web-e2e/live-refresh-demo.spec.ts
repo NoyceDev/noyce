@@ -55,7 +55,11 @@ test('deleting every chat in a project removes them all from the sidebar and Hom
 });
 
 test('archive, restore and rename update the sidebar and the title bar at once', async ({ page }) => {
-  await openDemo(page, 'Write the API changelog');
+  await openDemo(page);
+  // docs-site is the fourth project, so its folder starts closed.
+  await sidebar(page).getByRole('button', { name: 'docs-site', exact: true }).click();
+  await row(page, 'Write the API changelog').click();
+  await expect(page.locator('.crumb')).toContainText('Write the API changelog');
   await chatAction(page, 'Write the API changelog', 'Rename');
   const title = sidebar(page).getByLabel('Chat title');
   await title.fill('API changelog for 2.0');

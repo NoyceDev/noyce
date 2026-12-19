@@ -590,6 +590,8 @@ export interface Source {
   readonly kind: 'local' | 'account';
   /** The signed-in account; only on the website and phone. */
   readonly account?: AccountInfo;
+  /** The website demo on made-up data: panes show as on the desktop, with nothing to connect to. */
+  readonly demo?: boolean;
   chats(): Promise<Chat[]>;
   limits(): Promise<ProviderLimits[]>;
   today(): Promise<Today>;

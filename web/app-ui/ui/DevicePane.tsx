@@ -98,8 +98,9 @@ export function DevicePane({
 
   // A phone or browser over Remote may only watch the screen and take screenshots; the desktop
   // refuses every other device command from it (remote_device_refusal in the daemon).
-  const isRemote = source.kind === 'account' || (typeof window !== 'undefined' && window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost');
-  const hasWebCodecs = typeof window !== 'undefined' && 'VideoDecoder' in window;
+  // The website demo shows the desktop's pane, with screenshots for frames (it has no video stream).
+  const isRemote = !source.demo && (source.kind === 'account' || (typeof window !== 'undefined' && window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost'));
+  const hasWebCodecs = !source.demo && typeof window !== 'undefined' && 'VideoDecoder' in window;
   const mode = selectStreamMode({ kind, isRemote, hasWebCodecs, streamFailed });
 
   // Only the newest read lands: an older answer (a slow refresh) is dropped.
