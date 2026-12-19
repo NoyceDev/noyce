@@ -105,17 +105,15 @@ test('diagnostic and rarely changed rows sit inside a collapsed Advanced area pe
   await dialog.locator('details.set-advanced > summary').click();
   await expect(dialog.getByText('Session hibernation', { exact: true })).toBeVisible();
 
-  // Agents: Exact limits and raw Arguments preview start collapsed under Advanced.
+  // Agents: exact limits sit on each agent's card; the raw Arguments preview starts collapsed under Advanced.
   await nav.getByRole('button', { name: 'Agents', exact: true }).click();
-  await expect(dialog.getByRole('heading', { name: 'Exact limits', exact: true })).toBeHidden();
   await expect(dialog.getByText('Arguments preview')).toBeHidden();
   // Wait for the provider list: the Terminal agents form (and its Advanced area) can render before it does.
   await expect(dialog.getByRole('button', { name: 'Run setup again' })).toBeVisible();
+  await expect(dialog.getByRole('switch', { name: 'Exact Codex limits' })).toBeVisible();
   const toggles = dialog.locator('details.set-advanced > summary');
-  await expect(toggles).toHaveCount(2);
+  await expect(toggles).toHaveCount(1);
   await toggles.nth(0).click();
-  await expect(dialog.getByRole('heading', { name: 'Exact limits', exact: true })).toBeVisible();
-  await toggles.nth(1).click();
   await expect(dialog.getByText('Arguments preview')).toBeVisible();
 
   // Plan price overrides, legacy attachments, and log diagnostics are collapsed.
@@ -135,7 +133,7 @@ test('diagnostic and rarely changed rows sit inside a collapsed Advanced area pe
   await expect(dialog.getByText('Session hibernation', { exact: true })).toBeVisible();
   await search.fill('exact limits');
   await nav.getByRole('button', { name: 'Agents', exact: true }).click();
-  await expect(dialog.getByRole('heading', { name: 'Exact limits', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('switch', { name: 'Exact Codex limits' })).toBeVisible();
   await expect(dialog.getByText('Arguments preview')).toBeHidden();
 });
 

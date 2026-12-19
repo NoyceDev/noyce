@@ -73,28 +73,36 @@ export function stepAction(step: SetupStep, agentName: string): StepAction {
 export type LimitsOverviewRow = { provider: string; source_label?: string; enable_hint?: string | null; enable_command?: string | null; windows?: unknown[] };
 
 /**
- * The Limits row of one agent in Settings > Agents: where its limits come from, in plain words,
- * and whether the Exact limits switch belongs there (on, or off with no other source). Reads the
- * same `limits` and `providers/overview` answers as Insights and Settings > Advanced.
+ * Where one agent's limits come from, in plain words, for the Limits row on its Settings card.
+ * Reads the same `limits` and `providers/overview` answers as Insights.
  */
-export function limitsRow(agent: string, agentName: string, overview: LimitsOverviewRow[], exact: { id: string; enabled: boolean }[]): { text: string; terms: string | null; showSwitch: boolean; on: boolean } {
+export function limitsRow(agent: string, agentName: string, overview: LimitsOverviewRow[], exact: { id: string; enabled: boolean }[]): { text: string; on: boolean } {
   const row = overview.find((r) => r.provider === (agent === 'claude' ? 'claude-code' : agent));
-  const source = exact.find((s) => s.id === agent);
-  const on = Boolean(source?.enabled);
-  const off = !on && Boolean(row?.enable_command);
-  const showSwitch = Boolean(source) && (on || off);
+  const on = Boolean(exact.find((s) => s.id === agent)?.enabled);
   const waiting = !row?.windows?.length && row?.enable_hint ? ` ${row.enable_hint}` : '';
   const text = !row
     ? `${agentName} does not report plan limits.`
-    : off
-      ? `${row.enable_hint || `Limits are off for ${agentName}.`} Turn on exact limits to see them.`
-      : on
-        ? `Exact limits, read every minute with your ${agentName} sign-in.${waiting}`
+    : on
+      ? `Exact limits, read every minute with your ${agentName} sign-in.${waiting}`
+      : row.enable_command
+        ? `${row.enable_hint || `Limits are off for ${agentName}.`} Turn on exact limits to see them.`
         : row.source_label === 'Status line'
           ? `From the ${agentName} status line.${waiting}`
           : `From ${agentName}'s own logs, after each request.${waiting}`;
-  const terms = showSwitch ? `Exact limits use your ${agentName} sign-in from Noyce, not from ${agentName}'s own app. The provider may not allow that, and it could affect your account.` : null;
-  return { text, terms, showSwitch, on };
+  return { text, on };
+}
+
+/** An exact-limits source as the desktop lists it (`GET limits`). */
+export type LimitsSource = { id: string; name: string; enabled: boolean; last_refreshed: string | null; issue: string | null; fallback: string; places?: LimitsPlace[] };
+
+/** The status word beside an agent's exact-limits switch. */
+export function limitsStatus(source: LimitsSource, ago: (iso: string) => string = (iso) => iso): { text: string; tone: string } {
+  if (!source.enabled) return { text: 'Off', tone: '' };
+  if (source.issue) return { text: 'Needs attention', tone: 'warn' };
+  // Every place read idle: nothing to fix, it is just not signed in anywhere it was used.
+  if (source.places?.length && source.places.every((p) => p.state === 'idle')) return { text: 'Not signed in', tone: '' };
+  if (source.last_refreshed) return { text: `Refreshed ${ago(source.last_refreshed)}`, tone: 'ok' };
+  return { text: 'Waiting for the first reading', tone: '' };
 }
 
 /** One place's exact-limits state from the desktop: this computer or a WSL distro. */

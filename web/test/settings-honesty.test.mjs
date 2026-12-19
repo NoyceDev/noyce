@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { checkRank, checkStatus, codeSegments, limitsRow, placeLines, stepAction, stepState } from '../app-ui/ui/setup-steps.ts';
+import { checkRank, checkStatus, codeSegments, limitsRow, limitsStatus, placeLines, stepAction, stepState } from '../app-ui/ui/setup-steps.ts';
 import { autoUpdateCopy, describeUpdate, NPM_UPDATE } from '../app-ui/ui/update-status.ts';
 
 const source = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
@@ -91,23 +91,26 @@ test('fixed wording: resume button name, presets that are not installed, no fake
   assert.doesNotMatch(devices, /cloud_env_provision|Start sandbox|0\.08/);
 });
 
-test('each agent card says where its limits come from and offers exact limits only when they are the way in', () => {
+test('each agent card says where its limits come from', () => {
   const overview = [
     { provider: 'claude-code', source_label: 'Status line', enable_hint: 'Waiting for the first Claude reading.', windows: [] },
     { provider: 'codex', source_label: 'Local logs', windows: [{}] },
     { provider: 'antigravity', source_label: 'Off', enable_hint: 'Limits are off for Antigravity.', enable_command: 'noyce limits enable antigravity', windows: [] },
   ];
   const exact = [{ id: 'claude', enabled: false }, { id: 'codex', enabled: false }, { id: 'antigravity', enabled: false }];
-  const claude = limitsRow('claude', 'Claude Code', overview, exact);
-  assert.equal(claude.text, 'From the Claude Code status line. Waiting for the first Claude reading.');
-  assert.equal(claude.showSwitch, false);
+  assert.equal(limitsRow('claude', 'Claude Code', overview, exact).text, 'From the Claude Code status line. Waiting for the first Claude reading.');
   assert.equal(limitsRow('codex', 'Codex', overview, exact).text, "From Codex's own logs, after each request.");
-  const agy = limitsRow('antigravity', 'Antigravity', overview, exact);
-  assert.equal(agy.text, 'Limits are off for Antigravity. Turn on exact limits to see them.');
-  assert.deepEqual([agy.showSwitch, agy.on, Boolean(agy.terms)], [true, false, true]);
-  const on = limitsRow('codex', 'Codex', overview, [{ id: 'codex', enabled: true }]);
-  assert.deepEqual([on.showSwitch, on.on], [true, true]);
+  assert.deepEqual(limitsRow('antigravity', 'Antigravity', overview, exact), { text: 'Limits are off for Antigravity. Turn on exact limits to see them.', on: false });
+  assert.deepEqual(limitsRow('codex', 'Codex', overview, [{ id: 'codex', enabled: true }]), { text: 'Exact limits, read every minute with your Codex sign-in.', on: true });
   assert.equal(limitsRow('opencode', 'OpenCode', overview, exact).text, 'OpenCode does not report plan limits.');
+});
+
+test('the exact-limits status is neutral when every place is just not signed in', () => {
+  const base = { id: 'claude', name: 'Claude', enabled: true, last_refreshed: null, issue: null, fallback: '' };
+  assert.equal(limitsStatus({ ...base, enabled: false }).text, 'Off');
+  assert.deepEqual(limitsStatus({ ...base, places: [{ place: 'this computer', state: 'idle', text: 'Not signed in on this computer' }] }), { text: 'Not signed in', tone: '' });
+  assert.equal(limitsStatus({ ...base, issue: 'Claude in WSL Ubuntu: HTTP 500' }).text, 'Needs attention');
+  assert.equal(limitsStatus({ ...base, last_refreshed: 'now', places: [{ place: 'this computer', state: 'idle', text: '' }, { place: 'WSL Ubuntu', state: 'ok', text: '' }] }).tone, 'ok');
 });
 
 test('each place reads on its own line, and a place nobody uses is neutral', () => {

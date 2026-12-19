@@ -397,7 +397,7 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 - **Claude 模型版本。** 模型菜单按对话实际运行的版本显示 Claude 模型,例如 Opus 5.5。
 - **Petrol & Copper。** 偏绿的近黑深色主题和温暖的浅色主题,配以铜色点缀。徽章以图标显示,文字在提示框中。
 - **智能体习惯。** 让每个智能体在长时间工作前检查用量限制、在提交拉取请求前附上证明,可全局设置,也可按项目设置。
-- **所有提供商的精确限额。** 在 Settings > Agents > Exact limits 中,Claude、Codex 和 Antigravity 各有一个开关。
+- **所有提供商的精确限额。** 在 Settings > Agents 中每个代理的卡片上,Claude、Codex 和 Antigravity 各有一个开关。
 - **Shell 选择。** 在 PowerShell、命令提示符、Git Bash、某个 WSL 发行版或 `/etc/shells` 中的任意 shell 里打开工作区终端。
 - **Discord 机器人。** 通过 `/noyce` 命令以及 Approve 和 Deny 按钮接收来自 Discord 的请求。两台电脑共用一个机器人令牌时,只有一台会回应。提及机器人的角色同样有效,它未回应的消息会连同原因一起记录。
 - **所有机器人的默认设置。** 为所有保持 Default 的机器人统一设置智能体、模型和思考强度。

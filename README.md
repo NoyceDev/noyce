@@ -397,7 +397,7 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Claude model versions.** The model menu names Claude models by the version your chats ran, such as Opus 5.5.
 - **Petrol & Copper.** A green-black dark theme and a warm light theme with copper accents. Badges show an icon, with the words in a tooltip.
 - **Agent habits.** Ask every agent to check its limits before long work and attach proof before a pull request, globally or per project.
-- **Exact limits for every provider.** One switch each for Claude, Codex and Antigravity under Settings > Agents > Exact limits.
+- **Exact limits for every provider.** One switch each for Claude, Codex and Antigravity, on that agent's card in Settings > Agents.
 - **Shell picker.** Open a workspace terminal in PowerShell, Command Prompt, Git Bash, a WSL distro or any shell in `/etc/shells`.
 - **Discord bot.** Take requests from Discord with `/noyce` commands and Approve and Deny buttons. When two computers share a bot token, only one answers. Mentioning the bot's role works too, and messages it did not answer are logged with the reason.
 - **Default for all bots.** Set one agent, model and thinking effort for every bot left on Default.

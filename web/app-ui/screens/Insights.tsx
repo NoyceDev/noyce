@@ -45,8 +45,8 @@ function Limits({ limits, error, onRetry, onOpenLimitsSettings, children }: { li
       {limits?.map((p) => (
         <section key={`${p.provider}:${p.account ?? ''}`} className="limit-card" aria-label={p.account ? `${p.name} ${p.account}` : p.name}>
           <div className="limit-head"><b>{p.name}</b>{p.account && <span className="faint small">{p.account}</span>}{p.plan && <span className="faint small">{p.plan}</span>}{p.authState && <span className="status warn">{p.authState === 'expired' ? 'Expired' : 'Auth required'}</span>}</div>
-          {p.windows.length === 0 && <p className="faint small">{p.sourceIssue || (p.note === 'No reading yet' ? 'No reading yet. Run the agent once, or turn on its limits source in Settings > Agents.' : p.note || 'No limits reported yet.')}{p.limitsOff && (onOpenLimitsSettings ? ' Turn them on in Settings > Agents > Advanced > Exact limits.' : ' Turn them on in Noyce on your computer, in Settings > Agents > Advanced > Exact limits.')}</p>}
-          {p.windows.length === 0 && p.limitsOff && onOpenLimitsSettings && <button type="button" className="btn sm" onClick={onOpenLimitsSettings}>Open exact limits settings</button>}
+          {p.windows.length === 0 && <p className="faint small">{p.sourceIssue || (p.note === 'No reading yet' ? 'No reading yet. Run the agent once, or turn on its limits source in Settings > Agents.' : p.note || 'No limits reported yet.')}{p.limitsOff && (onOpenLimitsSettings ? ` Turn them on in Settings > Agents > ${p.name}.` : ` Turn them on in Noyce on your computer, in Settings > Agents > ${p.name}.`)}</p>}
+          {p.windows.length === 0 && p.limitsOff && onOpenLimitsSettings && <button type="button" className="btn sm" onClick={onOpenLimitsSettings}>Open {p.name} settings</button>}
           {p.windows.map((w, i) => (
             <div key={i} className="limit-row">
               <div className="limit-line"><span className="grow">{w.label}</span><span className={`left ${usedTone(w.leftPct == null ? null : usedPct(w.leftPct))}`}>{w.leftPct == null ? 'Not reported' : `${usedPct(w.leftPct)}% used`}</span></div>

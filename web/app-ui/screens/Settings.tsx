@@ -29,11 +29,11 @@ import {
   type OfflineStorageBreakdown,
 } from '../data/offline-history';
 import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
-import { bytes, reason } from '../ui/format';
+import { ago, bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton } from '../ui/Copy';
-import { checkRank, checkStatus, codeSegments, limitsRow, placeLines, stepAction, stepState, type LimitsOverviewRow, type SetupStep } from '../ui/setup-steps';
+import { checkRank, checkStatus, codeSegments, limitsRow, limitsStatus, placeLines, stepAction, stepState, type LimitsOverviewRow, type LimitsSource, type SetupStep } from '../ui/setup-steps';
 import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-status';
 import { remoteTiming } from '../data/remote-timing';
 import { GenericCliSettings } from './GenericCliSettings';
@@ -48,7 +48,6 @@ import { DiscordSettings } from './DiscordSettings';
 import { ProfilesSettings } from './ProfilesSettings';
 import { McpServersSettings } from './McpServersSettings';
 import { ClaudeTokenSettings } from './ClaudeTokenSettings';
-import { LimitsSettings, type LimitsSource } from './LimitsSettings';
 import { useDataChanged, type ChangeFeed } from '../data/changes';
 import { deleteAccount, exportAccountData } from '../data/account-privacy';
 import { saveToDevice } from '../ui/save';
@@ -696,7 +695,20 @@ function Agents({ api }: { api: DesktopApi }) {
   const features = useSetting<Record<string, boolean>>(api, 'settings/features');
   const exact = useSetting<{ providers: LimitsSource[] }>(api, 'limits');
   const overview = useSetting<LimitsOverviewRow[]>(api, 'providers/overview');
-  const setExact = (id: string, on: boolean) => exact.save(async () => { await api.post(`limits/${id}`, { enabled: on }); overview.reload(); });
+  const [limitsBusy, setLimitsBusy] = useState('');
+  const [limitsError, setLimitsError] = useState('');
+  const setExact = async (id: string, on: boolean) => {
+    setLimitsBusy(id); setLimitsError('');
+    try {
+      exact.setValue(await api.post<{ providers: LimitsSource[] }>(`limits/${id}`, { enabled: on }));
+      overview.reload();
+    } catch (e) {
+      setLimitsError(`Could not change exact limits: ${reason(e, 'the desktop did not answer')}. Try again.`);
+      exact.reload();
+    } finally {
+      setLimitsBusy('');
+    }
+  };
   if (status.value === null) return <LoadingState loading={!status.error} error={status.loadReason} what="agent settings" onRetry={status.reload} skeleton={<SkSettings rows={3} />} />;
   return (
     <>
@@ -709,7 +721,7 @@ function Agents({ api }: { api: DesktopApi }) {
         const limits = limitsRow(p.provider, p.name, overview.value || [], exact.value?.providers || []);
         return (
         <Group key={p.provider} title={p.name}>
-          {/* Exact limits have their own row below, with the same switch as Settings > Advanced. */}
+          {/* Exact limits have their own Limits row below, with the switch, its terms and each place's state. */}
           {p.steps.filter((s) => s.id !== 'limits').map((s) => {
             const action = stepAction(s, p.name);
             const state = stepState(s);
@@ -735,15 +747,22 @@ function Agents({ api }: { api: DesktopApi }) {
               </Row>
             );
           })}
-          {overview.value && exact.value && (
-            <Row title="Limits" desc={<>
-              <span className="desc-line" data-testid={`agent-limits-${p.provider}`}>{limits.text}</span>
-              {limits.on && placeLines(exact.value.providers.find((x) => x.id === p.provider)?.places).map((line) => <span key={line.text} className="desc-line">{line.text}</span>)}
-              {limits.terms && <span className="desc-line">{limits.terms}</span>}
-            </>}>
-              {limits.showSwitch && <Switch label={`Exact limits for ${p.name}`} on={limits.on} onChange={(on) => void setExact(p.provider, on)} />}
-            </Row>
-          )}
+          {overview.value && exact.value && (() => {
+            const src = exact.value.providers.find((x) => x.id === p.provider);
+            const state = src && limitsStatus(src, ago);
+            return (
+              <Row title="Limits" desc={<>
+                <span className="desc-line" data-testid={`agent-limits-${p.provider}`}>{limits.text}</span>
+                {src?.enabled && placeLines(src.places).map((line) => <span key={line.text} className="desc-line">{line.text}</span>)}
+                {src?.enabled && src.issue && !src.places?.length && <span className="desc-line" role="status" data-testid={`limits-issue-${src.id}`}>{src.issue}</span>}
+                {src && <span className="desc-line" data-testid={`limits-terms-${src.id}`}>Exact limits: your {src.name} sign-in is used by Noyce, not by {src.name}&apos;s own app, to read your limits every minute, even when no {src.name} agent runs. Never a model request. The provider may not allow that, and it could affect your account. Without this, Noyce estimates your limits.</span>}
+                {limitsError && limitsBusy === '' && src && <span className="desc-line error" role="alert">{limitsError}</span>}
+              </>}>
+                {state && <span className={`status ${state.tone}`}>{state.text}</span>}
+                {src && <Switch label={`Exact ${src.name} limits`} on={src.enabled} disabled={limitsBusy !== ''} onChange={(on) => void setExact(src.id, on)} />}
+              </Row>
+            );
+          })()}
         </Group>
         );
       })}
@@ -791,9 +810,6 @@ function Agents({ api }: { api: DesktopApi }) {
         {approvals.error && <p className="error" role="alert">{approvals.error}</p>}
       </Group>
       {status.error && <p className="error">{status.error}</p>}
-      <AdvancedArea>
-        <LimitsSettings api={api} />
-      </AdvancedArea>
     </>
   );
 }
