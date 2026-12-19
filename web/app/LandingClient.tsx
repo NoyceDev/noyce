@@ -54,14 +54,21 @@ const forges: Integration[] = [
 ];
 
 const capabilities: { title: string; body: ReactNode }[] = [
-  { title: "Review every change", body: "Monaco editor, inline or side-by-side diffs, and line comments the agent picks up. Arrange panes in a grid up to nine by nine and save the layout." },
-  { title: "From branch to merged", body: "Stage, commit, push and open the pull request from the Git pane. Checks, CI and review fixes on GitHub, GitLab and Bitbucket." },
-  { title: "Agents on your own machines", body: "Add an SSH machine and see which agents are installed and signed in there. Open a full terminal, start a chat or clone a repository onto it. Your Git host sign-in here is used for the clone only, never saved there. Agent sign-ins reach a machine only if you turn on sign-in sync for it." },
+  { title: "Start from any repository", body: "Pick a repository on GitHub, GitLab or Bitbucket, or paste a clone address. Noyce clones it, makes the chat's worktree and asks how far to trust the project, on this computer or an SSH machine." },
+  { title: "Agents on your own machines", body: "Add an SSH machine and see which agents are installed and signed in there. Open a full terminal, run a sign-in command with one button, start a chat or clone a repository onto it. Your Git host sign-in here is used for the clone only, never saved there. Agent sign-ins reach a machine only if you turn on sign-in sync for it." },
   { title: "Every agent in its own worktree", body: "Nobody edits anybody else's files. Send one request to two agents with Compare, keep the better result and merge it." },
+  { title: "Trust, per project", body: "Set each project to Ask, Trust edits, Trust fully or Skip all permissions. The stronger levels warn you first, and a new repository asks before its first agent starts." },
+  { title: "Review every change", body: "Monaco editor, inline or side-by-side diffs, and line comments the agent picks up. Arrange panes in a grid up to nine by nine and save the layout." },
+  { title: "From branch to merged", body: "Stage, commit and push from the Git pane, with the commit message written for you if you like. Open the pull request, read its checks and review comments, and send the fixes back to the agent, on GitHub, GitLab and Bitbucket." },
+  { title: "See how a run unfolded", body: "A graph of a chat's turns, tool calls, workers and permission requests. Click a node to see it, or approve a request right there." },
   { title: "Ask without losing your place", body: "An activity feed of what needs you, a side chat that leaves the main conversation alone, and a toolbar on selected text to ask or quote." },
-  { title: "A browser it can use", body: "A real Chromium pane with your sign-ins. Agents can click, type and scroll in their own chat's pane; you see every action and can stop it. They never get cookies. They can fill a password without the value ever being shown or returned, and Noyce will not let them type into card, bank or one-time-code fields." },
   { title: "Questions, plans and commands", body: "Answer an agent's question on a card, turn on plan mode where the agent has one, and use every one of its / commands from the chat." },
+  { title: "A browser it can use", body: "A real Chromium pane with your sign-ins. Agents can click, type and scroll in their own chat's pane; you see every action and can stop it. They never get cookies. They can fill a password without the value ever being shown or returned, and Noyce will not let them type into card, bank or one-time-code fields." },
+  { title: "Usage, spend and limits", body: "Tokens, spend at API prices and limits for every agent. An estimate carries a ~, and a missing reading is never shown as zero." },
+  { title: "Work that starts without you", body: "Scheduled prompts and pull request triggers run in their own worktree, with a record of every run and why it failed." },
+  { title: "Requests from your team", body: "Bots on Slack, Discord, GitHub and Linear take requests from people on your allow list and start the work on your machine." },
   { title: "Tasks and integrations", body: "GitHub, Linear and Jira issues on one Tasks page, ready to start a chat or worktree. Sign in to GitHub, GitLab, Bitbucket, Jira and Linear, and agents use typed tools that ask before they write. Slack alerts, an MCP server, and open-in for VS Code, Cursor, Zed and more." },
+  { title: "Plugins and MCP", body: "Install plugins after a review of what they can do, and add an MCP server once so every agent can use it." },
   { title: "Scriptable", body: <>Everything has a command: <code>{CLI} worktree</code>, <code>session</code>, <code>worker</code>, <code>schedule</code> and <code>browser</code>. Full-text search across every chat, on your machine.</> },
 ];
 
