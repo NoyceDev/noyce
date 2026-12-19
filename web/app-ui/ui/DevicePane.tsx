@@ -3,7 +3,7 @@ import type { Chat, Source } from '../data/source';
 import { Icon } from './Icon';
 import { Select, SelectOption } from './Select';
 import { SectionHelp } from './SectionHelp';
-import { createVideoChunker, mapSurfacePointer, streamFallbackReason, selectStreamMode, summarizeReadiness } from './device-pane.mjs';
+import { createVideoChunker, mapSurfacePointer, streamFallbackNote, streamFallbackReason, selectStreamMode, summarizeReadiness } from './device-pane.mjs';
 
 interface AndroidDevice {
   serial: string;
@@ -69,6 +69,9 @@ export function DevicePane({
   const [streamFailed, setStreamFailed] = useState(false);
   // Why live video fell back to screenshots, in plain words.
   const [streamNote, setStreamNote] = useState('');
+  // Read by the readiness request, so the daemon logs the reason without re-creating callbacks.
+  const streamNoteRef = useRef('');
+  streamNoteRef.current = streamNote;
   const [fps, setFps] = useState(0);
   const [frameSrc, setFrameSrc] = useState('');
   const [dims, setDims] = useState({ width: 1080, height: 2340, rotation: 0 });
@@ -153,6 +156,7 @@ export function DevicePane({
         kind,
         device_id: deviceId || undefined,
         target_app: app || undefined,
+        stream_error: kind === 'android' && streamNoteRef.current ? streamNoteRef.current : undefined,
       }, 'device_readiness', 12000);
       const items = Array.isArray(res.items) ? (res.items as ReadinessItem[]) : [];
       setReadiness(items);
@@ -195,6 +199,13 @@ export function DevicePane({
     }, delay);
     return () => window.clearTimeout(timer);
   }, [kind, deviceId, targetApp, bindToChat, refreshReadiness]);
+
+  // Tell the daemon why video fell back (it logs the reason) and show it in the checklist.
+  useEffect(() => {
+    if (streamNote && !isRemote) void refreshReadiness();
+    // Only a new reason triggers this; refreshReadiness reads the latest one through a ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streamNote]);
 
   // Poll agent activity for the "Agent is using this device" bar and tap ripple.
   // One request at a time, none while the window is hidden, and no reply applied after the pane
@@ -276,7 +287,11 @@ export function DevicePane({
     let closed = false;
     let frames = 0;
     let lastSec = performance.now();
+    let failed = false;
+    // The first reason wins: a socket that closes after the daemon's fallback message keeps it.
     const failStream = (reason: string) => {
+      if (failed) return;
+      failed = true;
       setStreamNote(reason);
       setStreamFailed(true);
     };
@@ -331,6 +346,7 @@ export function DevicePane({
         }
       };
       ws.onerror = () => { if (!closed) failStream('The connection to the video stream failed.'); };
+      ws.onclose = (ev) => { if (!closed) failStream(`The video stream closed (code ${ev.code}).`); };
     } catch (e: unknown) {
       failStream(e instanceof Error ? e.message : 'Video could not start.');
     }
@@ -701,6 +717,13 @@ export function DevicePane({
                 </div>
               </div>
             </div>
+          )}
+
+          {kind === 'android' && streamFailed && streamNote && !isRemote && (
+            <p className="device-stream-note" role="status">
+              {streamFallbackNote(streamNote)}{' '}
+              <button type="button" className="btn sm outline" onClick={() => { setStreamFailed(false); setStreamNote(''); }}>Try video again</button>
+            </p>
           )}
 
           <div className="device-nav-dock" role="toolbar" aria-label="Device controls">

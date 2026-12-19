@@ -114,3 +114,13 @@ export function streamFallbackReason(text) {
     return null;
   }
 }
+
+/**
+ * The line the pane shows when live video fell back to screenshots.
+ * @param {string} reason
+ * @returns {string}
+ */
+export function streamFallbackNote(reason) {
+  const why = String(reason || '').trim().replace(/[.\s]+$/, '');
+  return why ? `Live video unavailable: ${why}. Showing screenshots.` : 'Live video unavailable. Showing screenshots.';
+}

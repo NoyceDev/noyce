@@ -4064,6 +4064,7 @@ html[data-resizing='true'] body { user-select: none; }
 .device-canvas, .device-img { width: 100%; height: 100%; object-fit: contain; display: block; user-select: none; }
 .device-screen-placeholder { color: var(--muted); font-size: 13px; padding: var(--s3); text-align: center; }
 .device-secure-note { position: absolute; inset: auto 8px 8px 8px; padding: 6px 8px; border-radius: 6px; background: rgba(0, 0, 0, 0.82); color: #fff; font-size: 12px; text-align: center; z-index: 3; }
+.device-stream-note { margin: 8px auto 0; max-width: 360px; color: var(--muted); font-size: 12px; line-height: 1.4; text-align: center; }
 .device-tap-ripple { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 999px; border: 2px solid var(--accent); pointer-events: none; z-index: 3; animation: device-ripple 0.45s ease-out forwards; }
 @keyframes device-ripple { from { transform: scale(0.4); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .device-bezel { transition: none; } .device-tap-ripple { animation: none; } }

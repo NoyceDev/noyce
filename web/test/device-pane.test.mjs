@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { avcCodecFromConfig, createVideoChunker, streamFallbackReason, mapSurfacePointer, selectStreamMode, summarizeReadiness } from '../app-ui/ui/device-pane.mjs';
+import { avcCodecFromConfig, createVideoChunker, streamFallbackNote, streamFallbackReason, mapSurfacePointer, selectStreamMode, summarizeReadiness } from '../app-ui/ui/device-pane.mjs';
 
 test('mapSurfacePointer maps client coordinates to device pixels and rejects outside', () => {
   const rect = { left: 100, top: 50, width: 200, height: 400 };
@@ -89,4 +89,12 @@ test('streamFallbackReason keeps the daemon reason and ignores other messages', 
   assert.equal(streamFallbackReason('{"type":"fallback"}'), 'The device stopped sending video.');
   assert.equal(streamFallbackReason('{"type":"control_error","message":"x"}'), null);
   assert.equal(streamFallbackReason('not json'), null);
+});
+
+test('the fallback note says why live video is unavailable, in one sentence', () => {
+  assert.equal(
+    streamFallbackNote('The connection to the video stream failed.'),
+    'Live video unavailable: The connection to the video stream failed. Showing screenshots.',
+  );
+  assert.equal(streamFallbackNote('  '), 'Live video unavailable. Showing screenshots.');
 });

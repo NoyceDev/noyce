@@ -636,3 +636,31 @@ test.describe('on Remote', () => {
     expect(await offered(page)).toEqual([]);
   });
 });
+
+test('android: when live video falls back, the pane says why and reports it to the daemon', async ({ page, openApp }) => {
+  await useWorktreeConsole(page);
+  // Keep a stand-in VideoDecoder so the pane tries the video stream first.
+  await page.addInitScript(() => {
+    (window as unknown as { VideoDecoder: unknown }).VideoDecoder = class {
+      state = 'unconfigured';
+      configure() { this.state = 'configured'; }
+      decode() {}
+      close() { this.state = 'closed'; }
+    };
+  });
+  await page.routeWebSocket(/\/api\/v1\/device\/stream/, (ws) => {
+    ws.send(JSON.stringify({ type: 'fallback', reason: 'scrcpy-server on the phone stopped.' }));
+  });
+  const sent = await mockDevices(page, {
+    android_devices: { type: 'android_devices', default_serial: 'emulator-5554', devices: [{ serial: 'emulator-5554', state: 'device', kind: 'emulator', model: 'sdk_gphone64' }] },
+    ios_simulators: NO_IOS,
+    device_readiness: READY,
+    device_bind: (body) => ({ type: 'device_binding', session_id: body.session_id }),
+    android_action: (body) => ({ ...SCREENSHOT, serial: body.serial }),
+  });
+  const pane = await openDevicePane(page, openApp);
+  const note = pane.getByRole('status').filter({ hasText: 'Live video unavailable' });
+  await expect(note).toHaveText(/Live video unavailable: scrcpy-server on the phone stopped\. Showing screenshots\./);
+  await expect(pane.getByRole('img', { name: 'Live device screen' })).toBeVisible();
+  await expect.poll(() => sent.some((b) => b.type === 'device_readiness' && b.stream_error === 'scrcpy-server on the phone stopped.')).toBe(true);
+});
