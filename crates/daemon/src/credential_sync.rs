@@ -138,9 +138,12 @@ const CODEX_CONFIG_UNREAD: &str = "Could not read Codex's config.toml, so Noyce 
 const NOT_A_FILE_THERE: &str =
     "not available there: that machine keeps this sign-in in its system keychain.";
 const REPOINTED: &str = "Its address changed after you turned it on, so Noyce stopped syncing sign-ins with it. Turn it on again on this computer to sync with the machine it points to now.";
-/// Which account Claude Code's `.claude.json` names could not be read, here or there.
+/// Which account Claude Code's `.claude.json` names could not be read there.
 const ACCOUNT_UNREAD: &str =
     "could not read which account the sign-in there is for; trying again next round.";
+/// The same for this computer's own `.claude.json`.
+const ACCOUNT_UNREAD_HERE: &str =
+    "could not read which account the sign-in on this computer is for; trying again next round.";
 const DISTRO_STOPPED: &str =
     "Not running. Noyce syncs it while it runs and never starts it for this.";
 
@@ -204,10 +207,14 @@ impl Files {
 
     /// Claude Code's `.claude.json`, which names the account its sign-in is for: in
     /// `CLAUDE_CONFIG_DIR` when set, else in the home folder, as Claude Code keeps it.
-    /// `None`: there is none. Err: it could not be read, which is not the same.
+    /// `None`: there is none. Err: it could not be read, which is not the same, also when it
+    /// does not parse (Claude Code is part way through writing it).
     fn profile(&self) -> Result<Option<Vec<u8>>, ()> {
         match noyce_platform::read_from_offset(&self.1, 0) {
-            Ok(chunk) => Ok(Some(chunk.bytes)),
+            Ok(chunk) if serde_json::from_slice::<Value>(&chunk.bytes).is_ok() => {
+                Ok(Some(chunk.bytes))
+            }
+            Ok(_) => Err(()),
             Err(_) if matches!(self.1.try_exists(), Ok(false)) => Ok(None),
             Err(_) => Err(()),
         }
@@ -673,10 +680,10 @@ pub(crate) async fn machine_round<M: Machine>(
                 // A renewal there reaches every host from here, so only the same account's comes
                 // back. Neither side is written otherwise, until this computer's renews.
                 let (here, there) = if item == "claude-code" {
-                    match (files.profile(), machine.profile(&item).await) {
-                        (Ok(here), Ok(there)) => (here, there),
-                        _ => {
-                            notes.push(format!("{name}: {ACCOUNT_UNREAD}"));
+                    match profiles(files, machine).await {
+                        Ok(both) => both,
+                        Err(note) => {
+                            notes.push(format!("{name}: {note}"));
                             continue;
                         }
                     }
@@ -707,9 +714,12 @@ pub(crate) async fn machine_round<M: Machine>(
             }
             (Some(local), _, _) if local_hash != remote_hash => {
                 // Read first: a machine whose account cannot be read gets nothing this round.
-                let Ok(named) = profile_record(&item, local, files, machine).await else {
-                    notes.push(format!("{name}: {ACCOUNT_UNREAD}"));
-                    continue;
+                let named = match profile_record(&item, local, files, machine).await {
+                    Ok(named) => named,
+                    Err(note) => {
+                        notes.push(format!("{name}: {note}"));
+                        continue;
+                    }
                 };
                 match machine.write(&item, local).await {
                     Ok(()) => {
@@ -726,9 +736,12 @@ pub(crate) async fn machine_round<M: Machine>(
             // Newly in step (a round whose results were dropped, or the same file there already):
             // recorded as if written now.
             (Some(local), _, _) if last != local_hash => {
-                let Ok(named) = profile_record(&item, local, files, machine).await else {
-                    notes.push(format!("{name}: {ACCOUNT_UNREAD}"));
-                    continue;
+                let named = match profile_record(&item, local, files, machine).await {
+                    Ok(named) => named,
+                    Err(note) => {
+                        notes.push(format!("{name}: {note}"));
+                        continue;
+                    }
                 };
                 wrote = local_hash.clone();
                 keep_record(written, record, named);
@@ -749,20 +762,32 @@ pub(crate) async fn machine_round<M: Machine>(
 
 /// What `written` keeps as `<item> profile` once `local` is there: for Claude Code, the account
 /// its `.claude.json` there names (empty: none) when it is not the one this computer's names;
-/// `None` otherwise. Err: either `.claude.json` could not be read.
+/// `None` otherwise. Err: the note for the `.claude.json` that could not be read.
 async fn profile_record<M: Machine>(
     item: &str,
     local: &[u8],
     files: &Files,
     machine: &M,
-) -> Result<Option<String>, ()> {
+) -> Result<Option<String>, &'static str> {
     if item != "claude-code" {
         return Ok(None);
     }
-    let here = files.profile()?;
-    let there = machine.profile(item).await.map_err(drop)?;
+    let (here, there) = profiles(files, machine).await?;
     let named = account_of(item, local, there.as_deref());
     Ok((named != account_of(item, local, here.as_deref())).then(|| named.unwrap_or_default()))
+}
+
+/// Claude Code's `.claude.json` here and there. Err: the note for the one that could not be read.
+async fn profiles<M: Machine>(
+    files: &Files,
+    machine: &M,
+) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), &'static str> {
+    let here = files.profile().map_err(|()| ACCOUNT_UNREAD_HERE)?;
+    let there = machine
+        .profile("claude-code")
+        .await
+        .map_err(|_| ACCOUNT_UNREAD)?;
+    Ok((here, there))
 }
 
 fn keep_record(written: &mut BTreeMap<String, String>, record: String, named: Option<String>) {
