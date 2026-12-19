@@ -284,7 +284,21 @@ pub fn activity_from_screen(screen: &str, replies: &[&str]) -> Option<String> {
             .flat_map(char::to_lowercase)
             .collect()
     };
-    let step: String = screen.lines().rev().find_map(|line| {
+    // Lines under the input prompt are the agent's footer (Claude Code's status line shows
+    // the branch as "● main"), never a step. Only a prompt near the bottom is the input box.
+    let lines: Vec<&str> = screen.lines().collect();
+    let prompt = lines
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .take(6)
+        .find(|(_, line)| {
+            line.trim_start_matches(['│', ' '])
+                .starts_with(['>', '❯', '›'])
+        })
+        .map_or(lines.len(), |(at, _)| at);
+    let step: String = lines[..prompt].iter().rev().find_map(|line| {
         let line = line.trim();
         let rest = line.strip_prefix(BULLETS)?.trim();
         let lower = rest.to_ascii_lowercase();
@@ -314,6 +328,18 @@ mod activity_tests {
             Some("Ran cargo test")
         );
         assert_eq!(activity_from_screen("PS C:> ", &[]), None);
+    }
+
+    /// Claude Code's footer under the prompt shows the branch as "● main"; it is not a step.
+    #[test]
+    fn the_footer_under_the_prompt_is_never_the_step() {
+        let claude = "⏺ Bash(npm test)\n\n✻ Waiting for 4 background agents to finish\n────\n> \n────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n  ● main";
+        assert_eq!(
+            activity_from_screen(claude, &[]).as_deref(),
+            Some("Bash(npm test)")
+        );
+        let idle = "> hi\n\n────\n❯ \n────\n  ● main";
+        assert_eq!(activity_from_screen(idle, &[]), None);
     }
 
     /// The reply already shows as the reply: its bulleted first line is not the working step
