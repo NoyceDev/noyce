@@ -624,7 +624,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 }
 .chat-composer > div { max-width: 780px; margin: 0 auto; }
 /* Floats above the composer so a routine confirmation never pushes the transcript or the box. */
-.chat-composer > .chat-toast { position: absolute; left: 50%; bottom: calc(100% + var(--s2)); transform: translateX(-50%); z-index: 3; display: flex; align-items: center; width: max-content; max-width: min(560px, calc(100% - 32px)); margin: 0; padding: 6px 12px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-floating); box-shadow: var(--shadow-float); color: var(--text); font-size: var(--t-small); }
+/* Centred by margins, not transform: the shared .notice entrance animation ends on transform: none, which
+   would drop a translateX(-50%) and push a warning toast past the pane's right edge. */
+.chat-composer > .chat-toast { position: absolute; left: 0; right: 0; bottom: calc(100% + var(--s2)); z-index: 3; display: flex; align-items: center; width: fit-content; max-width: min(560px, calc(100% - 32px)); margin: 0 auto; overflow-wrap: anywhere; padding: 6px 12px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-floating); box-shadow: var(--shadow-float); color: var(--text); font-size: var(--t-small); }
 .chat-composer > .chat-toast.notice { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
 .chat-toast-close { flex: none; width: 24px; height: 24px; margin: -3px -6px -3px var(--s2); color: inherit; }
 @media (pointer: coarse) { .chat-toast-close { width: 44px; height: 44px; margin: -13px -12px -13px 0; } }

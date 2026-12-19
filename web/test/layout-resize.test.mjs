@@ -36,3 +36,11 @@ test('global .app .row-actions > .btn { flex: 1 } is removed and .overview .ov-r
   assert.doesNotMatch(css, /\.app \.row-actions > \.btn\s*\{\s*flex:\s*1;/);
   assert.match(css, /\.overview \.ov-row > \.grow\s*\{\s*flex:\s*1 1 auto;\s*min-width:\s*0;/);
 });
+
+test('chat toast stays inside its pane: centred without a transform the .notice animation would override', () => {
+  const rule = css.match(/\.chat-composer > \.chat-toast\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.doesNotMatch(rule, /transform/);
+  assert.match(rule, /left:\s*0;\s*right:\s*0;/);
+  assert.match(rule, /margin:\s*0 auto/);
+  assert.match(rule, /max-width:\s*min\(560px,\s*calc\(100% - 32px\)\)/);
+});
