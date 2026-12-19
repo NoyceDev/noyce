@@ -523,6 +523,12 @@ export function DevicePane({
   const connected = Boolean(deviceId) && readiness.some((item) => (item.id === 'device_authorized' || item.id === 'simulator_booted') && item.state === 'ok');
   const stateWord = (state: ReadinessItem['state']) => ({ ok: 'OK', missing: 'Missing', failed: 'Failed', fallback: 'Fallback' })[state];
   const setupLabel = readinessSummary.pendingCount > 0 ? `Setup (${readinessSummary.pendingCount})` : 'Setup';
+  const androidPick = androidDevices.find((d) => d.serial === deviceId);
+  const simPick = iosSims.find((sim) => sim.udid === deviceId);
+  // The full name, for the tooltip when the toolbar cuts it short.
+  const deviceLabel = kind === 'android'
+    ? (androidPick ? `${androidPick.model ? `${androidPick.model} · ` : ''}${androidPick.serial} (${androidPick.state})` : '')
+    : (simPick ? `${simPick.name} (${simPick.state})` : '');
   const statusTone = !deviceId ? 'offline' : live ? (blackFrame ? 'warn' : 'live') : 'paused';
   const streamTitle = `${live ? 'Pause stream' : 'Resume stream'} (${mode === 'video' ? 'H.264' : 'Frames'}${live ? `, ${fps} fps` : ', paused'})`;
 
@@ -536,14 +542,14 @@ export function DevicePane({
           </div>
           <span className="device-status-dot" data-state={statusTone} aria-hidden="true" title={statusTone} />
           {kind === 'android' ? (
-            <Select id={`${uid}-dev`} aria-label="Android device" value={deviceId} onValueChange={(v) => selectDevice('android', v)}>
+            <Select id={`${uid}-dev`} aria-label="Android device" title={deviceLabel || undefined} value={deviceId} onValueChange={(v) => selectDevice('android', v)}>
               {androidDevices.length === 0 && <SelectOption value="">No Android devices</SelectOption>}
               {androidDevices.map((d) => (
                 <SelectOption key={d.serial} value={d.serial}>{d.model ? `${d.model} · ` : ''}{d.serial} ({d.state})</SelectOption>
               ))}
             </Select>
           ) : (
-            <Select id={`${uid}-sim`} aria-label="iOS Simulator" value={deviceId} onValueChange={(v) => selectDevice('ios', v)}>
+            <Select id={`${uid}-sim`} aria-label="iOS Simulator" title={deviceLabel || undefined} value={deviceId} onValueChange={(v) => selectDevice('ios', v)}>
               {iosSims.length === 0 && <SelectOption value="">No simulators</SelectOption>}
               {iosSims.map((s) => (
                 <SelectOption key={s.udid} value={s.udid}>{s.name} ({s.state})</SelectOption>

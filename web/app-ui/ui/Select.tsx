@@ -5,10 +5,12 @@ type Option = { value: string | number; disabled?: boolean; children: ReactNode 
 
 export function SelectOption(_props: Option) { return null; }
 
-export function Select({ id, className, style, 'aria-label': label, value, disabled, autoFocus, onValueChange, children }: {
+export function Select({ id, className, style, title, 'aria-label': label, value, disabled, autoFocus, onValueChange, children }: {
   id?: string;
   className?: string;
   style?: CSSProperties;
+  /** Tooltip, e.g. the full value when it is cut short. */
+  title?: string;
   'aria-label': string;
   value: string | number;
   disabled?: boolean;
@@ -151,7 +153,7 @@ export function Select({ id, className, style, 'aria-label': label, value, disab
 
   return <>
     <button ref={trigger} id={triggerId} type="button" role="combobox" className={`control-select${className ? ' ' + className : ''}`}
-      style={style} disabled={!available} autoFocus={autoFocus} aria-label={label}
+      style={style} title={title} disabled={!available} autoFocus={autoFocus} aria-label={label}
       aria-expanded={expanded} aria-controls={listId}
       aria-activedescendant={expanded && enabled.includes(active) ? optionId(active) : undefined}
       onKeyDown={keyDown} onBlur={() => setOpen(false)}

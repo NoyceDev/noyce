@@ -3901,7 +3901,8 @@ html[data-resizing='true'] body { user-select: none; }
 .device-toolbar-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .device-toolbar-target { flex: 1 1 auto; min-width: 0; }
 .device-toolbar-target .select { flex: 1 1 120px; min-width: 0; max-width: 240px; }
-.device-toolbar-target .control-select { height: 28px; min-height: 28px; border-color: transparent; background: transparent; padding-inline: 6px; }
+.device-toolbar-target .control-select { flex: 0 1 auto; max-width: 240px; overflow: hidden; height: 28px; min-height: 28px; border-color: transparent; background: transparent; padding-inline: 6px; }
+.device-toolbar-target .control-select-value { min-width: 0; }
 .device-toolbar-target .control-select:hover { background: var(--hover); }
 .device-toolbar-actions { flex: none; gap: 2px; }
 .device-toolbar-actions .icon-btn { width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; border-radius: 6px; position: relative; }

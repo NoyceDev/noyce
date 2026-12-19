@@ -664,3 +664,29 @@ test('android: when live video falls back, the pane says why and reports it to t
   await expect(pane.getByRole('img', { name: 'Live device screen' })).toBeVisible();
   await expect.poll(() => sent.some((b) => b.type === 'device_readiness' && b.stream_error === 'scrcpy-server on the phone stopped.')).toBe(true);
 });
+
+test('a long device name is cut short before the toolbar buttons and shown whole in a tooltip', async ({ page, openApp }) => {
+  await useWorktreeConsole(page);
+  const label = 'Xiaomi 25062RN2DA Long Model Name · cd0e1313-with-a-long-serial (device)';
+  await mockDevices(page, {
+    android_devices: { type: 'android_devices', default_serial: 'cd0e1313-with-a-long-serial', devices: [{ serial: 'cd0e1313-with-a-long-serial', state: 'device', kind: 'device', model: 'Xiaomi 25062RN2DA Long Model Name' }] },
+    ios_simulators: NO_IOS,
+    device_readiness: READY,
+    device_bind: (body) => ({ type: 'device_binding', session_id: body.session_id }),
+    android_action: (body) => ({ ...SCREENSHOT, serial: body.serial }),
+  });
+  const pane = await openDevicePane(page, openApp);
+  const picker = pane.getByRole('combobox', { name: 'Android device' });
+  await expect(picker).toHaveAttribute('title', label);
+  const value = picker.locator('.control-select-value');
+  const valueBox = await value.boundingBox();
+  const pickerBox = await picker.boundingBox();
+  expect(valueBox && pickerBox).toBeTruthy();
+  // The text stays inside its own box, so it can never draw over the buttons.
+  expect(valueBox!.x + valueBox!.width).toBeLessThanOrEqual(pickerBox!.x + pickerBox!.width + 0.5);
+  for (const name of ['Pause stream', 'Refresh devices', /^Setup/]) {
+    const button = await pane.getByRole('button', { name }).first().boundingBox();
+    expect(button).toBeTruthy();
+    expect(pickerBox!.x + pickerBox!.width).toBeLessThanOrEqual(button!.x + 0.5);
+  }
+});
