@@ -6,7 +6,7 @@ import { validateAttachmentFiles } from './sources';
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { onMenuKey } from '../ui/roving';
 import { limitsForOrigin, noLimitsText, originName, originOfDistro } from '../data/limits-origin';
-import { pickerRow, type CatalogAgent, type Model, type ModelCatalog, type Project, type ProviderLimits, type ProviderProfile, type Source } from '../data/source';
+import { agentRows, pickerRow, type CatalogAgent, type Model, type ModelCatalog, type Project, type ProviderLimits, type ProviderProfile, type Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { leftTone, when, reason, shortModelName, claudeAliasLabel, claudeAliasOf, claudeModelName, rememberClaudeModel } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -309,7 +309,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // A machine over SSH reports no limits: say nothing in the chip rather than the same note every time.
   const currentLeft = current ? leftText(current, model) : agentCard && !target?.ssh ? noLimitsText(agentCard.name, runWhere) : null;
   // One agent row per provider; extra accounts show only in the limits popover.
-  const agentCards = (limits || []).filter((p, i, all) => all.findIndex((q) => q.provider === p.provider) === i);
+  const agentCards = agentRows(limits, target?.ssh ? null : catalogAgents);
   // Only agents whose CLI is where the chat runs; an existing chat keeps its own, disabled with the reason.
   const rowOf = (key: string) => pickerRow(target?.ssh ? target.ssh.agents?.includes(key) : catalogAgents?.[key]?.installed, key === agent, Boolean(sessionId));
   const shownCards = agentCards.filter((card) => rowOf(card.provider) !== 'hidden');
@@ -364,7 +364,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     || (agent === 'claude-code' && claudeAliasOf(model) ? models.find((m) => m.agent === agent && m.id === claudeAliasOf(model) && !/\d/.test(m.name.replace(/\(1M context\)/i, ''))) : null)
     || null;
   const modelLabel = (m: Model) => (m.agent === 'claude-code' ? claudeAliasLabel(m.id, m.name) : m.name);
-  const agentDisplayName = agentCard?.name || pluginAgents.find((a) => a.agent === agent)?.label || genericClis?.find((g) => terminalId(g) === agent)?.label || 'Choose an agent';
+  const agentDisplayName = agentCard?.name || agentCards.find((c) => c.provider === agent)?.name || pluginAgents.find((a) => a.agent === agent)?.label || genericClis?.find((g) => terminalId(g) === agent)?.label || 'Choose an agent';
   const modelDisplayName = (currentModel ? modelLabel(currentModel) : '') || claudeModelName(model) || model || '';
   const connectionRevision = useConnectionRevision(source.connection);
   // A profile added or removed anywhere shows in the picker at once.

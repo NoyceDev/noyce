@@ -374,6 +374,21 @@ export function catalogAgents(providers: ProviderModels[] = []): Record<string, 
   return agents;
 }
 
+const OFFICIAL_AGENTS: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+
+/**
+ * The agent picker's rows, one per agent: those with limits, plus every official agent the model
+ * catalog knows where the chat runs. Limits only decorate a row, so an agent with no limit
+ * reading (a phone without the published snapshot) is still offered.
+ */
+export function agentRows(limits: readonly { provider: string; name: string }[] | null, catalog: Record<string, CatalogAgent> | null): { provider: string; name: string }[] {
+  const rows = [
+    ...(limits || []).map((p) => ({ provider: p.provider, name: p.name })),
+    ...Object.keys(catalog ?? {}).filter((key) => key in OFFICIAL_AGENTS).map((key) => ({ provider: key, name: OFFICIAL_AGENTS[key] })),
+  ];
+  return rows.filter((r, i) => rows.findIndex((q) => q.provider === r.provider) === i);
+}
+
 /**
  * The catalog's reply in the console's terms. `agentFound` is the desktop's answer to whether any
  * agent can start where the chat runs (Rust: model_catalog::agent_found); an older desktop sends
