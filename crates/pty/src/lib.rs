@@ -2782,13 +2782,19 @@ fn composer_has_unsubmitted_prompt_from_rows(
     } else {
         MARKS.iter().filter_map(|mark| bottom.rfind(*mark)).max()
     };
-    let Some(pos) = marker_pos else {
-        return false;
-    };
-    // Claude Code folds a long paste into "[Pasted text #1 +10 lines]" in the composer.
+    // Claude Code folds a long paste into "[Pasted text #1 +10 lines]" in the composer, so the
+    // prompt's own text (and any marker inside it) is not on screen: the composer's marker is
+    // the last one.
     let folded = matches!(agent, "claude" | "claude-code")
         && prompt.trim().lines().count() > 1
-        && bottom[pos..].contains("[pasted text #");
+        && MARKS
+            .iter()
+            .filter_map(|mark| bottom.rfind(*mark))
+            .max()
+            .is_some_and(|last| bottom[last..].contains("[pasted text #"));
+    let Some(pos) = marker_pos else {
+        return folded;
+    };
     bottom[pos..].contains(&needle) || folded
 }
 
@@ -4110,13 +4116,21 @@ async fn native_queue(record: &SessionRecord, text: &str) -> Result<(), Error> {
         return Err(Error::NotReady);
     }
     send_prompt(record, text).await?;
-    for _ in 0..15 {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let Some(state) = native_turn_controls(record).await else {
-            continue;
-        };
-        // Queued while working, or the turn ended and the agent took it as the next prompt.
-        if state.native_queue || state.busy == Some(false) {
+    for _ in 0..2 {
+        for _ in 0..15 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let Some(state) = native_turn_controls(record).await else {
+                continue;
+            };
+            // Queued while working, or the turn ended and the agent took it as the next prompt.
+            if state.native_queue || state.busy == Some(false) {
+                return Ok(());
+            }
+        }
+        // Claude Code can take a queued message into the running turn before its queue is
+        // drawn. Nothing left in the composer means it took it; a paste whose Enter was
+        // swallowed still sits there and gets Enter again.
+        if !retry_enter(record, text).await? {
             return Ok(());
         }
     }
@@ -4579,6 +4593,63 @@ mod tests {
         assert!(compact(&unsupported).await.is_err());
         assert_eq!(received.lock().unwrap().len(), 2);
         server.abort();
+    }
+
+    /// Issue: Claude Code took a Send now message into its running turn within a tenth of a
+    /// second, so its queue never showed between checks and the chat said "Not confirmed" for a
+    /// delivered message. An empty composer is the proof; a held one gets Enter again.
+    #[tokio::test]
+    async fn native_queue_confirms_a_message_the_agent_took_before_its_queue_showed() {
+        async fn run(composer_holds_it: bool) -> (Result<(), Error>, usize) {
+            let enters = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = Arc::clone(&enters);
+            let app = Router::new()
+                .route(
+                    "/health",
+                    axum::routing::get(|| async {
+                        axum::Json(serde_json::json!({"busy":true,"can_background":false,
+                            "native_queue":false,"background_tasks":[],"send_now_mode":"native_queue"}))
+                    }),
+                )
+                .route("/input", post(|| async { StatusCode::OK }))
+                .route(
+                    "/retry-enter",
+                    post(move || {
+                        let count = Arc::clone(&count);
+                        async move {
+                            if composer_holds_it {
+                                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                StatusCode::OK
+                            } else {
+                                StatusCode::CONFLICT
+                            }
+                        }
+                    }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let record = SessionRecord {
+                session_id: "native-queue-test".into(),
+                agent: "claude-code".into(),
+                repo_path: ".".into(),
+                model: None,
+                host_pid: 0,
+                child_pid: 0,
+                port: listener.local_addr().unwrap().port(),
+                token: "test-only".into(),
+                started_at: String::new(),
+                native_id: None,
+                first_input_at: None,
+            };
+            let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+            let result = native_turn_action(&record, "native_queue", "look at the logo").await;
+            server.abort();
+            (result, enters.load(std::sync::atomic::Ordering::SeqCst))
+        }
+        assert!(matches!(run(false).await, (Ok(()), 0)));
+        // Still in the composer after Enter again: the outcome stays unconfirmed.
+        let (held, enters) = run(true).await;
+        assert!(held.is_err());
+        assert!(enters >= 1);
     }
 
     #[test]
@@ -6629,6 +6700,12 @@ mod tests {
             "claude-code",
             &folded,
             "fix the build"
+        ));
+        // A browser note quotes a CSS selector (`header > a`): its own `>` must not hide the fold.
+        assert!(composer_has_unsubmitted_prompt(
+            "claude-code",
+            &folded,
+            "A note from the browser preview\nElement: `header.pm-header > a.pm-brand`"
         ));
         let mut dialog_with_prompt = CLAUDE_TRUST.to_vec();
         dialog_with_prompt.extend_from_slice(b"\r\n> fix the build");
