@@ -196,4 +196,6 @@ test('the chat pane can be dragged narrow and keeps Send, its placeholder and it
   const stopped = page.waitForRequest((r) => r.url().endsWith('/interrupt'));
   await chat.getByRole('button', { name: 'Stop the agent' }).click();
   await stopped;
+  // The chat list keeps refreshing; drop the rewrite route so a read in flight cannot fail the test after it ends.
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
