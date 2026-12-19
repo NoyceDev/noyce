@@ -99,3 +99,18 @@ export function createVideoChunker() {
     return { chunk: { type: key ? 'key' : 'delta', timestamp: Number(view.getBigUint64(9, true)), data } };
   };
 }
+
+/**
+ * Reads the daemon's text message on the video stream: the reason video stopped, or null.
+ * @param {string} text
+ * @returns {string | null}
+ */
+export function streamFallbackReason(text) {
+  try {
+    const msg = JSON.parse(text);
+    if (msg?.type !== 'fallback') return null;
+    return typeof msg.reason === 'string' && msg.reason ? msg.reason : 'The device stopped sending video.';
+  } catch {
+    return null;
+  }
+}

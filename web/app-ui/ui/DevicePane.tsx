@@ -3,7 +3,7 @@ import type { Chat, Source } from '../data/source';
 import { Icon } from './Icon';
 import { Select, SelectOption } from './Select';
 import { SectionHelp } from './SectionHelp';
-import { createVideoChunker, mapSurfacePointer, selectStreamMode, summarizeReadiness } from './device-pane.mjs';
+import { createVideoChunker, mapSurfacePointer, streamFallbackReason, selectStreamMode, summarizeReadiness } from './device-pane.mjs';
 
 interface AndroidDevice {
   serial: string;
@@ -67,6 +67,8 @@ export function DevicePane({
   const [foregroundApp, setForegroundApp] = useState<string | null>(null);
   const [live, setLive] = useState(true);
   const [streamFailed, setStreamFailed] = useState(false);
+  // Why live video fell back to screenshots, in plain words.
+  const [streamNote, setStreamNote] = useState('');
   const [fps, setFps] = useState(0);
   const [frameSrc, setFrameSrc] = useState('');
   const [dims, setDims] = useState({ width: 1080, height: 2340, rotation: 0 });
@@ -272,7 +274,8 @@ export function DevicePane({
     let closed = false;
     let frames = 0;
     let lastSec = performance.now();
-    const failStream = (_reason: string) => {
+    const failStream = (reason: string) => {
+      setStreamNote(reason);
       setStreamFailed(true);
     };
 
@@ -308,10 +311,8 @@ export function DevicePane({
       ws.binaryType = 'arraybuffer';
       ws.onmessage = (ev) => {
         if (typeof ev.data === 'string') {
-          try {
-            const msg = JSON.parse(ev.data) as { type?: string; reason?: string };
-            if (msg.type === 'fallback') failStream(msg.reason || 'The device stopped sending video.');
-          } catch { /* ignore */ }
+          const reason = streamFallbackReason(ev.data);
+          if (reason) failStream(reason);
           return;
         }
         const out = nextChunk(ev.data);
@@ -484,6 +485,7 @@ export function DevicePane({
     setFrameSrc('');
     setManualRotation(0);
     setStreamFailed(false);
+    setStreamNote('');
     setError('');
   }, []);
 
@@ -747,6 +749,7 @@ export function DevicePane({
                     <div className="device-check-body">
                       <div className="device-check-label">{item.label}</div>
                       {item.fix && <div className="device-check-fix">{item.fix}</div>}
+                      {item.id === 'stream_ok' && streamNote && <div className="device-check-fix">Reason: {streamNote}</div>}
                       {item.id === 'simulator_booted' && selectedSim && (
                         <button type="button" className="btn sm outline" onClick={() => { void bootSimulator(); }}>Boot {selectedSim.name}</button>
                       )}

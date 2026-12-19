@@ -47,6 +47,7 @@ fn packet(frame: &ScrcpyFrame) -> Vec<u8> {
 }
 
 async fn send_fallback(socket: &mut WebSocket, reason: &str) {
+    tracing::debug!(reason, "device video falls back to screenshots");
     let msg = serde_json::json!({"type": "fallback", "reason": reason}).to_string();
     let _ = socket.send(Message::Text(msg.into())).await;
 }

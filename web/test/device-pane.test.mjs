@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { avcCodecFromConfig, createVideoChunker, mapSurfacePointer, selectStreamMode, summarizeReadiness } from '../app-ui/ui/device-pane.mjs';
+import { avcCodecFromConfig, createVideoChunker, streamFallbackReason, mapSurfacePointer, selectStreamMode, summarizeReadiness } from '../app-ui/ui/device-pane.mjs';
 
 test('mapSurfacePointer maps client coordinates to device pixels and rejects outside', () => {
   const rect = { left: 100, top: 50, width: 200, height: 400 };
@@ -81,4 +81,12 @@ test('createVideoChunker configures from the config packet and prepends it to ke
   assert.equal(delta.chunk.type, 'delta');
   assert.deepEqual([...delta.chunk.data], [0, 0, 0, 1, 0x41]);
   assert.equal(next(new ArrayBuffer(10)), null);
+});
+
+// Issue: the daemon said why live video stopped, but the pane dropped the reason.
+test('streamFallbackReason keeps the daemon reason and ignores other messages', () => {
+  assert.equal(streamFallbackReason('{"type":"fallback","reason":"Failed to push scrcpy-server: no space"}'), 'Failed to push scrcpy-server: no space');
+  assert.equal(streamFallbackReason('{"type":"fallback"}'), 'The device stopped sending video.');
+  assert.equal(streamFallbackReason('{"type":"control_error","message":"x"}'), null);
+  assert.equal(streamFallbackReason('not json'), null);
 });

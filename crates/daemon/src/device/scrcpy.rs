@@ -248,7 +248,9 @@ pub(crate) async fn acquire(serial: &str) -> Result<Subscription, String> {
     if let Some(existing) = STREAMS.lock().await.get(&serial).cloned() {
         return Ok(join(&existing));
     }
-    let stream = start_server(&serial).await?;
+    let stream = start_server(&serial).await.inspect_err(|error| {
+        tracing::warn!(%error, "scrcpy-server did not start; the Device pane uses screenshots");
+    })?;
     STREAMS.lock().await.insert(serial, stream.clone());
     Ok(join(&stream))
 }
