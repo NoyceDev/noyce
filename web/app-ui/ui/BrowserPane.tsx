@@ -573,6 +573,8 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
   const findInput = useRef<HTMLInputElement>(null);
   const started = useRef(false);
   const [draft, setDraft] = useState(tab.url);
+  // True while the user has typed in the address bar and not yet submitted or left it: the page's address must not replace their words.
+  const editing = useRef(false);
   const [failure, setFailure] = useState('');
   const [note, setNote] = useState('');
   // An information notice (not a problem) shows in quiet text instead of the error colour.
@@ -719,10 +721,10 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
           && current.annotate?.revision === state.annotate?.revision ? current : state);
         reportInfo.current(state.title ?? '', state.favicon ?? '', state.loading);
         remember(state);
-        if (!state.error && !state.loading && allowedBrowserUrl(state.url)) {
-          reportUrl.current(state.url);
-          if (document.activeElement !== input.current) setDraft(state.url);
-        }
+        // A committed address shows at once, even while the page still loads; a failed load shows the address that failed.
+        if (!state.error && allowedBrowserUrl(state.url)) reportUrl.current(state.url);
+        const shown = state.error ? state.failedUrl || state.url : state.url;
+        if (!editing.current && allowedBrowserUrl(shown)) setDraft(shown);
       }).catch(() => {
         if (alive) setFailure('The tab stopped responding because its desktop view is unavailable. Close the tab and open it again.');
       });
@@ -748,6 +750,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
     setFailedUrl('');
     setDraft(url);
     setFocused(false);
+    editing.current = false;
     if (!bridge) { reportUrl.current(url); return url; }
     try {
       const opening = started.current ? bridge.navigate(url, nativeId)
@@ -763,6 +766,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       if (allowedBrowserUrl(result.url) && !result.error && !result.loading) {
         remember(result);
         reportUrl.current(result.url);
+        if (!editing.current) setDraft(result.url);
         return result.url;
       }
       return undefined;
@@ -883,13 +887,13 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       <div className="browser-address-wrap">
         <input ref={input} className="browser-address" type="text" aria-label="Address or search" placeholder="Search or enter an address" autoCapitalize="none" spellCheck={false} value={draft}
           aria-autocomplete="list" aria-controls={suggestions.length > 0 ? "browser-suggestions" : undefined} aria-activedescendant={activeHit >= 0 ? `browser-suggestion-${activeHit}` : undefined}
-          onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); setActiveHit(-1); }}
-          onChange={(event) => { setDraft(event.target.value); setActiveHit(-1); }}
+          onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); setActiveHit(-1); editing.current = false; }}
+          onChange={(event) => { editing.current = true; setDraft(event.target.value); setActiveHit(-1); }}
           onKeyDown={(event) => {
             if (event.key === 'ArrowDown' && suggestions.length) { event.preventDefault(); setActiveHit((activeHit + 1) % suggestions.length); }
             else if (event.key === 'ArrowUp' && suggestions.length) { event.preventDefault(); setActiveHit((activeHit - 1 + suggestions.length) % suggestions.length); }
             else if (event.key === 'Enter' && activeHit >= 0 && suggestions[activeHit]) { event.preventDefault(); choose(suggestions[activeHit].url); }
-            else if (event.key === 'Escape') { setActiveHit(-1); setFocused(false); }
+            else if (event.key === 'Escape') { setActiveHit(-1); setFocused(false); editing.current = false; }
           }} />
         <button type="submit" className="icon-btn browser-go" aria-label="Open" title="Open address (Enter)">
           <Icon name="forward" size={13} />
