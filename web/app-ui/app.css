@@ -2030,7 +2030,9 @@ button.tool-line:hover { color: var(--text-2); }
   .titlebar .host-pill > .control-select.host-select { border-color: transparent; background: transparent; padding-inline: var(--s1); }
   .titlebar .profile-switcher-wrap { flex: 0 0 auto; }
   .titlebar .profile-trigger { width: 44px; height: 44px; max-width: none; padding: 0; justify-content: center; }
-  .titlebar .profile-trigger > .ellipsis, .titlebar .profile-trigger > svg { display: none; }
+  .titlebar .profile-trigger > svg { display: none; }
+  /* Hidden from sight only: the profile's name stays the button's text for screen readers. */
+  .titlebar .profile-trigger > .ellipsis { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   .titlebar .profile-trigger .profile-dot { width: 12px; height: 12px; }
   /* The mark and the empty Overview slot (kept on a desktop so Activity never moves) cost the
      computer's name its room on a phone, where the mark was being squeezed to a sliver. */

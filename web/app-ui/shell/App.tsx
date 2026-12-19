@@ -816,13 +816,16 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   };
   const phoneOverviewOpen = isPhone && Boolean(current) && route.view === 'chat' && panelOpen && !sidebarOpen;
   const backToChats = isPhone && Boolean(current) && route.view === 'chat' && !sidebarOpen && !panelOpen;
+  // Icon-only bar buttons also carry their name as text: Android's WebView reported some of them
+  // with no name from aria-label alone.
+  const sidebarLabel = phoneOverviewOpen ? 'Back to chat' : backToChats ? 'Back to chats' : isPhone ? (sidebarOpen ? 'Hide sidebar' : 'Show sidebar') : (sidebarOpen ? 'Unpin sidebar' : 'Pin sidebar open');
   return (
     <div className="app">
       {/* On a phone with a chat open the bar keeps the sidebar, the title, the overview and one
           overflow menu; search and the computer move into that menu (see .titlebar[data-chat]). */}
       <header className="titlebar" data-chat={Boolean(current && route.view === 'chat')} data-settings={settingsOpen ? 'true' : undefined}>
         <Mark />
-        {!settingsOpen && <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={phoneOverviewOpen ? 'Back to chat' : backToChats ? 'Back to chats' : isPhone ? (sidebarOpen ? 'Hide sidebar' : 'Show sidebar') : (sidebarOpen ? 'Unpin sidebar' : 'Pin sidebar open')} title={isPhone ? undefined : sidebarOpen ? 'Unpin sidebar: it opens when you point at it' : 'Pin sidebar open'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /></button>}
+        {!settingsOpen && <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={sidebarLabel} title={isPhone ? sidebarLabel : sidebarOpen ? 'Unpin sidebar: it opens when you point at it' : 'Pin sidebar open'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /><span className="sr-only">{sidebarLabel}</span></button>}
         <button type="button" className="icon-btn history-button" style={settingsOpen ? { marginLeft: 12 } : undefined} aria-label={settingsOpen ? 'Close settings' : 'Back'} onClick={() => (settingsOpen ? closeSettings() : embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && !settingsOpen && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
@@ -901,11 +904,12 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           onClick={toggleActivity}
         >
           <Icon name="activity" size={18} />
+          <span className="sr-only">{activityButtonLabel(activityOpen, activityCount)}</span>
           {activityBadge(activityCount) && <span className="activity-toggle-count" aria-hidden="true" data-testid="activity-toggle-count">{activityBadge(activityCount)!.text}</span>}
         </button>
         {/* The Overview button keeps its place when there is no chat open, so Activity never moves. */}
         {route.view === 'chat' && current ? (
-          <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPhonePanel((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /></button>
+          <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} title={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPhonePanel((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /><span className="sr-only">{panelOpen ? 'Hide overview' : 'Show overview'}</span></button>
         ) : <span className="icon-btn titlebar-slot" aria-hidden="true" />}
       </header>
 

@@ -378,6 +378,9 @@ test('phone (390px): Overview Back button closes Overview cleanly without openin
   }));
 
   await openApp();
+  // Icon-only bar buttons carry their name as text too: Android's WebView reported them unnamed.
+  await expect(page.locator('.titlebar .sidebar-toggle')).toContainText('Show sidebar');
+  await expect(page.getByTestId('activity-toggle')).toContainText('Show activity');
   await page.getByRole('button', { name: 'Show sidebar' }).click();
   await page.locator('.chat-row').first().click();
 
