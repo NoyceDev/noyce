@@ -397,6 +397,17 @@ pub fn parse_uiautomator_xml(xml: &str, max_nodes: usize) -> Vec<UiNode> {
     nodes
 }
 
+/// Whether a `uiautomator dump` holds a WebView with no children yet. Android builds a WebView's
+/// accessibility tree on first request, so the first dump of a web app is only a skeleton.
+#[must_use]
+pub fn uiautomator_has_empty_webview(xml: &str) -> bool {
+    xml.split("<node ").skip(1).any(|rest| {
+        let tag = rest.split('>').next().unwrap_or_default();
+        tag.ends_with('/')
+            && extract_xml_attr(tag, "class").as_deref() == Some("android.webkit.WebView")
+    })
+}
+
 /// Parses `idb ui describe-all --json` output into compact UI nodes.
 pub fn parse_idb_describe_all(raw: &str, max_nodes: usize) -> Result<Vec<UiNode>, String> {
     let val: serde_json::Value =
@@ -1237,6 +1248,18 @@ emulator-5554\toffline
             ),
             Some((300, 460))
         );
+    }
+
+    /// Issue: the first `ui_tree` of a WebView app returned 3 nodes; the WebView had no children
+    /// until Android built its accessibility tree, and the next dump had all of them.
+    #[test]
+    fn detects_a_webview_whose_tree_is_not_built_yet() {
+        let skeleton = r#"<hierarchy><node class="android.widget.FrameLayout" bounds="[0,0][1080,1920]"><node class="android.webkit.WebView" text="" bounds="[0,0][1080,1920]" /></node></hierarchy>"#;
+        assert!(uiautomator_has_empty_webview(skeleton));
+        let built = r#"<hierarchy><node class="android.webkit.WebView" bounds="[0,0][1080,1920]"><node class="android.widget.Button" text="Go" bounds="[0,0][10,10]" /></node></hierarchy>"#;
+        assert!(!uiautomator_has_empty_webview(built));
+        let native = r#"<hierarchy><node class="android.widget.Button" text="Go" bounds="[0,0][10,10]" /></hierarchy>"#;
+        assert!(!uiautomator_has_empty_webview(native));
     }
 
     #[test]

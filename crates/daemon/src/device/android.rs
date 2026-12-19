@@ -3,7 +3,8 @@
 use noyce_core::device::{
     AndroidDevice, DisplayInfo, UiNode, UiSelector, default_android_serial, detect_crash_in_logs,
     find_element_center, map_rotated_tap, parse_adb_devices, parse_display_info,
-    parse_uiautomator_xml, ui_tree_hash, validate_adb_serial, validate_package_name,
+    parse_uiautomator_xml, ui_tree_hash, uiautomator_has_empty_webview, validate_adb_serial,
+    validate_package_name,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -285,12 +286,22 @@ pub(crate) async fn query_foreground_package(serial: &str) -> Option<String> {
 }
 
 async fn fetch_ui_tree(serial: &str) -> Result<Vec<UiNode>, String> {
-    let (ok, stdout, stderr) =
-        run_adb_text(&["-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty"]).await?;
-    if !ok {
-        return Err(stderr.trim().to_owned());
+    let dump = || async {
+        let (ok, stdout, stderr) =
+            run_adb_text(&["-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty"]).await?;
+        if ok {
+            Ok(stdout)
+        } else {
+            Err(stderr.trim().to_owned())
+        }
+    };
+    let mut xml = dump().await?;
+    if uiautomator_has_empty_webview(&xml) {
+        // The first dump asked Android to build the WebView's tree; read it once more.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        xml = dump().await?;
     }
-    Ok(parse_uiautomator_xml(&stdout, MAX_UI_NODES))
+    Ok(parse_uiautomator_xml(&xml, MAX_UI_NODES))
 }
 
 fn parse_selector(request: &Value) -> UiSelector {
