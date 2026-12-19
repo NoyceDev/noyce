@@ -298,24 +298,10 @@ pub(crate) async fn query_display_info(serial: &str) -> DisplayInfo {
 }
 
 pub(crate) async fn query_foreground_package(serial: &str) -> Option<String> {
-    let (ok, out, _) = run_adb_text(&["-s", serial, "shell", "dumpsys", "window"])
-        .await
-        .ok()?;
-    if !ok {
-        return None;
+    match run_adb_text(&["-s", serial, "shell", "dumpsys", "window"]).await {
+        Ok((true, out, _)) => noyce_core::device::parse_foreground_package(&out),
+        _ => None,
     }
-    for line in out.lines() {
-        if (line.contains("mCurrentFocus") || line.contains("mFocusedApp"))
-            && let Some(slash) = line.find('/')
-        {
-            let before = &line[..slash];
-            let pkg = before.split_whitespace().last()?;
-            if pkg.contains('.') {
-                return Some(pkg.to_owned());
-            }
-        }
-    }
-    None
 }
 
 async fn fetch_ui_tree(serial: &str) -> Result<Vec<UiNode>, String> {
@@ -545,6 +531,13 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
             }
 
             match action {
+                // The package hint next to Package name: the app in front now, never a launcher.
+                "foreground_app" => {
+                    let app = query_foreground_package(&serial)
+                        .await
+                        .filter(|p| noyce_core::device::is_suggestable_app(p));
+                    json!({"type":"android_action_ack","serial":serial,"action":"foreground_app","foreground_app":app})
+                }
                 "screenshot" => {
                     let info = query_display_info(&serial).await;
                     match run_adb_timeout(

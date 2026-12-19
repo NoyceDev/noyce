@@ -200,6 +200,21 @@ export function DevicePane({
     return () => window.clearTimeout(timer);
   }, [kind, deviceId, targetApp, bindToChat, refreshReadiness]);
 
+  // The app in front changes as the user moves around the phone: keep the package hint current.
+  useEffect(() => {
+    if (kind !== 'android' || !deviceId || targetApp.trim() || isRemote) return;
+    let live = true;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      source.command({ type: 'android_action', serial: deviceId, action: 'foreground_app' }, 'android_action_ack', 5000)
+        .then((res) => {
+          if (live && 'foreground_app' in res) setForegroundApp(typeof res.foreground_app === 'string' && res.foreground_app ? res.foreground_app : null);
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [source, kind, deviceId, targetApp, isRemote]);
+
   // Tell the daemon why video fell back (it logs the reason) and show it in the checklist.
   useEffect(() => {
     if (streamNote && !isRemote) void refreshReadiness();

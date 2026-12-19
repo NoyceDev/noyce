@@ -155,6 +155,41 @@ pub fn is_wireless_adb_serial(serial: &str) -> bool {
             .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok())
 }
 
+/// The focused app's package from `adb shell dumpsys window` (`mCurrentFocus` or
+/// `mFocusedApp`), or `None` when no app window has focus.
+#[must_use]
+pub fn parse_foreground_package(dumpsys_window: &str) -> Option<String> {
+    dumpsys_window
+        .lines()
+        .filter(|l| l.contains("mCurrentFocus") || l.contains("mFocusedApp"))
+        .find_map(|line| {
+            let before = &line[..line.find('/')?];
+            let pkg = before.split_whitespace().last()?;
+            pkg.contains('.').then(|| pkg.to_owned())
+        })
+}
+
+/// False for the home screen, Settings, system UI and installer screens: offering one of those
+/// as "the app to test" is never what the user means.
+#[must_use]
+pub fn is_suggestable_app(package: &str) -> bool {
+    const SYSTEM: &[&str] = &[
+        "android",
+        "com.android.settings",
+        "com.android.systemui",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+        "com.miui.securitycenter",
+    ];
+    let p = package.to_ascii_lowercase();
+    !(SYSTEM.contains(&p.as_str())
+        || p.contains("launcher")
+        || p.contains("systemui")
+        || p.ends_with(".home"))
+}
+
 /// Validates an iOS Simulator UDID.
 pub fn validate_udid(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
@@ -1354,6 +1389,28 @@ emulator-5554\toffline
         let auth = checks.iter().find(|c| c.id == "device_authorized").unwrap();
         assert_eq!(auth.state, ReadinessState::Failed);
         assert!(auth.fix.as_deref().unwrap().contains("Allow"));
+    }
+
+    /// Issue: the package hint offered com.android.settings, then the launcher, as the app to test.
+    #[test]
+    fn foreground_hint_skips_launchers_and_system_screens() {
+        let dump = "  mCurrentFocus=Window{1a2b u0 NotificationShade}\r\n  mCurrentFocus=Window{3c4d u0 com.letterboxd.letterboxd/com.letterboxd.MainActivity}\n";
+        assert_eq!(
+            parse_foreground_package(dump).as_deref(),
+            Some("com.letterboxd.letterboxd")
+        );
+        assert_eq!(parse_foreground_package("mCurrentFocus=null"), None);
+        for pkg in [
+            "com.miui.home",
+            "com.android.settings",
+            "com.android.systemui",
+            "com.google.android.apps.nexuslauncher",
+            "com.sec.android.app.launcher",
+        ] {
+            assert!(!is_suggestable_app(pkg), "{pkg}");
+        }
+        assert!(is_suggestable_app("com.letterboxd.letterboxd"));
+        assert!(is_suggestable_app("com.example.homework"));
     }
 
     /// Issue: a phone on wireless debugging was listed as "USB debugging authorized".

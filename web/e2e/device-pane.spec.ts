@@ -551,6 +551,26 @@ test('with no device connected, Open setup guide shows how to connect one', asyn
   expect(axe.violations).toEqual([]);
 });
 
+test('the package hint follows the app in front and never offers the home screen', async ({ page, openApp }) => {
+  await useWorktreeConsole(page);
+  let front: string | null = null;
+  await mockDevices(page, {
+    android_devices: { type: 'android_devices', devices: [{ serial: 'emulator-5554', state: 'device', kind: 'emulator', model: 'Pixel 7' }], default_serial: 'emulator-5554' },
+    ios_simulators: NO_IOS,
+    device_readiness: { ...READY, foreground_app: null },
+    device_bind: (body) => ({ type: 'device_binding', session_id: body.session_id }),
+    android_action: (body) => (body.action === 'foreground_app'
+      ? { type: 'android_action_ack', action: 'foreground_app', serial: body.serial, foreground_app: front }
+      : { ...SCREENSHOT, serial: body.serial }),
+  });
+  const pane = await openDevicePane(page, openApp);
+  await expect(pane.getByRole('combobox', { name: 'Android device' })).toContainText('emulator-5554');
+  front = 'com.letterboxd.letterboxd';
+  await expect(pane.getByRole('button', { name: 'Use com.letterboxd.letterboxd' })).toBeVisible({ timeout: 12000 });
+  front = null;
+  await expect(pane.getByRole('button', { name: /^Use com\./ })).toHaveCount(0, { timeout: 12000 });
+});
+
 test('Launch app sends the package on Android and the bundle ID on iOS, and Setup boots a simulator', async ({ page, openApp }) => {
   await useWorktreeConsole(page);
   const sent = await mockDevices(page, {

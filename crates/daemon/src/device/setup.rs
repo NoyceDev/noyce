@@ -101,7 +101,9 @@ async fn probe_android_with_foreground(
     let stream_failure = (!input.stream_ok)
         .then(|| super::scrcpy::last_failure(ser))
         .flatten();
-    let foreground_app = super::android::query_foreground_package(ser).await;
+    let foreground_app = super::android::query_foreground_package(ser)
+        .await
+        .filter(|p| noyce_core::device::is_suggestable_app(p));
 
     if let Some(pkg) = target_package.and_then(|p| validate_package_name(p).ok())
         && let Ok((true, pm_out, _)) = super::android::run_adb_timeout(
