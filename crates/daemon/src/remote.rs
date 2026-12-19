@@ -1105,7 +1105,7 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
             "claude-code" | "claude" | "codex" | "antigravity" | "agy" | "terminal" | "generic-cli"
         )
     }) else {
-        return json!({"type":"error","message":"The terminal is available while the agent runs in Noyce. Use Continue in Noyce to start it here."});
+        return json!({"type":"error","message":crate::remote_terminal::no_terminal_message(id)});
     };
     if request["type"] == "terminal_input" {
         let Some(input) = request

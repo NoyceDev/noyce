@@ -48,6 +48,15 @@ export function isRemoteChat(chat: { id: string; hostedId?: string; agent: strin
   return chat.agent === 'generic-cli' && /^ssh-\d+$/.test(chat.hostedId || chat.id);
 }
 
+/** Tells open terminal panes that an SSH chat is attached again, so a pane that failed while it was
+ * detached connects without another tap. */
+export function announceSshAttached(sessionId: string): void {
+  window.dispatchEvent(new CustomEvent(SSH_ATTACHED, { detail: sessionId }));
+}
+
+/** The window event [`announceSshAttached`] sends; its detail is the chat's session id. */
+export const SSH_ATTACHED = 'noyce:ssh-attached';
+
 /** The address of a target: user@host, with the port when it is not 22. */
 export function targetLabel(t: SshTarget): string {
   const who = t.user ? `${t.user}@${t.host}` : t.host;

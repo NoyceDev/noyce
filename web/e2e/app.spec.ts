@@ -2649,6 +2649,39 @@ test('terminal continuity: capability note, dropped stream reattach, scrollback 
   expect(axe.violations).toEqual([]);
 });
 
+test('a detached SSH chat reattaches its machine from the terminal pane, then shows the terminal', async ({ page, openApp }) => {
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const session of body.sessions || []) { session.managed = true; session.hosted_id = 'ssh-1797679501006961200'; }
+    await route.fulfill({ response, json: body });
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let attached = false;
+  const sent: string[] = [];
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'ssh_reattach') {
+      sent.push(body.session_id);
+      attached = true;
+      return route.fulfill({ json: { type: 'ssh_reattached', session_id: body.session_id } });
+    }
+    if (body.type === 'terminal_screen') {
+      if (!attached) return route.fulfill({ json: { type: 'error', message: 'This agent is detached from its machine. It keeps running there. Press Reattach to see its terminal.' } });
+      return route.fulfill({ json: { type: 'terminal_screen', session_id: body.session_id, cols: 80, rows: 24, cursor: 9, reset: true, terminal_data: Array.from(Buffer.from('ready> ok')) } });
+    }
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Agent terminal', exact: true }).click();
+  const termPane = page.locator('[data-pane="terminal"]');
+  await expect(termPane.getByRole('alert')).toContainText('Press Reattach');
+  await termPane.getByRole('button', { name: 'Reattach' }).click();
+  await expect.poll(() => sent).toEqual(['ssh-1797679501006961200']);
+  await expect(termPane.getByRole('alert')).toHaveCount(0);
+});
+
 test('bento grid: every panel and split has zero overlap after layout settles', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: 'reduce' });

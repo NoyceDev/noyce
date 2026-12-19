@@ -14,7 +14,7 @@ import { Select, SelectOption } from '../ui/Select';
 import { ago, reason } from '../ui/format';
 import { XTermView } from '../screens/ChatTools';
 
-import { loadMachines, machineName, machineStatus, REMOTE_AGENTS, STATUS_TEXT, targetLabel, type RemoteState, type AgentSetupRow, type AgentSetupState, type SshCheck, type SshTarget, type SshTunnel } from '../data/machines';
+import { announceSshAttached, loadMachines, machineName, machineStatus, REMOTE_AGENTS, STATUS_TEXT, targetLabel, type RemoteState, type AgentSetupRow, type AgentSetupState, type SshCheck, type SshTarget, type SshTunnel } from '../data/machines';
 
 export { REMOTE_AGENTS, isRemoteChat, machineName, targetLabel } from '../data/machines';
 export type { SshCheck, SshTarget } from '../data/machines';
@@ -65,7 +65,7 @@ export function RemoteChatBar({ source, sessionId, onOpenTerminal, onChanged }: 
     setBusy(label);
     setError('');
     source.command({ type: kind, session_id: sessionId }, reply, 60000)
-      .then(() => { void load(); onChanged?.(); if (kind === 'ssh_reattach' || kind === 'ssh_resume') onOpenTerminal(); })
+      .then(() => { void load(); onChanged?.(); if (kind === 'ssh_reattach' || kind === 'ssh_resume') { announceSshAttached(sessionId); onOpenTerminal(); } })
       .catch((e: Error) => setError(reason(e, `${label} did not finish`)))
       .finally(() => setBusy(''));
   };

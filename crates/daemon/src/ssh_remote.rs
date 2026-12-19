@@ -435,6 +435,12 @@ pub(crate) fn session_of_tmux(name: &str) -> Option<&str> {
         .filter(|id| id.starts_with("ssh-") && valid_id(id))
 }
 
+/// Whether an id names a chat whose agent runs on an SSH machine (`ssh-` and digits).
+pub(crate) fn is_ssh_session_id(id: &str) -> bool {
+    id.strip_prefix("ssh-")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
