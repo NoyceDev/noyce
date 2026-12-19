@@ -54,6 +54,7 @@ import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
 import { ProfileSwitcher } from '../ui/ProfileSwitcher';
 import { activateUnifiedProfile, listUnifiedProfiles, type UnifiedProfile } from '../data/profiles';
 import { Tasks } from '../screens/Tasks';
+import { activeTab } from './active-tab';
 import { Running } from '../ui/Running';
 import { MobileHosts } from '../screens/MobileHosts';
 import { Switch } from '../screens/Settings';
@@ -506,6 +507,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     });
   };
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const tab = activeTab(route.view, sidebarOpen, settingsOpen);
   // Which source the Tasks page opens on when something asks for one (Settings > Jira).
   const [tasksProvider, setTasksProvider] = useState<'github' | 'linear' | 'jira' | ''>('');
   const [settingsInitial, setSettingsInitial] = useState<SettingsSection | undefined>(undefined);
@@ -1130,10 +1132,10 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
 
       {/* Inside a chat the phone gives the tabs' height to the conversation; Show sidebar brings them back. */}
       <nav className="tabs" aria-label="Main" data-in-chat={route.view === 'chat' && !sidebarOpen && !settingsOpen ? 'true' : undefined}>
-        <button type="button" className="tab" aria-current={(route.view === 'home' || route.view === 'chat' || sidebarOpen) && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setPanelOpen(false); setActivityOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
-        <button type="button" className="tab" aria-current={route.view === 'tasks' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('tasks'); }}><Icon name="issue" size={21} />Tasks</button>
-        <button type="button" className="tab" aria-current={route.view === 'hosts' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
-        <button type="button" className="tab" aria-current={settingsOpen || route.view === 'insights' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
+        <button type="button" className="tab" aria-current={tab === 'chats' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setPanelOpen(false); setActivityOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
+        <button type="button" className="tab" aria-current={tab === 'tasks' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('tasks'); }}><Icon name="issue" size={21} />Tasks</button>
+        <button type="button" className="tab" aria-current={tab === 'hosts' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
+        <button type="button" className="tab" aria-current={tab === 'settings' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
       {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setTasksProvider('jira'); go('tasks'); }} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
       <ProjectTrustHost source={source} chats={chats} />
