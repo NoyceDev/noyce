@@ -169,6 +169,44 @@ for (const width of [1440, 390]) {
   });
 }
 
+test('the New tab button sits right after the last tab and stays in view when the tabs overflow', async ({ page, openApp }) => {
+  await prepareBrowser(page);
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await browserRow(page).click();
+  const pane = page.getByRole('region', { name: 'Browser preview' });
+  const strip = pane.getByRole('group', { name: 'Browser tabs' });
+  const plus = strip.locator('.browser-new-tab');
+  await expect(plus).toHaveAccessibleName('New tab');
+  await expect(pane.getByRole('textbox', { name: 'Address or search' })).toHaveValue('http://localhost:3021/');
+  const gap = async () => {
+    const last = (await strip.locator('.browser-tab').last().boundingBox())!;
+    const box = (await plus.boundingBox())!;
+    return box.x - (last.x + last.width);
+  };
+  expect(Math.abs(await gap())).toBeLessThanOrEqual(8);
+  await plus.click();
+  await plus.click();
+  await expect(strip.locator('.browser-tab')).toHaveCount(3);
+  expect(Math.abs(await gap())).toBeLessThanOrEqual(8);
+  // Tab key order: the tabs, then New tab.
+  await strip.getByRole('button', { name: 'Close tab: New tab' }).last().focus();
+  await page.keyboard.press('Tab');
+  await expect(plus).toBeFocused();
+  for (let i = 0; i < 5; i++) await plus.click();
+  await expect(strip.locator('.browser-tab')).toHaveCount(8);
+  expect(await strip.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  for (const scroll of [0, 10_000]) {
+    await strip.evaluate((el, left) => { el.scrollLeft = left; }, scroll);
+    const area = (await strip.boundingBox())!;
+    const box = (await plus.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(area.x - 1);
+    expect(box.x + box.width).toBeLessThanOrEqual(area.x + area.width + 1);
+  }
+  await plus.click();
+  await expect(strip.locator('.browser-tab')).toHaveCount(9);
+});
+
 // The page moves on its own (a link, a redirect, window.location): the address bar and the agent's tab list follow it.
 test('the address follows the page, during loading, after Enter and after a failed load, without clobbering typing', async ({ page, openApp, daemon }) => {
   await prepareBrowser(page);

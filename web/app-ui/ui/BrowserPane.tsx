@@ -528,10 +528,10 @@ export function BrowserPane({
           <button type="button" className="icon-btn browser-tab-close" aria-label={`Close tab: ${label(tab)}`} title="Close tab (Ctrl+W)" data-index={index + 1}
             onClick={() => { if (running?.tabId === tab.id) stopAgent(); close(tab.id); }}><Icon name="close" size={13} /></button>
         </div>)}
+        <button type="button" className="icon-btn browser-new-tab" aria-label="New tab" title="New tab (Ctrl+T)" onClick={add} disabled={model.tabs.length >= 9}>
+          <Icon name="plus" size={14} />
+        </button>
       </div>
-      <button type="button" className="icon-btn browser-new-tab" aria-label="New tab" title="New tab (Ctrl+T)" onClick={add} disabled={model.tabs.length >= 9}>
-        <Icon name="plus" size={14} />
-      </button>
     </div>
     {barOn && bookmarks.length > 0 && <div className="browser-toolbar browser-bookmarks" role="toolbar" aria-label="Bookmarks">
       {bookmarks.map((item) => <button key={item.url} type="button" className="btn sm browser-bookmark" title={item.url} onClick={() => openHere(item.url)}>

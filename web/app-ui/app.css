@@ -939,6 +939,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 .browser-tabs { gap: 4px; padding: 4px var(--s2); }
 .browser-tab-strip { display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .browser-tab-strip::-webkit-scrollbar { display: none; }
+/* New tab follows the last tab; when the tabs overflow it stays pinned at the strip's visible end. */
+.browser-tab-strip > .browser-new-tab { position: sticky; right: 0; z-index: 1; }
+.browser-tab-strip > .browser-new-tab:not(:hover) { background: var(--panel); }
 .browser-tab, .browser-nav { display: flex; align-items: center; gap: 2px; }
 .browser-tab { position: relative; border-radius: var(--r-sm); transition: opacity var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out); }
 .browser-tab[data-dragging='true'] { opacity: 0.45; }
