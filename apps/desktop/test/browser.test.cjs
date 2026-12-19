@@ -405,3 +405,40 @@ test('console logs failed fetch and XHR requests for the matching tab only', asy
   assert.equal(secondConsole.messages.length, 1);
   assert.equal(secondConsole.messages[0].source, 'http://localhost:3001/missing');
 });
+
+test('a load cut short by the page or by Back leaves no stale error, and Reload after a failed load retries the failed address', async () => {
+  const { controller, handlers, calls } = fakePage();
+  await controller.open('repo', 'http://localhost:3000/', box);
+  const view = controller.view;
+  // The page (a link, window.location) or Back starts another navigation while ours is pending; ours rejects as aborted.
+  let reject;
+  view.webContents.loadURL = () => new Promise((_resolve, fail) => { reject = fail; });
+  // Our own navigation (normalized by Chromium) is not mistaken for the page's.
+  const own = controller.navigate('http://localhost:3000');
+  handlers['did-start-navigation']({ url: 'http://localhost:3000/', isMainFrame: true, isSameDocument: false });
+  reject(new Error('ERR_CONNECTION_REFUSED (-102) loading http://localhost:3000'));
+  await assert.rejects(own);
+  const typed = controller.navigate('http://localhost:3000/typed');
+  handlers['did-start-navigation']({ url: 'http://localhost:3000/clicked', isMainFrame: true, isSameDocument: false });
+  view.url = 'http://localhost:3000/clicked';
+  reject(new Error('ERR_ABORTED (-3) loading http://localhost:3000/typed'));
+  assert.equal(await typed, 'http://localhost:3000/clicked');
+  assert.equal(controller.state().error, '');
+  assert.equal(controller.state().url, 'http://localhost:3000/clicked');
+
+  view.webContents.navigationHistory.goBack = () => {};
+  const back = controller.navigate('http://localhost:3000/again');
+  controller.history('back');
+  view.url = 'http://localhost:3000/';
+  reject(new Error('ERR_ABORTED (-3) loading http://localhost:3000/again'));
+  await back;
+  assert.equal(controller.state().error, '');
+  assert.equal(controller.state().failedUrl, '');
+
+  // A failed load shows its address; Reload retries that address, not the page before it.
+  view.webContents.loadURL = async (url) => { calls.push(['load', url]); view.url = url; };
+  handlers['did-fail-load']({}, -102, 'net::ERR_CONNECTION_REFUSED', 'http://localhost:9/down', true);
+  controller.history('reload');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls.filter(([name]) => name === 'load' || name === 'reload'), [['load', 'http://localhost:9/down']]);
+});

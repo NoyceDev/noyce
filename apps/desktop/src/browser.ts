@@ -69,6 +69,11 @@ export function isAllowedBrowserNavigation(input: unknown): input is string {
   }
 }
 
+/** Whether two addresses are the same page once normalized (Chromium adds the trailing slash and lowercases the host). */
+function sameAddress(a: string, b: string): boolean {
+  try { return new URL(a).href === new URL(b).href; } catch { return a === b; }
+}
+
 /** Strictly isolated WebPreferences: zero preload, zero Node access, sandboxed. */
 export function isolatedBrowserWebPreferences(profileId?: string): Electron.WebPreferences {
   return {
@@ -148,6 +153,8 @@ export class EmbeddedBrowserController {
   private annotating = false;
   private annotateRevision = 0;
   private annotateUrl = '';
+  /** The address the newest load() asked for; cleared when the page or Back/Forward starts another navigation, whose abort of ours is then no error. */
+  private loading = '';
   private annotateColors: AnnotateColors = annotateColors(null);
   private annotateTimer: ReturnType<typeof setInterval> | null = null;
   private draining = false;
@@ -261,6 +268,8 @@ export class EmbeddedBrowserController {
       });
       view.webContents.on('did-start-navigation', (details) => {
         if (details.isMainFrame && !details.isSameDocument) {
+          // The page (a link, window.location) replaced the load we started: its abort must not show as an error.
+          if (!sameAddress(details.url, this.loading)) this.loading = '';
           this.error = '';
           this.errorCode = '';
           this.errorCategory = '';
@@ -309,6 +318,7 @@ export class EmbeddedBrowserController {
 
   private async load(url: string): Promise<string> {
     const navigation = ++this.navigation;
+    this.loading = url;
     this.error = '';
     this.errorCode = '';
     this.errorCategory = '';
@@ -321,7 +331,7 @@ export class EmbeddedBrowserController {
       this.loadProgress = 1;
       return view.webContents.getURL() || url;
     } catch (error) {
-      if (navigation !== this.navigation) return this.view?.webContents.getURL() || url;
+      if (navigation !== this.navigation || this.loading !== url) return this.view?.webContents.getURL() || url;
       const classified = classifyLoadError(String(error));
       this.error ||= classified.message;
       this.errorCode ||= classified.code;
@@ -480,6 +490,9 @@ export class EmbeddedBrowserController {
   history(action: 'back' | 'forward' | 'reload' | 'stop'): void {
     const contents = this.view?.webContents;
     if (!contents) return;
+    // Reload after a failed load retries the address that failed, not the page shown before it.
+    if (action === 'reload' && this.failedUrl && isAllowedBrowserNavigation(this.failedUrl)) { void this.load(this.failedUrl).catch(() => undefined); return; }
+    this.loading = '';
     this.error = '';
     this.errorCode = '';
     this.errorCategory = '';
