@@ -1,7 +1,7 @@
 // Settings: a modal over the app on desktop and web, a pushed screen on phone. Each row is a
 // title, one line of description and one control. Risky actions sit at the end, never first.
 import { ConnectionSignIn } from './ConnectionSignIn';
-import { AgentToolsRow } from './AgentToolsRow';
+import { AgentToolsRow, type AgentToolProvider } from './AgentToolsRow';
 import { onRovingKey } from '../ui/roving';
 import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
@@ -72,7 +72,9 @@ export type SettingsSection = (typeof GROUPS)[number]['sections'][number];
 type Section = SettingsSection;
 const SECTIONS: readonly Section[] = GROUPS.flatMap((g) => g.sections);
 /** What the website and phone can change; the rest is set on the desktop itself. */
-const ACCOUNT_SECTIONS: Section[] = ['Account', 'Profiles', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'Discord', 'About'];
+const ACCOUNT_SECTIONS: Section[] = ['Account', 'Profiles', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'About'];
+/** Integrations the phone shows read-only (whether connected, and Agent tools); they are connected on the desktop. */
+const PHONE_INTEGRATIONS: Partial<Record<Section, AgentToolProvider>> = { GitHub: 'github', GitLab: 'gitlab', Bitbucket: 'bitbucket', Jira: 'jira', Linear: 'linear', Slack: 'slack' };
 /** Words each page answers to in the settings search, besides its own and its group's name. */
 const SECTION_TERMS: Record<Section, string> = {
   General: 'phone model models limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary long chat switching agents ai summary tokens',
@@ -234,6 +236,18 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
     source.command({ type: 'discord_settings' }, 'discord_settings')
       .then((r) => { if (live) setStatus((prev) => ({ ...prev, Discord: (r as { token_saved?: boolean }).token_saved ? 'Connected' : 'Not connected' })); })
       .catch(() => undefined);
+    // The phone has no desktop settings API: the desktop says which integrations are connected.
+    if (source.kind === 'account') {
+      source.command({ type: 'integrations' }, 'integrations')
+        .then((r) => {
+          const connected = (r as { connected?: Record<string, boolean> }).connected;
+          if (!live || !connected) return;
+          const next: Partial<Record<Section, string>> = {};
+          for (const [s, id] of Object.entries(PHONE_INTEGRATIONS) as [Section, string][]) if (id in connected) next[s] = connected[id] ? 'Connected' : 'Not connected';
+          setStatus((prev) => ({ ...prev, ...next }));
+        })
+        .catch(() => undefined);
+    }
     return () => { live = false; };
   }, [source, section]);
   const setLinearConnected = (connected: boolean) => {
@@ -406,7 +420,11 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
           {section === 'Plugins' && <PluginsPanel source={source} />}
           {section === 'Discord' && <><DiscordSettings source={source} /><AgentToolsRow source={source} provider="discord" name="Discord" /></>}
           {section === 'Notifications' && <Notifications source={source} />}
-          {['Security', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord', 'Machines'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
+          {remote && PHONE_INTEGRATIONS[section] && <>
+            <p className="set-desc">{integrations[section] === 'Connected' ? `${section} is connected on your desktop.` : integrations[section] === 'Not connected' ? `${section} is not connected on your desktop.` : `Could not read whether ${section} is connected on your desktop.`} To sign in or change it, open Noyce on your desktop, then Settings, {section}.</p>
+            <AgentToolsRow source={source} provider={PHONE_INTEGRATIONS[section]!} name={section} />
+          </>}
+          {(remote && PHONE_INTEGRATIONS[section]) || ['Security', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord', 'Machines'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
           ) : (
             <>

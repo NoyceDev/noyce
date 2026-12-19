@@ -2686,6 +2686,7 @@ async fn dispatch_request(
         Some("agent_tool_policy" | "agent_tool_policy_set") => {
             crate::integration_tools::remote_command(db, &request).await
         }
+        Some("integrations") => crate::integration_tools::connected_command(db, &request).await,
         Some("dictation_status" | "dictation_configure" | "dictation_transcribe") => {
             crate::dictation::remote_command(db, &request).await
         }

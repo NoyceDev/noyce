@@ -1578,3 +1578,48 @@ fn a_failed_save_never_turns_a_lapsed_allow_into_a_full_one() {
     assert!(set_policy(&db, "work", Tool::Github, Policy::Off).is_err());
     assert_eq!(policies(&db, "work")["github"], Policy::Ask);
 }
+
+#[tokio::test]
+async fn a_phone_sees_which_integrations_are_connected_for_the_profile() {
+    let (db, _, profile) = setup("phone-integrations");
+    {
+        let guard = db.lock().await;
+        connections::connect_for_test(&guard, &profile, Provider::Github, "t", "octo", None);
+        connections::connect_for_test(&guard, &profile, Provider::Jira, "t", "octo", None);
+    }
+    for key in [crate::slack::SLACK_SECRET_KEY, "linear_api_key"] {
+        crate::profiles::save_profile_secret_with(
+            crate::profiles::integration_secrets(),
+            &profile,
+            key,
+            "saved",
+        )
+        .expect("secret");
+    }
+    let reply = connected_command(
+        &db,
+        &json!({"type": "integrations", "profile_id": profile.as_str()}),
+    )
+    .await;
+    assert_eq!(reply["type"], "integrations", "{reply}");
+    let connected = &reply["connected"];
+    for on in ["github", "jira", "slack", "linear"] {
+        assert_eq!(connected[on], true, "{on}: {reply}");
+    }
+    for off in ["gitlab", "bitbucket"] {
+        assert_eq!(connected[off], false, "{off}: {reply}");
+    }
+    let other = connected_command(
+        &db,
+        &json!({"type": "integrations", "profile_id": format!("{profile}-b")}),
+    )
+    .await;
+    assert!(
+        other["connected"]
+            .as_object()
+            .expect("map")
+            .values()
+            .all(|on| on == false),
+        "{other}"
+    );
+}
