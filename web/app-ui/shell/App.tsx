@@ -1095,7 +1095,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             onRemoteToggleUpdated={setRemoteToggle}
           />
         )}
-        {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}
+        {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} onOpenLimitsSettings={source.kind === 'local' ? () => openSettings('Agents') : undefined} />}
         {route.view === 'automations' && <Automations source={source} />}
         {route.view === 'running' && <Running source={source} onOpenChat={(id) => go('chat', id)} />}
         {route.view === 'browser' && (

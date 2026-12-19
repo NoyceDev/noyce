@@ -216,6 +216,8 @@ export type RawProvider = {
   windows: RawWindow[];
   headline_window: number | null;
   enable_hint: string | null;
+  /** Set when exact limits are off and turning them on is the way to get a reading. */
+  enable_command?: string | null;
   account?: string;
   origins?: string[];
   auth_state?: 'expired' | 'auth_required' | null;
@@ -300,9 +302,7 @@ export function limitsFromViews(rows: RawProvider[]): ProviderLimits[] {
         ? 'Auth required'
         : windows.length
           ? null
-          : p.enable_hint
-            ? 'Limits are off'
-            : 'No reading yet';
+          : p.enable_hint || 'No reading yet';
     return {
       provider: p.provider,
       name: p.display_name,
@@ -315,6 +315,7 @@ export function limitsFromViews(rows: RawProvider[]): ProviderLimits[] {
       ...(authState ? { authState } : {}),
       ...(p.source_issue ? { sourceIssue: p.source_issue } : {}),
       ...(typeof p.enabled === 'boolean' ? { enabled: p.enabled } : {}),
+      ...(!authState && !windows.length && p.enable_command ? { limitsOff: true } : {}),
     };
   });
 }

@@ -171,8 +171,10 @@ export interface ProviderLimits {
   plan: string | null;
   headline: LimitWindow | null;
   windows: LimitWindow[];
-  /** Plain reason when limits are not tracked, e.g. "Limits are off". */
+  /** Plain reason when limits are not tracked, e.g. "Limits are off for Antigravity.". */
   note: string | null;
+  /** No reading because exact limits are off for this provider; Settings turns them on. */
+  limitsOff?: boolean;
   /** Account label, set only when the provider has more than one signed-in account. */
   account?: string;
   /** Quota origins this card covers: "" for this computer, "wsl:<distro>" for a distro. */
