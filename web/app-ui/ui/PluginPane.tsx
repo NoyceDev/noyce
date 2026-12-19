@@ -105,10 +105,11 @@ export function PluginPrompts({ prompts, onSend, sending = false }: { prompts: {
   if (prompts.length === 0) return null;
   return (
     <span className="plugin-prompts" style={{ position: 'relative' }} ref={wrap}>
-      <button type="button" className="btn" aria-haspopup="menu" aria-expanded={open} disabled={sending} onClick={() => setOpen(!open)}>{sending ? 'Sending...' : 'Prompts'}</button>
+      {/* Busy, not disabled: focus comes back to it after a pick, and a disabled button cannot take it. */}
+      <button type="button" className="btn" aria-haspopup="menu" aria-expanded={open} aria-disabled={sending || undefined} onClick={() => { if (!sending) setOpen(!open); }}>{sending ? 'Sending...' : 'Prompts'}</button>
       {open && !sending && (
         <div className="menu" role="menu" aria-label="Plugin prompts" style={{ position: 'absolute', bottom: '100%', right: 0, width: 320, zIndex: 20 }}
-          onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); else onMenuKey(e); }}>
+          onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); else onMenuKey(e, () => setOpen(false)); }}>
           {prompts.map((p) => (
             <button key={`${p.plugin}:${p.name}`} type="button" role="menuitem" className="menu-item" title={p.prompt} onClick={() => { setOpen(false); onSend(p.prompt); }}>
               <span className="grow ellipsis">/{p.name}</span><span className="sub ellipsis">{p.description}</span>

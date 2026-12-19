@@ -915,7 +915,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       <div className="browser-tools">
         <button type="button" className="icon-btn browser-tools-btn" aria-haspopup="menu" aria-expanded={menu} aria-label="Browser tools" title="Browser tools" onClick={() => setMenu(!menu)}>
           <Icon name="more" size={15} />{tools.activeDownloads > 0 && <span className="browser-badge" aria-label={`${tools.activeDownloads} downloading`}>{tools.activeDownloads}</span>}</button>
-        {menu && <div ref={menuRef} className="menu browser-menu" role="menu" aria-label="Browser tools" onKeyDown={(event) => { if (event.key === 'Escape') setMenu(false); else onMenuKey(event); }}>
+        {menu && <div ref={menuRef} className="menu browser-menu" role="menu" aria-label="Browser tools" onKeyDown={(event) => { if (event.key === 'Escape') setMenu(false); else onMenuKey(event, () => setMenu(false)); }}>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.find} title={desktopOnly('Find in page')} onClick={run(openFind)}><span className="grow">Find in page</span><span className="sub small">Ctrl+F</span></button>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.zoom} title={desktopOnly('Zoom')} onClick={run(() => zoom('in'))}><span className="grow">Zoom in</span><span className="sub small">Ctrl +</span></button>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.zoom} onClick={run(() => zoom('out'))}><span className="grow">Zoom out</span><span className="sub small">Ctrl -</span></button>

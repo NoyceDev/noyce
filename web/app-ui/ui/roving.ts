@@ -36,9 +36,16 @@ export function onRovingKey(event: React.KeyboardEvent<HTMLElement>, select: (in
 
 /**
  * Key handler for a `[role=menu]`: Up and Down move focus between its items (wrapping), Home and
- * End jump to the ends. Unlike a radio group, focus never chooses; Enter or Space does.
+ * End jump to the ends. Unlike a radio group, focus never chooses; Enter or Space does. Given
+ * `close`, Tab closes the menu and gives focus back to its button (the open `aria-haspopup="menu"`
+ * button beside it), so Tab moves on from there, as in the composer's menus.
  */
-export function onMenuKey(event: React.KeyboardEvent<HTMLElement>): void {
+export function onMenuKey(event: React.KeyboardEvent<HTMLElement>, close?: () => void): void {
+  if (event.key === 'Tab' && close) {
+    event.currentTarget.parentElement?.querySelector<HTMLElement>('[aria-haspopup="menu"][aria-expanded="true"]')?.focus();
+    close();
+    return;
+  }
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
   const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role^="menuitem"]:not([disabled])')];
   const next = rovingIndex(event.key, Math.max(items.indexOf(document.activeElement as HTMLElement), 0), items.length);

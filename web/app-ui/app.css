@@ -369,7 +369,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, white); }
 .btn.outline { border: 1px solid var(--line-strong); }
 .btn.lg { padding: 0 var(--s4); }
-.btn:disabled { opacity: 0.45; cursor: default; }
+.btn:disabled, .btn[aria-disabled='true'] { opacity: 0.45; cursor: default; }
 .btn.primary:disabled, .btn.primary[aria-disabled='true'] { background: var(--selected); color: var(--muted); opacity: 1; box-shadow: inset 0 0 0 1px var(--line-strong); }
 
 /* Sidebar */

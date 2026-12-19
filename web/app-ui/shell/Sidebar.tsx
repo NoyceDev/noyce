@@ -225,7 +225,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
                   </span>
                 )}
                 {menuFor === g.key && owner && (
-                  <div className="menu folder-menu" role="menu" aria-label={`More for ${name}`} style={{ right: 4, top: 34, minWidth: 220 }} onKeyDown={onMenuKey}>
+                  <div className="menu folder-menu" role="menu" aria-label={`More for ${name}`} style={{ right: 4, top: 34, minWidth: 220 }} onKeyDown={(e) => onMenuKey(e, () => setMenuFor(null))}>
                     <button type="button" role="menuitem" className="menu-item" onClick={() => { setMenuFor(null); openProjectTrust(trustFolder(owner), owner.name); }}>
                       <Icon name="shield" size={15} /><span className="grow">Project trust...</span>
                     </button>

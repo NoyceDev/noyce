@@ -89,7 +89,7 @@ export function ProfileSwitcher({
         <Icon name="chevronDown" size={12} />
       </button>
       {open && (
-        <div className="menu profile-popover" role="menu" aria-label="Switch profile" onKeyDown={onMenuKey}>
+        <div className="menu profile-popover" role="menu" aria-label="Switch profile" onKeyDown={(e) => onMenuKey(e, () => onOpenChange(false))}>
           <div className="label">Profiles</div>
           {profiles.map((p) => {
             const isCurrent = p.id === active.id;
