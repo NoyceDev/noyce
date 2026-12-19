@@ -436,28 +436,28 @@ fn inspect_with_containers(
         complete &= monitor.tasks().len() < 256;
         let mut tasks = monitor.at(&now);
         let tasks_notice = if !noyce_core::running::tracks_jobs(&input.agent) {
-            Some("Background task status unknown: this agent has no verified job lifecycle schema.")
+            Some("Noyce cannot see this agent's background tasks.")
         } else if let Some(gap) = noyce_core::running::lifecycle_gap(&input.agent)
             && tasks.iter().any(|task| task.state == "unknown")
         {
             Some(gap)
         } else if !complete {
             Some(
-                "Background task status may be incomplete: no full readable ingested log is available. Missing jobs remain unknown.",
+                "Some background tasks may be missing: Noyce could not read this chat's whole log.",
             )
         } else if tasks.is_empty() {
-            Some("No recent explicit background task records. Unreported jobs remain unknown.")
+            Some("No background tasks reported. A task the agent did not report is not shown.")
         } else {
             None
         };
         let mut roots = HashSet::new();
         let mut process_notice = Some(
-            "Process ownership unknown: this chat has no live Noyce-owned native process. External, detached and remote-host processes cannot be attributed.",
+            "Processes not shown: Noyce did not start this chat's agent process here, so it cannot tell which processes belong to it.",
         );
         if let Some(host) = &input.host {
             if noyce_platform::wsl::is_wsl_path(Path::new(&host.repo_path)) {
                 process_notice = Some(
-                    "WSL process ownership unknown from Windows. Check ps and ss -ltnp inside the distribution.",
+                    "Processes in WSL are not shown from Windows. Run ps and ss -ltnp inside the distribution.",
                 );
             } else if let Ok(start) = chrono::DateTime::parse_from_rfc3339(&host.started_at) {
                 let candidate = HashSet::from([host.child_pid]);

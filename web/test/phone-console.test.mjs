@@ -20,3 +20,16 @@ test('the phone tabs hide while the composer has focus', () => {
   const phone = css.slice(css.indexOf(".tabs[data-in-chat='true'] { display: none; }"));
   assert.match(phone, /^[^@]*\.app:has\(\.composer:focus-within\) > \.tabs \{ display: none; \}/);
 });
+
+// Live test: the phone's Running page said "No running work observed. Background jobs without
+// lifecycle evidence remain unknown." while chats ran: the chats were not shared with Remote, so the
+// daemon left them out, and the words explained neither.
+test('the Running page speaks plainly and says why a phone may list no chats', () => {
+  const page = src('ui/Running.tsx');
+  assert.match(page, /source\.kind === 'account' \? 'No running chats shared with Remote\./);
+  const daemon = readFileSync(new URL('../../crates/daemon/src/running.rs', import.meta.url), 'utf8');
+  const shown = [...`${page}\n${daemon}`.matchAll(/"([^"\n]{20,})"|'([^'\n]{20,})'/g)].map((m) => m[1] ?? m[2]);
+  for (const jargon of [/lifecycle/i, /remain unknown/i, /attributed/i, /ingested/i, /observed\./i]) {
+    assert.deepEqual(shown.filter((text) => jargon.test(text)), [], String(jargon));
+  }
+});
