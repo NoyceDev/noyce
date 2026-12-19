@@ -15,7 +15,16 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 const RECHECK: Duration = Duration::from_secs(60);
 
-/// Parses `reg query HKCU\...\Lxss /s` output into distro names (registry order).
+/// Docker Desktop's own distros (`docker-desktop`, `docker-desktop-data`): they hold its engine,
+/// not a user's projects, so no picker lists them.
+fn docker_internal(name: &str) -> bool {
+    ["docker-desktop", "docker-desktop-data"]
+        .iter()
+        .any(|d| name.eq_ignore_ascii_case(d))
+}
+
+/// Parses `reg query HKCU\...\Lxss /s` output into distro names (registry order), leaving out
+/// Docker Desktop's own distros.
 #[must_use]
 pub fn parse_lxss_registry(output: &str) -> Vec<String> {
     let mut names = Vec::new();
@@ -23,7 +32,7 @@ pub fn parse_lxss_registry(output: &str) -> Vec<String> {
         let mut cols = line.split_whitespace();
         if cols.next() == Some("DistributionName") && cols.next() == Some("REG_SZ") {
             let name = cols.collect::<Vec<_>>().join(" ");
-            if !name.is_empty() && !names.contains(&name) {
+            if !name.is_empty() && !docker_internal(&name) && !names.contains(&name) {
                 names.push(name);
             }
         }
@@ -913,6 +922,17 @@ mod tests {
     fn parses_registry_distros() {
         assert_eq!(parse_lxss_registry(REG), vec!["Ubuntu-22.04", "Debian"]);
         assert!(parse_lxss_registry("").is_empty());
+    }
+
+    #[test]
+    fn registry_skips_docker_desktop_distros() {
+        let reg = format!(
+            "{REG}    DistributionName    REG_SZ    docker-desktop\r\n    DistributionName    REG_SZ    docker-desktop-data\r\n    DistributionName    REG_SZ    docker-desktop-dev\r\n"
+        );
+        assert_eq!(
+            parse_lxss_registry(&reg),
+            vec!["Ubuntu-22.04", "Debian", "docker-desktop-dev"]
+        );
     }
 
     #[test]
