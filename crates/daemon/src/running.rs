@@ -41,44 +41,90 @@ fn read_jobs(path: &Path, agent: &str, monitor: &mut TaskMonitor) -> std::io::Re
     Ok(complete)
 }
 
-/// The ingested files that can hold job records: JSONL logs, never Antigravity's trajectory
-/// databases, newest two.
-fn job_logs(paths: Vec<String>) -> Vec<String> {
-    paths
-        .into_iter()
-        .filter(|path| path.to_ascii_lowercase().ends_with(".jsonl"))
-        .take(2)
-        .collect()
+/// One ingested log a chat's jobs are read from: its path, the size Noyce ingested and when it
+/// last read it, so an unchanged log is not read again and a quiet one is known without a stat.
+#[derive(Clone)]
+struct JobSource {
+    path: String,
+    size: i64,
+    written: String,
 }
+
+/// The newest ingested files that can hold job records: JSONL logs, never Antigravity's
+/// trajectory databases.
+fn job_logs(mut found: Vec<JobSource>) -> Vec<JobSource> {
+    found.retain(|source| source.path.to_ascii_lowercase().ends_with(".jsonl"));
+    found.sort_by(|a, b| b.written.cmp(&a.written));
+    let mut seen = HashSet::new();
+    found.retain(|source| seen.insert(source.path.clone()));
+    found.truncate(MAX_SOURCES);
+    found
+}
+
+/// Logs read per chat: its own and its subagents' newest.
+const MAX_SOURCES: usize = 8;
+/// A chat thinking or in a tool whose last event is this recent works on a turn now.
+const BUSY_SECS: i64 = 600;
 
 struct ChatInput {
     id: String,
     agent: String,
     title: Option<String>,
     host: Option<noyce_pty::SessionRecord>,
-    sources: Vec<String>,
+    sources: Vec<JobSource>,
+    /// Working on a turn now.
+    busy: bool,
+    /// Where it runs: `computer`, `wsl:<distro>` or `ssh:<machine id>`, and that place's name.
+    place: (String, String),
 }
 
+/// The chats Running looks at. A full read takes the chats with log activity in the last
+/// [`noyce_core::running::QUIET_LOG_SECS`] and the chats Noyce hosts now, never every chat ever
+/// recorded: an older log can only hold jobs that no longer count as running, and reading
+/// hundreds of logs (over WSL's file share, slowly) held the page for seconds. A subagent is
+/// folded into the chat that started it, whose row lists its jobs.
 fn inputs(
     db: &Database,
     requested: Option<&str>,
     hosted: &[noyce_pty::SessionRecord],
 ) -> Result<Vec<ChatInput>, noyce_store::Error> {
-    let sessions = db.list_active_sessions(200)?;
-    let ids: Vec<String> = if let Some(id) = requested {
-        vec![id.to_owned()]
+    use noyce_core::SessionState;
+    let now = chrono::Utc::now();
+    // (chat id, busy, the member whose logs it reads)
+    let ids: Vec<(String, bool, String)> = if let Some(id) = requested {
+        vec![(id.to_owned(), false, id.to_owned())]
     } else {
-        sessions
-            .iter()
-            .map(|s| s.id.clone())
-            .chain(hosted.iter().map(|h| h.session_id.clone()))
+        let since = now - chrono::Duration::seconds(noyce_core::running::QUIET_LOG_SECS);
+        db.list_binding_candidates(&[], &[], Some(since))?
+            .into_iter()
+            .map(|s| {
+                let busy = matches!(
+                    s.state,
+                    SessionState::Thinking | SessionState::Tool | SessionState::AwaitingApproval
+                ) && (now - s.last_event_at).num_seconds() <= BUSY_SECS;
+                (
+                    s.parent_session_id.unwrap_or_else(|| s.id.clone()),
+                    busy,
+                    s.id,
+                )
+            })
+            .chain(
+                hosted
+                    .iter()
+                    .map(|h| (h.session_id.clone(), false, h.session_id.clone())),
+            )
             .collect()
     };
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for id in ids {
+    let remote = crate::ssh_remote::load_sessions(db);
+    let mut out: Vec<ChatInput> = Vec::new();
+    let mut members: Vec<Vec<String>> = Vec::new();
+    for (id, busy, member) in ids {
         let root = db.conversation_id(&id)?;
-        if !seen.insert(root.clone()) {
+        if let Some(index) = out.iter().position(|chat| chat.id == root) {
+            out[index].busy |= busy;
+            if !members[index].contains(&member) {
+                members[index].push(member);
+            }
             continue;
         }
         let target = db.conversation_target(&root)?;
@@ -97,9 +143,13 @@ fn inputs(
                 .find(|h| h.native_id.as_deref() == Some(native.as_str()))
                 .cloned();
         }
-        let agent = native
-            .split_once(':')
-            .map(|(agent, _)| agent.to_owned())
+        let ssh = remote
+            .iter()
+            .find(|s| s.session_id == host_id || s.session_id == root);
+        // A chat over SSH runs its agent through a terminal here: name the agent it runs.
+        let agent = ssh
+            .map(|s| noyce_core::canonical_agent(&s.agent).to_owned())
+            .or_else(|| native.split_once(':').map(|(agent, _)| agent.to_owned()))
             .or_else(|| {
                 host.as_ref()
                     .map(|h| noyce_core::canonical_agent(&h.agent).to_owned())
@@ -111,23 +161,101 @@ fn inputs(
                     .map(|l| noyce_core::canonical_agent(&l.agent).to_owned())
             })
             .unwrap_or_else(|| "unknown".into());
-        let sources = if noyce_core::running::tracks_jobs(&agent) {
-            let raw = native
-                .split_once(':')
-                .map_or(native.as_str(), |(_, raw)| raw);
-            job_logs(db.source_files_naming(raw, 4)?)
-        } else {
-            vec![]
+        let place = match ssh {
+            Some(s) => {
+                let name = crate::ssh::load_targets(db)
+                    .into_iter()
+                    .find(|t| t.id == s.target_id)
+                    .map_or_else(|| s.target_id.clone(), |t| crate::ssh::machine_name(&t));
+                (format!("ssh:{}", s.target_id), name)
+            }
+            None => ("computer".into(), String::new()),
         };
         out.push(ChatInput {
             title: crate::conversation_title(db, &root),
             id: root,
             agent,
             host,
-            sources,
+            sources: Vec::new(),
+            busy,
+            place,
         });
+        members.push(vec![native, member]);
+    }
+    for (chat, members) in out.iter_mut().zip(members) {
+        if noyce_core::running::tracks_jobs(&chat.agent) {
+            let mut found = Vec::new();
+            for member in &members {
+                let raw = member
+                    .split_once(':')
+                    .map_or(member.as_str(), |(_, raw)| raw);
+                found.extend(
+                    db.source_file_states_naming(raw, MAX_SOURCES)?
+                        .into_iter()
+                        .map(|(path, size, written)| JobSource {
+                            path,
+                            size,
+                            written,
+                        }),
+                );
+            }
+            chat.sources = job_logs(found);
+        }
+        if chat.place.0 == "computer" {
+            let wsl = chat
+                .host
+                .as_ref()
+                .map(|h| h.repo_path.clone())
+                .into_iter()
+                .chain(chat.sources.iter().map(|s| s.path.clone()))
+                .find_map(|path| noyce_core::wsl::distro_of(&path).map(str::to_owned));
+            if let Some(distro) = wsl {
+                chat.place = (format!("wsl:{distro}"), distro);
+            }
+        }
     }
     Ok(out)
+}
+
+/// Each log's jobs, kept between reads until Noyce ingests more of it.
+type JobRead = (String, i64, TaskMonitor, bool);
+static JOB_READS: std::sync::Mutex<Vec<JobRead>> = std::sync::Mutex::new(Vec::new());
+const CACHED_LOGS: usize = 256;
+
+/// The jobs in `source`, read again only when Noyce has ingested more of it since the last read.
+fn read_cached(source: &JobSource, agent: &str) -> (TaskMonitor, bool) {
+    if let Ok(reads) = JOB_READS.lock()
+        && let Some((_, _, monitor, complete)) = reads
+            .iter()
+            .find(|(path, size, ..)| path == &source.path && *size == source.size)
+    {
+        return (monitor.clone(), *complete);
+    }
+    let mut monitor = TaskMonitor::default();
+    let complete = read_jobs(Path::new(&source.path), agent, &mut monitor).unwrap_or(false);
+    if let Ok(mut reads) = JOB_READS.lock() {
+        reads.retain(|(path, ..)| path != &source.path);
+        if reads.len() >= CACHED_LOGS {
+            reads.remove(0);
+        }
+        reads.push((source.path.clone(), source.size, monitor.clone(), complete));
+    }
+    (monitor, complete)
+}
+
+/// A chat's jobs across its logs at `now`, and whether every log was read whole. A job in a log
+/// quiet for long no longer counts as running.
+fn chat_tasks(input: &ChatInput, now: &str) -> (Vec<noyce_core::running::BackgroundTask>, bool) {
+    let mut tasks = Vec::new();
+    let mut complete = !input.sources.is_empty();
+    for source in &input.sources {
+        let (monitor, read) = read_cached(source, &input.agent);
+        complete &= read && monitor.tasks().len() < 256;
+        let mut found = monitor.at(now);
+        noyce_core::running::settle_quiet_log(&mut found, &source.written, now);
+        tasks.extend(found);
+    }
+    (tasks, complete)
 }
 
 /// Folders the user's projects live in: project roots and chat folders, never a home or drive
@@ -174,17 +302,26 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
         .and_then(Value::as_str)
         .map(str::to_owned);
     let all = requested.is_none();
-    let include_containers = all
-        || request
-            .get("include_containers")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+    // The page asks for chats and for containers in two reads, so chats never wait on Docker,
+    // kubectl or WSL; a read that names neither gets both, as older consoles expect.
+    let include_containers = request
+        .get("include_containers")
+        .and_then(Value::as_bool)
+        .unwrap_or(all);
+    let include_chats = request
+        .get("chats")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
 
-    let hosted = match tokio::task::spawn_blocking(noyce_pty::list_active_sessions).await {
-        Ok(hosted) => hosted,
-        Err(_) => {
-            return json!({"type":"error","message":"Running status unavailable. Refresh to retry."});
+    let hosted = if include_chats {
+        match tokio::task::spawn_blocking(noyce_pty::list_active_sessions).await {
+            Ok(hosted) => hosted,
+            Err(_) => {
+                return json!({"type":"error","message":"Running status unavailable. Refresh to retry."});
+            }
         }
+    } else {
+        Vec::new()
     };
     let result = crate::reads::read(
         db,
@@ -194,7 +331,12 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
             } else {
                 None
             };
-            Ok((inputs(db, requested.as_deref(), &hosted)?, places))
+            let chats = if include_chats {
+                inputs(db, requested.as_deref(), &hosted)?
+            } else {
+                Vec::new()
+            };
+            Ok((chats, places))
         },
     )
     .await;
@@ -212,8 +354,14 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
     if folders.is_some() {
         refresh_machines(&machines);
     }
-    let here =
-        tokio::task::spawn_blocking(move || inspect_with_containers(inputs, all, folders)).await;
+    let here = tokio::task::spawn_blocking(move || {
+        let mut out = inspect_with_containers(inputs, all, folders);
+        if !include_chats && let Some(fields) = out.as_object_mut() {
+            fields.remove("chats");
+        }
+        out
+    })
+    .await;
     let mut out = here.unwrap_or_else(
         |_| json!({"type":"error","message":"Running inspection stopped. Refresh to retry."}),
     );
@@ -422,19 +570,20 @@ fn inspect_with_containers(
     folders: Option<Vec<String>>,
 ) -> Value {
     let now = chrono::Utc::now().to_rfc3339();
-    let (snapshot, ports_available) = match listening_ports::snapshot() {
-        Ok(snapshot) => (snapshot, true),
-        Err(_) => (listening_ports::process_snapshot(), false),
+    let (snapshot, ports_available) = if inputs.is_empty() {
+        (
+            listening_ports::Snapshot::from_entries(Vec::new(), Vec::new()),
+            true,
+        )
+    } else {
+        match listening_ports::snapshot() {
+            Ok(snapshot) => (snapshot, true),
+            Err(_) => (listening_ports::process_snapshot(), false),
+        }
     };
     let mut chats = Vec::new();
     for input in inputs {
-        let mut monitor = TaskMonitor::default();
-        let mut complete = !input.sources.is_empty();
-        for source in &input.sources {
-            complete &= read_jobs(Path::new(source), &input.agent, &mut monitor).unwrap_or(false);
-        }
-        complete &= monitor.tasks().len() < 256;
-        let mut tasks = monitor.at(&now);
+        let (mut tasks, complete) = chat_tasks(&input, &now);
         let tasks_notice = if !noyce_core::running::tracks_jobs(&input.agent) {
             Some("Noyce cannot see this agent's background tasks.")
         } else if let Some(gap) = noyce_core::running::lifecycle_gap(&input.agent)
@@ -504,10 +653,15 @@ fn inspect_with_containers(
             .into_iter()
             .map(|(pid, address)| json!({"pid":pid,"address":address}))
             .collect();
-        if all && processes.is_empty() && tasks.is_empty() {
+        // The full page lists what runs now: a chat working on a turn, one with a job running,
+        // or one whose processes listen on a port. Finished jobs stay in a listed chat's details.
+        let running = tasks.iter().any(|task| task.state == "running");
+        if all && !input.busy && !running && ports.is_empty() {
             continue;
         }
-        chats.push(json!({"session_id":input.id,"agent":input.agent,"title":input.title,"tasks":tasks,"tasks_notice":tasks_notice,
+        let (place, place_name) = input.place;
+        chats.push(json!({"session_id":input.id,"agent":input.agent,"title":input.title,"busy":input.busy,
+            "place":place,"place_name":place_name,"tasks":tasks,"tasks_notice":tasks_notice,
             "processes":processes,"ports":ports,"process_notice":process_notice,"attribution_trust":"estimated","observed_at":now}));
     }
     let mut out = json!({"type":"running","chats":chats,"observed_at":now});
@@ -663,7 +817,7 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
             for input in inputs {
                 let mut monitor = TaskMonitor::default();
                 for source in &input.sources {
-                    let path = Path::new(source);
+                    let path = Path::new(&source.path);
                     // Notification freshness is two minutes; cold logs cannot add eligible evidence.
                     let fresh = path
                         .metadata()
@@ -691,6 +845,15 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A log as Noyce ingested it just now.
+    fn log(path: &Path) -> JobSource {
+        JobSource {
+            path: path.to_string_lossy().into_owned(),
+            size: std::fs::metadata(path).map_or(0, |m| i64::try_from(m.len()).unwrap_or(0)),
+            written: chrono::Utc::now().to_rfc3339(),
+        }
+    }
     #[test]
     fn native_owned_process_and_listener_are_visible_without_host_secrets() {
         let pid = std::process::id();
@@ -710,6 +873,8 @@ mod tests {
             agent: "codex".into(),
             title: None,
             sources: vec![],
+            busy: false,
+            place: ("computer".into(), String::new()),
             host: Some(noyce_pty::SessionRecord {
                 session_id: "owned-fixture".into(),
                 agent: "codex".into(),
@@ -789,7 +954,9 @@ mod tests {
             id: "antigravity-fixture".into(),
             agent: "antigravity".into(),
             title: None,
-            sources: vec![transcript.to_string_lossy().into_owned()],
+            sources: vec![log(&transcript)],
+            busy: false,
+            place: ("computer".into(), String::new()),
             host: Some(noyce_pty::SessionRecord {
                 session_id: "antigravity-fixture".into(),
                 agent: "antigravity".into(),
@@ -851,14 +1018,24 @@ mod tests {
     /// Issue: only Claude chats had their logs read, so other agents never showed a job.
     #[test]
     fn codex_and_antigravity_chats_show_jobs_from_their_logs() {
+        let at = |path: &str, written: &str| JobSource {
+            path: path.into(),
+            size: 1,
+            written: written.into(),
+        };
+        let picked: Vec<String> = job_logs(vec![
+            at("/a/trajectory.db", "4"),
+            at("/c/old.jsonl", "1"),
+            at("/a/transcript.JSONL", "3"),
+            at("/b/rollout.jsonl", "2"),
+            at("/b/rollout.jsonl", "2"),
+        ])
+        .into_iter()
+        .map(|s| s.path)
+        .collect();
         assert_eq!(
-            job_logs(vec![
-                "/a/trajectory.db".into(),
-                "/a/transcript.JSONL".into(),
-                "/b/rollout.jsonl".into(),
-                "/c/old.jsonl".into(),
-            ]),
-            ["/a/transcript.JSONL", "/b/rollout.jsonl"]
+            picked,
+            ["/a/transcript.JSONL", "/b/rollout.jsonl", "/c/old.jsonl"]
         );
         let dir = tempfile::tempdir().unwrap();
         let now = chrono::Utc::now();
@@ -875,7 +1052,9 @@ mod tests {
             agent: agent.into(),
             title: Some(format!("{agent} dev server")),
             host: None,
-            sources: vec![path.to_string_lossy().into_owned()],
+            sources: vec![log(path)],
+            busy: false,
+            place: ("computer".into(), String::new()),
         };
         let reply = inspect(
             vec![chat("codex", &rollout), chat("antigravity", &transcript)],
@@ -1044,6 +1223,120 @@ echo '{"kind":"List","items":[{"metadata":{"name":"api-1","namespace":"shop"},"s
         assert_eq!(args.trim(), "stop --time 10 5e6f7a8b9c0d");
     }
 
+    /// Issue: the page read every one of the last 200 chats' logs (over WSL's file share on the
+    /// owner's PC, about 8 s), listed chats with nothing running, and listed each subagent as a
+    /// chat of its own beside its parent. Now only recent chats are read, a subagent's jobs show
+    /// under its parent, and a chat shows only while something of it runs.
+    #[test]
+    fn running_lists_recent_chats_that_run_with_subagents_under_their_parent() {
+        use noyce_core::{AgentId, Project, Session, SessionState, Surface};
+        let dir = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now();
+        let at = |minutes: i64| now - chrono::Duration::minutes(minutes);
+        let job = |id: &str, minutes: i64| json!({"timestamp":at(minutes).to_rfc3339(),"toolUseResult":{"isAsync":true,"backgroundTaskId":id,"description":format!("job {id}")}});
+        let done = |id: &str, minutes: i64| json!({"timestamp":at(minutes).to_rfc3339(),"type":"user","message":{"content":format!("<task-notification><task-id>{id}</task-id><status>completed</status></task-notification>")}});
+        let parent = "11111111-aaaa-4aaa-8aaa-111111111111";
+        let logs = [
+            // The parent's own log: one job done, none running.
+            (
+                format!("{parent}.jsonl"),
+                vec![job("pdone", 30), done("pdone", 20)],
+                5,
+            ),
+            // Its subagent's log, under the parent's folder: a job still running.
+            (
+                format!("{parent}/subagents/agent-a1b2c3d4e5.jsonl"),
+                vec![job("subjob", 10)],
+                5,
+            ),
+            // A chat with only finished work.
+            (
+                "22222222-bbbb-4bbb-8bbb-222222222222.jsonl".into(),
+                vec![job("odone", 40), done("odone", 30)],
+                5,
+            ),
+            // A chat whose log went quiet hours ago: its job no longer counts as running.
+            (
+                "33333333-cccc-4ccc-8ccc-333333333333.jsonl".into(),
+                vec![job("stale", 150)],
+                150,
+            ),
+        ];
+        let mut db = Database::open_in_memory().unwrap();
+        let project = Project::from_origin(None, "/w", None);
+        let session = |id: &str, parent: Option<&str>, minutes: i64| Session {
+            id: format!("claude-code:{id}"),
+            agent: AgentId::ClaudeCode,
+            surface: Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: parent.map(|p| format!("claude-code:{p}")),
+            model: None,
+            title: Some(id.into()),
+            state: SessionState::Idle,
+            pid: None,
+            started_at: at(minutes),
+            last_event_at: at(minutes),
+        };
+        let sessions = [
+            session(parent, None, 5),
+            session("agent-a1b2c3d4e5", Some(parent), 5),
+            session("22222222-bbbb-4bbb-8bbb-222222222222", None, 5),
+            session("33333333-cccc-4ccc-8ccc-333333333333", None, 150),
+        ];
+        for (name, rows, minutes) in &logs {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+            std::fs::write(&path, &text).unwrap();
+            db.commit_batch(
+                std::slice::from_ref(&project),
+                &sessions,
+                &[],
+                &[],
+                &[],
+                &noyce_store::SourceCheckpoint {
+                    file_path: path.to_string_lossy().into_owned(),
+                    last_read_offset: text.len() as u64,
+                    file_size: text.len() as u64,
+                    fingerprint: name.clone(),
+                    last_ingested_at: at(*minutes),
+                },
+            )
+            .unwrap();
+        }
+        let chats = inputs(&db, None, &[]).unwrap();
+        let ids: Vec<&str> = chats.iter().map(|c| c.id.as_str()).collect();
+        // Neither the subagent nor a chat quiet for hours is a chat of its own.
+        assert_eq!(chats.len(), 2, "{ids:?}");
+        assert!(
+            !ids.iter()
+                .any(|id| id.contains("agent-") || id.contains("33333333"))
+        );
+        let reply = inspect(chats, true);
+        let listed = reply["chats"].as_array().unwrap();
+        assert_eq!(listed.len(), 1, "{reply}");
+        assert_eq!(listed[0]["session_id"], format!("claude-code:{parent}"));
+        let tasks = listed[0]["tasks"].as_array().unwrap();
+        let state = |id: &str| {
+            tasks
+                .iter()
+                .find(|t| t["id"] == id)
+                .map(|t| t["state"].clone())
+        };
+        assert_eq!(state("subjob"), Some(json!("running")));
+        // Finished work stays in the listed chat's details.
+        assert_eq!(state("pdone"), Some(json!("completed")));
+        // A single chat's read still shows a quiet log's job, as unknown, never as running.
+        let quiet = inputs(
+            &db,
+            Some("claude-code:33333333-cccc-4ccc-8ccc-333333333333"),
+            &[],
+        )
+        .unwrap();
+        let reply = inspect(quiet, false);
+        assert_eq!(reply["chats"][0]["tasks"][0]["state"], "unknown", "{reply}");
+    }
+
     /// A machine that answers is read every poll; one that cannot be reached waits longer each
     /// time, up to five minutes.
     #[test]
@@ -1083,6 +1376,22 @@ echo '{"kind":"List","items":[{"metadata":{"name":"api-1","namespace":"shop"},"s
             assert_eq!(stop_container(&db, &request).await["type"], "error");
         }
 
+        // The page reads chats and containers apart, so chats never wait on Docker or kubectl.
+        let chats = command(
+            &db,
+            &json!({"type": "running", "include_containers": false}),
+        )
+        .await;
+        assert!(
+            chats["chats"].is_array() && chats.get("docker").is_none(),
+            "{chats}"
+        );
+        let places = command(&db, &json!({"type": "running", "chats": false})).await;
+        assert!(
+            places.get("chats").is_none() && places["docker"].is_object(),
+            "{places}"
+        );
+
         // Single-chat poll omits docker/kubernetes unless include_containers is requested.
         let scoped = command(&db, &json!({"type": "running", "session_id": "missing"})).await;
         assert_eq!(scoped["type"], "running");
@@ -1116,6 +1425,8 @@ mod push_tests {
             title: None,
             host: None,
             sources: vec![],
+            busy: false,
+            place: ("computer".into(), String::new()),
         };
         assert_eq!(
             record_notifications(&db, &input, &monitor, &now).unwrap(),

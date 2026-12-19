@@ -270,6 +270,23 @@ impl Database {
         raw_session_id: &str,
         limit: usize,
     ) -> Result<Vec<String>, Error> {
+        Ok(self
+            .source_file_states_naming(raw_session_id, limit)?
+            .into_iter()
+            .map(|(path, _, _)| path)
+            .collect())
+    }
+
+    /// [`Self::source_files_naming`] with each file's ingested size and when it was last read,
+    /// so a caller can tell a changed or quiet file without touching the file itself.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if query execution fails.
+    pub fn source_file_states_naming(
+        &self,
+        raw_session_id: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, i64, String)>, Error> {
         let needle = raw_session_id.trim();
         // Short ids would match unrelated paths.
         if needle.len() < 8 {
@@ -280,16 +297,16 @@ impl Database {
             .replace('%', "\\%")
             .replace('_', "\\_");
         let mut stmt = self.conn.prepare(
-            "SELECT file_path FROM source_file WHERE file_path LIKE ?1 ESCAPE '\\' ORDER BY last_ingested_at DESC LIMIT ?2",
+            "SELECT file_path, file_size, last_ingested_at FROM source_file WHERE file_path LIKE ?1 ESCAPE '\\' ORDER BY last_ingested_at DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(
             params![
                 format!("%{escaped}%"),
                 i64::try_from(limit).unwrap_or(i64::MAX)
             ],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        rows.collect::<Result<Vec<String>, _>>().map_err(Into::into)
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
     /// Queries the latest committed checkpoint for a log file.
