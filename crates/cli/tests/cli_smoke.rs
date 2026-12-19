@@ -230,7 +230,8 @@ fn integrate_replaces_entries_of_a_noyce_that_moved() {
             "PermissionRequest": [{"hooks": [{"type": "command", "command": old, "args": ["hook"]}]}],
             "Notification": [{"matcher": "permission_prompt", "hooks": [{"type": "command", "command": old, "args": ["hook"]}]}]
         },
-        "statusLine": {"type": "command", "command": format!("\"{old}\" statusline --origin wsl:U")}
+        "statusLine": {"type": "command", "command": format!("\"{old}\" statusline --origin wsl:U")},
+        "permissions": {"allow": ["mcp__gnomcode__gnomcode_browser"]}
     });
     std::fs::write(&settings, stale.to_string()).expect("stale");
     let output = common::noyce(config.path())
@@ -256,6 +257,14 @@ fn integrate_replaces_entries_of_a_noyce_that_moved() {
         assert_eq!(ours, 1, "{event}: {text}");
     }
     assert!(text.contains("mine.sh"));
+    // Setting up again (never Noyce starting) carries Gnomcode-era tool choices over.
+    assert_eq!(
+        after["permissions"]["allow"],
+        serde_json::json!([
+            "mcp__gnomcode__gnomcode_browser",
+            "mcp__noyce__noyce_browser"
+        ])
+    );
     assert!(
         after["statusLine"]["command"]
             .as_str()

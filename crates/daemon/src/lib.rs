@@ -70,7 +70,6 @@ pub(crate) mod integration_tools;
 mod interrupt;
 
 pub mod jira;
-pub mod legacy_settings;
 mod linear_bot;
 mod live_ingest;
 mod loopback_http;
