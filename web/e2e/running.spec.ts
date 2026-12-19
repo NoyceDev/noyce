@@ -201,7 +201,7 @@ for (const width of [1440, 390]) {
         container({ id: 'b0e74ecf17b4', name: 'shop-api-1', image: 'api:1', project: 'shop', engine: '' }),
         container({ id: 'b0e74ecf17b5', name: 'shop-db-1', image: 'postgres:16', project: 'shop', engine: '' }),
         container({ id: '5e6f7a8b9c0d', name: 'lab_web_1', image: 'node:22', project: 'lab', engine: 'ssh:vm' }),
-      ].filter(c => !stopped.has(c.id as string)) }, machines: [],
+      ].filter(c => !stopped.has(String((c as Record<string, unknown>).id))) }, machines: [],
       kubernetes: { available: true, trust: 'exact', context: 'kind-dev', pods: [
         { name: 'worker-5f9b7c8d9-abcde', namespace: 'shop', phase: 'Running', ready_containers: 0, total_containers: 1, restarts: 12, status_text: 'CrashLoopBackOff', age_seconds: 3600, trust: 'exact' },
         { name: 'api-7c9d', namespace: 'shop', phase: 'Running', ready_containers: 1, total_containers: 1, restarts: 0, status_text: 'Running', trust: 'exact' }] } };
