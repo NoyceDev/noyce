@@ -125,6 +125,17 @@ pub fn own_program_paths(settings: &Value) -> Vec<&str> {
     paths
 }
 
+/// Whether a program path is in a folder that goes away: a macOS app run from where it was
+/// downloaded (App Translocation), an AppImage mount, or the npx cache. Hooks written with such
+/// a path stop working once it is gone.
+#[must_use]
+pub fn is_transient_program(path: &str) -> bool {
+    let path = path.replace('\\', "/");
+    ["/AppTranslocation/", "/tmp/.mount_", "/_npx/"]
+        .iter()
+        .any(|part| path.contains(part))
+}
+
 /// Swaps a Gnomcode-era program path for its renamed sibling when `exists` says it is there.
 /// When there is no sibling (an npm install puts Noyce in a different package folder), the renamed
 /// program in `fallback_dir`, the folder of the running Noyce, is used instead.
@@ -401,6 +412,25 @@ mod tests {
         assert_eq!(own_program_paths(&settings), [old, "C:\\N\\noyce-hook.exe"]);
         let custom = json!({"statusLine": {"command": "my-line"}, "hooks": "bad"});
         assert!(own_program_paths(&custom).is_empty());
+    }
+
+    #[test]
+    fn transient_program_folders_are_recognised() {
+        for path in [
+            "/private/var/folders/x/T/AppTranslocation/ABC/d/Noyce.app/Contents/Resources/bin/noyce",
+            "/tmp/.mount_NoyceX1/resources/bin/noyce",
+            "/home/u/.npm/_npx/1a2b/node_modules/@noycedev/cli-linux-x64/bin/noyce",
+            "C:\\Users\\u\\AppData\\Local\\npm-cache\\_npx\\1a2b\\noyce.exe",
+        ] {
+            assert!(is_transient_program(path), "{path}");
+        }
+        for path in [
+            "/Applications/Noyce.app/Contents/Resources/bin/noyce",
+            "C:\\Users\\u\\AppData\\Local\\Programs\\Noyce\\resources\\bin\\noyce-hook.exe",
+            "/mnt/c/Users/u/AppData/Local/Programs/Noyce/resources/bin/noyce.exe",
+        ] {
+            assert!(!is_transient_program(path), "{path}");
+        }
     }
 
     #[test]
