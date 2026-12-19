@@ -50,7 +50,7 @@ export function isAllowedResource(input: string, port: number): boolean {
     if (url.protocol === 'ws:') {
       return url.hostname === '127.0.0.1' && (url.port || '80') === String(port) &&
         !url.username && !url.password && !url.hash &&
-        /^\/api\/v1\/sessions\/[^/]+\/pty$/.test(url.pathname);
+        (/^\/api\/v1\/sessions\/[^/]+\/pty$/.test(url.pathname) || url.pathname === '/api/v1/device/stream');
     }
   } catch { return false; }
   return isDaemonNavigation(input, port);
