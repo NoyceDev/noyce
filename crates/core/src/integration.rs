@@ -125,6 +125,28 @@ pub fn own_program_paths(settings: &Value) -> Vec<&str> {
     paths
 }
 
+/// Noyce's status-line command running `program`, for one Claude launch whose settings (user and
+/// project, in `settings`) set no status line of their own; `origin` tags a WSL distro's readings.
+/// `None` when the person has their own, so it is never hidden. Noyce's own line, which may have
+/// moved, does not count as theirs.
+#[must_use]
+pub fn launch_status_line(
+    settings: &[Value],
+    program: &str,
+    origin: Option<&str>,
+) -> Option<String> {
+    let custom = settings.iter().any(|settings| {
+        settings.get("statusLine").is_some_and(|line| {
+            !line
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(is_own_status_line)
+        })
+    });
+    let origin = origin.map(|o| format!(" --origin {o}")).unwrap_or_default();
+    (!custom).then(|| format!("\"{program}\" statusline{origin}"))
+}
+
 /// Whether a program path is in a folder that goes away: a macOS app run from where it was
 /// downloaded (App Translocation), an AppImage mount, or the npx cache. Hooks written with such
 /// a path stop working once it is gone.
@@ -412,6 +434,27 @@ mod tests {
         assert_eq!(own_program_paths(&settings), [old, "C:\\N\\noyce-hook.exe"]);
         let custom = json!({"statusLine": {"command": "my-line"}, "hooks": "bad"});
         assert!(own_program_paths(&custom).is_empty());
+    }
+
+    #[test]
+    fn launch_status_line_only_when_no_custom_one_is_set() {
+        let none = [json!({}), json!({"theme": "dark"})];
+        assert_eq!(
+            launch_status_line(&none, "/n/noyce", None).as_deref(),
+            Some("\"/n/noyce\" statusline")
+        );
+        assert_eq!(
+            launch_status_line(&none, "/mnt/c/N/noyce.exe", Some("wsl:Ubuntu")).as_deref(),
+            Some("\"/mnt/c/N/noyce.exe\" statusline --origin wsl:Ubuntu")
+        );
+        let custom = [
+            json!({}),
+            json!({"statusLine": {"type": "command", "command": "my-line"}}),
+        ];
+        assert_eq!(launch_status_line(&custom, "/n/noyce", None), None);
+        // Noyce's own (perhaps moved) line is not the person's: this run gets a working one.
+        let own = [json!({"statusLine": {"command": "\"/gone/noyce\" statusline"}})];
+        assert!(launch_status_line(&own, "/n/noyce", None).is_some());
     }
 
     #[test]
