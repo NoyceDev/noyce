@@ -54,6 +54,10 @@ pub struct Step {
     /// Command the user runs in their own terminal to finish the step.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// Short words for the Home checklist when the step needs doing for a reason other than
+    /// never having been done (Noyce moved since setup); the console's usual words otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
 }
 
 /// Status for one provider, optionally inside a WSL distro.
@@ -149,6 +153,7 @@ fn step(id: &'static str, label: &'static str, state: StepState, trust: Trust) -
         trust,
         note: String::new(),
         command: None,
+        missing: None,
     }
 }
 
@@ -293,6 +298,7 @@ fn integrated_step(inputs: &Inputs<'_>) -> Step {
         Step {
             note: check.summary,
             command: Some("noyce integrate claude".into()),
+            missing: Some("Noyce moved since its hook was added. Set it up again.".into()),
             ..base
         }
     } else if hook {
@@ -906,6 +912,17 @@ mod tests {
         assert_eq!(step.state, StepState::Todo);
         assert!(step.note.starts_with("Noyce moved"), "{}", step.note);
         assert_eq!(step.command.as_deref(), Some("noyce integrate claude"));
+        assert!(
+            step.missing
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Noyce moved"))
+        );
+        let fresh = evaluate(&inputs("claude", tempfile::tempdir().unwrap().path()));
+        let todo = fresh.steps.iter().find(|s| s.id == "integrated").unwrap();
+        assert!(
+            todo.missing.is_none(),
+            "a never-set-up hook keeps the usual words"
+        );
     }
 
     #[test]

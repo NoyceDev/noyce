@@ -180,6 +180,9 @@ test('the Home checklist lists skipped or unfinished items from live checks and 
   assert.deepEqual(items.map((i) => i.id), ['agent:claude', 'agent:codex', 'project', 'notifications', 'phone']);
   assert.equal(items[0].detail, 'The Noyce hook is not added yet.');
   assert.equal(items[1].detail, 'Not signed in yet.');
+  // A hook whose Noyce moved uses the daemon's words, not "not added yet".
+  const moved = { ...claudeNoHook, steps: claudeNoHook.steps.map((s) => (s.id === 'integrated' ? { ...s, missing: 'Noyce moved since its hook was added. Set it up again.' } : s)) };
+  assert.equal(checklistItems({ ...base, providers: [moved, codexSignedOut, opencodeInstalled] })[0].detail, 'Noyce moved since its hook was added. Set it up again.');
   // OpenCode's sign-in cannot be checked, so it is not listed as missing either.
   assert.ok(!items.some((i) => i.id === 'agent:opencode'));
   const done = checklistItems({ ...base, providers: [claudeReady, { ...codexSignedOut, steps: [step('installed', 'done'), step('signed_in', 'done')] }, opencodeInstalled], trustChosen: true, notificationsOn: true, phone: { signedIn: true, email: 'a@b.c', access: true, devices: 1 } });
