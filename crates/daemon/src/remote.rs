@@ -1458,7 +1458,15 @@ async fn dispatch_request(
                 let Some(value) = value.as_str() else {
                     return json!({"type":"error","message":"Choose a supported thinking effort."});
                 };
-                if !crate::api::allows_effort(agent, Some(model), value).await {
+                // Checked against the catalog where the chat runs (a WSL distro has its own).
+                let repo = db
+                    .lock()
+                    .await
+                    .conversation_launch(id)
+                    .ok()
+                    .flatten()
+                    .map(|launch| launch.repo);
+                if !crate::api::allows_effort(agent, Some(model), repo.as_deref(), value).await {
                     return json!({"type":"error","message":noyce_core::effort::unsupported_message(agent, value, noyce_core::effort::EffortPlace::Chat)});
                 }
             }
@@ -1917,7 +1925,7 @@ async fn dispatch_request(
             };
             let effort = request.get("effort").and_then(Value::as_str);
             if let Some(effort) = effort
-                && !crate::api::allows_effort(agent, model, effort).await
+                && !crate::api::allows_effort(agent, model, Some(repo_path), effort).await
             {
                 return json!({"type":"error","message":noyce_core::effort::unsupported_message(agent, effort, noyce_core::effort::EffortPlace::Chat)});
             }

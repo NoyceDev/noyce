@@ -479,7 +479,8 @@ pub(crate) async fn run_model_checked(
         return (None, None);
     };
     let model = pick_model(&choice, &all);
-    let levels = crate::api::effort_levels(&choice.agent, model.as_deref()).await;
+    let levels =
+        crate::api::effort_levels(&choice.agent, model.as_deref(), Some(&run.request.repo)).await;
     let effort = pick_effort(&choice, &all, levels.as_deref());
     (model, effort)
 }
@@ -792,7 +793,7 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
             }
             if !defaults.agent.is_empty() && !defaults.effort.is_empty() {
                 let model = (!defaults.model.is_empty()).then_some(defaults.model.as_str());
-                let levels = crate::api::effort_levels(&defaults.agent, model).await;
+                let levels = crate::api::effort_levels(&defaults.agent, model, None).await;
                 if !noyce_core::effort::supports(
                     &defaults.agent,
                     levels.as_deref(),

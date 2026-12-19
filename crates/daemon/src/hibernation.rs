@@ -438,7 +438,13 @@ async fn wake_launch(
     };
     let effort = match effort {
         Some(effort)
-            if crate::api::allows_effort(&saved.agent, saved.model.as_deref(), &effort).await =>
+            if crate::api::allows_effort(
+                &saved.agent,
+                saved.model.as_deref(),
+                Some(&saved.repo_path),
+                &effort,
+            )
+            .await =>
         {
             Some(effort)
         }

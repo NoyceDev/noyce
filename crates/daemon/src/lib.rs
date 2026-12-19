@@ -925,7 +925,7 @@ pub(crate) async fn ensure_conversation_running(
         None
     };
     let effort = if let Some(effort) = saved_effort.as_deref()
-        && crate::api::allows_effort(&agent, model.as_deref(), effort).await
+        && crate::api::allows_effort(&agent, model.as_deref(), Some(&repo), effort).await
     {
         Some(effort)
     } else {

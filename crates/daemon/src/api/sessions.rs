@@ -117,7 +117,13 @@ pub(crate) async fn launch_with_db(
         return super::generic_cli::launch_with_db(state.db, payload).await;
     }
     if let Some(effort) = &payload.effort
-        && !crate::api::allows_effort(&payload.agent, payload.model.as_deref(), effort).await
+        && !crate::api::allows_effort(
+            &payload.agent,
+            payload.model.as_deref(),
+            Some(&payload.repo_path),
+            effort,
+        )
+        .await
     {
         return Ok((
             StatusCode::BAD_REQUEST,
