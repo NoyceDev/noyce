@@ -550,7 +550,10 @@ test('PR 4A QA: phone 390px Hosts tab', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mountPr4aApp(page, 'normal', 'dark');
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Hosts' }).click();
-  await expect(page.locator('.mobile-hub-page')).toContainText('Remote access (Studio-PC)');
+  // On the computer itself the card is the one Remote switch, named as in Settings and the tray.
+  const hub = page.locator('.mobile-hub-page');
+  await expect(hub).toContainText('This computer');
+  await expect(hub.getByRole('switch', { name: 'Use this desktop from your phone' })).toBeVisible();
   await page.waitForTimeout(200);
   await assertCleanLayout(page, 390, 'phone-hosts');
   await page.screenshot({ path: path.join(screenshotDir, 'phone-hosts-390-dark.png') });
