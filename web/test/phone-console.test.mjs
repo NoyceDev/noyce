@@ -41,3 +41,9 @@ test('the folder sheet keeps space for recents while they load', () => {
   assert.match(composer, /projects === null\s*\? <div className="folder-loading" role="status">/);
   assert.match(src('screens/Home.tsx'), /projects=\{projectsLoaded \? foldersFor\(projects, target\) : null\}/);
 });
+
+// Issue #749: a form may not take role="dialog" (axe aria-allowed-role); Send later wraps its form in a dialog div.
+test('no form in the console takes the dialog role', () => {
+  assert.doesNotMatch(src('shell/Composer.tsx'), /<form[^>]*role="dialog"/);
+  assert.match(src('shell/Composer.tsx'), /<div data-popover className="menu" role="dialog" aria-label="Send later"[^>]*>\s*<form onSubmit=/);
+});
