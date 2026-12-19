@@ -14,11 +14,13 @@ test('the media bar and its setting are hidden on a Remote source', () => {
 });
 
 // Live test: with the phone keyboard open the bottom tabs sat above it and covered the composer's
-// agent chip and Send button. The tabs hide while the composer has focus.
-test('the phone tabs hide while the composer has focus', () => {
+// agent chip and Send button. The tabs hide while the message box has focus on a touch screen; a
+// composer button taking focus must not hide them, or the click lands on whatever moved under it.
+test('the phone tabs hide while the message box has focus on a touch screen', () => {
   const css = readFileSync(new URL('../app-ui/app.css', import.meta.url), 'utf8');
   const phone = css.slice(css.indexOf(".tabs[data-in-chat='true'] { display: none; }"));
-  assert.match(phone, /^[^@]*\.app:has\(\.composer:focus-within\) > \.tabs \{ display: none; \}/);
+  assert.match(phone, /^[^@]*@media \(pointer: coarse\) \{ \.app:has\(\.composer textarea:focus\) > \.tabs \{ display: none; \} \}/);
+  assert.doesNotMatch(css, /\.composer:focus-within\) > \.tabs/);
 });
 
 // Live test: the phone's Running page said "No running work observed. Background jobs without
