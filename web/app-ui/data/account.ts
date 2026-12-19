@@ -335,42 +335,20 @@ export class AccountSource implements Source {
   /** The last list read over the live link this session, in memory only. */
   private liveChats: Chat[] | null = null;
 
+  /** The live list read under way. Another `chats()` joins it rather than asking the desktop again. */
+  private liveRead: { host: OfflineScope; done: Promise<Chat[] | null> } | null = null;
+
   async chats(): Promise<Chat[]> {
     const host = this.syncHost();
     const syncScope = this.resolveScopeSync();
     if (this.live) {
-      let base = this.liveChats || [];
-      let since = base.length > 0 ? this.sessionsCursor : '';
-      if (!base.length && syncScope) {
-        const cached = await offlineChatStore.getTopic<Chat[]>(syncScope, 'sessions').catch(() => null);
-        if (!this.stillHost(host)) return this.chats();
-        if (cached?.data?.length) {
-          base = cached.data;
-          if (cached.cursor) since = cached.cursor;
-        }
-      }
-      if (!base.length) since = '';
-      const reply = await this.link.request(
-        { type: 'sessions', page: 1, limit: 200, include_subagents: true, ...(since ? { since } : {}) },
-        'sessions',
-      ).catch(() => null);
-      // Asked of another computer than the one selected now: its answer must not show here.
+      // Every list read costs the desktop a full build, so polls, focus and change notices that
+      // come while one is outstanding share it instead of stacking more on a slow computer.
+      const open = this.liveRead;
+      const chats = await (open && AccountSource.sameHost(open.host, host) ? open.done : this.startLiveRead(host, syncScope));
       if (!this.stillHost(host)) return this.chats();
-      this.chatsFailed = !reply;
-      if (reply) {
-        if (typeof reply.unshared_count === 'number') this.unsharedCount = reply.unshared_count;
-        const scope = syncScope ?? await this.resolveScope();
-        const chats = mergeSessionsDelta(base, reply as { sessions?: RawSession[]; deleted?: unknown; delta?: unknown }, chatFromRow);
-        for (const c of chats) this.titles.set(c.id, c.title);
-        this.liveChats = chats;
-        if (typeof reply.cursor === 'string') this.sessionsCursor = reply.cursor;
-        if (scope && isOfflineHistoryEnabled()) {
-          void offlineChatStore.saveTopic(scope, 'sessions', chats, this.sessionsCursor || undefined).catch(() => undefined);
-        }
-        remoteTiming.markFirstData();
-        void this.reconcileAndSyncOffline(chats);
-        return chats;
-      }
+      this.chatsFailed = !chats;
+      if (chats) return chats;
     }
     const idle = (list: Chat[]): Chat[] => this.live ? list : list.map((c) => ({ ...c, state: c.state === 'running' || c.state === 'waiting' ? 'idle' : c.state }));
     // While the link is down or reconnecting, keep the live list already on screen: the snapshot is
@@ -403,6 +381,47 @@ export class AccountSource implements Source {
     // encrypted local copy is kept; otherwise name the chat by its agent.
     const snapChats = (snap.sessions || []).filter((s) => !s.parent_session_id).map((s) => ({ ...chatFromRow(s), title: s.title ? chatFromRow(s).title : '' }));
     return idle(mergeSnapshotChats(snapChats, offline.chats, this.titles, (agent) => NAMES[agent] || agent));
+  }
+
+  private startLiveRead(host: OfflineScope, syncScope: OfflineScope | null): Promise<Chat[] | null> {
+    const entry = { host, done: this.readLiveChats(host, syncScope) };
+    this.liveRead = entry;
+    const forget = () => { if (this.liveRead === entry) this.liveRead = null; };
+    entry.done.then(forget, forget);
+    return entry.done;
+  }
+
+  /** The list from the desktop merged into what is known, or null if it did not answer or another host is selected now. */
+  private async readLiveChats(host: OfflineScope, syncScope: OfflineScope | null): Promise<Chat[] | null> {
+    let base = this.liveChats || [];
+    let since = base.length > 0 ? this.sessionsCursor : '';
+    if (!base.length && syncScope) {
+      const cached = await offlineChatStore.getTopic<Chat[]>(syncScope, 'sessions').catch(() => null);
+      if (!this.stillHost(host)) return null;
+      if (cached?.data?.length) {
+        base = cached.data;
+        if (cached.cursor) since = cached.cursor;
+      }
+    }
+    if (!base.length) since = '';
+    const reply = await this.link.request(
+      { type: 'sessions', page: 1, limit: 200, include_subagents: true, ...(since ? { since } : {}) },
+      'sessions',
+    ).catch(() => null);
+    // Asked of another computer than the one selected now: its answer must not show here.
+    if (!this.stillHost(host) || !reply) return null;
+    if (typeof reply.unshared_count === 'number') this.unsharedCount = reply.unshared_count;
+    const scope = syncScope ?? await this.resolveScope();
+    const chats = mergeSessionsDelta(base, reply as { sessions?: RawSession[]; deleted?: unknown; delta?: unknown }, chatFromRow);
+    for (const c of chats) this.titles.set(c.id, c.title);
+    this.liveChats = chats;
+    if (typeof reply.cursor === 'string') this.sessionsCursor = reply.cursor;
+    if (scope && isOfflineHistoryEnabled()) {
+      void offlineChatStore.saveTopic(scope, 'sessions', chats, this.sessionsCursor || undefined).catch(() => undefined);
+    }
+    remoteTiming.markFirstData();
+    void this.reconcileAndSyncOffline(chats);
+    return chats;
   }
 
   private async reconcileAndSyncOffline(chats: Chat[]): Promise<void> {

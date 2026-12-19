@@ -99,6 +99,31 @@ test('an answer from the previous computer that arrives after a switch is droppe
   }
 });
 
+test('list reads while one is outstanding join it instead of asking the desktop again', async () => {
+  const { source, restore } = harness();
+  try {
+    source.link.state = 'ready';
+    source.link.desktopId = 'dA';
+    let asked = 0;
+    let answer;
+    source.link.request = (req) => { if (req.type !== 'sessions') return new Promise(() => {}); asked += 1; return new Promise((r) => { answer = r; }); };
+    const reads = [source.chats(), source.chats()];
+    await new Promise((r) => setTimeout(r, 0));
+    // A write marks the link's in-flight reads stale; the list must still not be asked twice.
+    source.link.inflightReads.forEach((entry) => { entry.stale = true; });
+    reads.push(source.chats());
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(asked, 1);
+    answer({ type: 'sessions', sessions: [row('c1', 'Shared')], cursor: 'A:1' });
+    for (const chats of await Promise.all(reads)) assert.deepEqual(chats.map((c) => c.title), ['Shared']);
+    source.link.request = async (req) => { if (req.type === 'sessions') asked += 1; return { type: 'sessions', sessions: [], cursor: 'A:2', delta: true, deleted: [] }; };
+    await source.chats();
+    assert.equal(asked, 2, 'a read after the answer asks again');
+  } finally {
+    restore();
+  }
+});
+
 test('a phone with only unshared chats explains how to share one', () => {
   assert.equal(emptyChatListText(0), 'No chats yet. Start one with New chat.');
   assert.match(emptyChatListText(1), /1 chat on your computer is not shared/);
