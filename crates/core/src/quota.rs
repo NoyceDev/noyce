@@ -365,6 +365,41 @@ mod tests {
     }
 
     #[test]
+    fn current_pools_preserves_current_blockers_and_other_sources() {
+        for provider in ["codex", "claude-code", "antigravity", "other"] {
+            let mut old = snap(
+                QuotaWindow::FiveHour,
+                100.0,
+                Duration::hours(1),
+                TrustLevel::Exact,
+            );
+            old.provider = provider.into();
+            old.observed_at -= Duration::days(30);
+            let mut fresh = old.clone();
+            fresh.limit_id = "current".into();
+            fresh.observed_at = now();
+            let mut unknown = fresh.clone();
+            unknown.window = QuotaWindow::Weekly;
+            unknown.basis = TrustLevel::Unknown;
+            let mut other_origin = old.clone();
+            other_origin.origin = "wsl:Ubuntu".into();
+            let mut other_provider = old.clone();
+            other_provider.provider = "unrelated".into();
+            let samples = vec![
+                old,
+                fresh.clone(),
+                unknown.clone(),
+                other_origin.clone(),
+                other_provider.clone(),
+            ];
+            assert_eq!(
+                current_pools(&samples),
+                vec![fresh, unknown, other_origin, other_provider]
+            );
+        }
+    }
+
+    #[test]
     fn state_ok_when_plenty_left() {
         let s = snap(
             QuotaWindow::Weekly,
@@ -742,4 +777,24 @@ mod place_tests {
             Some("Codex on this computer: HTTP 500")
         );
     }
+}
+
+/// Keeps pools reported within ten minutes of their provider and origin's newest reading.
+/// Sources report their pools together; older pools have been renamed or regrouped.
+#[must_use]
+pub fn current_pools(snapshots: &[QuotaSnapshot]) -> Vec<QuotaSnapshot> {
+    snapshots
+        .iter()
+        .filter(|snapshot| {
+            let latest = snapshots
+                .iter()
+                .filter(|other| {
+                    other.provider == snapshot.provider && other.origin == snapshot.origin
+                })
+                .map(|other| other.observed_at)
+                .max();
+            latest.is_none_or(|at| at - snapshot.observed_at <= Duration::minutes(10))
+        })
+        .cloned()
+        .collect()
 }

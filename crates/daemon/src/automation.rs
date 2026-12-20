@@ -1456,6 +1456,7 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
     let Ok(quotas) = store(db, Database::get_latest_quota_snapshots).await else {
         return;
     };
+    let quotas = noyce_core::quota::current_pools(&quotas);
     let now = chrono::Utc::now();
     for entry in entries {
         // Judge the reset by the account the session runs on (Windows or its WSL distro).
@@ -3239,6 +3240,14 @@ mod tests {
         set_quota(100.0).await;
         assert_eq!(arm().await["type"], "resume_on_reset_ack");
         set_quota(10.0).await;
+        let mut retired = quota.clone();
+        retired.limit_id = "retired_pool".into();
+        retired.observed_at = now - chrono::Duration::days(30);
+        retired.used_pct = 100.0;
+        db.lock()
+            .await
+            .commit_batch(&[], &[], &[], &[], &[retired], &checkpoint)
+            .expect("retired pool");
         // Working or waiting for an approval: no message, and the chat stays armed.
         for state in [SessionState::AwaitingApproval, SessionState::Thinking] {
             set_state(state).await;
