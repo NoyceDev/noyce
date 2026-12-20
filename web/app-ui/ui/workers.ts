@@ -383,17 +383,12 @@ export function workerAttentionTransitions(
  * "Needs you 1" / "Running 2 · Needs you 1" when any need input, else "Running 2", else "3 of 5 done", else "None yet".
  */
 export function workersRowStatus(workers: Worker[], plans: Plan[]): string {
-<<<<<<< HEAD
   const activeWorkers = workers.filter((w) => !w.archived);
   const planWorkers = plans.filter((plan) => plan.state !== 'cancelled' && !plan.archived).flatMap((plan) => plan.workers);
   const running = activeWorkers.filter((w) => isActive(w.state)).length + planWorkers.filter((w) => w.status === 'running').length;
-=======
-  const planWorkers = plans.filter((plan) => plan.state !== 'cancelled').flatMap((plan) => plan.workers);
-  const running = workers.filter((w) => isActive(w.state)).length + planWorkers.filter((w) => w.status === 'running').length;
-  const needsYou = workersNeedsUserCount(workers, plans);
+  const needsYou = workersNeedsUserCount(activeWorkers, plans.filter((p) => !p.archived));
   if (running && needsYou) return `Running ${running} · Needs you ${needsYou}`;
   if (needsYou) return `Needs you ${needsYou}`;
->>>>>>> orch/plan-004900-w10
   if (running) return `Running ${running}`;
   const total = activeWorkers.length + planWorkers.length;
   if (!total) return 'None yet';

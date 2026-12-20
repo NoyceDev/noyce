@@ -4,14 +4,9 @@ import { register } from 'node:module';
 register('./ts-resolve-hook.mjs', import.meta.url);
 
 const {
-<<<<<<< HEAD
   actionsFor, agentOptionLabel, canCleanUpPlan, elapsedLabel, finishNote, isActive, isWorkerChat, limitLabel, parseBounded, planDefaultExpanded, planProgress, planWorkerStart, planWorkerState,
   plansForChat, shouldShowInSidebar, stateBadge, stepBadge, workerChatTitle, workersRowStatus,
-=======
-  actionsFor, agentOptionLabel, elapsedLabel, finishNote, isActive, limitLabel, parseBounded,
-  planNeedsUserCount, planProgress, planWorkerStart, planWorkerState, plansForChat, stateBadge,
-  stepBadge, workerAttentionTransitions, workerNeedsUser, workersNeedsUserCount, workersRowStatus,
->>>>>>> orch/plan-004900-w10
+  planNeedsUserCount, workerAttentionTransitions, workerNeedsUser, workersNeedsUserCount,
 } = await import('../app-ui/ui/workers.ts');
 
 const step = (name, state) => ({ name, state, detail: '' });
@@ -132,7 +127,6 @@ test('WorkersPane includes a model picker alongside the agent picker', async () 
   assert.match(pane, /Install Claude Code, Codex or Antigravity on your computer/);
 });
 
-<<<<<<< HEAD
 test('only running plans expand by default', () => {
   assert.equal(planDefaultExpanded('running'), true);
   assert.equal(planDefaultExpanded('completed'), false);
@@ -195,7 +189,8 @@ test('Sidebar includes Show worker chats toggle defaulting off and WorkersPane i
   assert.match(pane, /orchestration_cleanup/);
   assert.match(pane, /Clean up/);
   assert.match(pane, /Also discard uncommitted changes and delete unmerged branches/);
-=======
+});
+
 test('needs-user helpers count single and plan workers and surface reason in status', () => {
   const waiting = worker({ id: 'w1', needs_user: true, needs_user_kind: 'approval', needs_user_reason: 'Waiting for approval' });
   const stalled = worker({ id: 'w2', state: 'stalled', session_id: 's2' });
@@ -244,5 +239,4 @@ test('App renders a dismissible clickable corner toast and WorkersPane renders N
   assert.match(app, /go\('chat', target\)/);
   assert.match(pane, /Needs you \{needsCount\}/);
   assert.match(pane, /Needs you\{needsYou > 1 \? ` \(\$\{needsYou\}\)` : ''\}/);
->>>>>>> orch/plan-004900-w10
 });

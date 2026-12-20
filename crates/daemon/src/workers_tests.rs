@@ -1159,7 +1159,6 @@ fn agent_choices_use_installs_found_before_the_read() {
     assert_eq!(choices[1]["origin"], "wsl:Ubuntu");
 }
 
-<<<<<<< HEAD
 fn seed_tray_session(
     db: &mut Database,
     id: &str,
@@ -1386,7 +1385,8 @@ fn tray_counts_include_workers_needing_attention_across_agents() {
         assert_eq!(with_sub.awaiting_approval_count, 2);
         assert_eq!(with_sub.worker_count, 0);
     }
-=======
+}
+
 #[test]
 fn derive_attention_covers_all_agents_and_states() {
     use noyce_core::SessionState;
@@ -1557,5 +1557,4 @@ fn emit_attention_notice_dedups_respects_settings_and_redacts() {
         "Worker 2",
         &stalled
     ));
->>>>>>> orch/plan-004900-w10
 }

@@ -2277,7 +2277,6 @@ mod tests {
         assert_eq!(plan.state, PlanState::Completed);
     }
 
-<<<<<<< HEAD
     fn git_ok(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .current_dir(dir)
@@ -2486,30 +2485,18 @@ mod tests {
 
     #[tokio::test]
     async fn orchestration_cleanup_rejects_active_plans_and_archives_finished() {
-=======
-    #[tokio::test]
-    async fn watcher_sets_needs_user_dedups_notice_and_list_reports_count() {
->>>>>>> orch/plan-004900-w10
         let db = test_db();
         let created = remote_command(
             &db,
             &json!({
                 "type": "orchestration_create",
-<<<<<<< HEAD
                 "title": "Finish me",
                 "repo_path": "/tmp/nonexistent-repo",
                 "workers": [{"id": "w1", "label": "W1", "agent": "codex", "prompt": "Work"}]
-=======
-                "title": "Needs-user test",
-                "repo_path": "/repo",
-                "max_concurrency": 1,
-                "workers": [{"id": "a", "label": "Worker A", "agent": "codex", "prompt": "do it"}]
->>>>>>> orch/plan-004900-w10
             }),
         )
         .await;
         let plan_id = created["plan"]["id"].as_str().unwrap().to_owned();
-<<<<<<< HEAD
 
         let refused = remote_command(
             &db,
@@ -2530,7 +2517,22 @@ mod tests {
         .await;
         assert_eq!(cleaned["type"], "orchestration_ack");
         assert_eq!(cleaned["plan"]["archived"], true);
-=======
+    }
+    #[tokio::test]
+    async fn watcher_sets_needs_user_dedups_notice_and_list_reports_count() {
+        let db = test_db();
+        let created = remote_command(
+            &db,
+            &json!({
+                "type": "orchestration_create",
+                "title": "Needs-user test",
+                "repo_path": "/repo",
+                "max_concurrency": 1,
+                "workers": [{"id": "a", "label": "Worker A", "agent": "codex", "prompt": "do it"}]
+            }),
+        )
+        .await;
+        let plan_id = created["plan"]["id"].as_str().unwrap().to_owned();
         let _ = remote_command(
             &db,
             &json!({"type": "orchestration_run", "plan_id": plan_id, "dry_run": true}),
@@ -2569,6 +2571,5 @@ mod tests {
         let list = remote_command(&db, &json!({"type": "orchestration_list"})).await;
         assert_eq!(list["plans"][0]["needs_user_count"], 0);
         assert_eq!(list["plans"][0]["workers"][0]["needs_user"], false);
->>>>>>> orch/plan-004900-w10
     }
 }
