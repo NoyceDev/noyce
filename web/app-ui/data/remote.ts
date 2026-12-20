@@ -234,6 +234,8 @@ export class RemoteLink {
       if (this.state === 'signed-out' || this.state === 'no-desktop' || this.state === 'approving') return;
       const away = this.hiddenAt ? Date.now() - this.hiddenAt : 0;
       this.hiddenAt = 0;
+      // visibilitychange and pageshow can describe the same return from a file picker.
+      if (!away && (this.state === 'connecting' || this.state === 'finding')) return;
       if (away > RECONNECT_AFTER_AWAY_MS || this.state !== 'ready' || !this.socket || this.socket.readyState !== WebSocket.OPEN) void this.connect();
     };
     document.addEventListener('visibilitychange', () => {
@@ -479,9 +481,12 @@ export class RemoteLink {
   private async connect() {
     const epoch = ++this.epoch;
     if (this.retry) clearTimeout(this.retry);
+    // The old socket's close callback belongs to the previous epoch and cannot settle these.
+    this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error('Connection lost')); });
     this.socket?.close();
     this.socket = null;
     this.channel = null;
+    this.set('connecting');
     // Each link starts with empty queues: work stuck on an old link must not hold up this one.
     this.outgoing = Promise.resolve();
     this.incoming = Promise.resolve();

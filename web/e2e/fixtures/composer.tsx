@@ -14,6 +14,7 @@ const models = providers.flatMap(([agent, name]) => [1, 2].map((index) => ({
   reasoningEffort: { levels: ['low', 'high'], default: 'high' },
 }))) as Model[];
 const limits = providers.map(([provider, name]) => ({ provider, name, windows: [], headline: null, note: null, plan: null })) as ProviderLimits[];
+limits[0].windows = [{ label: 'Weekly', leftPct: 75, resetsAt: '2099-01-01T00:00:00Z', runsOutAt: '2098-12-31T00:00:00Z', basis: 'api', stale: false }, { label: 'Session', leftPct: null, resetsAt: null, runsOutAt: null, basis: 'unknown', stale: false }] as ProviderLimits['windows'];
 let modelFailure = false;
 const params = new URLSearchParams(location.search);
 const requests: unknown[] = [];
@@ -48,8 +49,10 @@ function Fixture() {
   const [agent, setAgent] = useState('codex');
   const [model, setModel] = useState<string | null>('codex-1');
   return <Composer source={source} limits={limits} agent={agent} model={model} project={null}
+    compact={params.has('phone')} chips={!params.has('phone')}
+    planModeControl={params.has('phone') ? <button className="btn plan-toggle" aria-label="Plan mode"><span>Plan mode</span></button> : undefined}
     sessionId={params.has('compact') ? 'chat-a8' : undefined} running={params.has('running')}
     onAgent={(agent, model) => { setAgent(agent); setModel(model); }} effortOnLaunch
-    placeholder="Write a message" onSend={async (text, { effort }) => { sends.push({ agent, model, text, effort }); return true; }} onPreviewFile={() => {}} />;
+    placeholder="Write a message" onSend={async (text, { effort }) => { sends.push({ agent, model, text, effort }); if (params.has('failSend')) { await new Promise((r) => setTimeout(r, 100)); return false; } return true; }} onPreviewFile={() => {}} />;
 }
 createRoot(document.getElementById('fixture')!).render(<Fixture />);

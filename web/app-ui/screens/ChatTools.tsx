@@ -1,3 +1,5 @@
+import { readDataUrl } from '../ui/attachment-upload';
+export { withAttachments } from '../ui/attachment-upload';
 import { buildListGallery, cacheBounded, type ImageGallery } from '../data/image-gallery';
 import { MetaState } from '../ui/MetaState';
 import { agentTerminalAvailable, terminalNote } from './terminal-note';
@@ -1341,28 +1343,6 @@ export function ActionsSection({ source, chat, branch, onDone }: { source: Sourc
 
 /* ---------- Attachments ---------- */
 
-function readDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error(`${file.name} could not be read.`));
-    reader.readAsDataURL(file);
-  });
-}
-
-function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(new Error('Upload cancelled.'));
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(new Error('Upload cancelled.'));
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
-      (err) => { signal.removeEventListener('abort', onAbort); reject(err); },
-    );
-  });
-}
-
 /** Builds an isolated local preview for a file selected before send. */
 export async function previewLocalFile(file: File): Promise<Preview> {
   const { kind, language } = attachmentPreviewKind(file.name);
@@ -1378,23 +1358,6 @@ export async function attachmentPayload(files: File[]): Promise<{ filename: stri
   const out: { filename: string; data_base64: string }[] = [];
   for (const file of files) out.push({ filename: file.name, data_base64: (await readDataUrl(file)).split(',')[1] || '' });
   return out;
-}
-
-export async function withAttachments(source: Source, chatId: string, text: string, files: File[], signal?: AbortSignal): Promise<string> {
-  if (files.length === 0) return text;
-  const paths: string[] = [];
-  for (const file of files) {
-    if (signal?.aborted) throw new Error('Upload cancelled.');
-    const dataUrl = await abortable(readDataUrl(file), signal);
-    const data_base64 = dataUrl.split(',')[1] || '';
-    const reply = await abortable(
-      source.command({ type: 'upload_attachment', session_id: chatId, request_id: `a-${Date.now().toString(36)}-${paths.length}`, filename: file.name, mime_type: file.type, size: file.size, data_base64 }, 'attachment_ack', 120000),
-      signal,
-    );
-    paths.push(str(reply.workspace_path, file.name));
-  }
-  const list = paths.map((p) => `- ${p}`).join('\n');
-  return `${text || 'Take a look at the attached files.'}\n\nAttached files:\n${list}`;
 }
 
 /** Lists files at the top of a chat's folder whose names match the query, for "@" mentions. */

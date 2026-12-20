@@ -24,24 +24,27 @@ for (const width of [1440, 390]) {
     await page.evaluate(() => (window as unknown as { fixtureConnection(state: string): void }).fixtureConnection('ready'));
     await expect(page.getByText(/Could not load the model list/)).toHaveCount(0);
     for (const name of ['Claude Code', 'Codex', 'Antigravity']) {
-      await page.locator('.composer .bar > button[aria-haspopup="menu"]').click();
+      await page.locator('.composer .bar > .model-btn[aria-haspopup="menu"]').click();
       await page.getByRole('menuitemradio', { name: new RegExp(`^${name}$`) }).click();
       for (const index of [1, 2]) {
         await page.getByRole('menuitemradio', { name: `${name} model ${index}`, exact: true }).click();
-        if (index === 1) await page.locator('.composer .bar > button[aria-haspopup="menu"]').click();
+        if (index === 1) await page.locator('.composer .bar > .model-btn[aria-haspopup="menu"]').click();
       }
-      const picker = page.locator('.composer .bar > button[aria-haspopup="menu"]');
+      const picker = page.locator('.composer .bar > .model-btn[aria-haspopup="menu"]');
       await expect(picker).toContainText(name);
       expect(await picker.locator('.ellipsis').first().evaluate((el) => el.clientWidth >= el.scrollWidth)).toBe(true);
     }
-    await page.getByRole('button', { name: 'Select effort', exact: true }).click();
+    if (width === 390) {
+      await page.getByRole('button', { name: 'More actions', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Thinking effort', exact: true }).click();
+    } else await page.getByRole('button', { name: 'Select effort', exact: true }).click();
     await page.getByRole('combobox', { name: 'Thinking effort', exact: true }).click();
     await page.getByRole('option', { name: 'Light', exact: true }).click();
     await page.getByRole('button', { name: 'Done', exact: true }).click();
     await page.evaluate(() => (window as unknown as { fixtureConnection(state: string): void }).fixtureConnection('connecting'));
     await page.evaluate(() => (window as unknown as { fixtureConnection(state: string): void }).fixtureConnection('ready'));
-    await expect(page.getByRole('button', { name: 'Light', exact: true })).toBeVisible();
-    const providerBounds = (await page.locator('.composer .bar > button[aria-haspopup="menu"]').boundingBox())!;
+    await expect(page.getByRole('button', { name: 'Light', exact: true, includeHidden: true })).toHaveAttribute('title', 'Thinking effort: Light');
+    const providerBounds = (await page.locator('.composer .bar > .model-btn[aria-haspopup="menu"]').boundingBox())!;
     const attachBounds = (await page.getByRole('button', { name: 'Attach files', exact: true }).boundingBox())!;
     expect(Math.abs(providerBounds.y + providerBounds.height / 2 - attachBounds.y - attachBounds.height / 2)).toBeLessThan(1);
     await page.locator('input[type="file"]').setInputFiles({ name: 'Screenshot_2026-12-04-12-51-39-314_dev.gnomcode.app.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('fixture') });
@@ -61,6 +64,54 @@ test('a failed model load clears after reconnecting the same Source', async ({ p
   await page.evaluate(() => (window as unknown as { fixtureConnection(state: string): void }).fixtureConnection('connecting'));
   await expect(page.getByText(/Could not load the model list/)).toHaveCount(0);
   await page.evaluate(() => (window as unknown as { fixtureConnection(state: string): void }).fixtureConnection('ready'));
-  await page.locator('.composer .bar > button[aria-haspopup="menu"]').click();
+  await page.locator('.composer .bar > .model-btn[aria-haspopup="menu"]').click();
   await expect(page.getByRole('menuitemradio', { name: 'Codex model 1', exact: true })).toBeVisible();
+});
+
+for (const width of [320, 390, 760]) {
+  for (const variant of ['', '?phone&compact=yes']) {
+  test(`keyboard composer keeps controls on one row at ${width}px ${variant}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 360 });
+    await page.goto(`http://composer.test/${variant}`);
+    await page.evaluate(() => (window as unknown as { fixtureConnection(state: string): void }).fixtureConnection('ready'));
+    await page.getByPlaceholder('Write a message').fill('A long draft\n'.repeat(30));
+    const bar = page.locator('.composer .bar');
+    const buttons = await bar.locator(':scope > button:visible').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
+    expect(new Set(buttons.map((b) => Math.round(b.y + b.height / 2))).size).toBe(1);
+    expect((await page.getByPlaceholder('Write a message').boundingBox())!.height).toBeLessThanOrEqual(120);
+    expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  });
+  }
+}
+
+test('limits use used quota and keep reset and run-out times', async ({ page }) => {
+  await page.goto('http://composer.test');
+  await page.evaluate(() => (window as unknown as { fixtureConnection(state: string): void }).fixtureConnection('ready'));
+  await page.locator('.composer .bar > .model-btn[aria-haspopup="menu"]').click();
+  await page.getByRole('menuitem', { name: 'Limits for every agent' }).click();
+  await expect(page.getByText('25% used', { exact: true })).toBeVisible();
+  await expect(page.getByText('Not reported', { exact: true })).toBeVisible();
+  const row = page.locator('.lp-row').first();
+  await expect(row).toContainText('Resets');
+  await expect(row).toContainText('Runs out');
+  expect(await row.locator('.meter > span').evaluate((el) => (el as HTMLElement).style.width)).toBe('25%');
+});
+
+test('draft and three selected files survive picker return, reconnect and a failed send', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 500 });
+  await page.goto('http://composer.test/?phone&failSend');
+  const draft = page.getByPlaceholder('Write a message');
+  await draft.fill('Keep these screenshots');
+  await page.locator('input[type="file"]').setInputFiles(['one', 'two', 'three'].map((name) => ({ name: `${name}.txt`, mimeType: 'text/plain', buffer: Buffer.from(name) })));
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('pageshow'));
+    (window as unknown as { fixtureConnection(state: string): void }).fixtureConnection('ready');
+  });
+  await expect(draft).toHaveValue('Keep these screenshots');
+  await expect(page.locator('.attachment')).toHaveCount(3);
+  await page.getByRole('button', { name: 'Send', exact: true }).evaluate((el) => { (el as HTMLButtonElement).click(); (el as HTMLButtonElement).click(); });
+  await expect(draft).toHaveValue('Keep these screenshots');
+  await expect(page.locator('.attachment')).toHaveCount(3);
+  expect(await page.evaluate(() => (window as unknown as { fixtureSends: unknown[] }).fixtureSends.length)).toBe(1);
 });
