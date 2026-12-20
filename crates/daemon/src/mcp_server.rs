@@ -135,6 +135,16 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "noyce_running",
+            "description": "Read the daemon's Running snapshot: background tasks, listening ports and Docker/Kubernetes status. No stop or kill actions.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": { "kind": { "type": "string", "enum": ["all", "tasks", "ports", "containers"], "default": "all" } },
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "noyce_session_status",
             "description": "List active and recent agent sessions Noyce knows about: session ID, agent, model, state, title, and API-equivalent cost_usd with its cost_basis trust label (estimated, or unknown with a null cost). No chat content. current_session_id is the session of the chat that started this agent, or null when Noyce did not start it. The session IDs here are the ones the proof and handoff tools take.",
             "inputSchema": {
@@ -400,6 +410,31 @@ async fn call_tool(
             };
             format_device_tool_reply(reply)
         }
+        "noyce_running" => {
+            let kind = args.get("kind").unwrap_or(&Value::Null);
+            let kind = if kind.is_null() && args.get("kind").is_none() {
+                "all"
+            } else if let Some(kind) = kind.as_str() {
+                kind
+            } else {
+                return tool_err("kind must be all, tasks, ports or containers.");
+            };
+            if !["all", "tasks", "ports", "containers"].contains(&kind)
+                || args
+                    .as_object()
+                    .is_none_or(|args| args.keys().any(|key| key != "kind"))
+            {
+                return tool_err("Expected only kind: all, tasks, ports or containers.");
+            }
+            let Some(endpoint) = daemon() else {
+                return tool_err("Noyce is not running. Open the Noyce app and retry.");
+            };
+            let reply = call_daemon_command(&endpoint, &json!({"type":"running", "include_containers": matches!(kind, "all" | "containers")})).await;
+            if let Some(message) = reply["message"].as_str() {
+                return tool_err(message);
+            }
+            tool_ok(filter_running(reply, kind))
+        }
         "noyce_session_status" => {
             let filter_id = requested_session(args);
             let guard = db.lock().await;
@@ -598,6 +633,34 @@ async fn call_tool(
         }
         _ => tool_err(&format!("Unknown tool: {name}")),
     }
+}
+
+fn filter_running(mut snapshot: Value, kind: &str) -> Value {
+    if kind == "containers" {
+        if let Some(object) = snapshot.as_object_mut() {
+            object.remove("chats");
+        }
+    } else if kind != "all" {
+        if let Some(object) = snapshot.as_object_mut() {
+            for key in ["docker", "kubernetes", "machines"] {
+                object.remove(key);
+            }
+        }
+        if let Some(chats) = snapshot["chats"].as_array_mut() {
+            for chat in chats {
+                if let Some(object) = chat.as_object_mut() {
+                    for key in if kind == "tasks" {
+                        &["ports", "processes", "process_notice"][..]
+                    } else {
+                        &["tasks", "tasks_notice"][..]
+                    } {
+                        object.remove(*key);
+                    }
+                }
+            }
+        }
+    }
+    snapshot
 }
 
 const INTEGRATIONS_OFFLINE: &str = "Noyce is not running, so the integration tools cannot reach GitHub, GitLab, Bitbucket, Jira, Linear, Slack or Discord. Ask the user to open the Noyce app, then retry.";
@@ -1916,5 +1979,36 @@ mod tests {
                 .get("png_base64")
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod running_tool_tests {
+    use super::*;
+
+    #[test]
+    fn running_schema_and_filters() {
+        let definitions = tool_definitions();
+        let tool = definitions
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "noyce_running")
+            .unwrap();
+        assert_eq!(tool["inputSchema"]["properties"]["kind"]["default"], "all");
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        let snapshot = json!({"chats":[{"tasks":[],"ports":[],"processes":[]}],"docker":{},"kubernetes":{},"machines":[],"observed_at":"now"});
+        assert_eq!(filter_running(snapshot.clone(), "all"), snapshot);
+        let tasks = filter_running(snapshot.clone(), "tasks");
+        assert!(tasks["chats"][0].get("tasks").is_some());
+        assert!(tasks["chats"][0].get("ports").is_none());
+        assert!(tasks.get("docker").is_none());
+        let ports = filter_running(snapshot.clone(), "ports");
+        assert!(ports["chats"][0].get("tasks").is_none());
+        assert!(ports["chats"][0].get("ports").is_some());
+        let containers = filter_running(snapshot, "containers");
+        assert!(containers.get("chats").is_none());
+        assert!(containers.get("docker").is_some());
+        assert_eq!(containers["observed_at"], "now");
     }
 }
