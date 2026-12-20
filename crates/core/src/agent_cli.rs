@@ -144,6 +144,30 @@ pub fn scan_programs() -> impl Iterator<Item = &'static str> {
         .chain(TERMINAL_AGENTS.iter().map(|(program, _)| *program))
 }
 
+/// A terminal program name, without a path, whitespace, or shell syntax.
+#[must_use]
+pub fn valid_terminal_program(program: &str) -> bool {
+    !program.is_empty()
+        && !program.starts_with('-')
+        && !program.contains("..")
+        && program
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c))
+}
+
+/// Agent identities accepted by unattended jobs and bots. Saved profiles and plugin presets
+/// are looked up and validated in the daemon at launch, in the chosen environment.
+#[must_use]
+pub fn automation_agent(agent: &str) -> bool {
+    AGENT_CLIS.iter().any(|cli| cli.agent == agent)
+        || agent
+            .strip_prefix("generic-cli:")
+            .is_some_and(valid_terminal_program)
+        || agent
+            .strip_prefix("cli:")
+            .is_some_and(|id| id.len() <= 80 && valid_terminal_program(id))
+}
+
 /// What an install folder is relative to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Base {
@@ -660,5 +684,26 @@ mod tests {
         assert!(script.contains("\\036NOYCE-CLI\\036"));
         // zsh login shells run it in sh emulation (NOMATCH would end it at an empty glob).
         assert!(script.starts_with("[ -n \"${ZSH_VERSION-}\" ] && emulate sh\n"));
+    }
+    #[test]
+    fn every_launchable_agent_kind_can_run_unattended() {
+        for cli in AGENT_CLIS {
+            assert!(automation_agent(cli.agent));
+        }
+        for (program, _) in TERMINAL_AGENTS {
+            assert!(automation_agent(&format!("generic-cli:{program}")));
+        }
+        assert!(automation_agent("cli:nightly"));
+        assert!(automation_agent("generic-cli:plugin:review-kit:aider"));
+        for agent in [
+            "gemini",
+            "cli:",
+            "generic-cli:../bad",
+            "generic-cli:a b",
+            "generic-cli:a\0b",
+            "generic-cli:--yolo",
+        ] {
+            assert!(!automation_agent(agent), "{agent:?}");
+        }
     }
 }

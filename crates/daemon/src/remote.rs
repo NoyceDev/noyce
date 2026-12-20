@@ -1414,7 +1414,19 @@ async fn dispatch_request(
             })
             .await
             .unwrap_or_default();
-            json!({ "type": "generic_clis", "clis": clis })
+            let profiles: Vec<Value> = db
+                .lock()
+                .await
+                .generic_cli_profiles()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|row| {
+                    let id = row["id"].as_str()?;
+                    let name = row["name"].as_str().unwrap_or(id);
+                    Some(json!({ "id": id, "name": name }))
+                })
+                .collect();
+            json!({ "type": "generic_clis", "clis": clis, "profiles": profiles })
         }
         Some("chat_image") => crate::chat_images::remote_command(db, &request).await,
         Some("chat_controls" | "chat_compact") => crate::chat_controls::command(db, &request).await,
@@ -1910,10 +1922,15 @@ async fn dispatch_request(
             let Some(agent) = request.get("agent").and_then(Value::as_str) else {
                 return json!({"type":"error","message":"Missing agent"});
             };
-            if !matches!(
-                agent,
-                "claude" | "claude-code" | "codex" | "antigravity" | "agy" | "opencode"
-            ) && !agent.starts_with("generic-cli:")
+            let is_profile = agent == "generic-cli"
+                || agent.starts_with("cli:")
+                || agent.starts_with("generic-cli:plugin:");
+            if !is_profile
+                && !matches!(
+                    agent,
+                    "claude" | "claude-code" | "codex" | "antigravity" | "agy" | "opencode"
+                )
+                && !agent.starts_with("generic-cli:")
             {
                 return json!({"type":"error","message":"Remote launch supports agent CLIs only"});
             }
@@ -1923,6 +1940,56 @@ async fn dispatch_request(
             let model = request.get("model").and_then(Value::as_str);
             let repo = Path::new(repo_path);
             let worktree = request.get("worktree").and_then(Value::as_bool) == Some(true);
+            if is_profile {
+                let profile_id = agent
+                    .strip_prefix("cli:")
+                    .or_else(|| agent.strip_prefix("generic-cli:"))
+                    .or_else(|| request.get("profile_id").and_then(Value::as_str))
+                    .map(str::to_owned);
+                let launch_req = crate::api::LaunchSessionRequest {
+                    agent: "generic-cli".to_owned(),
+                    repo_path: repo_path.to_owned(),
+                    model: None,
+                    effort: None,
+                    worktree,
+                    worktree_branch: request
+                        .get("worktree_branch")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    profile_id,
+                    prepared: None,
+                };
+                return match crate::api::generic_cli::launch_with_db(db.clone(), launch_req).await {
+                    Ok(response) => {
+                        let ok = response.status().is_success();
+                        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                            .await
+                            .unwrap_or_default();
+                        let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                        if !ok {
+                            let message = body["message"]
+                                .as_str()
+                                .unwrap_or("The CLI profile could not be started.");
+                            return json!({"type":"error","message":message});
+                        }
+                        let mut ack = json!({
+                            "type": "launch_ack",
+                            "session_id": body["session_id"],
+                        });
+                        if let (Value::Object(dst), Value::Object(src)) = (&mut ack, &body) {
+                            for key in ["worktree_branch", "worktree_path"] {
+                                if let Some(value) = src.get(key) {
+                                    dst.insert(key.to_owned(), value.clone());
+                                }
+                            }
+                        }
+                        ack
+                    }
+                    Err(_) => {
+                        json!({"type":"error","message":"The CLI profile could not be started."})
+                    }
+                };
+            }
             let starting = match crate::wsl_launch::preflight(agent, repo, worktree).await {
                 Ok(starting) => starting,
                 Err(crate::wsl_launch::Refusal::BadFolder) => {

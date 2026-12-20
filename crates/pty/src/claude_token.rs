@@ -322,7 +322,7 @@ pub fn forget(session_id: &str) {
 /// again). Matched on lowercase text, so it works on terminal output and on `-p` results.
 #[must_use]
 pub fn is_auth_failure(text: &str) -> bool {
-    const MARKERS: [&str; 12] = [
+    const MARKERS: [&str; 14] = [
         "invalid bearer token",
         "authentication_error",
         "api error: 401",
@@ -331,9 +331,11 @@ pub fn is_auth_failure(text: &str) -> bool {
         "oauth token has been revoked",
         "invalid api key",
         "failed to authenticate",
+        "authentication required",
         "please run /login",
         "login expired",
         "not logged in",
+        "not signed in",
         "please run codex login",
     ];
     let lower = text.to_ascii_lowercase();

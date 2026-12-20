@@ -8,11 +8,12 @@ import { LoadingState, SkRows } from '../../ui/Skeleton';
 import { Switch } from '../Settings';
 import { openProjectTrust } from '../../ui/ProjectTrust';
 import { isRemoteProject } from '../../data/new-chat-place';
+import { originOfWorkspace } from '../../data/limits-origin';
 import { RunsOnSelect, useSshMachines } from '../../ui/RunsOn';
 import {
-  AGENT_NAMES, type AgentId, type FieldErrors, type FormState, type Job, type Run, TIMEOUTS, type Trust, type When,
-  defaultForm, describeSchedule, formFromJob, formatWhen, isPullRequestWhen, lastRunByTask,
-  missingSummary, previewNextRun, runActive, runView, skipText, toRequest, trustLine, validate,
+  type CliProfile, type FieldErrors, type FormState, type Job, type Run, type TerminalCli, TIMEOUTS, type Trust, type When,
+  agentLabel, automationAgentOptions, defaultForm, describeSchedule, formFromJob, formatWhen, isPullRequestWhen, lastRunByTask,
+  missingSummary, previewNextRun, runActive, runView, skipText, toRequest, trustLine, usesAgentDefaults, validate,
 } from './scheduleForm';
 
 const WHEN_OPTIONS: [When, string][] = [
@@ -26,7 +27,7 @@ const WHEN_OPTIONS: [When, string][] = [
 
 const DOCS = 'https://noyce.dev/docs/automations';
 
-export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source; runs: Run[]; onShowRuns: () => void }) {
+export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }: { source: Source; runs: Run[]; cliProfiles?: CliProfile[]; onShowRuns: () => void }) {
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [loadError, setLoadError] = useState('');
   const [editing, setEditing] = useState<'new' | string | null>(null);
@@ -42,11 +43,26 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
   // Plain words when Antigravity has no command sandbox where the project is (empty otherwise).
   const [agySandbox, setAgySandbox] = useState('');
   const [models, setModels] = useState<Model[]>([]);
+  const [installedClis, setInstalledClis] = useState<TerminalCli[]>([]);
   const [now, setNow] = useState(() => new Date());
   const machines = useSshMachines(source);
   const machine = machines.find((m) => m.id === form.machine) ?? null;
-  // On a machine, the agents its last Test found; this computer has every agent.
-  const agentIds = (Object.keys(AGENT_NAMES) as AgentId[]).filter((a) => !machine || machine.agents.includes(a));
+  const repoOrigin = form.machine ? '' : originOfWorkspace(form.repo.trim());
+  useEffect(() => {
+    let alive = true;
+    source.command({ type: 'generic_clis', ...(repoOrigin ? { origin: repoOrigin } : {}) }, 'generic_clis', 5000)
+      .then((reply) => {
+        if (!alive) return;
+        const raw = Array.isArray(reply.clis) ? reply.clis : [];
+        setInstalledClis(raw as TerminalCli[]);
+      })
+      .catch(() => { if (alive) setInstalledClis([]); });
+    return () => { alive = false; };
+  }, [source, repoOrigin]);
+  const agentOptions = useMemo(
+    () => automationAgentOptions({ machineAgents: machine ? machine.agents : null, installedClis, cliProfiles, currentAgent: form.agent }),
+    [machine, installedClis, cliProfiles, form.agent],
+  );
 
   const load = useCallback(() => {
     setLoadError('');
@@ -92,7 +108,9 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
     window.addEventListener('noyce:project-trust-changed', changed);
     return () => { window.clearTimeout(timer); window.removeEventListener('noyce:project-trust-changed', changed); };
   }, [source, form.repo, form.machine, editing]);
-  const line = trustLine(trust);
+  const line = trustLine(trust, form.agent);
+  const customDefaults = usesAgentDefaults(form.agent);
+  const isCliProfile = form.agent.startsWith('cli:');
 
   const live = (jobs ?? []).filter((job) => !job.cancelled);
   const agentModels = useMemo(() => models.filter((m) => m.agent === form.agent), [models, form.agent]);
@@ -146,8 +164,8 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
       ...f,
       machine: id,
       repo: on ? on.folder || '' : (f.machine ? '' : f.repo),
-      agent: on && !on.agents.includes(f.agent) ? ((on.agents.find((a) => a in AGENT_NAMES) as AgentId | undefined) ?? f.agent) : f.agent,
-      model: on && !on.agents.includes(f.agent) ? '' : f.model,
+      agent: on && !f.agent.startsWith('cli:') && !on.agents.includes(f.agent) ? (on.agents[0] ?? f.agent) : f.agent,
+      model: on && !f.agent.startsWith('cli:') && !on.agents.includes(f.agent) ? '' : f.model,
     }));
   };
 
@@ -177,17 +195,19 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
             </Field>
             <div className="auto-pair">
               <Field label="Agent">
-                {(id) => <Select id={id} aria-label="Agent" value={form.agent} onValueChange={(v) => setForm((f) => ({ ...f, agent: v as AgentId, model: '' }))}>{agentIds.map((a) => <SelectOption key={a} value={a}>{AGENT_NAMES[a]}</SelectOption>)}</Select>}
+                {(id) => <Select id={id} aria-label="Agent" value={form.agent} onValueChange={(v) => setForm((f) => ({ ...f, agent: v, model: '' }))}>{agentOptions.map(([agentId, label]) => <SelectOption key={agentId} value={agentId}>{label}</SelectOption>)}</Select>}
               </Field>
-              <Field label="Model">
-                {(id) => (
-                  <Select id={id} aria-label="Model" value={form.model} onValueChange={(v) => set('model', v)}>
-                    <SelectOption value="">Default (agent&apos;s own)</SelectOption>
-                    {form.model && !agentModels.some((m) => m.id === form.model) && <SelectOption value={form.model}>{form.model}</SelectOption>}
-                    {agentModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
-                  </Select>
-                )}
-              </Field>
+              {!isCliProfile && (
+                <Field label="Model">
+                  {(id) => (
+                    <Select id={id} aria-label="Model" value={form.model} onValueChange={(v) => set('model', v)}>
+                      <SelectOption value="">Default (agent&apos;s own)</SelectOption>
+                      {form.model && !agentModels.some((m) => m.id === form.model) && <SelectOption value={form.model}>{form.model}</SelectOption>}
+                      {agentModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
+                    </Select>
+                  )}
+                </Field>
+              )}
             </div>
             <Field label="What should the agent do?" hint="Write it like a message to the agent. It gets exactly this text each run." error={show('prompt')}>
               {(id, described) => <textarea id={id} aria-describedby={described} aria-invalid={Boolean(show('prompt'))} rows={6} placeholder="Run the tests. If any fail, find the cause and fix it, then summarise what you changed." value={form.prompt} onChange={(e) => set('prompt', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, prompt: true }))} />}
@@ -241,7 +261,7 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
             <p className="auto-hint">Changes stay in their own worktree until you merge them, so your project is safe either way.</p>
             <p className={`auto-trust${line.warn ? ' warn' : ''}`} role="status">
               {line.text}{' '}
-              {source.kind === 'local' && form.repo.trim() && !form.machine && <button type="button" className="link-btn" onClick={() => openProjectTrust(form.repo.trim())}>Change</button>}
+              {!customDefaults && source.kind === 'local' && form.repo.trim() && !form.machine && <button type="button" className="link-btn" onClick={() => openProjectTrust(form.repo.trim())}>Change</button>}
             </p>
             {trust === 'full' && form.agent === 'antigravity' && agySandbox && <p className="auto-trust warn" role="note">{agySandbox}</p>}
             <div className="auto-switch-row">
@@ -304,7 +324,7 @@ export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source
             return (
               <li key={job.id} className={`auto-item${job.paused ? ' off' : ''}`}>
                 <div className="auto-item-main">
-                  <div className="auto-item-title"><b>{job.name}</b><span className="faint small">{AGENT_NAMES[job.agent as AgentId] ?? job.agent}{modelLabel ? ` · ${modelLabel}` : ''}</span></div>
+                  <div className="auto-item-title"><b>{job.name}</b><span className="faint small">{agentLabel(job.agent, cliProfiles)}{modelLabel ? ` · ${modelLabel}` : ''}</span></div>
                   <div className="auto-item-meta">
                     <span>{describeSchedule(job)}</span>
                     {!job.paused && <span>{pr ? 'Checks GitHub every 2 minutes' : `Next: ${formatWhen(new Date(job.next_run_at), now)}`}</span>}

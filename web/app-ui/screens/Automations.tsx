@@ -6,7 +6,7 @@ import { useDataChanged } from '../data/changes';
 import { BotsTab } from './automations/BotsTab';
 import { RunsTab } from './automations/RunsTab';
 import { ScheduledTasksTab } from './automations/ScheduledTasksTab';
-import { type Run, runView } from './automations/scheduleForm';
+import { type CliProfile, type Run, runView } from './automations/scheduleForm';
 
 type Tab = 'tasks' | 'bots' | 'runs';
 const TABS: [Tab, string][] = [['tasks', 'Scheduled tasks'], ['bots', 'Bots'], ['runs', 'Runs']];
@@ -15,6 +15,17 @@ export function Automations({ source }: { source: Source }) {
   const [tab, setTab] = useState<Tab>('tasks');
   const [runs, setRuns] = useState<Run[] | null>(null);
   const [runsError, setRunsError] = useState('');
+  const [cliProfiles, setCliProfiles] = useState<CliProfile[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    source.command({ type: 'generic_clis' }, 'generic_clis', 5000)
+      .then((reply) => {
+        if (alive && Array.isArray(reply.profiles)) setCliProfiles(reply.profiles as CliProfile[]);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [source]);
 
   const refresh = useCallback(() => source.command({ type: 'automation_runs_list' }, 'automation_runs_list', 8000)
     .then((reply) => { setRuns(Array.isArray(reply.runs) ? (reply.runs as Run[]) : []); setRunsError(''); })
@@ -44,9 +55,9 @@ export function Automations({ source }: { source: Source }) {
           ))}
         </div>
         <div role="tabpanel" id={`auto-panel-${tab}`} aria-labelledby={`auto-tab-${tab}`}>
-          {tab === 'tasks' && <ScheduledTasksTab source={source} runs={runs ?? []} onShowRuns={() => setTab('runs')} />}
+          {tab === 'tasks' && <ScheduledTasksTab source={source} runs={runs ?? []} cliProfiles={cliProfiles} onShowRuns={() => setTab('runs')} />}
           {tab === 'bots' && <BotsTab source={source} onShowRuns={() => setTab('runs')} />}
-          {tab === 'runs' && <RunsTab source={source} runs={runs} error={runsError} onRetry={() => void refresh()} onChanged={changed} />}
+          {tab === 'runs' && <RunsTab source={source} runs={runs} cliProfiles={cliProfiles} error={runsError} onRetry={() => void refresh()} onChanged={changed} />}
         </div>
       </div>
     </main>
