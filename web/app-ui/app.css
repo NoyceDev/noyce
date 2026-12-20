@@ -400,6 +400,12 @@ a.btn { text-decoration: none; cursor: pointer; }
 .confirm-field input { height: var(--h-md); padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }
 .btn.danger-solid { background: var(--danger); color: #fff; font-weight: 500; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: calc(100% - 32px); padding: 10px 16px; border-radius: var(--r-md); background: var(--surface-floating); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); border: 1px solid var(--hairline); box-shadow: var(--shadow-float); animation: toast 4.5s ease-out forwards; }
+.toast.toast-corner { left: auto; right: 20px; bottom: 24px; transform: none; animation: none; display: flex; align-items: center; gap: var(--s2); padding: 8px 10px 8px 12px; max-width: min(360px, calc(100% - 32px)); }
+.toast-corner-body { display: flex; align-items: center; gap: var(--s2); flex: 1; min-width: 0; border: 0; background: transparent; padding: 2px 4px 2px 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.toast-corner-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.toast-corner-text strong { font-size: var(--t-small); font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toast-corner-reason { font-size: var(--t-small); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toast-corner-close { flex-shrink: 0; }
 @keyframes toast { 0% { opacity: 0; transform: translate(-50%, 8px); } 6%, 85% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; } }
 @media (hover: none) { .folder-actions { opacity: 1; } }
 .chat-row { height: 34px; width: calc(100% - 28px); margin-left: 28px; display: flex; align-items: center; gap: var(--s2); padding: 0 14px 0 12px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); text-align: left; }

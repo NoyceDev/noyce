@@ -97,6 +97,15 @@ pub(crate) struct WorkerNode {
     /// How many times Retry started this worker again; each try gets its own branch.
     #[serde(default)]
     pub attempt: u32,
+    /// True when the worker is waiting on user attention (approval, question, trust, sign-in, or stalled).
+    #[serde(default)]
+    pub needs_user: bool,
+    /// Short stable kind: `approval`, `question`, `trust`, `sign_in`, `stalled`, or `attention`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_user_kind: Option<String>,
+    /// Short plain-text reason suitable for badges and toasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_user_reason: Option<String>,
 }
 
 /// Whether a plan worker's first message has reached its agent.
@@ -753,6 +762,9 @@ async fn retry_worker(
         cwd: None,
         watch: WatchState::default(),
         delivery: None,
+        needs_user: false,
+        needs_user_kind: None,
+        needs_user_reason: None,
     };
     // Workers skipped only because of this one wait for it again.
     loop {
@@ -1035,6 +1047,11 @@ pub(crate) async fn advance<F>(
             return;
         };
         let now = Utc::now();
+        let stall_after = {
+            let minutes = crate::workers::load_settings(&guard).stall_minutes.max(0.0);
+            Duration::from_secs_f64(minutes * 60.0)
+        };
+        let pending = crate::approvals::global().pending();
         let mut changed = false;
         for (target, seen) in &looks {
             let Some(plan) = plans.iter_mut().find(|p| p.id == target.plan_id) else {
@@ -1061,15 +1078,64 @@ pub(crate) async fn advance<F>(
             );
             changed |= worker.watch != before;
             match verdict {
-                Verdict::Working => continue,
+                Verdict::Working => {
+                    let quiet = worker
+                        .watch
+                        .last_output_at
+                        .as_deref()
+                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                        .map(|at| (now - at.to_utc()).to_std().unwrap_or_default())
+                        .unwrap_or_default();
+                    let is_stalled = stall_after > Duration::ZERO && quiet >= stall_after;
+                    let delivery_failed = match worker.delivery.as_ref() {
+                        Some(Delivery::Failed(why)) => Some(why.as_str()),
+                        _ => None,
+                    };
+                    let attention = crate::workers::derive_attention(
+                        true,
+                        is_stalled,
+                        crate::workers::lookup_session_state(&guard, &target.session_id),
+                        crate::workers::pending_request_kind(&guard, &pending, &target.session_id),
+                        delivery_failed,
+                        &seen.probe.tail,
+                        &target.agent,
+                    );
+                    if worker.needs_user != attention.needs_user
+                        || worker.needs_user_kind != attention.kind
+                        || worker.needs_user_reason != attention.reason
+                    {
+                        worker.needs_user = attention.needs_user;
+                        worker.needs_user_kind.clone_from(&attention.kind);
+                        worker.needs_user_reason.clone_from(&attention.reason);
+                        changed = true;
+                    }
+                    if attention.needs_user {
+                        let key = format!("{}:{}", plan.id, worker.id);
+                        let _ = crate::workers::emit_attention_notice(
+                            &guard,
+                            &key,
+                            &target.session_id,
+                            &target.agent,
+                            &worker.label,
+                            &attention,
+                        );
+                    }
+                    continue;
+                }
                 Verdict::Done(summary) => {
                     worker.status = WorkerStatus::Completed;
                     worker.output_summary = Some(summary);
                     worker.error = None;
+                    worker.needs_user = false;
+                    worker.needs_user_kind = None;
+                    worker.needs_user_reason = None;
                 }
                 Verdict::Failed(why) => {
                     worker.status = WorkerStatus::Failed;
                     worker.error = Some(why);
+                    worker.needs_user = false;
+                    worker.needs_user_kind = None;
+                    worker.needs_user_reason = None;
                 }
             }
             changed = true;
@@ -1216,9 +1282,56 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
 pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("orchestration_list") => {
+            let pending = crate::approvals::global().pending();
             let guard = db.lock().await;
             match load_plans(&guard) {
-                Ok(plans) => json!({"type":"orchestration_list","plans":plans}),
+                Ok(mut plans) => {
+                    let enriched: Vec<Value> = plans
+                        .iter_mut()
+                        .map(|plan| {
+                            let mut needs_user_count = 0usize;
+                            for w in &mut plan.workers {
+                                if w.status == WorkerStatus::Running {
+                                    if let Some(sid) = w.session_id.as_deref() {
+                                        let delivery_failed = match w.delivery.as_ref() {
+                                            Some(Delivery::Failed(why)) => Some(why.as_str()),
+                                            _ => None,
+                                        };
+                                        let live = crate::workers::derive_attention(
+                                            true,
+                                            w.needs_user_kind.as_deref() == Some("stalled"),
+                                            crate::workers::lookup_session_state(&guard, sid),
+                                            crate::workers::pending_request_kind(
+                                                &guard, &pending, sid,
+                                            ),
+                                            delivery_failed,
+                                            &[],
+                                            &w.agent,
+                                        );
+                                        if live.needs_user {
+                                            w.needs_user = true;
+                                            w.needs_user_kind = live.kind;
+                                            w.needs_user_reason = live.reason;
+                                        }
+                                    }
+                                    if w.needs_user {
+                                        needs_user_count += 1;
+                                    }
+                                } else {
+                                    w.needs_user = false;
+                                    w.needs_user_kind = None;
+                                    w.needs_user_reason = None;
+                                }
+                            }
+                            let mut value = serde_json::to_value(&*plan).unwrap_or(Value::Null);
+                            if let Some(obj) = value.as_object_mut() {
+                                obj.insert("needs_user_count".into(), json!(needs_user_count));
+                            }
+                            value
+                        })
+                        .collect();
+                    json!({"type":"orchestration_list","plans":enriched})
+                }
                 Err(msg) => json!({"type":"error","message":msg}),
             }
         }
@@ -1320,6 +1433,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     watch: WatchState::default(),
                     delivery: None,
                     attempt: 0,
+                    needs_user: false,
+                    needs_user_kind: None,
+                    needs_user_reason: None,
                 });
             }
             if let Err(msg) = validate_dag(&workers) {
@@ -2161,6 +2277,7 @@ mod tests {
         assert_eq!(plan.state, PlanState::Completed);
     }
 
+<<<<<<< HEAD
     fn git_ok(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .current_dir(dir)
@@ -2369,18 +2486,30 @@ mod tests {
 
     #[tokio::test]
     async fn orchestration_cleanup_rejects_active_plans_and_archives_finished() {
+=======
+    #[tokio::test]
+    async fn watcher_sets_needs_user_dedups_notice_and_list_reports_count() {
+>>>>>>> orch/plan-004900-w10
         let db = test_db();
         let created = remote_command(
             &db,
             &json!({
                 "type": "orchestration_create",
+<<<<<<< HEAD
                 "title": "Finish me",
                 "repo_path": "/tmp/nonexistent-repo",
                 "workers": [{"id": "w1", "label": "W1", "agent": "codex", "prompt": "Work"}]
+=======
+                "title": "Needs-user test",
+                "repo_path": "/repo",
+                "max_concurrency": 1,
+                "workers": [{"id": "a", "label": "Worker A", "agent": "codex", "prompt": "do it"}]
+>>>>>>> orch/plan-004900-w10
             }),
         )
         .await;
         let plan_id = created["plan"]["id"].as_str().unwrap().to_owned();
+<<<<<<< HEAD
 
         let refused = remote_command(
             &db,
@@ -2401,5 +2530,45 @@ mod tests {
         .await;
         assert_eq!(cleaned["type"], "orchestration_ack");
         assert_eq!(cleaned["plan"]["archived"], true);
+=======
+        let _ = remote_command(
+            &db,
+            &json!({"type": "orchestration_run", "plan_id": plan_id, "dry_run": true}),
+        )
+        .await;
+        let sessions = Arc::new(std::sync::Mutex::new(HashMap::new()));
+        sessions
+            .lock()
+            .unwrap()
+            .insert("a".into(), fake(true, None, "Do you trust this folder?"));
+
+        // Two consecutive poll ticks set needs_user and emit exactly one notice.
+        step(&db, &sessions).await;
+        step(&db, &sessions).await;
+        let plan = plan_of(&db, &plan_id).await;
+        assert!(worker(&plan, "a").needs_user);
+        assert_eq!(worker(&plan, "a").needs_user_kind.as_deref(), Some("trust"));
+        let notices = db.lock().await.automation_notices().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].message.contains("Worker A"));
+
+        // orchestration_list reports needs_user_count on the plan.
+        let list = remote_command(&db, &json!({"type": "orchestration_list"})).await;
+        assert_eq!(list["plans"][0]["needs_user_count"], 1);
+        assert_eq!(list["plans"][0]["workers"][0]["needs_user"], true);
+
+        // When the worker finishes, needs_user clears.
+        sessions.lock().unwrap().insert(
+            "a".into(),
+            Fake {
+                report: Some("Done".into()),
+                ..fake(true, None, "")
+            },
+        );
+        step(&db, &sessions).await;
+        let list = remote_command(&db, &json!({"type": "orchestration_list"})).await;
+        assert_eq!(list["plans"][0]["needs_user_count"], 0);
+        assert_eq!(list["plans"][0]["workers"][0]["needs_user"], false);
+>>>>>>> orch/plan-004900-w10
     }
 }
