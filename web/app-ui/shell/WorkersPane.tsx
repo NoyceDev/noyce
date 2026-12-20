@@ -3,6 +3,7 @@
 // when it finishes, Noyce runs the project checks, opens a pull request and can merge it. A plan
 // (orchestration_*) splits a job into several workers that start in order, a few at a time.
 import { MetaState } from '../ui/MetaState';
+import { ReplyMarkdown } from '../ui/ReplyMarkdown';
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Chat, Model, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
@@ -12,7 +13,7 @@ import { SectionHelp } from '../ui/SectionHelp';
 import { LoadError, SkRows } from '../ui/Skeleton';
 import { useRefreshOnReturn } from '../ui/live';
 import {
-  PLAN_STATE, STEP_TITLES, actionsFor, agentOptionLabel, elapsedLabel, finishNote, isActive, limitLabel, planProgress, planWorkerStart,
+  PLAN_STATE, STEP_TITLES, actionsFor, agentOptionLabel, elapsedLabel, finishNote, isActive, limitLabel, planDefaultExpanded, planProgress, planWorkerStart,
   planWorkerState, plansForChat, stateBadge, stepBadge, workersRowStatus,
   type AgentChoice, type Plan, type PlanWorker, type Refusal, type Worker, type WorkerAction,
 } from '../ui/workers';
@@ -432,58 +433,117 @@ function PlanForm({ source, chat, agents, models, onCancel, onStarted }: {
   );
 }
 
-/** One plan: its progress, each worker's state (a row that opens the worker's chat), Run or Cancel. */
+/** One plan: collapsible group (only running starts expanded), compact worker rows with collapsible Markdown details, Run or Cancel. */
 function PlanCard({ plan, busy, onOpenChat, onRun, onCancel, onRetry }: {
   plan: Plan; busy: string; onOpenChat: (id: string) => void; onRun: () => void; onCancel: () => void; onRetry: (worker: PlanWorker) => void;
 }) {
+  const bodyId = useId();
+  const [expanded, setExpanded] = useState(() => planDefaultExpanded(plan.state));
+  const prevState = useRef(plan.state);
+  useEffect(() => {
+    if (prevState.current !== plan.state) {
+      if (plan.state === 'running') setExpanded(true);
+      prevState.current = plan.state;
+    }
+  }, [plan.state]);
   const canRun = plan.state === 'draft' || plan.state === 'paused_quota';
   const canCancel = canRun || plan.state === 'running';
   return (
     <article className="wk-card wk-plan" data-state={plan.state} aria-label={`Plan ${plan.title}`}>
-      <header className="wk-head">
-        <strong className="grow ellipsis" title={plan.title}>{plan.title}</strong>
-        <span className="wk-badge" data-tone={plan.state === 'partial_failed' ? 'danger' : plan.state === 'paused_quota' ? 'warn' : plan.state === 'completed' || plan.state === 'running' ? 'ok' : 'neutral'}>{PLAN_STATE[plan.state]}</span>
+      <header className="wk-plan-head">
+        <button
+          type="button"
+          className="wk-plan-toggle"
+          aria-expanded={expanded}
+          aria-controls={bodyId}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={14} />
+          <strong className="grow ellipsis" title={plan.title}>{plan.title}</strong>
+          <span className="wk-badge" data-tone={plan.state === 'partial_failed' ? 'danger' : plan.state === 'paused_quota' ? 'warn' : plan.state === 'completed' || plan.state === 'running' ? 'ok' : 'neutral'}>{PLAN_STATE[plan.state]}</span>
+        </button>
+        <p className="wk-hint wk-plan-summary" role="status">{plan.state === 'draft' ? `${plan.workers.length} ${plan.workers.length === 1 ? 'worker' : 'workers'}, not started yet` : planProgress(plan)} · up to {plan.max_concurrency} at once</p>
       </header>
-      <p className="wk-hint" role="status">{plan.state === 'draft' ? `${plan.workers.length} ${plan.workers.length === 1 ? 'worker' : 'workers'}, not started yet` : planProgress(plan)} · up to {plan.max_concurrency} at once</p>
-      <ul className="wk-plan-workers">
-        {plan.workers.map((w) => {
-          const state = planWorkerState(plan, w);
-          const dot = w.status === 'running' ? 'running' : w.status === 'failed' ? 'failed' : w.status === 'completed' ? 'done' : w.status === 'pending' && plan.state !== 'draft' && plan.state !== 'cancelled' ? 'waiting' : 'none';
-          const body = <>
-            <span className={`dot ${dot}`} aria-hidden="true" />
-            <span className="grow wk-plan-text">
-              <span className="wk-plan-label">{w.label}</span>
-              <span className="wk-plan-task ellipsis" title={w.prompt}>{w.prompt}</span>
-            </span>
-            <span className="meta" title={planWorkerStart(plan, w)}>{state}</span>
-            {w.session_id ? <Icon name="forward" size={14} /> : <span className="wk-plan-gap" aria-hidden="true" />}
-          </>;
-          return (
-            <li key={w.id} data-status={w.status}>
-              {w.session_id
-                ? <button type="button" className="wk-plan-row" aria-label={`${w.label}: ${state}. Open its chat.`} title={w.worktree_branch ? `Open its chat. Branch ${w.worktree_branch}` : 'Open its chat'} onClick={() => onOpenChat(w.session_id!)}>{body}</button>
-                : <div className="wk-plan-row" title={`Starts: ${planWorkerStart(plan, w)}`}>{body}</div>}
-              {w.error && <p className="error small wk-plan-note">{w.error}</p>}
-              {w.status === 'failed' && plan.state !== 'cancelled' && (
-                <div className="wk-actions wk-plan-note">
-                  <button type="button" className="btn sm outline" aria-label={`Retry ${w.label}`} disabled={Boolean(busy)} onClick={() => onRetry(w)}>
-                    {busy === `${plan.id}:retry:${w.id}` ? 'Starting...' : 'Retry'}
-                  </button>
-                </div>
-              )}
-              {w.output_summary && <p className="wk-hint wk-plan-note">Its report: {w.output_summary}</p>}
-            </li>
-          );
-        })}
-      </ul>
-      {plan.state === 'paused_quota' && <p className="wk-hint">No new workers start while the limit is reached. Running workers keep going. Press Resume once the limit resets.</p>}
-      {canCancel && (
-        <div className="wk-actions">
-          {canRun && <button type="button" className="btn sm primary" disabled={Boolean(busy)} onClick={onRun}>{busy === `${plan.id}:run` ? 'Starting...' : plan.state === 'draft' ? 'Run' : 'Resume'}</button>}
-          <button type="button" className="btn sm outline" disabled={Boolean(busy)} onClick={onCancel}>{busy === `${plan.id}:cancel` ? 'Cancelling...' : 'Cancel plan'}</button>
+      {expanded && (
+        <div id={bodyId} className="wk-plan-body">
+          <ul className="wk-plan-workers">
+            {plan.workers.map((w) => (
+              <PlanWorkerRow key={w.id} plan={plan} worker={w} busy={busy} onOpenChat={onOpenChat} onRetry={onRetry} />
+            ))}
+          </ul>
+          {plan.state === 'paused_quota' && <p className="wk-hint">No new workers start while the limit is reached. Running workers keep going. Press Resume once the limit resets.</p>}
+          {canCancel && (
+            <div className="wk-actions">
+              {canRun && <button type="button" className="btn sm primary" disabled={Boolean(busy)} onClick={onRun}>{busy === `${plan.id}:run` ? 'Starting...' : plan.state === 'draft' ? 'Run' : 'Resume'}</button>}
+              <button type="button" className="btn sm outline" disabled={Boolean(busy)} onClick={onCancel}>{busy === `${plan.id}:cancel` ? 'Cancelling...' : 'Cancel plan'}</button>
+            </div>
+          )}
         </div>
       )}
     </article>
+  );
+}
+
+/** One worker inside a plan: compact row collapsed by default, expanding to show its prompt and Markdown report. */
+function PlanWorkerRow({ plan, worker: w, busy, onOpenChat, onRetry }: {
+  plan: Plan; worker: PlanWorker; busy: string; onOpenChat: (id: string) => void; onRetry: (worker: PlanWorker) => void;
+}) {
+  const detailId = useId();
+  const [open, setOpen] = useState(false);
+  const state = planWorkerState(plan, w);
+  const dot = w.status === 'running' ? 'running' : w.status === 'failed' ? 'failed' : w.status === 'completed' ? 'done' : w.status === 'pending' && plan.state !== 'draft' && plan.state !== 'cancelled' ? 'waiting' : 'none';
+  return (
+    <li data-status={w.status}>
+      <div className="wk-plan-row">
+        <button
+          type="button"
+          className="wk-plan-worker-toggle"
+          aria-expanded={open}
+          aria-controls={detailId}
+          aria-label={`${w.label}: ${state}. ${open ? 'Hide details' : 'Show details'}.`}
+          title={open ? 'Hide details' : 'Show details'}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <Icon name={open ? 'chevronDown' : 'chevronRight'} size={13} />
+          <span className={`dot ${dot}`} aria-hidden="true" />
+          <span className="grow ellipsis wk-plan-label">{w.label}</span>
+          <span className="meta" title={planWorkerStart(plan, w)}>{state}</span>
+        </button>
+        {w.session_id ? (
+          <button
+            type="button"
+            className="icon-btn wk-plan-open"
+            aria-label={`${w.label}: ${state}. Open its chat.`}
+            title={w.worktree_branch ? `Open its chat. Branch ${w.worktree_branch}` : 'Open its chat'}
+            onClick={() => onOpenChat(w.session_id!)}
+          >
+            <Icon name="forward" size={14} />
+          </button>
+        ) : (
+          <span className="wk-plan-gap" aria-hidden="true" />
+        )}
+      </div>
+      {w.error && <p className="error small wk-plan-note">{w.error}</p>}
+      {w.status === 'failed' && plan.state !== 'cancelled' && (
+        <div className="wk-actions wk-plan-note">
+          <button type="button" className="btn sm outline" aria-label={`Retry ${w.label}`} disabled={Boolean(busy)} onClick={() => onRetry(w)}>
+            {busy === `${plan.id}:retry:${w.id}` ? 'Starting...' : 'Retry'}
+          </button>
+        </div>
+      )}
+      {open && (
+        <div id={detailId} className="wk-plan-details">
+          <p className="wk-plan-prompt">{w.prompt}</p>
+          <p className="wk-hint">Starts: {planWorkerStart(plan, w)}{w.worktree_branch ? ` · Branch ${w.worktree_branch}` : ''}</p>
+          {w.output_summary && (
+            <div className="wk-plan-report">
+              <div className="wk-label">Report</div>
+              <ReplyMarkdown text={w.output_summary} className="wk-report-md" />
+            </div>
+          )}
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -512,7 +572,9 @@ function WorkerCard({ worker, now, busy, onOpenChat, onAct }: { worker: Worker; 
       {worker.report && (
         <details className="wk-report">
           <summary>Final report</summary>
-          <pre>{worker.report}</pre>
+          <div className="wk-report-body">
+            <ReplyMarkdown text={worker.report} className="wk-report-md" />
+          </div>
         </details>
       )}
       {worker.state === 'finished' && (

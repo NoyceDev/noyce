@@ -4,7 +4,7 @@ import { register } from 'node:module';
 register('./ts-resolve-hook.mjs', import.meta.url);
 
 const {
-  actionsFor, agentOptionLabel, elapsedLabel, finishNote, isActive, limitLabel, parseBounded, planProgress, planWorkerStart, planWorkerState,
+  actionsFor, agentOptionLabel, elapsedLabel, finishNote, isActive, limitLabel, parseBounded, planDefaultExpanded, planProgress, planWorkerStart, planWorkerState,
   plansForChat, stateBadge, stepBadge, workersRowStatus,
 } = await import('../app-ui/ui/workers.ts');
 
@@ -124,4 +124,25 @@ test('WorkersPane includes a model picker alongside the agent picker', async () 
   assert.match(pane, /type: 'orchestration_create',[\s\S]*pickedModel/);
   assert.match(pane, /setAgent\(alt\.agent\);\s*setModel\(''\);\s*startSingle\(alt\.agent,\s*''\)/);
   assert.match(pane, /Install Claude Code, Codex or Antigravity on your computer/);
+});
+
+test('only running plans expand by default', () => {
+  assert.equal(planDefaultExpanded('running'), true);
+  assert.equal(planDefaultExpanded('completed'), false);
+  assert.equal(planDefaultExpanded('cancelled'), false);
+  assert.equal(planDefaultExpanded('draft'), false);
+  assert.equal(planDefaultExpanded('paused_quota'), false);
+  assert.equal(planDefaultExpanded('partial_failed'), false);
+});
+
+test('WorkersPane uses collapsible plan groups, collapsed worker details, and ReplyMarkdown for reports', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const pane = fs.readFileSync(path.resolve(import.meta.dirname, '../app-ui/shell/WorkersPane.tsx'), 'utf8');
+  assert.match(pane, /useState\(\(\) => planDefaultExpanded\(plan\.state\)\)/);
+  assert.match(pane, /aria-expanded=\{expanded\}/);
+  assert.match(pane, /const \[open, setOpen\] = useState\(false\)/);
+  assert.match(pane, /aria-expanded=\{open\}/);
+  assert.match(pane, /<ReplyMarkdown text=\{w\.output_summary\}/);
+  assert.match(pane, /<ReplyMarkdown text=\{worker\.report\}/);
 });

@@ -200,6 +200,11 @@ const PLAN_WORKER_STATE: Record<PlanWorkerStatus, string> = {
   skipped: 'Skipped: an earlier worker did not finish',
 };
 
+/** Only running plans start expanded; completed, cancelled, draft and paused plans start collapsed. */
+export function planDefaultExpanded(state: PlanState): boolean {
+  return state === 'running';
+}
+
 /** "2 of 3 workers done · 1 failed", counting only what really happened. */
 export function planProgress(plan: Plan): string {
   const total = plan.workers.length;

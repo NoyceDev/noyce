@@ -9,8 +9,7 @@ import { addPaneChoices, chatPaneChoices } from './addPaneChoices';
 import { beginPaneSwap, registerChatScroll, takePaneSwap, takeSwapScroll } from './paneSwap';
 import { applySwitchedChatPane, switchedSessionId } from './switchSession';
 import { chatMatches, conversationKey } from '../data/snapshot-chats';
-import { highlightLines, isCode } from '../ui/highlight';
-import MarkdownIt from 'markdown-it';
+import { ReplyMarkdown } from '../ui/ReplyMarkdown';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { limitsForOrigin, originOfWorkspace } from '../data/limits-origin';
@@ -86,53 +85,7 @@ import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
 import { sendNowReceipt } from '../ui/queue';
 import { buildChatGallery, cacheBounded, collectChatImageSlots, type ImageGallery } from '../data/image-gallery';
-import { Attachments, followLink, hasNoFolder, onlyWebLinks, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, PlanModeToggle, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
-
-// html: false escapes any HTML in agent output, so rendering it is safe.
-// Code blocks in replies get the same colors as files.
-const md = new MarkdownIt({ html: false, linkify: true, breaks: false, highlight: (code, lang) => (code.length <= 400_000 && isCode(lang, '') ? highlightLines(code, lang).join('\n') : '') });
-onlyWebLinks(md);
-// Agents (Antigravity) link files as file:///C:/...; markdown-it refuses that scheme and left the
-// Markdown as text. Chat replies accept it; a click asks the computer for the file, never navigates.
-const linkCheck = md as unknown as { validateLink: (url: string) => boolean };
-const validateLink = linkCheck.validateLink.bind(md);
-linkCheck.validateLink = (url: string) => validateLink(url) || /^file:\/\//i.test(url.trim());
-const renderInlineCode = md.renderer.rules.code_inline;
-md.renderer.rules.code_inline = (tokens, index, options, env, renderer) => {
-  const code = renderInlineCode(tokens, index, options, env, renderer);
-  const path = tokens[index].content;
-  const linkBoundary = tokens.slice(0, index).findLast((token) => token.type === 'link_open' || token.type === 'link_close');
-  if (linkBoundary?.type === 'link_open') return code;
-  // Inline code that is exactly one web address opens like any other web link.
-  if (/^https?:\/\/[^\s`<>"]+$/i.test(path)) return `<a class="inline-url" href="${md.utils.escapeHtml(path)}">${code}</a>`;
-  if (!/^[\w.@+=-]+(?:[/\\][\w.@+= -]+)*\.[a-z\d]{1,12}(?::\d+(?::\d+)?)?$/i.test(path)) return code;
-  return `<a class="inline-file" data-inline-file href="${md.utils.escapeHtml(path.replace(/\\/g, '/'))}">${code}</a>`;
-};
-for (const rule of ['fence', 'code_block'] as const) {
-  const render = md.renderer.rules[rule];
-  md.renderer.rules[rule] = (tokens, index, options, env, renderer) =>
-    '<div class="reply-snippet"><div class="snippet-bar"><button type="button" class="btn snippet-copy" aria-label="Copy snippet">Copy</button></div>' +
-    render(tokens, index, options, env, renderer).replace(/^<pre(?=[ >])/, '<pre tabindex="0"') + '</div>';
-}
-
-function ReplyMarkdown({ text, thought = false }: { text: string; thought?: boolean }) {
-  const html = useMemo(() => ({ __html: md.render(text) }), [text]);
-  return <div className={thought ? 'thought md' : 'md'} dangerouslySetInnerHTML={html} onClick={(event) => {
-    const target = event.target;
-    if (!(target instanceof HTMLButtonElement) || !target.classList.contains('snippet-copy')) return;
-    const code = target.closest('.reply-snippet')?.querySelector('pre > code');
-    if (!code) return;
-    void copyText(code.textContent ?? '').then((ok) => {
-      const label = ok ? 'Copied' : 'Could not copy';
-      target.textContent = label;
-      target.setAttribute('aria-label', label);
-      window.setTimeout(() => {
-        target.textContent = 'Copy';
-        target.setAttribute('aria-label', 'Copy snippet');
-      }, 1600);
-    });
-  }} />;
-}
+import { Attachments, followLink, hasNoFolder, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, PlanModeToggle, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
 
 type Step = { id?: string; tool: string; text: string };
 type Block =
