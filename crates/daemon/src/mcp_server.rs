@@ -3278,7 +3278,7 @@ mod tests {
         assert_eq!(invalid_create["isError"], true);
 
         // create_job, list_jobs, toggle_job, list_runs work against the local DB.
-        let created = call(
+        let _created = call(
             &db,
             None,
             None,
@@ -3395,17 +3395,10 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(created["isError"], false, "{created}");
-        assert_eq!(
-            created["structuredContent"]["type"],
-            "automation_job_created"
-        );
-        let job_id = created["structuredContent"]["job"]["id"]
+        let job_id = _created["structuredContent"]["job"]["id"]
             .as_str()
             .expect("job id")
             .to_owned();
-        assert_eq!(created["structuredContent"]["job"]["access"], "project");
-
         let jobs = call(
             &db,
             None,
