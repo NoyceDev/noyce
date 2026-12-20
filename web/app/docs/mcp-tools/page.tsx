@@ -25,6 +25,7 @@ export default function Page() {
         <h2>{"Which tools are there?"}</h2>
         <ul>
           <li>{"noyce_session_status: active and recent sessions with their agent, model, state, title and API-equivalent cost_usd with a cost_basis trust label (estimated, or unknown with a null cost), without chat content. Optional session_id."}</li>
+          <li>{"noyce_running: read-only Running snapshot of background tasks, listening ports and Docker/Kubernetes status. Optional kind: all (default), tasks, ports or containers. Requires the daemon."}</li>
           <li>{"noyce_quota_status: each provider's limit windows with a trust label (exact, api, estimated or unknown). Unknown values are null, never zero. Optional provider: claude-code, codex or antigravity."}</li>
           <li>{"noyce_proof_add: attaches proof to a session. session_id and kind (screenshot, test, log or trace) are required, with file_path or inline text, and optional title and note. Stored under the Noyce data folder, never in the repository, up to 10 MiB."}</li>
           <li>{"noyce_proof_list: proof items and review counts for a session_id."}</li>
