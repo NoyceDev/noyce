@@ -135,6 +135,39 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "noyce_automation",
+            "description": "Manage scheduled and event-triggered automation jobs in Noyce. list_jobs lists configured jobs, create_job creates a job, toggle_job pauses or resumes a job by id, run_job queues a single immediate run (requires the Noyce app running), and list_runs lists recent automation runs. Jobs follow the repository's project trust setting and never bypass or escalate permissions.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list_jobs", "create_job", "run_job", "toggle_job", "list_runs"],
+                        "description": "Automation action to run."
+                    },
+                    "id": { "type": "string", "description": "For run_job and toggle_job: job ID from list_jobs." },
+                    "paused": { "type": "boolean", "description": "For toggle_job: true to pause, false to resume." },
+                    "name": { "type": "string", "description": "For create_job: short task name." },
+                    "repo": { "type": "string", "description": "For create_job: project folder path (optional when machine_id supplies a default folder)." },
+                    "prompt": { "type": "string", "description": "For create_job: instructions for the agent (up to 16,000 characters)." },
+                    "agent": { "type": "string", "enum": ["claude-code", "codex", "antigravity"], "description": "For create_job: agent to run (defaults to codex)." },
+                    "model": { "type": "string", "description": "For create_job: optional model ID." },
+                    "profile_id": { "type": "string", "description": "For create_job: optional profile ID." },
+                    "trigger_kind": { "type": "string", "enum": ["interval", "pr_check_failed", "pr_opened", "pr_review_requested"], "description": "For create_job: trigger kind (defaults to interval)." },
+                    "repeat": { "type": "string", "enum": ["interval", "daily", "weekdays"], "description": "For create_job: schedule repeat (defaults to interval)." },
+                    "interval_minutes": { "type": "integer", "minimum": 5, "maximum": 10080, "description": "For create_job when repeat is interval: minutes between runs (5 to 10080, default 60)." },
+                    "time_of_day": { "type": "string", "description": "For create_job when repeat is daily or weekdays: HH:MM time." },
+                    "timezone_offset_minutes": { "type": "integer", "minimum": -720, "maximum": 840, "description": "For create_job: UTC offset in minutes." },
+                    "ask_before_run": { "type": "boolean", "description": "For create_job: require approval before each run." },
+                    "timeout_minutes": { "type": "integer", "minimum": 5, "maximum": 720, "description": "For create_job: per-run timeout in minutes (5 to 720, default 60)." },
+                    "missed": { "type": "string", "enum": ["run_once", "skip"], "description": "For create_job: behavior when a scheduled run is missed." },
+                    "machine_id": { "type": "string", "description": "For create_job: optional machine ID from Settings > Machines." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "noyce_session_status",
             "description": "List active and recent agent sessions Noyce knows about: session ID, agent, model, state, title, and API-equivalent cost_usd with its cost_basis trust label (estimated, or unknown with a null cost). No chat content. current_session_id is the session of the chat that started this agent, or null when Noyce did not start it. The session IDs here are the ones the proof and handoff tools take.",
             "inputSchema": {
@@ -400,6 +433,7 @@ async fn call_tool(
             };
             format_device_tool_reply(reply)
         }
+        "noyce_automation" => automation_call(db, args, daemon()).await,
         "noyce_session_status" => {
             let filter_id = requested_session(args);
             let guard = db.lock().await;
@@ -674,6 +708,103 @@ async fn call_daemon_command(endpoint: &Endpoint, payload: &Value) -> Value {
         return body;
     }
     json!({"type":"error","message":"Could not reach the running Noyce daemon for device action."})
+}
+
+const AUTOMATION_RUN_OFFLINE: &str = "Noyce is not running, so the automation job could not be started. Ask the user to open the Noyce app, then retry.";
+
+fn automation_payload(args: &Value) -> Result<(String, Value), String> {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let payload = match action.as_str() {
+        "list_jobs" => json!({ "type": "automation_jobs_list" }),
+        "list_runs" => json!({ "type": "automation_runs_list" }),
+        "create_job" => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("type".to_owned(), json!("automation_job_create"));
+            for key in [
+                "name",
+                "repo",
+                "prompt",
+                "agent",
+                "model",
+                "profile_id",
+                "trigger_kind",
+                "repeat",
+                "interval_minutes",
+                "time_of_day",
+                "timezone_offset_minutes",
+                "ask_before_run",
+                "timeout_minutes",
+                "missed",
+                "machine_id",
+            ] {
+                if let Some(value) = args.get(key) {
+                    obj.insert(key.to_owned(), value.clone());
+                }
+            }
+            Value::Object(obj)
+        }
+        "run_job" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing id. Pass an automation job ID from noyce_automation list_jobs.")?;
+            json!({ "type": "automation_job_run", "id": id })
+        }
+        "toggle_job" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing id. Pass an automation job ID from noyce_automation list_jobs.")?;
+            let paused = args
+                .get("paused")
+                .and_then(Value::as_bool)
+                .ok_or("Missing paused. Pass true to pause or false to resume.")?;
+            json!({ "type": "automation_job_pause", "id": id, "paused": paused })
+        }
+        _ => {
+            return Err(format!(
+                "Unknown action '{action}'. Use list_jobs, create_job, run_job, toggle_job or list_runs."
+            ));
+        }
+    };
+    Ok((action, payload))
+}
+
+async fn automation_call(
+    db: &Arc<AsyncMutex<Database>>,
+    args: &Value,
+    endpoint: Option<Endpoint>,
+) -> Value {
+    let (action, payload) = match automation_payload(args) {
+        Ok(pair) => pair,
+        Err(message) => return tool_err(&message),
+    };
+    let reply = if let Some(endpoint) = endpoint {
+        call_daemon_command(&endpoint, &payload).await
+    } else if action == "run_job" {
+        return tool_err(AUTOMATION_RUN_OFFLINE);
+    } else if action == "list_runs" {
+        crate::automation_runs::command(db, &payload).await
+    } else {
+        crate::repo_triggers::remote_command(db, &payload).await
+    };
+    if reply["type"] == "error" {
+        tool_err(
+            reply["message"]
+                .as_str()
+                .unwrap_or("Automation action failed."),
+        )
+    } else {
+        tool_ok(reply)
+    }
 }
 
 async fn ask_question(
@@ -1916,5 +2047,174 @@ mod tests {
                 .get("png_base64")
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn noyce_automation_schema_has_no_bypass_flags_and_wraps_commands() {
+        let tools = tool_definitions();
+        let tool = tools
+            .as_array()
+            .expect("tools")
+            .iter()
+            .find(|t| t["name"] == "noyce_automation")
+            .expect("noyce_automation listed");
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        let props = tool["inputSchema"]["properties"]
+            .as_object()
+            .expect("properties");
+        for forbidden in [
+            "access",
+            "skip_permissions",
+            "dangerously_skip_permissions",
+            "dangerously_bypass_approvals_and_sandbox",
+            "yolo",
+            "auto_approve",
+        ] {
+            assert!(!props.contains_key(forbidden), "{forbidden}");
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(AsyncMutex::new(
+            Database::open(&dir.path().join("state.db")).expect("db"),
+        ));
+
+        // Unknown action and missing required fields return actionable errors.
+        let bad_action = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "nope"}),
+        )
+        .await;
+        assert_eq!(bad_action["isError"], true);
+        assert!(
+            bad_action["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .contains("list_jobs")
+        );
+
+        let missing_id = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "run_job"}),
+        )
+        .await;
+        assert_eq!(missing_id["isError"], true);
+        assert!(
+            missing_id["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .contains("Missing id")
+        );
+
+        let missing_paused = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "toggle_job", "id": "job-1"}),
+        )
+        .await;
+        assert_eq!(missing_paused["isError"], true);
+        assert!(
+            missing_paused["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .contains("Missing paused")
+        );
+
+        // create_job validates through repo_triggers::settings.
+        let invalid_create = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "create_job", "name": "", "repo": "/tmp/app", "prompt": "check"}),
+        )
+        .await;
+        assert_eq!(invalid_create["isError"], true);
+
+        // create_job, list_jobs, toggle_job, list_runs work against the local DB.
+        let created = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({
+                "action": "create_job",
+                "name": "Nightly checks",
+                "repo": dir.path().to_string_lossy(),
+                "prompt": "Run checks",
+                "agent": "codex",
+                "interval_minutes": 60
+            }),
+        )
+        .await;
+        assert_eq!(created["isError"], false, "{created}");
+        assert_eq!(
+            created["structuredContent"]["type"],
+            "automation_job_created"
+        );
+        let job_id = created["structuredContent"]["job"]["id"]
+            .as_str()
+            .expect("job id")
+            .to_owned();
+        assert_eq!(created["structuredContent"]["job"]["access"], "project");
+
+        let jobs = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "list_jobs"}),
+        )
+        .await;
+        assert_eq!(jobs["isError"], false);
+        assert_eq!(
+            jobs["structuredContent"]["jobs"]
+                .as_array()
+                .expect("jobs")
+                .len(),
+            1
+        );
+
+        let paused = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "toggle_job", "id": job_id, "paused": true}),
+        )
+        .await;
+        assert_eq!(paused["isError"], false, "{paused}");
+        assert_eq!(paused["structuredContent"]["paused"], true);
+        assert_eq!(paused["structuredContent"]["job"]["paused"], true);
+
+        let runs = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "list_runs"}),
+        )
+        .await;
+        assert_eq!(runs["isError"], false, "{runs}");
+        assert_eq!(runs["structuredContent"]["type"], "automation_runs_list");
+
+        // run_job requires the running daemon.
+        let offline_run = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "run_job", "id": job_id}),
+        )
+        .await;
+        assert_eq!(offline_run["isError"], true);
+        assert_eq!(offline_run["content"][0]["text"], AUTOMATION_RUN_OFFLINE);
     }
 }
