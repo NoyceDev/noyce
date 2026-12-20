@@ -89,17 +89,15 @@ fn validate(profile: &Profile) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub(super) async fn get_profiles(
-    headers: HeaderMap,
-    State(state): State<AppState>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    validate_auth(&headers, &state.bearer_token).map_err(|s| message(s, "Could not open CLI profiles because the console is unauthorized. Reopen the desktop console."))?;
-    let profiles = state
-        .db
+/// Saved CLI profiles and locally installed presets shared by HTTP and MCP discovery.
+pub(crate) async fn list_profiles_and_presets(
+    db: &Arc<tokio::sync::Mutex<Database>>,
+) -> Result<(Vec<Value>, Vec<Value>), &'static str> {
+    let profiles = db
         .lock()
         .await
         .generic_cli_profiles()
-        .map_err(|_| message(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?;
+        .map_err(|_| STORE_ERROR)?;
     // Blocking: PATH lookups, so off the async workers.
     let presets = tokio::task::spawn_blocking(|| {
         noyce_pty::discover_generic_clis().into_iter().map(|preset| {
@@ -108,7 +106,18 @@ pub(super) async fn get_profiles(
         }).collect::<Vec<_>>()
     })
     .await
-    .map_err(|_| message(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?;
+    .map_err(|_| STORE_ERROR)?;
+    Ok((profiles, presets))
+}
+
+pub(super) async fn get_profiles(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    validate_auth(&headers, &state.bearer_token).map_err(|s| message(s, "Could not open CLI profiles because the console is unauthorized. Reopen the desktop console."))?;
+    let (profiles, presets) = list_profiles_and_presets(&state.db)
+        .await
+        .map_err(|err| message(StatusCode::INTERNAL_SERVER_ERROR, err))?;
     Ok(Json(json!({"profiles": profiles, "presets": presets})))
 }
 

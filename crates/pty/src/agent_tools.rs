@@ -76,6 +76,7 @@ pub(crate) fn launch_env_for(session_id: &str, repo: &Path) -> Vec<(String, Stri
 pub const TOOL_NAMES: [&str; 17] = [
     "ask_question",
     "noyce_quota_status",
+    "noyce_targets",
     "noyce_propose_handoff",
     "noyce_proof_add",
     "noyce_proof_list",
