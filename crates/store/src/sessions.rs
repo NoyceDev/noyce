@@ -591,7 +591,7 @@ impl Database {
         // A parent with a live subagent is itself ongoing; this mirrors the child presence rules.
         let child_clause = |approval: &str, exec: &str| {
             format!(
-                "EXISTS (SELECT 1 FROM session c WHERE c.parent_session_id = s.id AND c.id <> s.id AND (c.state = 'awaiting_approval' AND julianday(c.last_event_at) >= julianday({approval}) OR (c.state IN ('thinking','tool') AND julianday(c.last_event_at) >= julianday({exec}))))"
+                "(s.state <> 'ended' AND EXISTS (SELECT 1 FROM session c WHERE c.parent_session_id = s.id AND c.id <> s.id AND (c.state = 'awaiting_approval' AND julianday(c.last_event_at) >= julianday({approval}) OR (c.state IN ('thinking','tool') AND julianday(c.last_event_at) >= julianday({exec})))))"
             )
         };
         let hosted_tool_clause = |start_param: usize| {
@@ -833,6 +833,11 @@ impl Database {
              WHERE s.parent_session_id IN ({marks}) AND s.id <> s.parent_session_id
              ORDER BY julianday(s.last_event_at) DESC"
         ))?;
+        let ended_parents: std::collections::HashSet<String> = items
+            .iter()
+            .filter(|item| item.state == "ended")
+            .map(|item| item.id.clone())
+            .collect();
         let rows = stmt.query_map(
             rusqlite::params_from_iter(items.iter().map(|item| item.id.as_str())),
             |row| {
@@ -847,10 +852,25 @@ impl Database {
                     (state.as_str(), latest_kind.as_deref()),
                     ("thinking", Some("prompt")) | ("tool", Some("tool_start"))
                 );
-                let presence = classify_presence(&state, age, open_execution);
+                let raw_presence = classify_presence(&state, age, open_execution);
+                let parent_ended = ended_parents.contains(&parent);
+                let presence = if parent_ended && raw_presence.is_active() {
+                    SessionPresence::Inactive
+                } else {
+                    raw_presence
+                };
                 let stale_open = presence == SessionPresence::Inactive
                     && matches!(state.as_str(), "thinking" | "tool");
                 let model: Option<String> = row.get(3)?;
+                let live = if parent_ended && raw_presence.is_active() {
+                    noyce_core::presence::LiveStatus {
+                        state: noyce_core::presence::LiveState::Stopped,
+                        basis: noyce_core::TrustLevel::Estimated,
+                        step: String::new(),
+                    }
+                } else {
+                    noyce_core::presence::live_status(presence, &state, false, false, None)
+                };
                 Ok((
                     parent,
                     SubagentItem {
@@ -860,9 +880,7 @@ impl Database {
                         model: model
                             .filter(|m| !m.trim().is_empty() && !m.contains("MODEL_PLACEHOLDER"))
                             .unwrap_or_else(|| "Unspecified".to_owned()),
-                        live: Some(noyce_core::presence::live_status(
-                            presence, &state, false, false, None,
-                        )),
+                        live: Some(live),
                         state: if stale_open {
                             "unknown".to_owned()
                         } else {
@@ -910,7 +928,7 @@ impl Database {
                     noyce_core::subagent::subagent_name(child.title.as_deref(), ordinal + 1);
             }
             let running = running_children.get(&item.id).copied().unwrap_or(0);
-            if running > 0 && item.state != "awaiting_approval" {
+            if running > 0 && item.state != "awaiting_approval" && item.state != "ended" {
                 // An ended turn wins: the agent waits at its prompt while background subagents run.
                 item.state_label = Some(if item.state == "idle" {
                     noyce_core::subagent::idle_label(running)
@@ -919,7 +937,10 @@ impl Database {
                 });
             }
         }
-        for item in items.iter_mut().filter(|item| !item.is_active) {
+        for item in items
+            .iter_mut()
+            .filter(|item| !item.is_active && item.state != "ended")
+        {
             let children_live = running_children.get(&item.id).copied().unwrap_or(0) > 0;
             if children_live || item.subagents_ongoing > 0 {
                 // Only a parent whose turn has not ended is working for its subagents.
@@ -1331,6 +1352,101 @@ mod tests {
             );
             assert_eq!(parent.state, "idle");
         }
+    }
+
+    #[test]
+    fn stale_subagents_and_ended_parents_report_zero_ongoing_across_providers() {
+        let mut db = Database::open_in_memory().expect("db");
+        let project = Project::from_origin(None, "/w", None);
+        let now = Utc::now();
+        let stale_at = now
+            - chrono::Duration::milliseconds(noyce_core::presence::OPEN_EXECUTION_LIMIT_MS + 1_000);
+        let fresh_at = now - chrono::Duration::minutes(1);
+        for agent in [
+            AgentId::ClaudeCode,
+            AgentId::Codex,
+            AgentId::Antigravity,
+            AgentId::OpenCode,
+        ] {
+            let id = |name: &str| format!("{}:{name}", agent.as_str());
+            let session =
+                |name: &str,
+                 parent: Option<&str>,
+                 state: SessionState,
+                 last_event_at: chrono::DateTime<Utc>| Session {
+                    id: id(name),
+                    agent,
+                    surface: Surface::Cli,
+                    project_id: project.id.clone(),
+                    parent_session_id: parent.map(id),
+                    model: None,
+                    title: None,
+                    state,
+                    pid: None,
+                    started_at: stale_at - chrono::Duration::minutes(5),
+                    last_event_at,
+                };
+            commit_sessions(
+                &mut db,
+                &project,
+                &[
+                    session("idle-parent", None, SessionState::Idle, fresh_at),
+                    session(
+                        "stale-tool",
+                        Some("idle-parent"),
+                        SessionState::Tool,
+                        stale_at,
+                    ),
+                    session(
+                        "stale-thinking",
+                        Some("idle-parent"),
+                        SessionState::Thinking,
+                        stale_at,
+                    ),
+                    session("ended-parent", None, SessionState::Ended, fresh_at),
+                    session(
+                        "dangling-child",
+                        Some("ended-parent"),
+                        SessionState::Tool,
+                        fresh_at,
+                    ),
+                ],
+            );
+        }
+
+        let (all, total) = db.list_sessions_paginated(None, None, 0, 20).expect("all");
+        assert_eq!(total, 8);
+        for parent in &all {
+            assert_eq!(parent.subagents_ongoing, 0, "{}", parent.id);
+            assert!(!parent.is_active, "{}", parent.id);
+            assert!(parent.state_label.is_none(), "{}", parent.id);
+            if parent.id.ends_with("ended-parent") {
+                assert!(!parent.is_ongoing, "{}", parent.id);
+                assert_eq!(parent.state, "ended", "{}", parent.id);
+                assert_eq!(
+                    parent.subagents[0].live.as_ref().map(|live| live.state),
+                    Some(noyce_core::presence::LiveState::Stopped),
+                    "{}",
+                    parent.id
+                );
+            }
+        }
+
+        let (ongoing, ongoing_total) = db
+            .list_sessions_paginated(None, Some("ongoing"), 0, 20)
+            .expect("ongoing");
+        assert!(
+            ongoing.iter().all(|row| !row.id.ends_with("ended-parent")),
+            "ended parents must not appear in ongoing"
+        );
+        assert!(
+            ongoing_total <= 4,
+            "only recently idle parents qualify, never ended parents or dead subagents"
+        );
+        let (_, active_total) = db
+            .list_sessions_paginated(None, Some("active"), 0, 20)
+            .expect("active");
+        assert_eq!(active_total, 0);
     }
 
     #[test]
