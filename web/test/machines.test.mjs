@@ -106,4 +106,31 @@ test('machine administration lives in Settings, not in a chat Overview', () => {
   assert.match(read('../app-ui/shell/Composer.tsx'), /loadMachines\(source\)/);
   assert.match(read('../app-ui/shell/MachineRow.tsx'), /useMachines\(source/);
   assert.match(read('../app-ui/shell/Sidebar.tsx'), /useMachines\(source/);
+  // Always-on SSH Remote lives on the machine card with one-time code sign-in and Turn off.
+  const remoteSession = read('../app-ui/shell/RemoteSession.tsx');
+  assert.match(remoteSession, /Always on from your phone/);
+  assert.match(remoteSession, /ssh_always_on_plan/);
+  assert.match(remoteSession, /ssh_always_on_setup/);
+  assert.match(remoteSession, /ssh_always_on_finish_signin/);
+  assert.match(remoteSession, /ssh_always_on_teardown/);
+});
+
+test('parseInventory preserves always_on status per SSH target', () => {
+  const parsed = parseInventory({
+    targets: [target()],
+    checks: { t1: check() },
+    always_on: {
+      t1: {
+        state: 'running',
+        version: '2.4.1',
+        service_kind: 'systemd_user',
+        last_seen: '2026-12-20T12:00:00Z',
+        installed_by_noyce: true,
+      },
+    },
+  });
+  assert.equal(parsed.alwaysOn.t1.state, 'running');
+  assert.equal(parsed.alwaysOn.t1.version, '2.4.1');
+  assert.equal(parsed.alwaysOn.t1.service_kind, 'systemd_user');
+  assert.equal(parsed.alwaysOn.t1.last_seen, '2026-12-20T12:00:00Z');
 });

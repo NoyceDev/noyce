@@ -50,7 +50,7 @@ export default function Page() {
       <section id="phone">
         <h2>{"Use an SSH machine from your phone"}</h2>
         <p>{"Your phone reaches an SSH machine through Noyce on this computer: the phone talks to this computer over Remote, and this computer talks to the machine over SSH. When this computer is off, asleep or offline, the phone cannot reach the machine, although an agent running there in tmux keeps working."}</p>
-        <p>{"To use the machine from your phone with this computer off, run Noyce on the machine itself. Install it with npm install -g @noycedev/cli, start it with noyce daemon --headless (in tmux or as a service, so it keeps running), sign in with noyce account login, then turn Remote on with noyce host enroll --confirm. The machine then shows up on your phone as a desktop of its own."}</p>
+        <p>{"To use the machine from your phone with this computer off, select Always on from your phone on the machine's card in Settings, Machines. After one confirmation listing each step, Noyce installs the matching version verified against release checksums, sets up a background service (systemd with linger on Linux, launchd on macOS, a scheduled task on Windows, or tmux fallback), signs the machine in with a one-time code (never copying this computer's session token), and enrolls it for Remote on 127.0.0.1 only. You can also set it up by hand with npm install -g @noycedev/cli, noyce daemon --headless, noyce account login, and noyce host enroll --confirm."}</p>
         <p><a href="/docs/always-on-agents-from-phone">{"Reach your agents from your phone with your computer off"}</a>{" walks through it, including a service that survives reboots."}</p>
       </section>
       <section id="terminal">
