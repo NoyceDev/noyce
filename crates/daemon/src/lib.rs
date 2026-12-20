@@ -1928,7 +1928,10 @@ impl DaemonOrchestrator {
         tokio::spawn(async move {
             let guard = db.clone().lock_owned().await;
             if !matches!(
-                tokio::task::spawn_blocking(move || guard.recover_scheduled_messages()).await,
+                tokio::task::spawn_blocking(move || {
+                    guard.recover_scheduled_messages()?;
+                    guard.recover_resume_feedback()
+                }).await,
                 Ok(Ok(()))
             ) {
                 tracing::error!("scheduled messages could not be recovered");
