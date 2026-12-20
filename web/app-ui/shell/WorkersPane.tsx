@@ -621,7 +621,7 @@ function PlanWorkerRow({ plan, worker: w, busy, onOpenChat, onRetry }: {
           <Icon name={open ? 'chevronDown' : 'chevronRight'} size={13} />
           <span className={`dot ${dot}`} aria-hidden="true" />
           <span className="grow ellipsis wk-plan-label">{w.label}</span>
-          {workerNeedsUser(w) && <span className="wk-badge" data-tone="warn" title={w.needs_user_reason || 'Open this worker chat to continue'}>Needs you</span>}
+          {w.status === 'running' && w.needs_user && <span className="wk-badge" data-tone="warn" title={w.needs_user_reason || 'Open this worker chat to continue'}>Needs you</span>}
           <span className="meta" title={planWorkerStart(plan, w)}>{state}</span>
         </button>
         {w.session_id ? (

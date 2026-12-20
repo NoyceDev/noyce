@@ -2719,6 +2719,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn orphan_cleanup_preserves_unknown_merge_status_even_with_merged_upstream() {
+        let dir = repo();
+        sh(dir.path(), &["branch", "orch/test"]);
+        sh(
+            dir.path(),
+            &["branch", "--set-upstream-to=main", "orch/test"],
+        );
+        sh(dir.path(), &["symbolic-ref", "HEAD", "refs/heads/missing"]);
+        assert_eq!(
+            branch_unmerged_commits(dir.path(), "orch/test", "HEAD").await,
+            None
+        );
+        let result = prune_orch_branch(dir.path(), "orch/test", false).await;
+        assert!(!result.branch_deleted);
+        assert!(result.kept_unmerged);
+        sh(
+            dir.path(),
+            &["show-ref", "--verify", "refs/heads/orch/test"],
+        );
+    }
+
+    #[tokio::test]
     async fn tracked_upstream_refuses_remotes_and_refs_git_would_read_as_options() {
         let dir = repo();
         sh(dir.path(), &["config", "branch.main.remote", "-oops"]);
