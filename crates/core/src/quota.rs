@@ -609,6 +609,8 @@ pub fn terminal_limit_message(text: &str) -> Option<String> {
             "individual quota reached",
             "quota reached",
             "usage limit reached",
+            "you've hit your usage limit",
+            "usage_limit_reached",
             "you've hit your limit",
             "rate limit reached",
             "rate limit exceeded",

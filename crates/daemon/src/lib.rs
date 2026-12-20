@@ -1178,12 +1178,14 @@ pub(crate) async fn deliver_conversation_prompt_locked(
     } else {
         (prompt, false)
     };
+    let worker_watches = orchestration::prompt_watch(db, &record.session_id).await;
     noyce_pty::send_prompt(&record, &prompt)
         .await
         .map_err(|error| match error {
             noyce_pty::Error::NotReady => HandoffError::NotReady,
             other => HandoffError::Launch(other.to_string()),
         })?;
+    orchestration::session_prompted(db, worker_watches).await;
     if added_tools_note {
         let live: Vec<(String, u32)> = noyce_pty::list_active_sessions()
             .into_iter()

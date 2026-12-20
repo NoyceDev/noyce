@@ -434,7 +434,7 @@ fn worker_cancelled(probe: &Probe) -> bool {
 /// Whether a report says enough to stand as the record of a completed task. A worker reaching
 /// `Finished` is what starts its checks, pull request and merge, so a file holding only a prompt
 /// character must not count: that is the whole of the evidence those steps run on.
-fn reported_work(report: Option<&str>) -> bool {
+pub(crate) fn reported_work(report: Option<&str>) -> bool {
     report
         .is_some_and(|text| text.chars().filter(|c| c.is_alphabetic()).count() >= REPORT_SUBSTANCE)
 }
@@ -442,18 +442,15 @@ fn reported_work(report: Option<&str>) -> bool {
 /// A report or a clean idle end-of-turn with output establishes completion. Merely going
 /// quiet or exiting does not establish that the worker finished its task.
 fn worker_completion_evidence(probe: &Probe, reported: bool) -> bool {
-    let clean_turn = probe.busy == Some(false)
-        && probe
-            .tail
-            .iter()
-            .rev()
-            .find(|line| line.starts_with("[DONE]"))
-            .is_some_and(|line| matches!(line.trim(), "[DONE] end_turn" | "[DONE] done"))
-        && probe
-            .tail
-            .iter()
-            .any(|line| worker_output_line(line) && !line.starts_with("[DONE]"));
-    clean_turn || (!worker_cancelled(probe) && reported)
+    use noyce_core::worker_lifecycle::{TurnOutcome, turn_outcome};
+    if probe.busy == Some(true) || worker_cancelled(probe) {
+        return false;
+    }
+    match turn_outcome(&probe.tail) {
+        TurnOutcome::Failed | TurnOutcome::Limited | TurnOutcome::Cancelled => false,
+        TurnOutcome::Completed => probe.busy == Some(false),
+        TurnOutcome::Unknown => reported,
+    }
 }
 
 fn worker_output_line(line: &str) -> bool {
@@ -1327,6 +1324,14 @@ impl Supervisor {
             Outcome::Failed(crate::claude_token::RUN_FALLBACK.to_owned())
         } else if signed_out {
             Outcome::Failed(SIGNED_OUT.to_owned())
+        } else if probe.busy != Some(true)
+            && matches!(
+                noyce_core::worker_lifecycle::turn_outcome(&probe.tail),
+                noyce_core::worker_lifecycle::TurnOutcome::Failed
+                    | noyce_core::worker_lifecycle::TurnOutcome::Limited
+            )
+        {
+            Outcome::Failed("The worker's turn failed or reached a provider limit. Open its chat to recover, then Retry.".to_owned())
         } else if quiet >= self.timing.settle && worker_completion_evidence(&probe, reported) {
             Outcome::Finished
         } else if worker_cancelled(&probe) {
