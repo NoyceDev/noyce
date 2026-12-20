@@ -896,25 +896,24 @@ pub(crate) async fn prune_orch_branch(
     }
     let unmerged_opt = branch_unmerged_commits(repo, branch, "HEAD").await;
     let unmerged_commits = unmerged_opt.unwrap_or(0);
-    if !force && unmerged_opt.is_some_and(|n| n > 0) {
+    if !force && unmerged_opt != Some(0) {
+        let warning = match unmerged_opt {
+            Some(count) => format!(
+                "Kept branch {branch} ({count} unmerged commit{}).",
+                if count == 1 { "" } else { "s" }
+            ),
+            None => format!("Kept branch {branch} (could not verify merge status)."),
+        };
         return WorkerCleanupOutcome {
             worktree_removed: false,
             branch_deleted: false,
             kept_dirty: false,
             kept_unmerged: true,
             unmerged_commits,
-            warning: Some(format!(
-                "Kept branch {branch} ({unmerged_commits} unmerged commit{}).",
-                if unmerged_commits == 1 { "" } else { "s" }
-            )),
+            warning: Some(warning),
         };
     }
-    let flag = if force || unmerged_opt == Some(0) {
-        "-D"
-    } else {
-        "-d"
-    };
-    let deleted = run("git", repo, &["branch", flag, branch])
+    let deleted = run("git", repo, &["branch", "-D", branch])
         .await
         .is_ok_and(|out| out.ok);
     let warning = (!deleted).then(|| format!("Kept branch {branch} (could not safely delete)."));
