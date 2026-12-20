@@ -135,6 +135,20 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "noyce_pr_status",
+            "description": "Read pull request status for a session. action status reads git PR status; loop reads PR review and CI loop status and requires workspace. No changes are made.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "loop"] },
+                    "session_id": { "type": "string" },
+                    "workspace": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "noyce_session_status",
             "description": "List active and recent agent sessions Noyce knows about: session ID, agent, model, state, title, and API-equivalent cost_usd with its cost_basis trust label (estimated, or unknown with a null cost). No chat content. current_session_id is the session of the chat that started this agent, or null when Noyce did not start it. The session IDs here are the ones the proof and handoff tools take.",
             "inputSchema": {
@@ -399,6 +413,27 @@ async fn call_tool(
                 crate::device::handle_agent_command(db, &payload).await
             };
             format_device_tool_reply(reply)
+        }
+        "noyce_pr_status" => {
+            let kind = match args["action"].as_str().unwrap_or("status") {
+                "status" => "git_pr_status",
+                "loop" => "pr_loop_status",
+                _ => return tool_err("Unknown action. Use status or loop."),
+            };
+            let Some(endpoint) = daemon() else {
+                return tool_err(DAEMON_OFFLINE);
+            };
+            let payload = json!({
+                "type": kind,
+                "session_id": browser_session(args, host),
+                "workspace": args["workspace"],
+            });
+            let reply = call_daemon_command(&endpoint, &payload).await;
+            if reply["type"] == "error" || reply["ok"] == false {
+                tool_err(&reply.to_string())
+            } else {
+                tool_ok(reply)
+            }
         }
         "noyce_session_status" => {
             let filter_id = requested_session(args);
@@ -912,6 +947,40 @@ pub async fn run_stdio(db: &Arc<AsyncMutex<Database>>) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn pr_status_schema_and_read_only_actions() {
+        let tools = tool_definitions();
+        let definition = tools
+            .as_array()
+            .expect("tools")
+            .iter()
+            .find(|tool| tool["name"] == "noyce_pr_status")
+            .expect("PR tool");
+        assert_eq!(definition["annotations"]["readOnlyHint"], true);
+        assert_eq!(
+            definition["inputSchema"]["properties"]["action"]["enum"],
+            json!(["status", "loop"])
+        );
+        let db = Arc::new(AsyncMutex::new(database_with(&[])));
+        for action in ["status", "loop", "merge"] {
+            let reply = call(
+                &db,
+                None,
+                Some("host"),
+                "noyce_pr_status",
+                json!({"action": action}),
+            )
+            .await;
+            assert_eq!(reply["isError"], true);
+            let text = reply["content"][0]["text"].as_str().expect("error");
+            assert!(text.contains(if action == "merge" {
+                "Unknown action"
+            } else {
+                DAEMON_OFFLINE
+            }));
+        }
+    }
+
     #[test]
     fn the_tool_names_pty_announces_match_the_tools_offered() {
         let mut offered: Vec<String> = tool_definitions()

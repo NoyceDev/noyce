@@ -24,6 +24,7 @@ export default function Page() {
       <section>
         <h2>{"Which tools are there?"}</h2>
         <ul>
+          <li>{"noyce_pr_status: read pull request status for a session; action status (default) reads Git PR status, action loop reads review and CI loop status with workspace. Optional session_id defaults to the current chat."}</li>
           <li>{"noyce_session_status: active and recent sessions with their agent, model, state, title and API-equivalent cost_usd with a cost_basis trust label (estimated, or unknown with a null cost), without chat content. Optional session_id."}</li>
           <li>{"noyce_quota_status: each provider's limit windows with a trust label (exact, api, estimated or unknown). Unknown values are null, never zero. Optional provider: claude-code, codex or antigravity."}</li>
           <li>{"noyce_proof_add: attaches proof to a session. session_id and kind (screenshot, test, log or trace) are required, with file_path or inline text, and optional title and note. Stored under the Noyce data folder, never in the repository, up to 10 MiB."}</li>
