@@ -24,6 +24,7 @@ export default function Page() {
       <section>
         <h2>{"Which tools are there?"}</h2>
         <ul>
+          <li>{"noyce_pr_status: read pull request status for a session; action status (default) reads Git PR status, action loop reads review and CI loop status with workspace. Optional session_id defaults to the current chat."}</li>
           <li>{"noyce_session_status: active and recent sessions with their agent, model, state, title and API-equivalent cost_usd with a cost_basis trust label (estimated, or unknown with a null cost), without chat content. Optional session_id."}</li>
           <li>{"noyce_running: read-only Running snapshot of background tasks, listening ports and Docker/Kubernetes status. Optional kind: all (default), tasks, ports or containers. Requires the daemon."}</li>
           <li>{"noyce_quota_status: each provider's limit windows with a trust label (exact, api, estimated or unknown). Unknown values are null, never zero. Optional provider: claude-code, codex or antigravity."}</li>
