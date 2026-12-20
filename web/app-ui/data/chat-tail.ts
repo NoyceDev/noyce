@@ -31,13 +31,17 @@ export interface PendingMark {
  * Whether the agent has saved a message you sent. The words match a message saved since it was
  * sent; or, since some agents store your words changed (attachments rewritten, a wrapper added),
  * enough new user messages have appeared since it was sent to account for it and every pending one
- * ahead of it. A message sent before the chat loaded has no mark: then only matching words saved
- * within two minutes of the send count, as when the message shown at the send has since gone.
+ * ahead of it. A message sent before the chat loaded (or the initial launch prompt) has no mark:
+ * then matching words saved within two minutes count, or any agent reply saved strictly after it
+ * was sent proves the conversation has already moved past it.
  */
 export function pendingArrived(saved: Message[], pending: Message, mark?: PendingMark): boolean {
   const sentAt = Date.parse(pending.at);
   const byWords = () => saved.some((m) => m.role === 'user' && isSentMessage(m.text, pending.text) && Date.parse(m.at) >= sentAt - 120000);
-  if (!mark) return byWords();
+  if (!mark) {
+    if (byWords()) return true;
+    return saved.some((m) => m.role !== 'user' && m.role !== 'system' && Date.parse(m.at) > sentAt);
+  }
   // Only messages after the one that was newest at the send count: an older message with the
   // same words (you sent "continue" before) is not this one, and history loaded later by
   // scrolling up is not new.
@@ -50,3 +54,22 @@ export function pendingArrived(saved: Message[], pending: Message, mark?: Pendin
 
 /** How long a sent message may go unseen in the agent's history before the chat says so. */
 export const UNSEEN_AFTER_MS = 120000;
+
+/**
+ * Checks whether an unconfirmed pending message has waited past `UNSEEN_AFTER_MS` while the agent
+ * is not running, returning either the message to flag now or when to re-check it.
+ */
+export function unseenStatus(
+  loaded: Message[] | null,
+  pending: Message[],
+  isArrived: (message: Message) => boolean,
+  chatState: string,
+  now = Date.now(),
+): { unseen: Message | null; candidate: Message | null; dueMs: number | null } {
+  if (loaded === null || chatState === 'running') return { unseen: null, candidate: null, dueMs: null };
+  const oldest = pending.find((p) => !isArrived(p) && !p.text.startsWith('!'));
+  if (!oldest) return { unseen: null, candidate: null, dueMs: null };
+  const dueMs = Date.parse(oldest.at) + UNSEEN_AFTER_MS - now;
+  if (!Number.isFinite(dueMs)) return { unseen: null, candidate: null, dueMs: null };
+  return dueMs <= 0 ? { unseen: oldest, candidate: oldest, dueMs: 0 } : { unseen: null, candidate: oldest, dueMs };
+}

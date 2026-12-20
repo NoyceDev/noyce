@@ -3,7 +3,7 @@ import test from 'node:test';
 import { register } from 'node:module';
 register('./ts-resolve-hook.mjs', import.meta.url);
 
-const { seedInitialLaunch, shouldHoldNotFound } = await import('../app-ui/screens/new-chat-seed.ts');
+const { isInitialLaunchSeeded, markInitialLaunchSeeded, seedInitialLaunch, shouldHoldNotFound } = await import('../app-ui/screens/new-chat-seed.ts');
 
 test('seedInitialLaunch seeds pending user message and sentAt when launch matches chat', () => {
   const launch = { chatId: 'hosted-1', prompt: 'Build the widget', sentAt: 1700000000000 };
@@ -20,6 +20,22 @@ test('seedInitialLaunch seeds pending user message and sentAt when launch matche
 
   assert.deepEqual(seedInitialLaunch({ id: 'other-1' }, launch), { pending: [], sentAt: null });
   assert.deepEqual(seedInitialLaunch({ id: 'hosted-1' }, null), { pending: [], sentAt: null });
+});
+
+test('seedInitialLaunch does not re-seed when chat already has messages or launch was seeded', () => {
+  const launch = { chatId: 'hosted-2', prompt: 'Initial prompt', sentAt: 1700000005000 };
+  assert.deepEqual(seedInitialLaunch({ id: 'hosted-2' }, launch, { hasMessages: true }), { pending: [], sentAt: null });
+  assert.deepEqual(seedInitialLaunch({ id: 'hosted-2' }, launch, { alreadySeeded: true }), { pending: [], sentAt: null });
+
+  assert.equal(isInitialLaunchSeeded(launch), false);
+  markInitialLaunchSeeded(launch);
+  assert.equal(isInitialLaunchSeeded(launch), true);
+  assert.deepEqual(
+    seedInitialLaunch({ id: 'hosted-2' }, launch, { alreadySeeded: isInitialLaunchSeeded(launch) }),
+    { pending: [], sentAt: null },
+  );
+  // A newer launch on the same chat id is still distinct.
+  assert.equal(isInitialLaunchSeeded({ ...launch, sentAt: launch.sentAt + 1 }), false);
 });
 
 test('shouldHoldNotFound prevents not-on-this-computer flash while initial refresh is pending', () => {
