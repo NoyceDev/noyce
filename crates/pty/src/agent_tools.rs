@@ -87,6 +87,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "noyce_automation",
     "noyce_running",
     "noyce_pr_status",
+    "noyce_worker",
     "noyce_session_status",
     "noyce_github",
     "noyce_gitlab",

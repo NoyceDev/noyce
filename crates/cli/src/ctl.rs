@@ -115,6 +115,12 @@ pub(crate) enum WorkerAction {
         agent: String,
         #[arg(long)]
         prompt: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+        #[arg(long)]
+        session_id: Option<String>,
         #[arg(long, default_value_t = 2)]
         max_concurrency: usize,
     },
@@ -425,17 +431,35 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
                 repo,
                 agent,
                 prompt,
+                model,
+                effort,
+                session_id,
                 max_concurrency,
-            } => (
-                json!({
+            } => {
+                let mut worker = json!({
+                    "id": "w1",
+                    "label": "Worker 1",
+                    "agent": agent,
+                    "prompt": prompt,
+                });
+                if let Some(m) = model.as_deref().filter(|s| !s.trim().is_empty()) {
+                    worker["model"] = json!(m);
+                }
+                if let Some(e) = effort.as_deref().filter(|s| !s.trim().is_empty()) {
+                    worker["effort"] = json!(e);
+                }
+                let mut payload = json!({
                     "type": "orchestration_create",
                     "title": title,
                     "repo_path": repo,
                     "max_concurrency": max_concurrency,
-                    "workers": [{"id": "w1", "label": "Worker 1", "agent": agent, "prompt": prompt}],
-                }),
-                false,
-            ),
+                    "workers": [worker],
+                });
+                if let Some(sid) = session_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                    payload["session_id"] = json!(sid);
+                }
+                (payload, false)
+            }
             WorkerAction::Run { plan } => {
                 (json!({"type": "orchestration_run", "plan_id": plan}), true)
             }
@@ -972,5 +996,75 @@ mod tests {
         ));
         assert_eq!(code, EXIT_CONFIRM_OR_INPUT);
         assert_eq!(env["ok"], false);
+    }
+
+    #[tokio::test]
+    async fn worker_create_serializes_optional_model_effort_and_session_id() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            action: WorkerAction,
+        }
+
+        // Backwards-compatible invocation without optional flags.
+        let base = Cli::try_parse_from([
+            "worker",
+            "create",
+            "--title",
+            "T",
+            "--repo",
+            "/repo",
+            "--agent",
+            "claude-code",
+            "--prompt",
+            "Do work",
+        ])
+        .expect("base parse");
+        let (base_payload, confirm) = build_request(&CtlCommand::Worker(base.action));
+        assert!(!confirm);
+        assert_eq!(base_payload["type"], "orchestration_create");
+        assert!(base_payload.get("session_id").is_none());
+        assert!(base_payload["workers"][0].get("model").is_none());
+        assert!(base_payload["workers"][0].get("effort").is_none());
+
+        // Full invocation with --model, --effort, --session-id.
+        let full = Cli::try_parse_from([
+            "worker",
+            "create",
+            "--title",
+            "Pinned",
+            "--repo",
+            "/repo",
+            "--agent",
+            "codex",
+            "--prompt",
+            "Fix bug",
+            "--model",
+            "gpt-5",
+            "--effort",
+            "high",
+            "--session-id",
+            "lead-42",
+            "--max-concurrency",
+            "4",
+        ])
+        .expect("full parse");
+        let (payload, confirm) = build_request(&CtlCommand::Worker(full.action));
+        assert!(!confirm);
+        assert_eq!(payload["session_id"], "lead-42");
+        assert_eq!(payload["max_concurrency"], 4);
+        assert_eq!(payload["workers"][0]["model"], "gpt-5");
+        assert_eq!(payload["workers"][0]["effort"], "high");
+
+        let mut dry = default_opts();
+        dry.dry_run = true;
+        let (code, env) =
+            execute_against("http://127.0.0.1:1", "tok", payload, confirm, &dry).await;
+        assert_eq!(code, EXIT_OK);
+        assert_eq!(env["dry_run"], true);
+        assert_eq!(env["request"]["session_id"], "lead-42");
+        assert_eq!(env["request"]["workers"][0]["model"], "gpt-5");
+        assert_eq!(env["request"]["workers"][0]["effort"], "high");
     }
 }
