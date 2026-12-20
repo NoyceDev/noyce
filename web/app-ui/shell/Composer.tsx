@@ -758,10 +758,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [uploading, setUploading] = useState(false);
   const showSchedule = Boolean(canSchedule && (compact || text.trim()));
   // In a narrow composer the less used controls fold into one More menu, so Send always fits.
-  const foldExtras = [compactAvailable, dictAvailable, showSchedule].filter(Boolean).length > 1 ? ' bar-extra' : '';
+  const foldExtras = ' bar-extra';
   const canSendNow = Boolean(sessionId && source.sendWithReceipt && (running || hasQueued) && (text.trim() || files.length) && !/^[!/$]/.test(text.trimStart()));
   const send = async (dueAt?: number, sendNow = false) => {
-    if (busy || sending || disabled || (sendBlocked && !dueAt)) return;
+    if (busy || sending || abortRef.current || disabled || (sendBlocked && !dueAt)) return;
     const value = text.trim();
     if (!value && files.length === 0) return;
     setMenu(null);
@@ -985,9 +985,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               {p.windows.map((w, i) => (
                 <div key={i} className="lp-row">
                   <span className="lp-label ellipsis" title={w.label}>{w.label}</span>
-                  <span className="meter lp-meter" aria-hidden="true">{w.leftPct != null && <span className={leftTone(w.leftPct)} style={{ width: `${Math.max(0, Math.min(100, w.leftPct))}%` }} />}</span>
-                  <span className={`lp-pct ${leftTone(w.leftPct)}`}>{w.leftPct == null ? '-' : `${Math.round(w.leftPct)}%`}</span>
-                  {(w.runsOutAt || w.resetsAt) && <span className="lp-when">{w.runsOutAt ? `Runs out ~${when(w.runsOutAt)}` : `Resets ${when(w.resetsAt)}`}</span>}
+                  <span className="meter lp-meter" aria-hidden="true">{w.leftPct != null && <span className={leftTone(w.leftPct)} style={{ width: `${Math.round(Math.max(0, Math.min(100, 100 - w.leftPct)))}%` }} />}</span>
+                  <span className={`lp-pct ${leftTone(w.leftPct)}`}>{w.leftPct == null ? 'Not reported' : `${Math.round(Math.max(0, Math.min(100, 100 - w.leftPct)))}% used`}</span>
+                  {(w.runsOutAt || w.resetsAt) && <span className="lp-when">{[w.resetsAt && `Resets ${when(w.resetsAt)}`, w.runsOutAt && `Runs out ~${when(w.runsOutAt)} (estimate)`].filter(Boolean).join(' · ')}</span>}
                 </div>
               ))}
             </div>
@@ -1208,6 +1208,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </span>
           </div>
         )}
+        {sending && uploading && <div className="composer-upload-status"><span role="status">{connected ? 'Uploading files...' : 'Reconnecting before upload...'}</span><button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button></div>}
         {modelsError && <p className="composer-file-error error" role="alert">{modelsError}</p>}
         {compact && limitLow && currentLeftPct != null && (
           <div className="composer-limit-row">
@@ -1299,7 +1300,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {compactAvailable && <button type="button" className={`icon-btn${foldExtras}`} ref={compactTrigger}
             aria-label="Compact context" title={compactReason || 'Compact context'} disabled={compactBlocked}
             onClick={() => setCompactConfirm(true)}><Icon name="compact" size={17} /></button>}
-          {levels.length > 0 && <button type="button" className="model-btn effort-btn" ref={effortTrigger}
+          {levels.length > 0 && <button type="button" className="model-btn effort-btn bar-extra" ref={effortTrigger}
             aria-label={effort ? effortLabel(effort) : 'Select effort'}
             title={`Thinking effort: ${effort ? effortLabel(effort) : 'Provider default'}`}
             aria-haspopup="dialog" aria-expanded={menu === 'effort'} onClick={() => setMenu(menu === 'effort' ? null : 'effort')}>
@@ -1418,12 +1419,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               onClick={() => { setMenu(null); setCompactConfirm(true); }}><Icon name="compact" size={16} /><span className="grow">Compact context</span></button>}
             {dictAvailable && <button type="button" role="menuitem" className="menu-item" onClick={() => setMenu('dictate')}><Icon name="mic" size={16} /><span className="grow">Dictate</span></button>}
             {showSchedule && <button type="button" role="menuitem" className="menu-item" onClick={() => setMenu('later')}><Icon name="clock" size={16} /><span className="grow">Send later</span></button>}
+            {levels.length > 0 && <button type="button" role="menuitem" className="menu-item" onClick={() => setMenu('effort')}><Icon name="effort" size={16} /><span className="grow">Thinking effort</span></button>}
           </div>}
           {showSchedule && (
             <button type="button" className={`icon-btn schedule-btn${foldExtras}`} aria-label="Send later" aria-haspopup="dialog" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>
-          )}
-          {sending && uploading && (
-            <button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button>
           )}
           {chips && (options || accountChoice) && <button type="button" className="btn sm profile-btn options-btn" ref={profileTrigger}
             aria-label={optionsSummary ? `Options: ${optionsSummary}` : 'Options'} data-active={optionsSummary ? 'true' : undefined}

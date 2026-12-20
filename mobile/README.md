@@ -21,6 +21,16 @@ npm run sync                 # cap sync android, after changing capacitor.config
 
 Push uses Firebase Cloud Messaging (`@capacitor/push-notifications`); the device token is registered with `POST /api/push/subscription` on the site. Turn notifications off in Settings > Notifications, or revoke the device in the desktop's Settings > Devices and phone.
 
+## Returning from the background
+
+Android can suspend a WebView or close its sockets while the app is backgrounded, locked, or showing a file picker. Remote rebuilds the connection on return; it does not guarantee a persistent background WebSocket. Push remains subject to notification settings and Android power restrictions.
+
+In the same running page, the composer keeps the draft and selected files across reconnects. An upload waits up to 30 seconds for the connection, with progress text and Cancel. Failed sends restore the text and files; retry after reconnecting. Acknowledged uploads are reused when retrying those files, keeping the message stable for send-receipt deduplication. Requests already sent are not automatically replayed. If Android destroys the page, selected File objects cannot be restored: choose the files again.
+
+On compact screens, Thinking effort and secondary actions move into More actions, and the focused editor has a bounded height. Limits bars represent used quota; reset times remain separate from estimated run-out times.
+
+An agent startup choice, including a context recovery choice, still requires a response in its terminal. A completed answer alone does not prove an outstanding approval is stale. The reported Claude waiting case in #785 needs the live host setup response and terminal screen before changing prompt classification.
+
 ## iOS
 
 There is no native iOS app. The same console works in Safari as an installable web app (`web/public/manifest.webmanifest`, `web/public/sw.js`), with web push on iOS 16.4 and later when installed to the home screen.
