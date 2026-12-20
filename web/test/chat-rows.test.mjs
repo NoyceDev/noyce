@@ -107,3 +107,20 @@ test('chatFromRow preserves profile_id and profile_label when present', () => {
   assert.equal(plain.profileId, undefined);
   assert.equal(plain.profileLabel, undefined);
 });
+
+test('a worker chat row marks isWorker and prefers worker_label over title', () => {
+  const wkr = chatFromRow({
+    id: 'w1',
+    agent: 'codex',
+    title: 'Long plan title · Fix #766',
+    is_worker: true,
+    worker_label: 'Fix #766 remote_exposed',
+  });
+  assert.equal(wkr.isWorker, true);
+  assert.equal(wkr.workerLabel, 'Fix #766 remote_exposed');
+  assert.equal(wkr.title, 'Fix #766 remote_exposed');
+
+  const plain = chatFromRow({ id: 'c1', agent: 'codex', title: 'Normal chat' });
+  assert.equal(plain.isWorker, undefined);
+  assert.equal(plain.workerLabel, undefined);
+});

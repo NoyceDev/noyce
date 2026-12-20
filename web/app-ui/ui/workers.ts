@@ -27,6 +27,7 @@ export interface Worker {
   pr_url?: string | null;
   pr_number?: number | null;
   retried_as?: string | null;
+  archived?: boolean;
   worktree_path: string;
   branch: string;
   base_branch: string;
@@ -120,7 +121,7 @@ export function finishNote(agent: AgentChoice, single: boolean): string {
     : 'If it does neither, the plan keeps waiting for it.'}`;
 }
 
-export type WorkerAction = { kind: 'stop' | 'retry' | 'chat' | 'step'; step?: StepName; label: string };
+export type WorkerAction = { kind: 'stop' | 'retry' | 'discard' | 'chat' | 'step'; step?: StepName; label: string };
 
 /** The buttons a worker offers right now, in order. */
 export function actionsFor(worker: Worker): WorkerAction[] {
@@ -179,7 +180,53 @@ export interface Plan {
   budget_usd?: number | null;
   spent_usd: number;
   state: PlanState;
+  archived?: boolean;
   workers: PlanWorker[];
+}
+
+export interface CleanupItem {
+  worker_id: string;
+  label: string;
+  branch: string;
+  dirty: boolean;
+  unmerged_commits: number;
+  worktree_exists: boolean;
+}
+
+export interface CleanupSummary {
+  worktrees_removed: number;
+  branches_deleted: number;
+  chats_archived: number;
+  kept_dirty: number;
+  kept_unmerged: number;
+  needs_confirm: boolean;
+  items: CleanupItem[];
+  warnings: string[];
+}
+
+/** True when a plan is finished or cancelled and can be cleaned up out of the active list. */
+export function canCleanUpPlan(plan: Pick<Plan, 'state' | 'archived'>): boolean {
+  return !plan.archived && (plan.state === 'completed' || plan.state === 'partial_failed' || plan.state === 'cancelled');
+}
+
+/** True when a chat row belongs to a one-task worker or orchestration plan worker. */
+export function isWorkerChat(chat: { isWorker?: boolean }): boolean {
+  return Boolean(chat.isWorker);
+}
+
+/** Decides whether a chat row belongs in the top-level sidebar list under the active toggles. */
+export function shouldShowInSidebar(
+  chat: { archived?: boolean; isWorker?: boolean },
+  opts: { archivedChats: boolean; showWorkers: boolean },
+): boolean {
+  if (Boolean(chat.archived) !== opts.archivedChats) return false;
+  if (!opts.showWorkers && isWorkerChat(chat)) return false;
+  return true;
+}
+
+/** Short label to show for a worker chat, preferring its own worker label over a truncated title. */
+export function workerChatTitle(chat: { title: string; workerLabel?: string }): string {
+  return chat.workerLabel?.trim() || chat.title;
 }
 
 export const PLAN_STATE: Record<PlanState, string> = {
@@ -251,12 +298,13 @@ export function plansForChat(plans: Plan[], chat: { id: string; hostedId?: strin
  * "Running 2" while any work, else "3 of 5 done", else "None yet".
  */
 export function workersRowStatus(workers: Worker[], plans: Plan[]): string {
-  const planWorkers = plans.filter((plan) => plan.state !== 'cancelled').flatMap((plan) => plan.workers);
-  const running = workers.filter((w) => isActive(w.state)).length + planWorkers.filter((w) => w.status === 'running').length;
+  const activeWorkers = workers.filter((w) => !w.archived);
+  const planWorkers = plans.filter((plan) => plan.state !== 'cancelled' && !plan.archived).flatMap((plan) => plan.workers);
+  const running = activeWorkers.filter((w) => isActive(w.state)).length + planWorkers.filter((w) => w.status === 'running').length;
   if (running) return `Running ${running}`;
-  const total = workers.length + planWorkers.length;
+  const total = activeWorkers.length + planWorkers.length;
   if (!total) return 'None yet';
-  const done = workers.filter((w) => w.state === 'finished').length + planWorkers.filter((w) => w.status === 'completed').length;
+  const done = activeWorkers.filter((w) => w.state === 'finished').length + planWorkers.filter((w) => w.status === 'completed').length;
   return `${done} of ${total} done`;
 }
 

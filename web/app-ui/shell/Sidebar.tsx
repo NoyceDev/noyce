@@ -17,6 +17,7 @@ import { usePref } from '../ui/prefs';
 import { usePopoverFocus } from '../ui/popover-focus';
 import { onMenuKey } from '../ui/roving';
 import { badgeLabel, badgeTitle, type ConflictEntry } from '../ui/conflicts';
+import { shouldShowInSidebar, workerChatTitle } from '../ui/workers';
 import { chatMachine, chatMachineLine, isRemoteChat } from '../data/machines';
 import { useMachines } from '../data/use-machines';
 import { trustFolder } from '../data/new-chat-place';
@@ -69,6 +70,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
   const [archivedChats, setArchivedChats] = useState(false);
   const [showTemp, setShowTemp] = usePref('show-temp-folders', false);
   const [showArchived, setShowArchived] = usePref('show-archived-projects', false);
+  const [showWorkers, setShowWorkers] = usePref('show-worker-chats', false);
   const [agentFilter, setAgentFilter] = usePref('sidebar-agent', 'all');
   const [stateFilter, setStateFilter] = usePref('sidebar-state', 'all');
   const [sort, setSort] = usePref<'recent' | 'name'>('sidebar-sort', 'recent');
@@ -118,10 +120,10 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
     const q = query.trim().toLowerCase();
     const map = new Map<string, Group>();
     for (const c of chats || []) {
-      if (Boolean(c.archived) !== archivedChats) continue;
+      if (!shouldShowInSidebar(c, { archivedChats, showWorkers })) continue;
       if (agentFilter !== 'all' && c.agent !== agentFilter) continue;
       if (stateFilter !== 'all' && c.state !== stateFilter) continue;
-      if (q && !`${c.title} ${c.project}`.toLowerCase().includes(q) && !found.has(c.id)) continue;
+      if (q && !`${workerChatTitle(c)} ${c.project}`.toLowerCase().includes(q) && !found.has(c.id)) continue;
       const owner = ownerOf(c);
       // Keyed by project and name: same-named projects stay apart, and loose chats that share the
       // "no project" entry still group by their folder's name.
@@ -155,7 +157,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
       hiddenTemp: showTemp ? 0 : all.filter(isTemp).length,
       hiddenArchived: showArchived ? 0 : all.filter((g) => !isTemp(g) && isArchived(g)).length,
     };
-  }, [chats, archivedChats, showTemp, showArchived, ownerOf, agentFilter, stateFilter, query, sort, found]);
+  }, [chats, archivedChats, showTemp, showArchived, showWorkers, ownerOf, agentFilter, stateFilter, query, sort, found]);
   useEffect(() => setProjectLimit(PROJECT_PAGE), [agentFilter, stateFilter, query, sort]);
   useEffect(() => {
     if (!filterOpen) return;
@@ -199,6 +201,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
             <hr />
             <label className="menu-item check-item"><input className="control-check" type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /><span className="grow">Show archived projects</span></label>
             <label className="menu-item check-item"><input className="control-check" type="checkbox" checked={showTemp} onChange={(e) => setShowTemp(e.target.checked)} /><span className="grow">Show scratch, temp and agent folders</span></label>
+            <label className="menu-item check-item"><input className="control-check" type="checkbox" checked={showWorkers} onChange={(e) => setShowWorkers(e.target.checked)} /><span className="grow">Show worker chats</span></label>
             {filtering && <button type="button" className="menu-item" onClick={() => { setAgentFilter('all'); setStateFilter('all'); setQuery(''); }}><span className="grow">Clear filters</span></button>}
           </div>
         )}
@@ -249,7 +252,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
                 return (
                 <div className="chat-row-wrap" key={c.id}><button type="button" className="chat-row" data-machine={where ? 'remote' : undefined} aria-current={chatId === c.id || (chatId && chatId === c.hostedId) ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
                   <span className={`dot ${dotState(c)}`} aria-label={dotState(c) === 'none' ? undefined : dotState(c) === 'running' ? 'Running' : 'Needs you'} />
-                  <span className="title">{c.title}</span>
+                  <span className="title">{workerChatTitle(c)}</span>
                   {source.kind === 'local' && c.remoteExposed && <span className="remote-chat-badge" title="Shared with Remote"><Icon name="cloud" size={13} /><span className="sr-only">Remote</span></span>}
                   {(() => { const cf = conflicts?.get(c.id) ?? (c.hostedId ? conflicts?.get(c.hostedId) : undefined); return cf ? <span className="cf-badge" title={badgeTitle(cf)}>{badgeLabel(cf)}</span> : null; })()}
                   {c.hibernated && <span className="hibernated-badge" title="Hibernated: paused to save memory"><Icon name="moon" size={12} /><span className="sr-only">Hibernated</span></span>}
