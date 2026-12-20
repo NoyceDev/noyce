@@ -290,12 +290,8 @@ pub(crate) async fn launch_with_db(
 
 /// Registered WSL distros for the "Run in" picker (ADR 0060). Registry only plus the
 /// running list; never starts a distro. Empty off Windows or without WSL.
-pub(super) async fn wsl_distros_handler(
-    headers: HeaderMap,
-    State(state): State<AppState>,
-) -> Result<impl IntoResponse, StatusCode> {
-    validate_auth(&headers, &state.bearer_token)?;
-    let distros = tokio::task::spawn_blocking(|| {
+pub(crate) async fn list_wsl_distros() -> Result<Vec<Value>, StatusCode> {
+    tokio::task::spawn_blocking(|| {
         let running = noyce_platform::wsl::running_distros();
         noyce_platform::wsl::registered_distros()
             .into_iter()
@@ -319,7 +315,17 @@ pub(super) async fn wsl_distros_handler(
             .collect::<Vec<Value>>()
     })
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// Registered WSL distros for the "Run in" picker (ADR 0060). Registry only plus the
+/// running list; never starts a distro. Empty off Windows or without WSL.
+pub(super) async fn wsl_distros_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let distros = list_wsl_distros().await?;
     Ok(Json(json!({ "distros": distros })))
 }
 

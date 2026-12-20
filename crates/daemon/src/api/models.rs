@@ -112,62 +112,80 @@ fn install_here(provider: &str) -> Option<&'static str> {
         .map(|cli| cli.install_command(noyce_platform::executables::current_os()))
 }
 
+/// Local agent installation status, filtered through the selected or active profile.
+pub(crate) async fn list_installed_agents(
+    db: &Arc<tokio::sync::Mutex<Database>>,
+    profile_id: Option<&str>,
+    include_disabled: bool,
+) -> Result<Vec<Value>, StatusCode> {
+    let profile = {
+        let guard = db.lock().await;
+        resolve_filter_profile(&guard, profile_id)?
+    };
+    tokio::task::spawn_blocking(move || {
+        let mut agents = vec![
+            json!({
+                "id": "claude",
+                "name": "Claude Code",
+                "installed": noyce_platform::executables::executable_available("claude"),
+                "enabled": agent_enabled_in_profile(profile.as_ref(), "claude"),
+                "install_command": install_here("claude"),
+                "login_command": "claude auth login"
+            }),
+            json!({
+                "id": "codex",
+                "name": "OpenAI Codex",
+                "installed": noyce_platform::executables::executable_available("codex"),
+                "enabled": agent_enabled_in_profile(profile.as_ref(), "codex"),
+                "install_command": install_here("codex"),
+                "login_command": "codex login"
+            }),
+            json!({
+                "id": "antigravity",
+                "name": "Google Antigravity",
+                "installed": noyce_platform::executables::executable_available("antigravity"),
+                "enabled": agent_enabled_in_profile(profile.as_ref(), "antigravity"),
+                "install_command": install_here("antigravity"),
+                "login_command": "agy"
+            }),
+            json!({
+                "id": "opencode",
+                "name": "OpenCode",
+                "installed": noyce_platform::executables::executable_available("opencode"),
+                "enabled": agent_enabled_in_profile(profile.as_ref(), "opencode"),
+                "install_command": install_here("opencode"),
+                "login_command": "opencode auth login"
+            }),
+            json!({
+                "id": "terminal",
+                "name": "Terminal Shell",
+                "installed": true,
+                "enabled": true,
+                "install_command": serde_json::Value::Null,
+                "login_command": serde_json::Value::Null
+            }),
+        ];
+        if !include_disabled {
+            agents.retain(|a| a["enabled"].as_bool().unwrap_or(true));
+        }
+        agents
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
 pub(super) async fn installed_agents_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
     Query(query): Query<ProfileFilterQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let profile = {
-        let guard = state.db.lock().await;
-        resolve_filter_profile(&guard, query.profile_id.as_deref())?
-    };
-    let include_disabled = query.include_disabled.unwrap_or(false);
-    let mut agents = vec![
-        json!({
-            "id": "claude",
-            "name": "Claude Code",
-            "installed": noyce_platform::executables::executable_available("claude"),
-            "enabled": agent_enabled_in_profile(profile.as_ref(), "claude"),
-            "install_command": install_here("claude"),
-            "login_command": "claude auth login"
-        }),
-        json!({
-            "id": "codex",
-            "name": "OpenAI Codex",
-            "installed": noyce_platform::executables::executable_available("codex"),
-            "enabled": agent_enabled_in_profile(profile.as_ref(), "codex"),
-            "install_command": install_here("codex"),
-            "login_command": "codex login"
-        }),
-        json!({
-            "id": "antigravity",
-            "name": "Google Antigravity",
-            "installed": noyce_platform::executables::executable_available("antigravity"),
-            "enabled": agent_enabled_in_profile(profile.as_ref(), "antigravity"),
-            "install_command": install_here("antigravity"),
-            "login_command": "agy"
-        }),
-        json!({
-            "id": "opencode",
-            "name": "OpenCode",
-            "installed": noyce_platform::executables::executable_available("opencode"),
-            "enabled": agent_enabled_in_profile(profile.as_ref(), "opencode"),
-            "install_command": install_here("opencode"),
-            "login_command": "opencode auth login"
-        }),
-        json!({
-            "id": "terminal",
-            "name": "Terminal Shell",
-            "installed": true,
-            "enabled": true,
-            "install_command": serde_json::Value::Null,
-            "login_command": serde_json::Value::Null
-        }),
-    ];
-    if !include_disabled {
-        agents.retain(|a| a["enabled"].as_bool().unwrap_or(true));
-    }
+    let agents = list_installed_agents(
+        &state.db,
+        query.profile_id.as_deref(),
+        query.include_disabled.unwrap_or(false),
+    )
+    .await?;
     Ok(Json(json!({ "agents": agents })))
 }
 
@@ -339,29 +357,45 @@ pub(super) async fn models_handler(
     Ok(Json(models))
 }
 
+/// Provider-reported model catalog shared by HTTP and MCP discovery.
+pub(crate) async fn list_model_catalog(
+    db: &Arc<tokio::sync::Mutex<Database>>,
+    profile_id: Option<&str>,
+    include_disabled: bool,
+    origin: Option<&str>,
+    refresh: bool,
+) -> Result<Value, StatusCode> {
+    let profile = {
+        let guard = db.lock().await;
+        resolve_filter_profile(&guard, profile_id)?
+    };
+    if refresh {
+        crate::model_catalog::forget(origin);
+    }
+    let mut providers = crate::model_catalog::discover_for(origin).await;
+    // Asked before the profile filters the list: an agent turned off in a profile is still there.
+    let agent_found = crate::model_catalog::agent_found(origin, &providers).await;
+    if !include_disabled {
+        providers.retain(|p| agent_enabled_in_profile(profile.as_ref(), &p.agent));
+    }
+    Ok(json!({"providers": providers, "agent_found": agent_found}))
+}
+
 pub(super) async fn model_catalog_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
     Query(query): Query<ProfileFilterQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let profile = {
-        let guard = state.db.lock().await;
-        resolve_filter_profile(&guard, query.profile_id.as_deref())?
-    };
-    let include_disabled = query.include_disabled.unwrap_or(false);
-    if query.refresh == Some(true) {
-        crate::model_catalog::forget(query.origin.as_deref());
-    }
-    let mut providers = crate::model_catalog::discover_for(query.origin.as_deref()).await;
-    // Asked before the profile filters the list: an agent turned off in a profile is still there.
-    let agent_found = crate::model_catalog::agent_found(query.origin.as_deref(), &providers).await;
-    if !include_disabled {
-        providers.retain(|p| agent_enabled_in_profile(profile.as_ref(), &p.agent));
-    }
-    Ok(Json(
-        json!({"providers": providers, "agent_found": agent_found}),
-    ))
+    let catalog = list_model_catalog(
+        &state.db,
+        query.profile_id.as_deref(),
+        query.include_disabled.unwrap_or(false),
+        query.origin.as_deref(),
+        query.refresh == Some(true),
+    )
+    .await?;
+    Ok(Json(catalog))
 }
 
 /// Query for the routing policy: `current` asks which agent to suggest if it runs out.

@@ -157,6 +157,27 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "noyce_targets",
+            "description": "Read-only discovery of installed agents, reported models, execution machines (WSL distros and SSH targets), and saved CLI profiles. Optional kind filter: all (default), agents, models, machines, or profiles. Never returns credentials or private keys.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["all", "agents", "models", "machines", "profiles"],
+                        "description": "Optional target kind to return: all (default), agents, models, machines, or profiles."
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "noyce_propose_handoff",
             "description": "Ask the user to move this work to another agent or model, for example when a usage limit is close. Creates a pending proposal the user approves or declines in Noyce (it waits up to 30 minutes); if approved, Noyce switches the chat once the agent finishes its turn. It never switches, executes or grants permission by itself. Repeating a call with the same idempotency_key does not create a second proposal.",
             "inputSchema": {
@@ -457,6 +478,7 @@ async fn call_tool(
                 "unknown_is_null": true,
             }))
         }
+        "noyce_targets" => targets_tool(db, args).await,
         "noyce_propose_handoff" => {
             if args.get("auto_approve").is_some() || args.get("grant_permission").is_some() {
                 return tool_err("Agent requests cannot grant permission.");
@@ -761,6 +783,69 @@ async fn propose(endpoint: Option<Endpoint>, proposal: &HandoffProposal) -> Valu
             "Noyce did not accept the handoff proposal (HTTP {status}). Ask the user to restart the Noyce app, then retry."
         ))
     }
+}
+
+fn sanitize_cli_profile(profile: &Value) -> Value {
+    // Launch configuration can contain credentials in arbitrary arguments or environment values.
+    json!({
+        "id": profile.get("id").and_then(Value::as_str).unwrap_or_default(),
+        "name": profile.get("name").and_then(Value::as_str).unwrap_or_default(),
+    })
+}
+
+async fn targets_tool(db: &Arc<AsyncMutex<Database>>, args: &Value) -> Value {
+    let Some(args) = args.as_object() else {
+        return tool_err("Arguments must be an object with an optional kind filter.");
+    };
+    if args.keys().any(|key| key != "kind") {
+        return tool_err("Only the optional kind filter is supported.");
+    }
+    let kind = match args.get("kind") {
+        None => "all",
+        Some(Value::String(kind))
+            if matches!(
+                kind.as_str(),
+                "all" | "agents" | "models" | "machines" | "profiles"
+            ) =>
+        {
+            kind
+        }
+        _ => return tool_err("Invalid kind. Choose all, agents, models, machines, or profiles."),
+    };
+    let mut out = json!({"kind": kind});
+    if matches!(kind, "all" | "agents") {
+        match crate::api::list_installed_agents(db, None, false).await {
+            Ok(agents) => out["agents"] = json!(agents),
+            Err(_) => return tool_err("Could not discover installed agents."),
+        }
+    }
+    if matches!(kind, "all" | "models") {
+        match crate::api::list_model_catalog(db, None, false, None, false).await {
+            Ok(models) => out["models"] = models,
+            Err(_) => return tool_err("Could not discover reported models."),
+        }
+    }
+    if matches!(kind, "all" | "machines") {
+        let distros = match crate::api::list_wsl_distros().await {
+            Ok(distros) => distros,
+            Err(_) => return tool_err("Could not discover execution machines."),
+        };
+        let targets = {
+            let guard = db.lock().await;
+            crate::ssh::load_targets(&guard)
+        };
+        out["machines"] = json!({"wsl_distros": distros, "ssh": {"targets": targets}});
+    }
+    if matches!(kind, "all" | "profiles") {
+        match crate::api::generic_cli::list_profiles_and_presets(db).await {
+            Ok((profiles, presets)) => {
+                let cli_profiles: Vec<Value> = profiles.iter().map(sanitize_cli_profile).collect();
+                out["profiles"] = json!({"cli_profiles": cli_profiles, "presets": presets});
+            }
+            Err(err) => return tool_err(err),
+        }
+    }
+    tool_ok(out)
 }
 
 const NO_SESSION: &str = "Missing session_id. This agent was not started from a Noyce chat, so pass a session ID from noyce_session_status.";
@@ -1916,5 +2001,183 @@ mod tests {
                 .get("png_base64")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn noyce_targets_profiles_omit_launch_configuration() {
+        let profile = sanitize_cli_profile(&json!({
+            "id": "cli-1", "name": "Custom Agent", "command": "agent",
+            "args": ["--custom-credential=opaque-secret"],
+            "resume": ["opaque-resume-secret"],
+            "env": {"TOKEN": "opaque-env-secret"},
+            "directory": "private-directory", "mcp_config_flag": "opaque-config"
+        }));
+        assert_eq!(profile, json!({"id": "cli-1", "name": "Custom Agent"}));
+    }
+
+    #[tokio::test]
+    async fn noyce_targets_rejects_arguments_outside_schema() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(AsyncMutex::new(
+            Database::open(&dir.path().join("state.db")).expect("db"),
+        ));
+        for args in [
+            json!({"kind": null}),
+            json!({"kind": 42}),
+            json!({"kind": ""}),
+            json!({"kind": "agents", "refresh": true}),
+            json!([]),
+        ] {
+            let result = call(&db, None, None, "noyce_targets", args.clone()).await;
+            assert_eq!(result["isError"], true, "accepted {args}");
+        }
+    }
+
+    #[tokio::test]
+    async fn noyce_targets_schema_filters_and_redacts_secrets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("state.db")).expect("db");
+        db.save_generic_cli_profiles(&[json!({
+            "id": "cli-1",
+            "name": "Custom Agent",
+            "command": "aider",
+            "args": ["--api-key", "raw-secret-arg", "--token=ghp_1234567890abcdefghijklmnopqrstuvwx", "--verbose"],
+            "directory": "sub",
+            "env": {
+                "OPENAI_API_KEY": "sk-proj-secret1234567890abcdef",
+                "CUSTOM_ENV": "custom-secret-value"
+            },
+            "resume": ["--resume", "session-1", "--password", "pw-secret"],
+            "icon": "A",
+            "mcp_config_flag": "--mcp-config"
+        })])
+        .expect("save cli profile");
+        db.conn_execute_pref(
+            "ssh_targets",
+            &json!([{
+                "id": "ssh-1",
+                "host": "buildbox.example",
+                "user": "dev",
+                "port": 2222,
+                "cwd": "/work/app",
+                "name": "Build Box"
+            }])
+            .to_string(),
+        )
+        .expect("save ssh target");
+        let shared = Arc::new(AsyncMutex::new(db));
+
+        // Schema check in tools/list
+        let list = rpc(
+            &shared,
+            None,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        )
+        .await;
+        let targets_def = list["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .find(|tool| tool["name"] == "noyce_targets")
+            .expect("noyce_targets listed");
+        assert_eq!(targets_def["annotations"]["readOnlyHint"], true);
+        assert_eq!(targets_def["inputSchema"]["additionalProperties"], false);
+        assert_eq!(
+            targets_def["inputSchema"]["properties"]["kind"]["enum"],
+            json!(["all", "agents", "models", "machines", "profiles"])
+        );
+
+        // Invalid kind fails cleanly
+        let bad = call(&shared, None, None, "noyce_targets", json!({"kind": "bad"})).await;
+        assert_eq!(bad["isError"], true);
+
+        // Individual kind filters return only their respective section
+        let agents = call(
+            &shared,
+            None,
+            None,
+            "noyce_targets",
+            json!({"kind": "agents"}),
+        )
+        .await;
+        assert_eq!(agents["isError"], false);
+        let sc = &agents["structuredContent"];
+        assert_eq!(sc["kind"], "agents");
+        assert!(sc["agents"].is_array());
+        assert!(sc.get("models").is_none());
+        assert!(sc.get("machines").is_none());
+        assert!(sc.get("profiles").is_none());
+
+        let models = call(
+            &shared,
+            None,
+            None,
+            "noyce_targets",
+            json!({"kind": "models"}),
+        )
+        .await;
+        assert_eq!(models["isError"], false);
+        let sc = &models["structuredContent"];
+        assert!(sc["models"]["providers"].is_array());
+        assert!(sc.get("agents").is_none());
+        assert!(sc.get("machines").is_none());
+        assert!(sc.get("profiles").is_none());
+
+        let machines = call(
+            &shared,
+            None,
+            None,
+            "noyce_targets",
+            json!({"kind": "machines"}),
+        )
+        .await;
+        assert_eq!(machines["isError"], false);
+        let msc = &machines["structuredContent"];
+        assert_eq!(msc["kind"], "machines");
+        assert!(msc["machines"]["wsl_distros"].is_array());
+        assert_eq!(msc["machines"]["ssh"]["targets"][0]["id"], "ssh-1");
+        assert_eq!(
+            msc["machines"]["ssh"]["targets"][0]["host"],
+            "buildbox.example"
+        );
+        assert!(msc.get("agents").is_none());
+
+        let profiles = call(
+            &shared,
+            None,
+            None,
+            "noyce_targets",
+            json!({"kind": "profiles"}),
+        )
+        .await;
+        assert_eq!(profiles["isError"], false);
+        let psc = &profiles["structuredContent"];
+        assert_eq!(psc["kind"], "profiles");
+        let p0 = &psc["profiles"]["cli_profiles"][0];
+        assert_eq!(p0["id"], "cli-1");
+        assert_eq!(p0["name"], "Custom Agent");
+        assert_eq!(p0, &json!({"id": "cli-1", "name": "Custom Agent"}));
+        let serialized = profiles.to_string();
+        for secret in [
+            "raw-secret-arg",
+            "ghp_1234567890abcdefghijklmnopqrstuvwx",
+            "sk-proj-secret1234567890abcdef",
+            "custom-secret-value",
+            "pw-secret",
+        ] {
+            assert!(!serialized.contains(secret), "leaked secret {secret}");
+        }
+
+        // Default (no kind) returns all sections
+        let all = call(&shared, None, None, "noyce_targets", json!({})).await;
+        assert_eq!(all["isError"], false);
+        let asc = &all["structuredContent"];
+        assert_eq!(asc["kind"], "all");
+        assert!(asc["agents"].is_array());
+        assert!(asc["models"]["providers"].is_array());
+        assert!(asc["machines"]["wsl_distros"].is_array());
+        assert!(asc["machines"]["ssh"]["targets"].is_array());
+        assert!(asc["profiles"]["cli_profiles"].is_array());
+        assert!(asc["profiles"]["presets"].is_array());
     }
 }
