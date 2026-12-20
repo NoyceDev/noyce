@@ -737,6 +737,9 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   // the real chat replaces it as soon as the agent writes its first lines.
   const [launchedAt, setLaunchedAt] = useState(0);
   const [initialLaunch, setInitialLaunch] = useState<InitialLaunch | null>(null);
+  const consumeInitialLaunch = useCallback((launch: InitialLaunch) => {
+    setInitialLaunch((cur) => (cur && cur.chatId === launch.chatId && cur.sentAt === launch.sentAt ? null : cur));
+  }, []);
   useEffect(() => {
     if (!launchedAt) return;
     const timer = window.setInterval(() => { if (Date.now() - launchedAt > 60000) window.clearInterval(timer); else refresh(); }, 2000);
@@ -1052,6 +1055,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
         )}
         {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} onOpenMachineSettings={source.kind === 'local' ? () => openSettings('Machines') : undefined} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={() => setPhonePanel(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId && !chatMatches(current, nextId)) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
           initialLaunch={initialLaunch && chatMatches(current, initialLaunch.chatId) ? initialLaunch : null}
+          onInitialLaunchConsumed={consumeInitialLaunch}
           openDiffRequest={diffRequest && chatMatches(current, diffRequest.chatId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : deletedOpen ? (

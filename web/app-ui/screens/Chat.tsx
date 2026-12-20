@@ -25,7 +25,7 @@ import { ExportChatMenu } from '../ui/ExportChat';
 import { revealActiveTab } from '../ui/tabStrip';
 import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import { useDataChanged, wasDeleted } from '../data/changes';
-import { CHAT_TAIL, mergeTail, pendingArrived, UNSEEN_AFTER_MS, type PendingMark } from '../data/chat-tail';
+import { CHAT_TAIL, mergeTail, pendingArrived, unseenStatus, type PendingMark } from '../data/chat-tail';
 import { hasMessagesFor } from '../data/message-news';
 import { useBusy } from '../ui/busy';
 import { LoadingState, SkChat, SkInline } from '../ui/Skeleton';
@@ -53,7 +53,7 @@ import { ANNOTATE_TOGGLE, notesLabel } from '../ui/annotate';
 import { allowedBrowserUrl, hideBrowserView, showBrowserView, type BrowserView } from '../ui/browser-tabs.mjs';
 import { PreviewPorts } from '../ui/PreviewPorts';
 import { DiffView, type NewChatOffer } from '../ui/DiffView';
-import { seedInitialLaunch, type InitialLaunch } from './new-chat-seed';
+import { isInitialLaunchSeeded, markInitialLaunchSeeded, seedInitialLaunch, type InitialLaunch } from './new-chat-seed';
 import { PluginPane, PluginPrompts } from '../ui/PluginPane';
 import { usePluginContributions } from '../data/plugins';
 import { reviewTargets } from '../ui/diff-review';
@@ -441,13 +441,14 @@ type ConversationOptions = {
   focusEventId?: string | null;
   onFocused?: () => void;
   initialLaunch?: InitialLaunch | null;
+  onInitialLaunchConsumed?: (launch: InitialLaunch) => void;
 };
 
 /**
  * One chat's conversation: its messages (paged and polled), what you just sent, approvals, setup
  * blockers and limit notices. The main chat and every chat pane each hold their own.
  */
-function useConversation({ source, chat, limits, onChanged, onSwitchedSession, focusEventId = null, onFocused, initialLaunch = null }: ConversationOptions) {
+function useConversation({ source, chat, limits, onChanged, onSwitchedSession, focusEventId = null, onFocused, initialLaunch = null, onInitialLaunchConsumed }: ConversationOptions) {
   const [latest, setLatest] = useState<Message[] | null>(null);
   const heldLatest = useRef<Message[] | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -458,8 +459,14 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   const pagedOlder = useRef(false);
   const keepFrom = useRef<number | null>(null);
 
+  const initialSeed = useRef<ReturnType<typeof seedInitialLaunch> | null>(null);
+  if (!initialSeed.current) {
+    initialSeed.current = seedInitialLaunch(chat, initialLaunch, {
+      alreadySeeded: isInitialLaunchSeeded(initialLaunch),
+    });
+  }
   // What you just sent shows at once, until the agent's own history has it.
-  const [pending, setPending] = useState<Message[]>(() => seedInitialLaunch(chat, initialLaunch).pending);
+  const [pending, setPending] = useState<Message[]>(() => initialSeed.current!.pending);
   const pendingNow = useRef<Message[]>([]);
   pendingNow.current = pending;
   // What each pending message knew when sent, to match it however the agent stores your words.
@@ -468,7 +475,10 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     try { sessionStorage.removeItem(`noyce-pending:${chat.id}`); } catch { /* unavailable storage */ }
   }, [chat.id]);
   // When you last sent: the chat shows the agent working until its first sign of a reply.
-  const [sentAt, setSentAt] = useState<number | null>(() => seedInitialLaunch(chat, initialLaunch).sentAt);
+  const [sentAt, setSentAt] = useState<number | null>(() => initialSeed.current!.sentAt);
+  useEffect(() => {
+    if (initialLaunch && initialSeed.current?.pending.length) markInitialLaunchSeeded(initialLaunch);
+  }, [initialLaunch]);
   // A send waits for its reply (sentAt clears on the reply, or after two minutes); the poll timer
   // reads this without restarting.
   const awaitingReply = useRef(false);
@@ -488,6 +498,11 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   const arrived = useCallback((p: Message) => pendingArrived(loaded || [], p, pendingMarks.current.get(p.id)), [loaded]);
   useEffect(() => { setPending((list) => (list.some(arrived) ? list.filter((p) => !arrived(p)) : list)); }, [arrived]);
   useEffect(() => {
+    if (!initialLaunch || !loaded?.length) return;
+    markInitialLaunchSeeded(initialLaunch);
+    onInitialLaunchConsumed?.(initialLaunch);
+  }, [initialLaunch, loaded, onInitialLaunchConsumed]);
+  useEffect(() => {
     if (sentAt === null) { sawRunning.current = false; return; }
     // A reply is any agent message not present when you sent: compared by id, so a clock
     // difference between this device and the host cannot keep the chat waiting.
@@ -503,13 +518,11 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   // the chat says so instead of showing it as sent forever.
   const [unseen, setUnseen] = useState<Message | null>(null);
   useEffect(() => {
-    const waiting = loaded === null ? [] : pending.filter((p) => !arrived(p) && !p.text.startsWith('!'));
-    const oldest = waiting[0];
-    if (!oldest || chat.state === 'running') { setUnseen(null); return; }
-    const due = Date.parse(oldest.at) + UNSEEN_AFTER_MS - Date.now();
-    if (due <= 0) { setUnseen(oldest); return; }
+    const { unseen: ready, candidate, dueMs } = unseenStatus(loaded, pending, arrived, chat.state);
+    if (ready) { setUnseen(ready); return; }
     setUnseen(null);
-    const timer = window.setTimeout(() => setUnseen(oldest), due);
+    if (!candidate || dueMs === null) return;
+    const timer = window.setTimeout(() => setUnseen(candidate), dueMs);
     return () => window.clearTimeout(timer);
   }, [loaded, pending, arrived, chat.state]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
@@ -1277,7 +1290,7 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
   );
 }
 
-export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, onOpenMachineSettings, onOpenSpotifySettings, spotifyConnected, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
+export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, onOpenMachineSettings, onOpenSpotifySettings, spotifyConnected, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null, onInitialLaunchConsumed }: {
   source: Source;
   chat: ChatT;
   /** Every chat the shell has listed, so chat panes follow their chat's state. */
@@ -1305,6 +1318,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   openDiffRequest?: number | null;
   onDiffOpened?: () => void;
   initialLaunch?: InitialLaunch | null;
+  onInitialLaunchConsumed?: (launch: InitialLaunch) => void;
 }) {
   const chatViewsRef = useRef<string[]>([]);
   const conv = useConversation({
@@ -1320,6 +1334,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     focusEventId,
     onFocused,
     initialLaunch,
+    onInitialLaunchConsumed,
   });
   const { messages, load, act, setError, setToast, watchOnly } = conv;
   const [openDiff, setOpenDiffState] = useState<Change | null>(null);

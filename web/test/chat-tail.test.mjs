@@ -5,7 +5,7 @@ import test from 'node:test';
 import { register } from 'node:module';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
-const { mergeTail, pendingArrived } = await import(new URL('../app-ui/data/chat-tail.ts', import.meta.url));
+const { mergeTail, pendingArrived, UNSEEN_AFTER_MS, unseenStatus } = await import(new URL('../app-ui/data/chat-tail.ts', import.meta.url));
 
 const msg = (id, role = 'assistant', text = id, at = '2026-12-06T10:00:00Z') => ({ id, role, text, tool: null, at });
 
@@ -62,4 +62,41 @@ test('when the message shown at the send is gone, matching words still clear it'
   const mark = { last: 'gone', ahead: 0 };
   assert.equal(pendingArrived([msg('u1', 'user', 'fix the build', '2026-12-06T10:00:06Z')], sent, mark), true);
   assert.equal(pendingArrived([msg('u1', 'user', 'other', '2026-12-06T10:00:06Z')], sent, mark), false);
+});
+
+test('un-marked initial launch message clears when first message scrolled out and later replies exist', () => {
+  const initial = msg('local-launch-1700000000000', 'user', 'Start the migration', '2026-12-06T09:00:00Z');
+  const pagedWindow = [
+    msg('a150', 'assistant', 'Applied step 50.', '2026-12-06T09:10:00Z'),
+    msg('u151', 'user', 'continue', '2026-12-06T09:11:00Z'),
+    msg('a151', 'assistant', 'Done.', '2026-12-06T09:12:00Z'),
+  ];
+  assert.equal(pendingArrived(pagedWindow, initial), true);
+  assert.deepEqual(
+    unseenStatus(pagedWindow, [initial], (m) => pendingArrived(pagedWindow, m), 'idle', Date.parse('2026-12-06T09:15:00Z')),
+    { unseen: null, candidate: null, dueMs: null },
+  );
+  // A lone system event after send does not count as an agent reply.
+  assert.equal(pendingArrived([msg('s1', 'system', 'session note', '2026-12-06T09:01:00Z')], initial), false);
+});
+
+test('legitimate newly sent message with no reply after it stays pending and triggers unseen after timeout', () => {
+  const sendMs = Date.parse('2026-12-06T10:05:00Z');
+  const followUp = msg('local-followup', 'user', 'check the failing test', '2026-12-06T10:05:00Z');
+  const history = [
+    msg('u1', 'user', 'initial prompt', '2026-12-06T10:00:00Z'),
+    msg('a1', 'assistant', 'Earlier reply', '2026-12-06T10:01:00Z'),
+  ];
+  const arrived = (m) => pendingArrived(history, m);
+  assert.equal(arrived(followUp), false);
+  assert.equal(pendingArrived(history, followUp, { last: 'a1', ahead: 0 }), false);
+
+  const beforeTimeout = unseenStatus(history, [followUp], arrived, 'idle', sendMs + UNSEEN_AFTER_MS - 1000);
+  assert.equal(beforeTimeout.unseen, null);
+  assert.equal(beforeTimeout.candidate, followUp);
+  assert.equal(beforeTimeout.dueMs, 1000);
+
+  const afterTimeout = unseenStatus(history, [followUp], arrived, 'idle', sendMs + UNSEEN_AFTER_MS);
+  assert.equal(afterTimeout.unseen, followUp);
+  assert.equal(afterTimeout.dueMs, 0);
 });
