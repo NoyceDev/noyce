@@ -190,7 +190,8 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
   };
   const choose = (node: GraphNode) => {
     setFocused(node.id);
-    if (node.kind === 'more' && node.expand && graph) { setExpand((e) => expandAfter(e, node, graph.expand_step)); return; }
+    if (node.expand && node.expand.hidden > 0 && graph) { setExpand((e) => expandAfter(e, node, graph.expand_step)); return; }
+    if (node.kind === 'worker' && node.chat_id) { onOpenChat(node.chat_id); return; }
     setSelected(node.id);
   };
   const toggle = (id: string) => setCollapsed((set) => {
@@ -326,10 +327,15 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
               {!far && <span className="ag-node-line"><span className="ellipsis">{subline}</span>{hasErrors && <StatusMark status={node.status} errorCount={node.stats?.error_count} />}</span>}
             </span>
             {far && hasErrors && <StatusMark status={node.status} errorCount={node.stats?.error_count} />}
-            {kids > 0 && <button type="button" tabIndex={-1} className="ag-collapse" aria-label={isFolded ? `Show ${kids} under ${node.title}` : `Hide what is under ${node.title}`}
-              title={isFolded ? `Show ${kids} hidden` : 'Hide what is under this'} onClick={(event) => { event.stopPropagation(); toggle(id); }}>
-              {isFolded ? `+${kids}` : <Icon name="minus" size={12} />}
-            </button>}
+            {node.expand && node.expand.hidden > 0
+              ? <button type="button" tabIndex={-1} className="ag-collapse" aria-label={`Show ${node.expand.hidden} in ${node.title}`}
+                title={`Show ${node.expand.hidden} hidden`} onClick={(event) => { event.stopPropagation(); if (graph) setExpand((e) => expandAfter(e, node, graph.expand_step)); }}>
+                +{node.expand.hidden}
+              </button>
+              : kids > 0 && <button type="button" tabIndex={-1} className="ag-collapse" aria-label={isFolded ? `Show ${kids} under ${node.title}` : `Hide what is under ${node.title}`}
+                title={isFolded ? `Show ${kids} hidden` : 'Hide what is under this'} onClick={(event) => { event.stopPropagation(); toggle(id); }}>
+                {isFolded ? `+${kids}` : <Icon name="minus" size={12} />}
+              </button>}
           </div>;
         })}
       </div>

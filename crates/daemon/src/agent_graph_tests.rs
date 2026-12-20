@@ -853,6 +853,161 @@ fn workers_runs_and_all_active_view() {
 }
 
 #[test]
+fn lead_chat_shows_one_collapsed_plan_node_until_expanded() {
+    let db = seeded_turns(1, 0);
+    let plans = json!([
+        {
+            "id": "p1",
+            "title": "Auth refactor",
+            "repo_path": "/repo",
+            "max_concurrency": 2,
+            "state": "running",
+            "lead_id": "claude-code:long",
+            "workers": [
+                {
+                    "id": "w1", "label": "Update middleware", "agent": "claude-code",
+                    "prompt": "Update auth middleware", "session_id": "host-w1",
+                    "status": "completed", "dispatched": true
+                },
+                {
+                    "id": "w2", "label": "Add login tests", "agent": "codex",
+                    "prompt": "Add tests for login", "session_id": "host-w2",
+                    "status": "running", "dispatched": true
+                },
+                {
+                    "id": "w3", "label": "Fix token expiry", "agent": "antigravity",
+                    "prompt": "Fix expiry check", "session_id": "host-w3",
+                    "status": "failed", "dispatched": true, "error": "assertion failed"
+                },
+                {
+                    "id": "w4", "label": "Update docs", "agent": "opencode",
+                    "prompt": "Document auth flow", "session_id": "host-w4",
+                    "status": "pending", "dispatched": false
+                }
+            ]
+        },
+        {
+            "id": "p-other",
+            "title": "Unrelated plan",
+            "repo_path": "/other",
+            "max_concurrency": 1,
+            "state": "running",
+            "lead_id": "codex:someone-else",
+            "workers": [
+                {
+                    "id": "w9", "label": "Other worker", "agent": "codex",
+                    "prompt": "Do other work", "session_id": "host-w9",
+                    "status": "running", "dispatched": true
+                }
+            ]
+        },
+        {
+            "id": "p-no-lead",
+            "title": "Orphan plan",
+            "repo_path": "/orphan",
+            "max_concurrency": 1,
+            "state": "running",
+            "workers": []
+        }
+    ]);
+    db.conn_execute_pref("orchestration_plans", &plans.to_string())
+        .expect("plans");
+    let ctx = context(&db);
+
+    // Default view: 1 collapsed plan node, 0 worker nodes, unrelated plans excluded.
+    let graph = graph_of(&db, &ctx, "claude-code:long", &Options::chat());
+    assert_consistent(&graph);
+    assert!(
+        !graph.nodes.iter().any(|n| n.id == "plan:p-other"),
+        "unrelated plan excluded"
+    );
+    assert!(
+        !graph.nodes.iter().any(|n| n.id == "plan:p-no-lead"),
+        "plan without lead excluded"
+    );
+    assert!(
+        kinds(&graph, NodeKind::Worker).is_empty(),
+        "workers stay collapsed in default view"
+    );
+    let plan = node(&graph, "plan:p1");
+    assert_eq!(plan.kind, NodeKind::Task);
+    assert_eq!(plan.parent.as_deref(), Some("chat:claude-code:long"));
+    assert_eq!(plan.title, "Plan: Auth refactor");
+    assert_eq!(plan.subtitle, "1 of 4 done · running");
+    assert_eq!(plan.status, Status::Working);
+    assert_eq!(
+        plan.expand,
+        Some(Expand {
+            key: "plan:p1".to_owned(),
+            hidden: 4,
+            shown: 0,
+        })
+    );
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|e| e.from == "chat:claude-code:long" && e.to == "plan:p1")
+    );
+
+    // Expanded view: all 4 workers appear under the plan node with labels, states, and open_chat links.
+    let mut expanded = Options::chat();
+    expanded.expand.insert("plan:p1".to_owned(), EXPAND_STEP);
+    let full = graph_of(&db, &ctx, "claude-code:long", &expanded);
+    assert_consistent(&full);
+    assert_eq!(node(&full, "plan:p1").expand, None);
+    let workers = kinds(&full, NodeKind::Worker);
+    assert_eq!(workers.len(), 4);
+    for (id, label, status, sid) in [
+        (
+            "plan-step:p1:w1",
+            "Update middleware",
+            Status::Done,
+            "host-w1",
+        ),
+        (
+            "plan-step:p1:w2",
+            "Add login tests",
+            Status::Working,
+            "host-w2",
+        ),
+        (
+            "plan-step:p1:w3",
+            "Fix token expiry",
+            Status::Error,
+            "host-w3",
+        ),
+        ("plan-step:p1:w4", "Update docs", Status::Done, "host-w4"),
+    ] {
+        let w = node(&full, id);
+        assert_eq!(w.title, label);
+        assert_eq!(w.status, status);
+        assert_eq!(w.parent.as_deref(), Some("plan:p1"));
+        assert_eq!(w.chat_id.as_deref(), Some(sid));
+        assert!(
+            w.links
+                .iter()
+                .any(|link| link.kind == "open_chat" && link.target == sid),
+            "worker {id} links to chat {sid}"
+        );
+        assert!(
+            full.edges
+                .iter()
+                .any(|e| e.from == "plan:p1" && e.to == id && e.kind == EdgeKind::Spawned)
+        );
+    }
+    assert_eq!(
+        node(&full, "plan-step:p1:w3").output.as_deref(),
+        Some("assertion failed")
+    );
+    assert!(
+        node(&full, "plan-step:p1:w4")
+            .subtitle
+            .starts_with("Waiting to start")
+    );
+}
+
+#[test]
 fn phantom_empty_switch_nodes_are_filtered_from_handoff_chain() {
     let (db, first, second) = handoff_db();
     // Insert an intermediate empty placeholder host in the handoff chain (0 turns/tools/events).
