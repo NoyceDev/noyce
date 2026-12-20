@@ -2852,9 +2852,13 @@ mod tests {
                 noyce_core::SessionState::Tool,
                 &format!("/repo/w{idx}"),
             );
-            raw_db.bind_conversation_host(&host, &native).expect("bind");
             workers
                 .push(json!({ "id": format!("w{idx}"), "session_id": host, "state": "running" }));
+        }
+        for idx in 0..10 {
+            raw_db
+                .bind_conversation_host(&format!("w-host-{idx}"), &format!("codex:w-native-{idx}"))
+                .expect("bind");
         }
         raw_db
             .conn_execute_pref(
@@ -2892,13 +2896,30 @@ mod tests {
 
         // One running worker blocks on approval -> both ongoing_count and awaiting_approval_count rise.
         {
-            let guard = db.lock().await;
+            let mut guard = db.lock().await;
+            let now = chrono::Utc::now();
+            let session = noyce_core::Session {
+                id: "codex:w-native-0".to_owned(),
+                project_id: "p-codex:w-native-0".to_owned(),
+                agent: noyce_core::AgentId::Codex,
+                model: None,
+                title: Some("codex:w-native-0".to_owned()),
+                state: noyce_core::SessionState::AwaitingApproval,
+                pid: None,
+                started_at: now,
+                last_event_at: now,
+                parent_session_id: None,
+                surface: noyce_core::Surface::Cli,
+            };
+            let cp = noyce_store::SourceCheckpoint {
+                file_path: "/repo/w0/codex:w-native-0.log".to_owned(),
+                last_read_offset: 1,
+                file_size: 1,
+                fingerprint: "fp-codex:w-native-0".to_owned(),
+                last_ingested_at: now,
+            };
             guard
-                .conn()
-                .execute(
-                    "UPDATE session SET state = 'awaiting_approval' WHERE id = 'codex:w-native-0'",
-                    [],
-                )
+                .commit_batch(&[], &[session], &[], &[], &[], &cp)
                 .expect("update state");
         }
         let req2 = Request::builder()
