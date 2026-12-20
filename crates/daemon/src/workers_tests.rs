@@ -1159,7 +1159,6 @@ fn agent_choices_use_installs_found_before_the_read() {
     assert_eq!(choices[1]["origin"], "wsl:Ubuntu");
 }
 
-<<<<<<< HEAD
 fn seed_tray_session(
     db: &mut Database,
     id: &str,
@@ -1584,5 +1583,4 @@ fn failed_turn_overrides_report_and_busy_is_not_completion() {
         tail: vec!["working".into()],
     };
     assert!(!worker_completion_evidence(&probe, true));
-}
 }

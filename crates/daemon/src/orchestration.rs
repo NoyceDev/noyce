@@ -1206,7 +1206,6 @@ pub(crate) async fn advance<F>(
                         }
                         recompute_plan_state(plan);
                     }
-                    }
                     continue;
                 }
                 Verdict::Done(summary) => {
@@ -2322,7 +2321,10 @@ mod tests {
         );
 
         // A written report wins over the screen.
-        let mut fresh = WatchState { baseline_set: true, ..WatchState::default() };
+        let mut fresh = WatchState {
+            baseline_set: true,
+            ..WatchState::default()
+        };
         let reported = Fake {
             report: Some("Changed api.rs; tests pass".to_owned()),
             ..fake(true, None, "x")
@@ -2717,6 +2719,9 @@ mod tests {
                     watch: WatchState::default(),
                     delivery: None,
                     attempt: 0,
+                    needs_user: false,
+                    needs_user_kind: None,
+                    needs_user_reason: None,
                 },
                 WorkerNode {
                     id: "w2".into(),
@@ -2737,6 +2742,9 @@ mod tests {
                     watch: WatchState::default(),
                     delivery: None,
                     attempt: 0,
+                    needs_user: false,
+                    needs_user_kind: None,
+                    needs_user_reason: None,
                 },
                 WorkerNode {
                     id: "w3".into(),
@@ -2757,6 +2765,9 @@ mod tests {
                     watch: WatchState::default(),
                     delivery: None,
                     attempt: 0,
+                    needs_user: false,
+                    needs_user_kind: None,
+                    needs_user_reason: None,
                 },
             ],
         };

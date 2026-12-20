@@ -2894,7 +2894,7 @@ mod tests {
         {
             let guard = db.lock().await;
             guard
-                .conn
+                .conn()
                 .execute(
                     "UPDATE session SET state = 'awaiting_approval' WHERE id = 'codex:w-native-0'",
                     [],

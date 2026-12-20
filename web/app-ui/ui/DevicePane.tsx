@@ -334,6 +334,10 @@ export function DevicePane({
             ctx?.drawImage(frame, 0, 0);
           }
           frame.close();
+          if (streamNoteRef.current) {
+            setStreamNote('');
+            setStreamFailed(false);
+          }
           frames += 1;
           const now = performance.now();
           if (now - lastSec >= 1000) {

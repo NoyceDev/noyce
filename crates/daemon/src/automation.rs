@@ -424,10 +424,21 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
                         break;
                     }
                 }
-                let native = db.conversation_target(&id)?.and_then(|(_, native, _)| native).unwrap_or_else(|| id.clone());
+                let native = db
+                    .conversation_target(&id)?
+                    .and_then(|(_, native, _)| native)
+                    .unwrap_or_else(|| id.clone());
                 let supported = db.conversation_launch(&id)?.is_some()
-                    && db.get_session_focus_target(&native)?.is_some_and(|target| resume_supported(&target.agent));
-                Ok((db.scheduled_messages(&id)?, armed, held_after_stop(&root), db.resume_feedback(&id)?, supported))
+                    && db
+                        .get_session_focus_target(&native)?
+                        .is_some_and(|target| resume_supported(&target.agent));
+                Ok((
+                    db.scheduled_messages(&id)?,
+                    armed,
+                    held_after_stop(&root),
+                    db.resume_feedback(&id)?,
+                    supported,
+                ))
             }
         })
         .await?;
@@ -493,12 +504,26 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
     let _control = crate::CONVERSATION_CONTROL.lock().await;
     if kind == "resume_on_reset" {
         let id = conversation.clone();
-        let current = store(db, { let id = id.clone(); move |db| db.resume_feedback(&id) }).await?;
+        let current = store(db, {
+            let id = id.clone();
+            move |db| db.resume_feedback(&id)
+        })
+        .await?;
         if current["state"] == "resuming" {
-            return Err("Resume is already in progress. Check the chat before sending another message.".into());
+            return Err(
+                "Resume is already in progress. Check the chat before sending another message."
+                    .into(),
+            );
         }
         if request["enabled"].as_bool() == Some(false) {
-            store(db, move |db| db.save_resume_feedback(&id, "cancelled", "Resume cancelled. Noyce will not continue this chat after reset.")).await?;
+            store(db, move |db| {
+                db.save_resume_feedback(
+                    &id,
+                    "cancelled",
+                    "Resume cancelled. Noyce will not continue this chat after reset.",
+                )
+            })
+            .await?;
         } else {
             let by_routing = request["by"] == "routing";
             let refused = store(db, move |db| arm_resume_on_reset(db, &id, by_routing)).await?;
@@ -506,7 +531,11 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
                 return Err(refused.into());
             }
         }
-        let resume = store(db, { let id = conversation.clone(); move |db| db.resume_feedback(&id) }).await?;
+        let resume = store(db, {
+            let id = conversation.clone();
+            move |db| db.resume_feedback(&id)
+        })
+        .await?;
         return Ok(json!({"type":"resume_on_reset_ack","session_id":conversation,"resume":resume}));
     }
     let id = schedule_id(&request)?;
@@ -1374,7 +1403,10 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
 }
 
 fn resume_supported(agent: &str) -> bool {
-    matches!(noyce_core::AgentId::parse(agent), Some(noyce_core::AgentId::ClaudeCode | noyce_core::AgentId::Codex))
+    matches!(
+        noyce_core::AgentId::parse(agent),
+        Some(noyce_core::AgentId::ClaudeCode | noyce_core::AgentId::Codex)
+    )
 }
 
 /// Arms chat `id` to resume when its limit resets, the way the console and `noyce resume` do:
@@ -1396,11 +1428,17 @@ pub fn arm_resume_on_reset(
     let Some(target) = db.get_session_focus_target(&native)? else {
         return Ok(Some(NO_CHAT));
     };
-    if !resume_supported(&target.agent) { return Ok(Some(NOT_QUEUED)); }
-    if db.resume_feedback(id)?["state"] == "resuming" {
-        return Ok(Some("Resume is already in progress. Check the chat before trying again."));
+    if !resume_supported(&target.agent) {
+        return Ok(Some(NOT_QUEUED));
     }
-    let Some(agent) = noyce_core::AgentId::parse(&target.agent) else { return Ok(Some(NOT_QUEUED)); };
+    if db.resume_feedback(id)?["state"] == "resuming" {
+        return Ok(Some(
+            "Resume is already in progress. Check the chat before trying again.",
+        ));
+    }
+    let Some(agent) = noyce_core::AgentId::parse(&target.agent) else {
+        return Ok(Some(NOT_QUEUED));
+    };
     // Never guess a folder: without the session's own, there is nothing safe to resume in.
     let Some(cwd) = target
         .repo_root
@@ -1524,9 +1562,15 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
         }
         // Claim by disarming first: a process crash must never repeat a continuation.
         let id = entry.session_id.clone();
-        if store(db, move |db| db.save_resume_feedback(&id, "resuming", "Quota reset confirmed. Resuming the chat; delivery is not yet confirmed."))
-            .await
-            .is_err()
+        if store(db, move |db| {
+            db.save_resume_feedback(
+                &id,
+                "resuming",
+                "Quota reset confirmed. Resuming the chat; delivery is not yet confirmed.",
+            )
+        })
+        .await
+        .is_err()
         {
             continue;
         }
@@ -1618,7 +1662,13 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
                             held_back,
                         ),
                     };
-                    save_resume_outcome(&db, &entry.session_id, succeeded, &with_held_back(text, held_back)).await;
+                    save_resume_outcome(
+                        &db,
+                        &entry.session_id,
+                        succeeded,
+                        &with_held_back(text, held_back),
+                    )
+                    .await;
                     notice(
                         &db,
                         &key,
@@ -1630,7 +1680,13 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
                 continue;
             }
         };
-        save_resume_outcome(db, &entry.session_id, succeeded, &with_held_back(text, held_back)).await;
+        save_resume_outcome(
+            db,
+            &entry.session_id,
+            succeeded,
+            &with_held_back(text, held_back),
+        )
+        .await;
         notice(
             db,
             &key,
@@ -1644,7 +1700,12 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
 async fn save_resume_outcome(db: &Arc<Mutex<Database>>, id: &str, succeeded: bool, message: &str) {
     let id = id.to_owned();
     let message = message.to_owned();
-    if store(db, move |db| db.save_resume_feedback(&id, if succeeded { "resumed" } else { "failed" }, &message)).await.is_err() {
+    if store(db, move |db| {
+        db.save_resume_feedback(&id, if succeeded { "resumed" } else { "failed" }, &message)
+    })
+    .await
+    .is_err()
+    {
         tracing::warn!("resume outcome could not be saved");
     }
 }
@@ -3222,7 +3283,10 @@ mod tests {
                 .is_empty()
         );
         let feedback = command(&db, json!({"type":"schedules","session_id":session.id})).await;
-        assert_eq!(feedback["resume"]["state"], "cancelled", "cancellation survives a fresh status read");
+        assert_eq!(
+            feedback["resume"]["state"], "cancelled",
+            "cancellation survives a fresh status read"
+        );
         let set_quota = |used: f64| {
             let db = db.clone();
             let mut quota = quota.clone();

@@ -916,7 +916,12 @@ async fn carry_out_handoff(
     ) {
         return;
     }
-    if let Some(summary) = proposal.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(summary) = proposal
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let _ = db
             .lock()
             .await

@@ -1,4 +1,4 @@
-﻿//! Narrowly scoped MCP stdio server: browser pane, session status, quota provenance, handoff
+//! Narrowly scoped MCP stdio server: browser pane, session status, quota provenance, handoff
 //! proposals (sent to the running daemon), proof (`26-mcp-server`) and the typed integration
 //! tools, which the running daemon runs (see `integration_tools`).
 
@@ -602,7 +602,12 @@ async fn call_tool(
             let Some(endpoint) = daemon() else {
                 return tool_err("Noyce is not running. Open the Noyce app and retry.");
             };
-            let reply = call_daemon_command(&endpoint, &json!({"type":"running", "include_containers": matches!(kind, "all" | "containers")})).await;
+            let reply = call_daemon_command(
+                &endpoint,
+                &json!({"type":"running", "include_containers": matches!(kind, "all" | "containers")}),
+                "running",
+            )
+            .await;
             if let Some(message) = reply["message"].as_str() {
                 return tool_err(message);
             }
@@ -622,7 +627,7 @@ async fn call_tool(
                 "session_id": browser_session(args, host),
                 "workspace": args["workspace"],
             });
-            let reply = call_daemon_command(&endpoint, &payload).await;
+            let reply = call_daemon_command(&endpoint, &payload, "PR status").await;
             if reply["type"] == "error" || reply["ok"] == false {
                 tool_err(&reply.to_string())
             } else {
@@ -709,6 +714,10 @@ async fn call_tool(
                 target_model: text("target_model"),
                 reason: args
                     .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                summary: args
+                    .get("summary")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
                 idempotency_key: text("idempotency_key"),
@@ -1315,7 +1324,7 @@ async fn automation_call(
         Err(message) => return tool_err(&message),
     };
     let reply = if let Some(endpoint) = endpoint {
-        call_daemon_command(&endpoint, &payload).await
+        call_daemon_command(&endpoint, &payload, "automation").await
     } else if action == "run_job" {
         return tool_err(AUTOMATION_RUN_OFFLINE);
     } else if action == "list_runs" {
@@ -3281,6 +3290,11 @@ mod tests {
                 "prompt": "Run checks",
                 "agent": "codex",
                 "interval_minutes": 60
+            }),
+        )
+        .await;
+    }
+
     #[test]
     fn worker_create_rejects_malformed_specs_instead_of_dropping_dependencies() {
         for spec in [
@@ -3474,6 +3488,28 @@ mod running_tool_tests {
         assert!(containers.get("chats").is_none());
         assert!(containers.get("docker").is_some());
         assert_eq!(containers["observed_at"], "now");
+    }
+
+    #[tokio::test]
+    async fn worker_tool_list_and_offline_status() {
+        let (db, daemon, _url) = test_daemon().await;
+        let created = call(
+            &db,
+            Some(&daemon),
+            Some("lead-1"),
+            "noyce_worker",
+            json!({
+                "action": "create",
+                "title": "Two step plan",
+                "repo_path": "/repo",
+                "max_concurrency": 3,
+                "workers": [
+                    {"id": "a", "label": "Step A", "agent": "codex", "prompt": "Implement A", "model": "gpt-5", "effort": "medium"},
+                    {"id": "b", "label": "Step B", "agent": "claude-code", "prompt": "Verify A", "depends_on": ["a"]}
+                ]
+            }),
+        )
+        .await;
         let plan = &created["structuredContent"];
         let plan_id = plan["plan_id"].as_str().expect("plan_id").to_owned();
         assert_eq!(plan["lead_id"], "lead-1");

@@ -1,6 +1,8 @@
 //! Long-running background daemon: single-instance lock, bearer token security,
 //! background log watcher & periodic reconciler (`SPEC §3.1`, `§4.4`).
 
+#![recursion_limit = "256"]
+
 mod account_devices;
 mod accounts;
 mod agent_commands;
@@ -1933,7 +1935,8 @@ impl DaemonOrchestrator {
                 tokio::task::spawn_blocking(move || {
                     guard.recover_scheduled_messages()?;
                     guard.recover_resume_feedback()
-                }).await,
+                })
+                .await,
                 Ok(Ok(()))
             ) {
                 tracing::error!("scheduled messages could not be recovered");
