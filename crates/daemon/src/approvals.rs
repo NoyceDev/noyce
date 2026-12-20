@@ -747,6 +747,9 @@ pub struct HandoffProposal {
     /// Short reason shown to the person.
     #[serde(default)]
     pub reason: Option<String>,
+    /// Optional continuation briefing stored as the pending handoff summary.
+    #[serde(default)]
+    pub summary: Option<String>,
     /// Repeating a proposal with the same key does not create a second one.
     pub idempotency_key: String,
 }
@@ -791,6 +794,12 @@ impl HandoffProposal {
         if reason > PROPOSAL_REASON_MAX {
             return Err(format!(
                 "reason is {reason} characters long; keep it to {PROPOSAL_REASON_MAX} or fewer."
+            ));
+        }
+        let summary = self.summary.as_deref().map_or(0, |s| s.chars().count());
+        if summary > 2000 {
+            return Err(format!(
+                "summary is {summary} characters long; keep it to 2000 or fewer."
             ));
         }
         Ok(())
@@ -907,6 +916,12 @@ async fn carry_out_handoff(
     ) {
         return;
     }
+    if let Some(summary) = proposal.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = db
+            .lock()
+            .await
+            .save_pending_handoff_summary(&proposal.session_id, summary);
+    }
     let target = format!("{} ({})", proposal.target_agent, proposal.target_model);
     let deadline = tokio::time::Instant::now() + PROPOSAL_SWITCH_WINDOW;
     let message = loop {
@@ -918,7 +933,23 @@ async fn carry_out_handoff(
         )
         .await
         {
-            Ok(_) => break format!("Handoff approved: this chat now continues in {target}."),
+            Ok(_) => {
+                match crate::deliver_conversation_prompt_locked(
+                    &db,
+                    &proposal.session_id,
+                    "Continue from the handoff.",
+                    false,
+                )
+                .await
+                {
+                    Ok(()) => break format!("Handoff approved: {target} is continuing."),
+                    Err(error) => {
+                        break format!(
+                            "Handoff approved: switched to {target}, but could not send the continuation message ({error}). Send a message to continue."
+                        );
+                    }
+                }
+            }
             Err(crate::HandoffError::Busy | crate::HandoffError::NotReady)
                 if tokio::time::Instant::now() < deadline =>
             {

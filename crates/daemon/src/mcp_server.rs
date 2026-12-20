@@ -261,6 +261,7 @@ pub fn tool_definitions() -> Value {
                     "target_agent": { "type": "string", "description": "Agent to continue in: claude-code, codex or antigravity." },
                     "target_model": { "type": "string", "description": "Model to continue with." },
                     "reason": { "type": "string", "description": "Short reason shown to the user, up to 300 characters." },
+                    "summary": { "type": "string", "description": "Optional continuation briefing (branch, files, test state, next step) passed to the receiving model, up to 2000 characters." },
                     "idempotency_key": { "type": "string", "description": "Any stable string up to 64 characters for this proposal." }
                 },
                 "additionalProperties": false
