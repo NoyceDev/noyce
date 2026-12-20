@@ -214,15 +214,15 @@ mod tests {
         assert_eq!(status.tooltip, "1 active session, 10 workers");
 
         {
-            let guard = db.lock().await;
+            let mut guard = db.lock().await;
             let native_id = format!("{}:worker-host-0", AgentId::ClaudeCode.as_str());
-            guard
-                .conn
-                .execute(
-                    "UPDATE session SET state = 'awaiting_approval' WHERE id = ?1",
-                    [&native_id],
-                )
-                .expect("set awaiting_approval");
+            seed_session(
+                &mut guard,
+                &native_id,
+                AgentId::ClaudeCode,
+                SessionState::AwaitingApproval,
+                "/repo/w0",
+            );
         }
 
         let waiting = compute_tray_status(&db).await.expect("waiting status");

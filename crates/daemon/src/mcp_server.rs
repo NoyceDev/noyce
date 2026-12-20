@@ -3278,7 +3278,7 @@ mod tests {
         assert_eq!(invalid_create["isError"], true);
 
         // create_job, list_jobs, toggle_job, list_runs work against the local DB.
-        let _created = call(
+        let created = call(
             &db,
             None,
             None,
